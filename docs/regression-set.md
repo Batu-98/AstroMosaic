@@ -6,7 +6,7 @@ The fixed regression set for stages R1–R7 of the [reorientation plan](core_bas
 
 | Set | Files | Purpose | R0 baseline (2026-11-29) |
 | --- | --- | --- | --- |
-| Test1 | `tests/test1.astromosaic` with `s50_p1.tif` and `s50_p2.tif` (4040 × 6064 RGB TIFF, Nikon Z 6II, 50 mm, masks saved in the project) | Primary gate. Panel 2 must be placed without its own blind solve. | Panel 1 solved hinted in 17 s; Panel 2 failed; 91 s; no merge. |
+| Test1 | `tests/test1.astromosaic` with `s50_p1.tif` and `s50_p2.tif` (4040 × 6064 RGB TIFF, Nikon Z 6II, 50 mm, masks saved in the project) | Primary gate. Panel 2 is catalog-solved with a hint from Panel 1, without a blind search. | Panel 1 solved hinted in 17 s; Panel 2 failed; 91 s; no merge. |
 | `panaroma1` | 23 Nikon D5300 NEF panels in `data/panaroma1/nef-raw-files/` (24 mm, f/4, 10 s, ISO 6400, three rows, 18 minutes) | Camera RAW, multi-anchor placement, sky-only upper row, sky rotation, vignetting and seams | 10 of 23 solved; 10-panel export 492 s with non-default output limit and units flag. |
 | Public Dead Tree 20 mm | Four linear TIFFs from Nikon Z 6 NEFs ([preparation](public-test-data.md#prepare-the-wide-angle-tiffs)) | Short focal length, strong distortion | 0 of 4 solved (blind search timed out). |
 | Public Milky Way Tree 35 mm | Three linear TIFFs from Nikon D750 NEFs | Wide-field control | 0 of 3 solved (one rejected at 5.17 px P95, two timed out). |

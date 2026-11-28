@@ -52,9 +52,9 @@ Initial targets are measured on the owner workstation (20 logical cores; record 
 | Area | Measure | Initial target |
 | --- | --- | --- |
 | Alignment quality | Overlap star residual after global optimization, output pixels | P50 ≤ 0.35 px, P95 ≤ 0.8 px |
-| Sky placement | Catalog residual on anchored panels | P95 ≤ 1.0 source px; no panel placed with a wrong solve |
+| Sky placement | Catalog residual on every placed panel | Every placed panel has a verified catalog solve; P95 ≤ 1.0 source px; no panel placed with a wrong solve or without a solve |
 | Seams | Visible seam at 100% and in the full-image view | No visible star doubling, edge or brightness step in owner review; seam brightness step ≤ 0.5% of local sky level |
-| Robustness | Panels linked automatically | All panels in the regression sets, including Test1 Panel 2, without manual control points |
+| Robustness | Panels linked automatically | All panels in the regression sets, including Test1 Panel 2, linked and catalog-solved without manual control points |
 | Speed: align | Detection, matching, solving and optimization, 2 × 24.5 MP (Test1) | ≤ 30 s warm, ≤ 60 s cold |
 | Speed: align, large | 12 × 24 MP, two rows | ≤ 3 min |
 | Speed: preview | Fit-to-window preview after alignment | ≤ 1.5 s warm, ≤ 6 s cold; pan/zoom detail ≤ 0.5 s |
@@ -149,11 +149,11 @@ A single solved panel is not enough for multi-panel projects: chains of pairwise
 
 1. **Parallel solve attempt on every panel.** Run the existing ASTAP-first chain ([ADR-0017](adr/0017-astap-first-validated-solving.md)) on every sky panel within a shared deadline and worker limit. Use the sky mask, the focal-length scale hint and any EXIF/GPS/time pointing hint. Accept a candidate as an **anchor candidate**, not as final geometry.
 2. **Consistency check of anchors.** Compare each anchor candidate with its graph neighbors: the relative rotation implied by two solves must agree with their pairwise star match. Reject solves that disagree with the network majority and record why.
-3. **Initial poses.** Propagate rotations from the anchors along the strongest graph edges (maximum spanning tree weighted by inliers). If no panel solves, place the network in a relative frame and continue; it is labelled *unanchored*.
+3. **Initial poses.** Propagate rotations from the anchors along the strongest graph edges (maximum spanning tree weighted by inliers). If no panel solves, the network stays in a relative frame for diagnostics only; it is labelled *unanchored* and is not merged or exported.
 4. **Hinted re-solve.** For each panel that failed in step 1 but now has a predicted pose, run a hinted solve using the predicted center, scale and rotation. A hinted solve is far faster and more robust than a blind one.
-5. **Catalog anchoring of every panel.** Project Gaia (or the ASTAP catalog) stars through each panel's predicted camera model, match them within a tolerance that shrinks iteratively, and keep the verified matches. This step needs no blind solve. Each panel then has catalog stars across its whole field, including edges without overlap.
+5. **Catalog anchoring of every panel.** Project Gaia (or the ASTAP catalog) stars through each panel's predicted camera model, match them within a tolerance that shrinks iteratively, and keep the verified matches. This step needs no blind solve. Each panel then has catalog stars across its whole field, including edges without overlap. A panel without a verified catalog solve from step 1, 4 or 5 is not placed.
 6. **Global bundle adjustment** ([Section 5.4](#54-global-bundle-adjustment)) uses the inter-panel star matches and the catalog matches together.
-7. **Recovery.** A panel that is linked neither by stars nor by catalog is reported as *unplaced*, with a suggested action: edit the mask, adjust the hints or add manual control points (R6).
+7. **Recovery.** A panel without a verified catalog solve is reported as *unplaced* and left out of the mosaic, even when the graph predicts its pose,, with a suggested action: edit the mask, adjust the hints or add manual control points (R6).
 
 ### 5.4 Global bundle adjustment
 
@@ -230,7 +230,7 @@ Replace research-grade gates with a fixed **regression set** and automatic metri
 
 | Set | Content | Purpose |
 | --- | --- | --- |
-| Test1 | Two masked 50 mm RGB TIFF panels | Primary gate; Panel 2 must be placed without its own blind solve |
+| Test1 | Two masked 50 mm RGB TIFF panels | Primary gate; Panel 2 is catalog-solved with a hint from Panel 1, without a blind search |
 | Owner `panaroma1` nightscape | 23 Nikon D5300 NEF panels in `data/panaroma1/nef-raw-files/` (local, not versioned): 24 mm on APS-C (about 33.7″/px, 56° × 37° per frame), f/4, 10 s, ISO 6400, untracked, captured over 18 minutes in three rows: horizon with lit trees, middle with partial tree line, and an almost sky-only upper row | Camera RAW import, multi-anchor placement, sky-only panels without terrain features, sky rotation of about 4.6° relative to the ground during capture, short star trails (up to about 4–5 px), vignetting and seams |
 | Public wide-field controls | The native 20 mm and 35 mm linear TIFFs from the [public library](public-test-data.md) | Short focal length, strong distortion |
 | Fisheye or ultra-wide set | One set at 14–20 mm or fisheye (owner or public) | Projection types and refraction |
@@ -283,7 +283,7 @@ R1 and R2 can proceed in parallel after R0. Every stage ends with source tests, 
 ### R3 — Multi-anchor placement and bundle adjustment
 
 - **Scope:** Camera model and lens groups; parallel solve attempts; anchor consistency check; pose propagation; hinted re-solve; catalog projection and matching per panel; sparse robust bundle adjustment; optional refraction and residual terms; persisted alignment solution with manifest migration; derived per-panel TAN-SIP sidecars.
-- **Acceptance:** Test1 merges with Panel 2 placed by the network and the catalog, without its own blind solve. Overlap residual targets are met on Test1 and `panaroma1`. `panaroma1` reaches the catalog P95 target on every panel. A deliberately corrupted anchor (wrong solve injected) is rejected by the consistency check. An unanchored run (catalog disabled) still produces a seamless relative mosaic. The mosaic center and scale agree with an independent plate solve of a rendered crop within 1 output px. Old projects open unchanged; after Align they save and reopen through the new manifest version.
+- **Acceptance:** Test1 merges with Panel 2 catalog-solved from the hint the network predicts, without a blind search. Every placed panel has a verified catalog solve. Overlap residual targets are met on Test1 and `panaroma1`. `panaroma1` reaches the catalog P95 target on every panel. A deliberately corrupted anchor (wrong solve injected) is rejected by the consistency check. An unanchored run (catalog disabled) places no panel and reports every panel as unplaced. The mosaic center and scale agree with an independent plate solve of a rendered crop within 1 output px. Old projects open unchanged; after Align they save and reopen through the new manifest version.
 - **Impact:** Supersedes Phase 11 and ADR-0033. Re-scopes Q-016 and Q-044.
 
 ### R4 — Projections and renderer integration

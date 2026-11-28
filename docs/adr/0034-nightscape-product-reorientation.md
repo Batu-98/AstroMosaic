@@ -19,6 +19,7 @@ The R0 baseline on the current build confirms the gap. The owner's 23-panel `pan
 5. **Speed is a requirement.** A decode cache, warp maps, OpenCV sampling and a parallel tile renderer replace per-pixel `SkyCoord` and small single-threaded tiles.
 6. **Validation uses a fixed regression set** and automatic metrics with owner visual review. Frozen audit splits, chance controls and new archive searches are dropped for the new stages. Real observations remain required for acceptance.
 7. Camera RAW import (NEF first, through `rawpy`) moves into R1.
+8. **Owner rule (2026-11-29): no panel is placed without a catalog solve.** A pose predicted from the panel graph is only a hint and is never final placement. The graph guides hinted solves and joins the bundle adjustment; a panel that cannot be verified against the catalog is reported as unplaced.
 
 The principles kept, changed and dropped are listed in [Section 2.4](../core_base_update.md#24-principles-kept-changed-and-dropped). Original files stay immutable, validity masks stay separate from intensity, display stretch stays separate from processing, and preview and export share one geometry.
 
