@@ -254,6 +254,7 @@ def test_mask_draft_history_and_external_wcs_restoration(
     if secondary is not None:
         window.move(secondary.availableGeometry().center() - window.rect().center())
 
+    secondary_name = secondary.name() if secondary is not None else None
     source, mask_path, wcs_path = (
         tmp_path / "input.fits", tmp_path / "external-mask.fits", tmp_path / "solve.wcs.json"
     )
@@ -291,7 +292,7 @@ def test_mask_draft_history_and_external_wcs_restoration(
                 return
             timer.stop()
             try:
-                assert secondary is None or dialog.screen() == secondary
+                assert secondary_name is None or dialog.screen().name() == secondary_name
                 edit(dialog)
             except Exception as error:
                 results.append(error)
@@ -333,14 +334,13 @@ def test_mask_draft_history_and_external_wcs_restoration(
         np.testing.assert_array_equal(base.grid(), np.where(external, SKY, UNCLASSIFIED))
         assert not dialog.undo_action.isEnabled()
         dialog.radius.setValue(1)
-        dialog.tool.setCurrentIndex(2)
+        dialog.tool.setCurrentText("Erase Sky")
         stroke(dialog, (2, 3), (5, 3))
         first = snapshot(dialog)
         assert first.grid()[3, 4] == FOREGROUND and first.sky_fingerprint != base.sky_fingerprint
-        dialog.tool.setCurrentIndex(3)
         stroke(dialog, (10, 8), (13, 8))
         second = snapshot(dialog)
-        assert second.grid()[8, 12] == UNCLASSIFIED
+        assert second.grid()[8, 12] == FOREGROUND
         assert second.sky_fingerprint != first.sky_fingerprint
 
         dialog.activateWindow()
@@ -359,17 +359,17 @@ def test_mask_draft_history_and_external_wcs_restoration(
         )
         QTest.mouseClick(undo_button, left)
         assert snapshot(dialog) == first
-        dialog.tool.setCurrentIndex(2)
         stroke(dialog, (2, 3), (5, 3))
         assert snapshot(dialog) == first and dialog.redo_action.isEnabled()
         QTest.keyClick(dialog.canvas, Qt.Key.Key_Z, control | Qt.KeyboardModifier.ShiftModifier)
         assert snapshot(dialog) == base
         dialog.undo_action.trigger()
-        applied.append(snapshot(dialog))
+        labels = np.where(dialog.canvas.grid == SKY, SKY, FOREGROUND).astype(np.uint8)
+        applied.append(SourceMask((16, 12), labels.tobytes()))
         dialog.apply_button.click()
 
     def cancel(dialog: MaskEditor) -> None:
-        dialog.tool.setCurrentIndex(2)
+        dialog.tool.setCurrentText("Erase Sky")
         stroke(dialog, (7, 5), (9, 5))
         assert dialog.undo_action.isEnabled()
         QTest.keyClick(dialog.canvas, Qt.Key.Key_Y, control)
@@ -381,6 +381,9 @@ def test_mask_draft_history_and_external_wcs_restoration(
         window._set_project(original, None)
         wait_until_idle()
         assert window.panels.cell(0, "WCS").data() == "Sidecar"
+        assert window.panels.cell(0, "Sky mask").data() == "FITS attached"
+        edit_mask(lambda dialog: dialog.apply_button.click())
+        assert window.project == original and not window.undo_action.isEnabled()
         edit_mask(edit)
         edited = replace(original_panel, sky_mask=None, source_mask=applied[0])
         assert window.project.panels == (edited,)

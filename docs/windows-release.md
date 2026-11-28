@@ -53,7 +53,9 @@ Download public DSS reference images from their archives for optional reproducti
 
 ## Verification status
 
-The local checkout retains beta 28 through beta 33 in `dist/`. Earlier local packages and versioned build copies are in the sibling cleanup archive. Paths in older entries record the locations used for verification.
+The local checkout retains beta 28 through beta 34 in `dist/`. Earlier local packages and versioned build copies are in the sibling cleanup archive. Paths in older entries record the locations used for verification.
+
+Beta 34 is in `dist/AstroMosaic-0.1.0b34-windows-x64/` and `dist/astromosaic-cli-0.1.0b34-windows-x64/`. The build records identify clean commit `d4622d4294f524fa536aef220cb374701471eda6` and build start `2026-11-28T18:09:08.1672408+03:00`. The desktop SHA-256 is `E25F40FDE1DDA7FC5A168B5400D43655B277AFBD525CC217FB13852EAF56B45E`. The console SHA-256 is `E40256C5A2B3BD1FD09B01274AFD34CFC432BE70663563DE5FBE464E105EE23D`. The copied desktop applied and reopened both Test1 masks via the row menu. The CLI validated both M17 panels. The desktop shortcut points to the verified versioned launcher. [Mask verification](phase-3d.md#beta-34-sky-mask-replay)
 
 Beta 33 is in `dist/AstroMosaic-0.1.0b33-windows-x64/` and `dist/astromosaic-cli-0.1.0b33-windows-x64/`. The build records identify clean source commit `ec1bac7f97b30db82ca2205cc0287316884dc884`, build start `2026-11-28T12:20:03.6536062+03:00`, desktop SHA-256 `4D9A2C0190A6AA4FA3AE03898040BABA179774CDEADEDCF7E4FBD8A9E94E7649` and console SHA-256 `EE7E9E328676C01FBBE915FF322CF6DC967225BEFA6596C4428560F7E68C73E3`. Both launchers reported beta 33 and the console validated both M17 panels. The desktop retained a usable M17 preview when outlines exceeded the remaining budget, zoomed out from 1:1, and showed the desktop brightness-scale guidance during export review. [Regression checks](phase-10.md#beta-33-regression-checks)
 

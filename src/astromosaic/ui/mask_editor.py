@@ -42,7 +42,7 @@ class _MaskCanvas(QWidget):
         self._uncovered = frame.image.rgba[..., 3] == 0
         self._initial_labels = (
             frame.saved.labels if frame.saved is not None
-            else bytes((FOREGROUND,)) * (self.width_cells * self.height_cells)
+            else bytes(self.width_cells * self.height_cells)
         )
         self.history = EditHistory(self._initial_labels)
         self.grid = np.zeros((self.height_cells, self.width_cells), dtype=np.uint8)
@@ -304,7 +304,10 @@ class MaskEditor(QDialog):
         self.undo_action.setEnabled(idle and self.canvas.history.undo_label is not None)
         self.redo_action.setEnabled(idle and self.canvas.history.redo_label is not None)
         self.reset_button.setEnabled(idle)
-        self.apply_button.setEnabled(idle and bool(np.any(self.canvas.grid == SKY)))
+        has_labels = bool(self.canvas.grid.any())
+        foreground_only = has_labels and not np.any(self.canvas.grid == SKY)
+        self.apply_button.setText("Apply as Foreground Only" if foreground_only else "Apply Mask")
+        self.apply_button.setEnabled(idle and has_labels)
 
     def _apply(self) -> None:
         if self._saved is not None and self._saved.labels == self.canvas.history.value:

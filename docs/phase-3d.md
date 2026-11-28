@@ -8,6 +8,8 @@
 4. Review the proposed sky in the resizable editor. Drag **Trace Horizon** to select everything above a boundary, or use **Paint Sky** and **Erase Sky** to refine the selection. The brush outline follows the pointer at the selected radius. **Reset Edits** restores the saved selection or the blank starting state.
 5. Choose **Apply Mask** and save the project. All remaining valid pixels become foreground for a new or changed edit. Applying a split also clears a previous **Sky only** override. The mask appears when the project reopens. Preview and export use the edited selection. A new mask change clears the cached mosaic preview.
 
+For a panel with no sky, use **Trace Horizon** along the top edge and choose **Apply as Foreground Only**.
+
 The mask can also come from an existing binary FITS file in **Panel Settings**. Applying edits to the FITS mask overlay replaces its attachment in the project with the editable grid. The original external mask file stays on disk. Keep the full-resolution FITS attachment when its precise pixel boundaries are required.
 
 ## Solve a Saved Project Panel
@@ -38,6 +40,8 @@ The worker reads bounded source tiles one at a time. It reserves 128 bytes per t
 
 ## Beta 34 sky-mask replay
 
-The two original Test1 TIFFs were replayed using their 384-cell source thumbnails and the saved mask from the plate-solve diagnosis. The percentage of the reference sky selected by the automatic proposal increased from 37.5% to 98.0% on panel 1 and from 73.4% to 100.0% on panel 2. The Test1 reference uses a conservative sky crop, so these percentages measure recovery of the reference selection. The 128-cell scan classified both panels as mixed.
+The two original Test1 TIFFs were replayed using their 384-cell source thumbnails and the saved mask from the plate-solve diagnosis. The percentage of the reference sky selected by the automatic proposal increased from 37.5% to 98.0% on panel 1 and from 73.4% to 100.0% on panel 2. The Test1 reference uses a conservative sky crop, so these percentages measure recovery of the reference selection. Extending the search into the former bottom 6.25% cutoff accounted for the measured improvement on this pair. The 128-cell scan classified both panels as mixed. Both M17 FITS controls remained sky-only and offered no proposal.
+
+The copied Windows desktop opened each panel's automatic proposal from the row menu on the secondary display. Each editing canvas measured 1418 × 779 px. A native screen capture showed the brush outline over the overlay. The app applied, saved and reopened the two masks. Both saved label grids matched the source detector's sky selection and its foreground complement. The copied CLI reported the matching version and validated both M17 sky panels. [Windows build records](windows-release.md#verification-status)
 
 The Paranal and PA4 replays still show gaps or false sky over some structures and strongly lit terrain. Review those proposals in the editor. A focused low-horizon regression reproduces the previous search failure and checks ground exclusion with the updated search. [Complex terrain follow-up](../questions_open_topics.md#q-043---automatic-sky-masks-on-complex-terrain)

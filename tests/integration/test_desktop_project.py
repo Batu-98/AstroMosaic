@@ -918,7 +918,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         assert np.all(dialog.canvas.grid[:65] == SKY)
         assert np.all(dialog.canvas.grid[65:] == FOREGROUND)
         dialog.undo_action.trigger()
-        assert np.all(dialog.canvas.grid == FOREGROUND) and not dialog.apply_button.isEnabled()
+        assert np.all(dialog.canvas.grid == UNCLASSIFIED) and not dialog.apply_button.isEnabled()
         dialog.redo_action.trigger()
         assert np.all(dialog.canvas.grid[:65] == SKY)
         assert np.all(dialog.canvas.grid[65:] == FOREGROUND)
@@ -1006,6 +1006,18 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
 
         with_mask_dialog(window.mask_action.trigger, check_reopened)
         assert originals == (source.read_bytes(), tiff.read_bytes())
+
+        def exclude_all_sky(dialog: MaskEditor) -> None:
+            dialog.tool.setCurrentText("Trace Horizon")
+            QTest.mousePress(dialog.canvas, left, pos=point(dialog, 0, 0))
+            QTest.mouseRelease(dialog.canvas, left, pos=point(dialog, width - 1, 0))
+            assert dialog.apply_button.text() == "Apply as Foreground Only"
+            QTest.mouseClick(dialog.apply_button, left)
+
+        with_mask_dialog(window.mask_action.trigger, exclude_all_sky)
+        ground_only = window.project.panels[0].source_mask
+        assert ground_only is not None and set(ground_only.labels) == {FOREGROUND}
+        assert 0 not in window.project.sky_indices()
     finally:
         release.set()
         for job in (window.job, window._inspection_job):
