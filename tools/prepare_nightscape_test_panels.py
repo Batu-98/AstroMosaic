@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Sequence
 from hashlib import file_digest
 from pathlib import Path
 from shutil import copyfileobj
@@ -32,9 +33,7 @@ def _digest(path: Path) -> str:
 def _dead_tree_sources(root: Path) -> None:
     with ZipFile(root / _ARCHIVE) as archive:
         for number, name in zip(_FRAMES, _SETS["dead-tree"], strict=True):
-            member = (
-                f"Tree Vertical Panorama Raw files/Panoramas Tree Rostrata etc Z6 20mm {number:03d}.NEF"
-            )
+            member = f"Tree Vertical Panorama Raw files/Panoramas Tree Rostrata etc Z6 20mm {number:03d}.NEF"
             path = root / name
             with archive.open(member) as source:
                 if path.is_file():
@@ -63,88 +62,103 @@ def _camera_metadata(path: Path) -> tuple[str, float, float, int, str]:
         )
 
 
-def prepare(root: Path, destination: Path) -> None:
+def develop_series(root: Path, files: Sequence[str], target: Path) -> dict[str, object]:
+    """Develop one capture series with a shared white balance and white level.
+
+    Each RAW file is decoded once into a linear sRGB UInt16 TIFF in the new
+    ``target`` directory. The originals are hashed before and after decoding.
+    """
     import rawpy
 
+    if not files:
+        raise ValueError("A capture series needs at least one RAW file.")
+    target.mkdir()
+    with rawpy.imread(str(root / files[0])) as raw:
+        white = list(map(float, raw.daylight_whitebalance))
+        saturation = int(raw.white_level)
+    if len(white) != 4:
+        raise ValueError(f"Missing daylight white balance in {files[0]}.")
+    if white[3] <= 0:
+        white[3] = white[1]
+    if any(not np.isfinite(value) or value <= 0 for value in white):
+        raise ValueError(f"Missing daylight white balance in {files[0]}.")
+    panels = []
+    for filename in files:
+        path = root / filename
+        fingerprint = _digest(path)
+        camera, focal, exposure, iso, captured = _camera_metadata(path)
+        with rawpy.imread(str(path)) as raw:
+            if raw.white_level != saturation:
+                raise ValueError(f"Different sensor white level in {filename}.")
+            flip = int(raw.sizes.flip)
+            pixels = raw.postprocess(
+                demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD,
+                user_wb=white,
+                output_color=rawpy.ColorSpace.sRGB,
+                output_bps=16,
+                gamma=(1, 1),
+                no_auto_bright=True,
+                adjust_maximum_thr=0,
+                user_sat=saturation,
+                user_flip=0,
+            )
+        if pixels.ndim != 3 or pixels.shape[2] != 3 or pixels.dtype != np.uint16:
+            raise ValueError(f"Expected three linear UInt16 channels for {filename}.")
+        height, width, _ = pixels.shape
+        header = fits.Header()
+        header["INSTRUME"] = camera
+        header["FOCALLEN"] = focal
+        header["EXPTIME"] = exposure
+        header["ISO"] = iso
+        output = target / path.with_suffix(".tiff").name
+        with atomic_binary_file(output) as stream:
+            tifffile.imwrite(
+                stream,
+                pixels,
+                photometric="rgb",
+                metadata=None,
+                description="AstroMosaic TIFF 1\n" + header.tostring(sep="\n"),
+            )
+        with tifffile.TiffFile(output) as reopened:
+            page = reopened.pages[0]
+            if page.shape != pixels.shape or page.dtype != pixels.dtype:
+                raise ValueError(f"Reopened TIFF layout differs for {output.name}.")
+        sampled = tifffile.memmap(output, mode="r")[::131, ::127]
+        np.testing.assert_array_equal(sampled, pixels[::131, ::127])
+        del sampled, pixels
+        if _digest(path) != fingerprint:
+            raise ValueError(f"The original capture changed: {filename}")
+        panels.append(
+            dict(
+                source=filename,
+                source_sha256=fingerprint,
+                camera=camera,
+                focal_length_mm=focal,
+                exposure_s=exposure,
+                iso=iso,
+                local_capture_time=captured,
+                raw_flip=flip,
+                output=output.name,
+                output_sha256=_digest(output),
+                size_xy=[width, height],
+            )
+        )
+        print(f"{output.name}: {width} x {height}, RGB UInt16", flush=True)
+    return dict(raw_white_level=saturation, white_balance=white, panels=panels)
+
+
+def decoder_versions() -> dict[str, str]:
+    import rawpy
+
+    return dict(rawpy_version=rawpy.__version__, libraw_version=rawpy.libraw_version)
+
+
+def prepare(root: Path, destination: Path) -> None:
     _dead_tree_sources(root)
     destination.mkdir(parents=True)
-    cases = {}
-    for name, files in _SETS.items():
-        target = destination / name
-        target.mkdir()
-        with rawpy.imread(str(root / files[0])) as raw:
-            white = list(map(float, raw.daylight_whitebalance))
-            saturation = int(raw.white_level)
-        if len(white) != 4:
-            raise ValueError(f"Missing daylight white balance for {name}.")
-        if white[3] <= 0:
-            white[3] = white[1]
-        if any(not np.isfinite(value) or value <= 0 for value in white):
-            raise ValueError(f"Missing daylight white balance for {name}.")
-        panels = []
-        for filename in files:
-            path = root / filename
-            fingerprint = _digest(path)
-            camera, focal, exposure, iso, captured = _camera_metadata(path)
-            with rawpy.imread(str(path)) as raw:
-                if raw.white_level != saturation:
-                    raise ValueError(f"Different sensor white level in {filename}.")
-                pixels = raw.postprocess(
-                    demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD,
-                    user_wb=white,
-                    output_color=rawpy.ColorSpace.sRGB,
-                    output_bps=16,
-                    gamma=(1, 1),
-                    no_auto_bright=True,
-                    adjust_maximum_thr=0,
-                    user_sat=saturation,
-                    user_flip=0,
-                )
-            height, width, channels = pixels.shape
-            if channels != 3 or pixels.dtype != np.uint16:
-                raise ValueError(f"Expected three linear UInt16 channels for {filename}.")
-            header = fits.Header()
-            header["INSTRUME"] = camera
-            header["FOCALLEN"] = focal
-            header["EXPTIME"] = exposure
-            header["ISO"] = iso
-            output = target / path.with_suffix(".tiff").name
-            with atomic_binary_file(output) as stream:
-                tifffile.imwrite(
-                    stream,
-                    pixels,
-                    photometric="rgb",
-                    metadata=None,
-                    description="AstroMosaic TIFF 1\n" + header.tostring(sep="\n"),
-                )
-            with tifffile.TiffFile(output) as reopened:
-                page = reopened.pages[0]
-                if page.shape != pixels.shape or page.dtype != pixels.dtype:
-                    raise ValueError(f"Reopened TIFF layout differs for {output.name}.")
-            sampled = tifffile.memmap(output, mode="r")[::131, ::127]
-            np.testing.assert_array_equal(sampled, pixels[::131, ::127])
-            del sampled, pixels
-            if _digest(path) != fingerprint:
-                raise ValueError(f"The original capture changed: {filename}")
-            panels.append(
-                dict(
-                    source=filename,
-                    source_sha256=fingerprint,
-                    camera=camera,
-                    focal_length_mm=focal,
-                    exposure_s=exposure,
-                    iso=iso,
-                    local_capture_time=captured,
-                    output=output.name,
-                    output_sha256=_digest(output),
-                    size_xy=[width, height],
-                )
-            )
-            print(f"{output.name}: {width} x {height}, RGB UInt16", flush=True)
-        cases[name] = dict(raw_white_level=saturation, white_balance=white, panels=panels)
+    cases = {name: develop_series(root, files, destination / name) for name, files in _SETS.items()}
     report = dict(
-        rawpy_version=rawpy.__version__,
-        libraw_version=rawpy.libraw_version,
+        **decoder_versions(),
         profile_assignment="linear-srgb",
         archive_sha256=_digest(root / _ARCHIVE),
         cases=cases,

@@ -3,7 +3,7 @@
 - **Date:** 2026-11-28
 - **Status:** Proposed plan. The owner approved the direction and the product decisions in [Section 2.3](#23-owner-decisions-recorded-2026-11-28). The architecture plan, ADRs and phase documents are updated in stage [R0](#r0--reorientation-records).
 - **Supersedes:** The earlier version of this file, which covered only render performance. Those findings are retained and extended in [Appendix A](#appendix-a--render-performance-findings).
-- **Primary acceptance project:** `tests/test1.astromosaic` (two masked 4040 × 6064 RGB TIFF nightscape panels, Nikon Z 6II, 50 mm), extended with a multi-panel owner set in R0.
+- **Acceptance projects:** `tests/test1.astromosaic` (two masked 4040 × 6064 RGB TIFF nightscape panels, Nikon Z 6II, 50 mm) and the owner's 23-panel `panaroma1` NEF set ([Section 10](#10-validation-approach)).
 
 ## 1. Why this update is needed
 
@@ -41,7 +41,7 @@ The working parts remain valuable: ingestion of TIFF/FITS/XISF, sky masks and th
 
 | Priority | Scenario | Typical input |
 | --- | --- | --- |
-| **Primary** | Wide-angle nightscape mosaics: sky plus foreground, one or more rows, 14–135 mm lenses, including fisheye | 2–40 panels of 20–60 MP RGB TIFF (single exposures or sky stacks), JPEG/TIFF from RAW converters, optional separate foreground exposures |
+| **Primary** | Wide-angle nightscape mosaics: sky plus foreground, one or more rows, 14–135 mm lenses, including fisheye | 2–40 panels of 20–60 MP camera RAW (NEF, CR2/CR3, ARW and others), RGB TIFF (single exposures or sky stacks) or JPEG, optional separate foreground exposures |
 | Secondary | Sky-only wide-field mosaics (tracked or untracked Milky Way panels) | Same as primary without foreground |
 | Maintained only | Deep-sky FITS/XISF mosaics and scientific linear export | Existing workflows keep working under regression tests. No new features or research gates. |
 
@@ -112,7 +112,8 @@ The sky layer is solved only from stars in the celestial frame. The foreground l
 
 ## 4. Data handling and caches
 
-- **Decode once.** On import, decode each source into a float32 linear working cache (sRGB or ICC decoding, TIFF strips, channel order) stored as an `.npy` memory map in the project cache. All later steps read that cache. This removes the repeated sRGB decoding and TIFF window reads that dominated the measured 16–34 s previews.
+- **Camera RAW import.** Decode RAW files with `rawpy` (LibRaw) into linear camera RGB: camera white balance, no gamma, no auto-brightening, AHD or similar demosaicing, highlight clipping flagged in the validity data. Keep EXIF (time, exposure, focal length, lens, GPS) as panel metadata for hints, lens grouping and refraction. Treat GPS position as private: never write it to logs or reports. The original file is never modified.
+- **Decode once.** On import, decode each source into a float32 linear working cache (RAW development, sRGB or ICC decoding, TIFF strips, channel order) stored as an `.npy` memory map in the project cache. All later steps read that cache. This removes the repeated sRGB decoding and TIFF window reads that dominated the measured 16–34 s previews.
 - **Pyramid.** Build 2×, 4×, 8× and 16× reduced levels with area averaging for preview, detection seeding and low-frequency blending bands.
 - **Identity.** Key each cache by source fingerprint and decoding settings. Caches stay rebuildable and outside version control. Report and bound their disk use (project setting; default 3× the decoded source size).
 - **Masks.** Store the sky mask in source coordinates (existing contract) and generate pyramid levels for it.
@@ -230,7 +231,7 @@ Replace research-grade gates with a fixed **regression set** and automatic metri
 | Set | Content | Purpose |
 | --- | --- | --- |
 | Test1 | Two masked 50 mm RGB TIFF panels | Primary gate; Panel 2 must be placed without its own blind solve |
-| Owner multi-panel nightscape | At least 6 panels in two rows with foreground (supplied by the owner in R0) | Multi-anchor, drift, vignetting and seams |
+| Owner `panaroma1` nightscape | 23 Nikon D5300 NEF panels in `data/panaroma1/nef-raw-files/` (local, not versioned): 24 mm on APS-C (about 33.7″/px, 56° × 37° per frame), f/4, 10 s, ISO 6400, untracked, captured over 18 minutes in three rows: horizon with lit trees, middle with partial tree line, and an almost sky-only upper row | Camera RAW import, multi-anchor placement, sky-only panels without terrain features, sky rotation of about 4.6° relative to the ground during capture, short star trails (up to about 4–5 px), vignetting and seams |
 | Public wide-field controls | The native 20 mm and 35 mm linear TIFFs from the [public library](public-test-data.md) | Short focal length, strong distortion |
 | Fisheye or ultra-wide set | One set at 14–20 mm or fisheye (owner or public) | Projection types and refraction |
 | Legacy deep-sky control | The existing M31 two-panel FITS project | Maintained path regression only |
@@ -247,6 +248,8 @@ For every set, record the metrics from [Section 2.2](#22-success-measures) autom
 | Phase 11 and ADR-0033 | Superseded by R2–R4. Keep the Test1 controls as baselines. Mark ADR-0033 *Superseded*. |
 | Q-016, Q-035, Q-044 | Re-scope to the new stages (geometry: R2–R3; latency: R1). |
 | XISF, ZEA, per-band output | Maintained under regression tests; no new work. |
+| Q-009 camera RAW | Activated: RAW import moves into R1 because the primary owner set is NEF. |
+| Dependencies (RAW) | Add `rawpy` in R1 after the packaging and license notice check (rawpy MIT; LibRaw LGPL-2.1 or CDDL-1.0). |
 | Dependencies | Add `opencv-python-headless` in R1 after the packaging check. Numba only if R1 chooses the fallback kernel. |
 | New ADRs | ADR-0034 product reorientation; ADR-0035 camera-model sky geometry and multi-anchor placement; ADR-0036 decode cache, warp maps and parallel renderer; ADR-0037 visual blending and brightness model. |
 
@@ -256,30 +259,37 @@ R1 and R2 can proceed in parallel after R0. Every stage ends with source tests, 
 
 ### R0 — Reorientation records
 
-- **Scope:** Write ADR-0034. Revise the architecture plan to 4.0. Update `progression.md`, the phase table, `questions_open_topics.md` and the Phase 8/11 status lines. Collect the owner's multi-panel nightscape set and the fisheye set. Record the hardware. Run the current build on the regression set to produce baseline metrics (timings, memory, whether a merge is possible).
+- **Scope:** Write ADR-0034. Revise the architecture plan to 4.0. Update `progression.md`, the phase table, `questions_open_topics.md` and the Phase 8/11 status lines. Record hashes and metadata for `panaroma1` and obtain a fisheye or ultra-wide set. Record the hardware. Run the current build on the regression set to produce baseline metrics (timings, memory, whether a merge is possible). The current build cannot read NEF: for the baseline only, develop `panaroma1` to linear 16-bit RGB TIFFs with isolated `rawpy` tooling outside the application, as done for the public Nikon captures, and keep those derivatives in the ignored output folder. [Preparation tool](../tools/prepare_owner_nef_baseline.py) (run with the RawPy install described in [public test data](public-test-data.md#prepare-the-wide-angle-tiffs)):
+
+  ```powershell
+  $env:PYTHONPATH = (Resolve-Path '.tooling/phase8d-wide-angle').Path
+  $env:OMP_NUM_THREADS = '2'
+  .\.venv\Scripts\python.exe -m tools.prepare_owner_nef_baseline data/panaroma1/nef-raw-files output/r0-baseline-panaroma1 --expect 23
+  ```
+
 - **Acceptance:** Documents are consistent and links pass. The regression manifest records file hashes. Baseline metrics exist for every set, including failures. Targets in [Section 2.2](#22-success-measures) are confirmed or adjusted with the owner.
 
 ### R1 — Fast render core
 
-- **Scope:** Decode cache and pyramids; sparse warp node grids with verified interpolation; tight source windows; `cv2.remap` multi-channel sampling; 512/1024 tiles; thread-pool tile execution with an ordered writer; scaled budgets; per-stage profiling timers. First applied to the existing per-panel WCS geometry through the legacy adapter, so the gain is available before the new geometry lands. Add GPU preview support for masked panels.
-- **Acceptance:** Geometry parity with the current renderer: max mapping difference ≤ 0.02 px over the footprints. Pixel parity in interiors within interpolation-kernel tolerance; identical coverage except along a one-pixel boundary band. Test1 and the 91.5 MP TIFF project meet the preview and export targets. CPU usage scales to at least 8 workers. Peak memory stays within budget. Cancellation leaves no partial output that looks complete. Packaged build verified.
+- **Scope:** Camera RAW import through `rawpy` with EXIF metadata; decode cache and pyramids; sparse warp node grids with verified interpolation; tight source windows; `cv2.remap` multi-channel sampling; 512/1024 tiles; thread-pool tile execution with an ordered writer; scaled budgets; per-stage profiling timers. First applied to the existing per-panel WCS geometry through the legacy adapter, so the gain is available before the new geometry lands. Add GPU preview support for masked panels.
+- **Acceptance:** Geometry parity with the current renderer: max mapping difference ≤ 0.02 px over the footprints. Pixel parity in interiors within interpolation-kernel tolerance; identical coverage except along a one-pixel boundary band. Test1 and the 91.5 MP TIFF project meet the preview and export targets. CPU usage scales to at least 8 workers. Peak memory stays within budget. Cancellation leaves no partial output that looks complete. All 23 `panaroma1` NEF files import with linear values, correct orientation and EXIF metadata, and decode once into the cache (record time per file). Packaged build verified, including LibRaw.
 - **Impact:** Closes most of Q-035. Changes default budgets in `RenderSpec`. Adds the OpenCV dependency and a packaging check.
 
 ### R2 — Star features and the panel graph
 
 - **Scope:** Sky-masked star detection on the decode cache; asterism matching with RANSAC; pair candidate selection; graph building and diagnostics; CLI command `astromosaic align --links-only` with a JSON report; desktop graph display (read only).
-- **Acceptance:** Test1 Panel 1–Panel 2 link with ≥ 50 inliers spread over at least 60% of the overlap. Every adjacent pair in the owner set links. No false link in a shuffled-pair control (panels that do not overlap). Detection plus matching for Test1 ≤ 10 s.
+- **Acceptance:** Test1 Panel 1–Panel 2 link with ≥ 50 inliers spread over at least 60% of the overlap. Every adjacent pair in `panaroma1` links, including the sky-only upper row, and the three rows form one connected component. No false link in a shuffled-pair control (panels that do not overlap). Detection plus matching for Test1 ≤ 10 s.
 
 ### R3 — Multi-anchor placement and bundle adjustment
 
 - **Scope:** Camera model and lens groups; parallel solve attempts; anchor consistency check; pose propagation; hinted re-solve; catalog projection and matching per panel; sparse robust bundle adjustment; optional refraction and residual terms; persisted alignment solution with manifest migration; derived per-panel TAN-SIP sidecars.
-- **Acceptance:** Test1 merges with Panel 2 placed by the network and the catalog, without its own blind solve. Overlap residual targets are met on Test1 and the owner set. The owner set reaches the catalog P95 target on every panel. A deliberately corrupted anchor (wrong solve injected) is rejected by the consistency check. An unanchored run (catalog disabled) still produces a seamless relative mosaic. The mosaic center and scale agree with an independent plate solve of a rendered crop within 1 output px. Old projects open unchanged; after Align they save and reopen through the new manifest version.
+- **Acceptance:** Test1 merges with Panel 2 placed by the network and the catalog, without its own blind solve. Overlap residual targets are met on Test1 and `panaroma1`. `panaroma1` reaches the catalog P95 target on every panel. A deliberately corrupted anchor (wrong solve injected) is rejected by the consistency check. An unanchored run (catalog disabled) still produces a seamless relative mosaic. The mosaic center and scale agree with an independent plate solve of a rendered crop within 1 output px. Old projects open unchanged; after Align they save and reopen through the new manifest version.
 - **Impact:** Supersedes Phase 11 and ADR-0033. Re-scopes Q-016 and Q-044.
 
 ### R4 — Projections and renderer integration
 
 - **Scope:** Camera-model warp maps in the R1 renderer; equirectangular, cylindrical, Mercator, stereographic and Panini/Vedutismo projections; interactive center, roll and crop on the preview; FITS WCS for projections with a FITS equivalent; preview/export parity.
-- **Acceptance:** CPU preview, GPU preview and export agree on geometry within 0.05 px. Each projection renders the owner set without wrap or domain artifacts. The projection and crop survive save and reopen. Timing targets still hold.
+- **Acceptance:** CPU preview, GPU preview and export agree on geometry within 0.05 px. Each projection renders `panaroma1` without wrap or domain artifacts. The projection and crop survive save and reopen. Timing targets still hold.
 
 ### R5 — Seams, multiband blending and brightness
 
@@ -289,7 +299,7 @@ R1 and R2 can proceed in parallel after R0. Every stage ends with source tests, 
 ### R6 — Workflow and manual control points
 
 - **Scope:** Create mosaic flow; Align view; lens group editor; status badges; sky control-point editor; foreground layer through the new renderer and the shared lens intrinsics; improved horizon feather; CLI parity for the full flow (`astromosaic mosaic` with a project file).
-- **Acceptance:** The default flow from Add panels to export takes ≤ 5 actions on Test1 and the owner set. A panel made unlinkable on purpose (mask reduced) can be recovered with ≤ 3 manual star pairs. CLI and desktop produce matching outputs. Undo/redo covers the new edits.
+- **Acceptance:** The default flow from Add panels to export takes ≤ 5 actions on Test1 and `panaroma1`. A panel made unlinkable on purpose (mask reduced) can be recovered with ≤ 3 manual star pairs. CLI and desktop produce matching outputs. Undo/redo covers the new edits.
 
 ### R7 — Nightscape acceptance and beta handoff
 
