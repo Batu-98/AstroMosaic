@@ -205,7 +205,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Progress** 2026-11-28. The owner supplied `panaroma1`: 23 Nikon D5300 NEF panels at 24 mm, f/4, 10 s and ISO 6400, untracked, in three rows captured over 18 minutes. The upper row is almost sky-only. The files stay local under the ignored `data/` folder. Because the set is NEF, camera RAW import moves into R1 and Q-009 is activated. [Regression set](docs/core_base_update.md#10-validation-approach)
 - **Progress** 2026-11-29. Baseline on the current build: `panaroma1` solves 10 of 23 panels; the 10-panel export needs an 8 GiB output limit and an explicit surface-brightness flag, then takes 492 s. Test1 cannot merge (Panel 2 fails). The public 20 mm and 35 mm sets solve 0 of 7. No fisheye set or M31 control was measured. [Baseline entry](progression.md)
 - **Progress** 2026-11-29. Recorded [ADR-0034](docs/adr/0034-nightscape-product-reorientation.md), architecture plan revision 4.0 and the [regression manifest](docs/regression-set.md) with file hashes. Phase 11 and ADR-0033 are superseded; Phases 8D–8F are frozen; Q-016, Q-035 and Q-044 are re-scoped.
-- **Next action / responsibility** The owner confirms or adjusts the Section 2.2 targets, reviews the baseline mosaic visually and optionally supplies a fisheye or ultra-wide set. The agent locates or recreates the M31 FITS control.
+- **Progress** 2026-11-29. The owner confirmed the Section 2.2 targets and started R1.
+- **Next action / responsibility** The owner reviews the baseline mosaic visually and optionally supplies a fisheye or ultra-wide set. The agent locates or recreates the M31 FITS control.
 - **Closure condition** The regression manifest with hashes exists, baseline metrics are recorded for every set and the owner accepts the R1–R7 targets.
 
 ## Resolved Topics

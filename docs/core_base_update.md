@@ -47,7 +47,7 @@ The working parts remain valuable: ingestion of TIFF/FITS/XISF, sky masks and th
 
 ### 2.2 Success measures
 
-Initial targets are measured on the owner workstation (20 logical cores; record CPU, RAM, storage and GPU in R0). R0 confirms or adjusts them on the regression set before R1 starts.
+Initial targets are measured on the owner workstation (20 logical cores; record CPU, RAM, storage and GPU in R0). The owner confirmed them on 2026-11-29 after the R0 baseline.
 
 | Area | Measure | Initial target |
 | --- | --- | --- |

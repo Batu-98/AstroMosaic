@@ -1,0 +1,316 @@
+"""Decode a panel once into a float32 working cache with reduced pyramid levels.
+
+The cache stores level 0 and the 2x, 4x, 8x and 16x area-averaged levels as
+``.npy`` files read through memory maps. Each entry is keyed by the source path,
+its fingerprint, its dimensions and the caller's decoding settings, so a
+changed source or changed decoding builds a new entry. An entry is built in a
+temporary folder and published by renaming that folder after ``entry.json`` is
+written, so an interrupted build never appears complete. Caches are
+rebuildable and contain no metadata beyond the dimensions and key inputs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import traceback
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from astropy.io.fits import Header
+from numpy.typing import NDArray
+
+from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
+from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
+
+if TYPE_CHECKING:
+    from astromosaic.io import PanelSource
+    from astromosaic.io.tiff_metadata import TiffPhotoMetadata
+
+CACHE_SCHEMA = 1
+PYRAMID_FACTORS = (2, 4, 8, 16)
+DEFAULT_BUILD_BYTES = 256 * 1024**2
+_ENTRY_FILE = "entry.json"
+
+
+@dataclass(frozen=True, slots=True)
+class CacheLevel:
+    """One pyramid level: YX or YXC float32 pixels (NaN where invalid) and a YX mask."""
+
+    factor: int
+    pixels: NDArray[np.float32]
+    valid: NDArray[np.bool_]
+
+    @property
+    def width(self) -> int:
+        return int(self.valid.shape[1])
+
+    @property
+    def height(self) -> int:
+        return int(self.valid.shape[0])
+
+    def read(self, region: Region) -> Tile:
+        if not Region(0, 0, self.width, self.height).contains(region):
+            raise ValueError("The cache region is outside the cached level.")
+        rows, columns = region.slices
+        return Tile(
+            region,
+            np.array(self.pixels[rows, columns], dtype=np.float32),
+            np.array(self.valid[rows, columns], dtype=np.bool_),
+        )
+
+
+def cache_key(path: Path, descriptor: PanelDescriptor, settings: str) -> str:
+    """Return the entry name for one source and decoding configuration."""
+    identity = dict(
+        schema=CACHE_SCHEMA,
+        path=str(path.resolve()).lower() if os.name == "nt" else str(path.resolve()),
+        size_bytes=descriptor.fingerprint.size_bytes,
+        modified_ns=descriptor.fingerprint.modified_ns,
+        width=descriptor.width,
+        height=descriptor.height,
+        channel_layout=descriptor.channel_layout,
+        settings=settings,
+    )
+    return sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+
+
+class CachedPanelSource:
+    """A ``PanelSource`` that reads decoded pixels from a cache entry.
+
+    Descriptor, header and photo metadata come from the open original source,
+    which must stay open for the lifetime of this object.
+    """
+
+    def __init__(self, source: PanelSource, levels: tuple[CacheLevel, ...], key: str) -> None:
+        self._source = source
+        self.levels = levels
+        self.key = key
+        self.descriptor: PanelDescriptor = source.descriptor
+        self.sky_mask_fingerprint: SourceFingerprint | str | None = source.sky_mask_fingerprint
+        self.photo_metadata: TiffPhotoMetadata | None = source.photo_metadata
+
+    @property
+    def header(self) -> Header:
+        return self._source.header
+
+    def tile_bytes(self, region: Region) -> int:
+        channels = 3 if self.descriptor.channel_layout == "rgb" else 1
+        return region.width * region.height * (4 * channels + 1)
+
+    def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
+        actual = region.with_halo(self.descriptor.width, self.descriptor.height, halo)
+        return self.levels[0].read(actual)
+
+    def read_sample_pixels(
+        self, rows: NDArray[np.intp], columns: NDArray[np.intp]
+    ) -> NDArray[np.float32] | None:
+        level = self.levels[0]
+        pixels = np.array(level.pixels[rows, columns], dtype=np.float32)
+        pixels[~level.valid[rows, columns]] = np.nan
+        return pixels
+
+    def level_for(self, factor: float) -> CacheLevel:
+        """Return the coarsest level whose factor does not exceed ``factor``."""
+        chosen = self.levels[0]
+        for level in self.levels[1:]:
+            if level.factor <= factor:
+                chosen = level
+        return chosen
+
+
+class DecodeCache:
+    """A folder of decode cache entries."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def size_bytes(self) -> int:
+        if not self.root.is_dir():
+            return 0
+        return sum(path.stat().st_size for path in self.root.rglob("*") if path.is_file())
+
+    def entry(self, key: str) -> Path:
+        return self.root / key
+
+    def is_complete(self, key: str) -> bool:
+        return _read_entry(self.entry(key)) is not None
+
+    @contextmanager
+    def open(
+        self,
+        source: PanelSource,
+        path: Path,
+        settings: str,
+        *,
+        build_bytes: int = DEFAULT_BUILD_BYTES,
+        context: JobContext = DEFAULT_JOB_CONTEXT,
+    ) -> Iterator[CachedPanelSource]:
+        """Yield a cached view of ``source``, decoding it first when no entry exists."""
+        key = cache_key(path, source.descriptor, settings)
+        folder = self.entry(key)
+        if _read_entry(folder) is None:
+            self._build(source, key, build_bytes, context)
+        levels = _load_levels(folder)
+        try:
+            yield CachedPanelSource(source, levels, key)
+        finally:
+            del levels
+
+    def _build(self, source: PanelSource, key: str, build_bytes: int, context: JobContext) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        final = self.entry(key)
+        if final.exists():
+            shutil.rmtree(final)  # an entry without entry.json is incomplete
+        partial = self.root / f".{key}.{uuid.uuid4().hex}.part"
+        partial.mkdir()
+        try:
+            shapes = _write_levels(source, partial, build_bytes, context)
+            entry = dict(schema=CACHE_SCHEMA, key=key, levels=shapes)
+            (partial / _ENTRY_FILE).write_text(json.dumps(entry, indent=2), "utf-8")
+            try:
+                partial.rename(final)
+            except OSError:
+                if _read_entry(final) is None:
+                    raise
+                shutil.rmtree(partial)  # a concurrent build published first
+        except BaseException as error:
+            # Frames in the traceback hold open memory maps; Windows cannot delete them.
+            traceback.clear_frames(error.__traceback__)
+            shutil.rmtree(partial, ignore_errors=True)
+            raise
+
+
+def _read_entry(folder: Path) -> dict[str, Any] | None:
+    try:
+        entry = json.loads((folder / _ENTRY_FILE).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(entry, dict) or entry.get("schema") != CACHE_SCHEMA:
+        return None
+    return entry
+
+
+def _load_levels(folder: Path) -> tuple[CacheLevel, ...]:
+    entry = _read_entry(folder)
+    if entry is None:
+        raise ValueError("The decode cache entry is incomplete.")
+    levels = []
+    for item in entry["levels"]:
+        factor = int(item["factor"])
+        pixels = np.load(folder / f"level{factor}.pixels.npy", mmap_mode="r")
+        valid = np.load(folder / f"level{factor}.valid.npy", mmap_mode="r")
+        if valid.shape != tuple(item["shape"]) or pixels.shape[:2] != valid.shape:
+            raise ValueError("The decode cache entry does not match its index.")
+        levels.append(CacheLevel(factor, pixels, valid))
+    return tuple(levels)
+
+
+def _strip_rows(source: PanelSource, width: int, height: int, budget: int) -> int:
+    per_row = max(1, source.tile_bytes(Region(0, 0, width, 1)))
+    rows = max(1, min(height, budget // per_row))
+    while rows > 1 and source.tile_bytes(Region(0, 0, width, rows)) > budget:
+        rows -= max(1, rows // 8)
+    return rows
+
+
+def _write_levels(
+    source: PanelSource, folder: Path, build_bytes: int, context: JobContext
+) -> list[dict[str, Any]]:
+    descriptor = source.descriptor
+    width, height = descriptor.width, descriptor.height
+    channels = (3,) if descriptor.channel_layout == "rgb" else ()
+    pixels = np.lib.format.open_memmap(
+        folder / "level1.pixels.npy", mode="w+", dtype=np.float32, shape=(height, width, *channels)
+    )
+    valid = np.lib.format.open_memmap(
+        folder / "level1.valid.npy", mode="w+", dtype=np.bool_, shape=(height, width)
+    )
+    rows = _strip_rows(source, width, height, build_bytes)
+    for top in range(0, height, rows):
+        context.check_cancelled()
+        region = Region(0, top, width, min(rows, height - top))
+        tile = source.read_tile(region)
+        target = region.slices
+        pixels[target] = tile.pixels
+        valid[target] = tile.valid
+        pixels[target][~tile.valid] = np.nan
+    pixels.flush()
+    valid.flush()
+    shapes = [dict(factor=1, shape=[height, width])]
+    parent_pixels: NDArray[np.float32] = pixels
+    parent_valid: NDArray[np.bool_] = valid
+    parent_factor = 1
+    for factor in PYRAMID_FACTORS:
+        if min(parent_valid.shape) < 2:
+            break
+        context.check_cancelled()
+        reduced_pixels, reduced_valid = _reduce(
+            folder, factor, parent_pixels, parent_valid, build_bytes
+        )
+        parent_pixels, parent_valid = reduced_pixels, reduced_valid
+        del reduced_pixels, reduced_valid
+        parent_factor = factor
+        shapes.append(dict(factor=parent_factor, shape=list(parent_valid.shape)))
+    # Release every memory map so Windows can rename the entry folder.
+    del parent_pixels, parent_valid, pixels, valid
+    return shapes
+
+
+def _reduce(
+    folder: Path,
+    factor: int,
+    pixels: NDArray[np.float32],
+    valid: NDArray[np.bool_],
+    build_bytes: int,
+) -> tuple[NDArray[np.float32], NDArray[np.bool_]]:
+    """Area-average 2 x 2 blocks of valid samples; a block with no valid sample is invalid."""
+    height, width = valid.shape
+    out_height, out_width = (height + 1) // 2, (width + 1) // 2
+    extra = pixels.shape[2:]
+    out_pixels = np.lib.format.open_memmap(
+        folder / f"level{factor}.pixels.npy",
+        mode="w+",
+        dtype=np.float32,
+        shape=(out_height, out_width, *extra),
+    )
+    out_valid = np.lib.format.open_memmap(
+        folder / f"level{factor}.valid.npy",
+        mode="w+",
+        dtype=np.bool_,
+        shape=(out_height, out_width),
+    )
+    channels = int(np.prod(extra)) if extra else 1
+    row_bytes = max(1, 2 * width * (4 * channels + 1) * 4)
+    step = max(1, build_bytes // row_bytes)
+    for out_top in range(0, out_height, step):
+        out_rows = min(step, out_height - out_top)
+        top, bottom = 2 * out_top, min(height, 2 * (out_top + out_rows))
+        block_pixels = np.full((2 * out_rows, 2 * out_width, *extra), 0, dtype=np.float32)
+        block_valid = np.zeros((2 * out_rows, 2 * out_width), dtype=np.bool_)
+        block_valid[: bottom - top, :width] = valid[top:bottom]
+        block_pixels[: bottom - top, :width] = pixels[top:bottom]
+        weights = block_valid.astype(np.float32)
+        if extra:
+            block_pixels *= weights[..., None]
+        else:
+            block_pixels *= weights
+        np.nan_to_num(block_pixels, copy=False, nan=0.0)
+        sums = block_pixels.reshape(out_rows, 2, out_width, 2, *extra).sum(axis=(1, 3))
+        counts = weights.reshape(out_rows, 2, out_width, 2).sum(axis=(1, 3))
+        has_data = counts > 0
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean = sums / (counts[..., None] if extra else counts)
+        mean[~has_data] = np.nan
+        out_pixels[out_top : out_top + out_rows] = mean
+        out_valid[out_top : out_top + out_rows] = has_data
+    out_pixels.flush()
+    out_valid.flush()
+    return out_pixels, out_valid
