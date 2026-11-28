@@ -209,7 +209,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Opened / updated:** 2026-11-28 / 2026-11-28
 - **Affected workflow:** Plate solving wide-field TIFF panels with a saved sky mask.
 - **Impact and evidence:** Both saved panels passed mask preparation. ASTAP D20 and Seiza/Gaia reached their 25-second and 30-second blind search limits on both panels. The TIFFs provide 50 mm focal length. Pointing and effective image scale are unavailable. [Test1 input and replay](docs/phase-3d.md#test1-plate-solve-input)
-- **Current assumption:** Both failures occurred before candidate validation. Recovery with a trusted scale or pointing remains unmeasured.
+- **Follow-up evidence:** A nominal 5.94 µm override produced a 39.62° ASTAP height hint. Panel 1 yielded 185 matches and failed strict edge support. Panel 2 yielded no hinted candidate. The saved project and both TIFFs matched their prior checksums. [Optical hint trial](docs/phase-3d.md#test1-optical-hint-trial)
+- **Current assumption:** The nominal pitch narrows the ASTAP scale search. Effective pitch and pointing for the processed TIFFs remain unverified.
 - **Next action / responsibility:** Replay with independently established pointing and effective scale when available, and record the result against the existing catalog and edge checks.
 - **Closure condition:** Reproduce a qualified WCS with documented settings, or identify a specific limit with evidence from a correctly hinted replay.
 

@@ -2174,3 +2174,8 @@ Copy this format into a new entry immediately above this template, preserving ch
 
 - **Checked** Replayed both saved panels through the source solve job with the current desktop settings. ASTAP D20 and Seiza/Gaia timed out during blind search on both panels. Verified every staged FITS sample, the complementary fill, and the unchanged project and TIFF checksums.
 - **Changed** Documented the solve input and the measured failure stages. Recorded the unresolved hinted recovery in [Q-044](questions_open_topics.md#q-044---test1-masked-panels-time-out-in-blind-search). [Replay summary](docs/phase-3d.md#test1-plate-solve-input)
+
+### 2026-11-28 - Test the nominal Nikon scale on the saved Test1 masks
+
+- **Checked** Verified the missing focal-plane pitch and tested a 5.94 µm override in a project copy. ASTAP received a 39.62° height hint. Panel 1 produced a candidate with 185 matches and insufficient strict edge support. Panel 2 produced no hinted candidate. Project and TIFF checksums matched.
+- **Next** Retain the result and verify recovery with an independently established effective scale and pointing when available. [Optical hint trial](docs/phase-3d.md#test1-optical-hint-trial)
