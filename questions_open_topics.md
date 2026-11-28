@@ -170,6 +170,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Affected workflow** Add Panels, first sky preview, and repeated previews on large TIFF inputs.
 - **Impact and evidence** Two real 6000 × 4000 RGB TIFFs took about 2.5 s to add while foreground detection scanned 48 million source pixels. Each CPU overview requested 232 million source pixel positions across 240 TIFF windows. The first proxy arrived in 3.0–9.1 s and the overview took 11.1–18.3 s. [Source measurements](progression.md#2026-11-26---desktop-diagnosis---measured-panel-import-and-sky-preview-latency)
 - **Current assumption** The owner selected GPU acceleration without adding a preview cache. The native sky preview now samples on hardware OpenGL and accesses compatible TIFF source points directly. [GPU sampling decision](docs/adr/0031-gpu-sky-preview-sampling.md)
+- **Progress** 2026-11-28. A saved two-panel M31 merge exported in 3.68 s. A 91.5 MP sRGB TIFF grid took 16.3–34.0 s for an overview, with sRGB decode and TIFF window reads dominating. A rotated panel expanded a 128 × 128 tile into a 1243 × 2093 source window and split it 86 times. Saved source masks keep the GPU path off. [Merged-mosaic measurements](progression.md#2026-11-28---diagnosed-merged-mosaic-render-latency)
 - **Next action / responsibility** Measure first-frame latency with cold files on representative local and external storage. Track foreground import scanning separately from sky preview. The first original TIFF preview took 14.45 s while the repeat took 2.35 s on this workstation.
 - **Closure condition** Verify improvement on representative real projects with cold and warm measurements, documented peak memory, responsive cancellation, and unchanged reference WCS, coverage, and export results.
 
@@ -190,6 +191,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Impact and evidence** M17 review offered scientific output formats with a one-byte limit. The FITS writer rejected the confirmed export before creating a file.
 - **Next action / responsibility** Share destination-independent output-size limits with export review and keep exact format and destination checks in the writers. [Export review](docs/phase-10.md#10g-export-review)
 - **Closure condition** Review reports options that cannot fit before the file picker opens. Changing the budget or format yields consistent decisions in the review and actual export.
+
+### Q-045 - Nightscape reorientation inputs and targets
+
+- **Status / priority** Open / P1
+- **Opened / updated** 2026-11-28
+- **Affected workflow** Stage R0 of the [nightscape reorientation plan](docs/core_base_update.md#r0--reorientation-records) and every later stage gate.
+- **Impact and evidence** The owner chose wide-angle nightscape mosaics as the primary use case, moved scientific mode fully to the background and required multi-anchor placement instead of a single solved panel. The regression set lacks a multi-panel owner nightscape and a fisheye or ultra-wide set. The speed and quality targets are initial proposals that have not been measured on the current build. [Decisions](docs/core_base_update.md#23-owner-decisions-recorded-2026-11-28) · [Targets](docs/core_base_update.md#22-success-measures)
+- **Current assumption** Test1 is the primary gate. The public 20 mm and 35 mm TIFFs stand in for short focal lengths. OpenCV is the preferred resampling dependency pending the R1 packaging check.
+- **Next action / responsibility** The owner supplies a two-row nightscape set with at least six panels and foreground, and optionally a fisheye set. The agent records the hardware, runs baseline metrics on the current build and confirms or adjusts the targets with the owner.
+- **Closure condition** The regression manifest with hashes exists, baseline metrics are recorded for every set and the owner accepts the R1–R7 targets.
 
 ## Resolved Topics
 

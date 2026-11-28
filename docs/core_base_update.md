@@ -1,0 +1,352 @@
+# Core Base Update: Nightscape Mosaic Reorientation Plan
+
+- **Date:** 2026-11-28
+- **Status:** Proposed plan. The owner approved the direction and the product decisions in [Section 2.3](#23-owner-decisions-recorded-2026-11-28). The architecture plan, ADRs and phase documents are updated in stage [R0](#r0--reorientation-records).
+- **Supersedes:** The earlier version of this file, which covered only render performance. Those findings are retained and extended in [Appendix A](#appendix-a--render-performance-findings).
+- **Primary acceptance project:** `tests/test1.astromosaic` (two masked 4040 × 6064 RGB TIFF nightscape panels, Nikon Z 6II, 50 mm), extended with a multi-panel owner set in R0.
+
+## 1. Why this update is needed
+
+### 1.1 Intended product
+
+AstroMosaic is a **nightscape and wide-field mosaic tool with PTGui-level quality and speed**. The astronomy-specific features exist to make sky mosaics easier and better than in a general panorama stitcher:
+
+1. Mask the sky in each panel automatically and let the user correct it.
+2. Use stars and plate solving to place sky panels accurately, including wide-angle lens distortion, without manual control points.
+3. Merge the sky panels with invisible seams and matched brightness and color.
+4. Stitch the foreground separately and composite it with the sky, because the sky moves between exposures while the foreground stays fixed.
+5. Preview interactively and export full resolution quickly.
+
+Comparable references are PTGui (global optimization, lens model, seam and multiband blending), Astro Pixel Processor's mosaic workflow (star registration with distortion correction, local normalization, multiband blending) and Seti Astro Suite Pro's Mosaic Master (plate solve per panel, WCS reprojection, star-based refinement, feathering and joint gain/background matching). [Appendix B](#appendix-b--reference-product-techniques) summarizes what each contributes.
+
+### 1.2 What the current plan optimizes instead
+
+The [Python-first plan](../astro_mosaic_python_first_architecture_en.md) (revision 3.12) defines the first slice as calibrated monochrome FITS with conservative relative photometry and linear float32 FITS export. Its invariants and gates target scientific defensibility rather than visual quality, speed or ease of use. Consequences visible in the repository:
+
+| Symptom | Evidence |
+| --- | --- |
+| Research-grade work unrelated to nightscape mosaics | Phase 8D evaluated HST/CFHT/GROND/SkyMapper flats and PSFs and checked HST APT observing feasibility. [Phase 8D](phase-8d.md) |
+| Per-panel absolute qualification blocks merging | Every panel must pass an independent whole-field WCS with held-out audits. Test1 Panel 2 fails blind search, so the two-panel merge cannot proceed. [Q-044](../questions_open_topics.md#q-044---test1-masked-panels-time-out-in-blind-search) · [Phase 11](phase-11.md) |
+| Wide-angle distortion modelled per panel | Each panel is fitted as an independent TAN-SIP. A shared physical lens is never used, so the panel edges have no constraint where overlap or stars are sparse. |
+| Inter-panel registration limited to shifts | `astrometry/registration.py` fits anchored relative translations and gains after WCS placement. It cannot correct rotation, scale or distortion mismatch. |
+| Slow preview and export | No cached decoded source or warp map; per-pixel `SkyCoord` round trips; 128 px single-threaded tiles. A 91.5 MP TIFF overview took 16.3–34.0 s. [Q-035](../questions_open_topics.md#q-035---desktop-panel-import-and-sky-preview-latency) · [Appendix A](#appendix-a--render-performance-findings) |
+| Visual blending deferred | Only a normalized weighted linear blend exists. Multiband blending waits for a photometric quality gate. |
+| Validation cost exceeds feature cost | Frozen training/selection/audit splits and chance controls are required even for visual workflows. |
+
+The working parts remain valuable: ingestion of TIFF/FITS/XISF, sky masks and the mask editor, the ASTAP and Gaia solver chain, project persistence and history, the Qt-free CLI, terrain control points (Phase 7), layer composition (Phase 3E), the desktop workspace and Windows packaging.
+
+## 2. Product goal, scope and success measures
+
+### 2.1 Scenarios
+
+| Priority | Scenario | Typical input |
+| --- | --- | --- |
+| **Primary** | Wide-angle nightscape mosaics: sky plus foreground, one or more rows, 14–135 mm lenses, including fisheye | 2–40 panels of 20–60 MP RGB TIFF (single exposures or sky stacks), JPEG/TIFF from RAW converters, optional separate foreground exposures |
+| Secondary | Sky-only wide-field mosaics (tracked or untracked Milky Way panels) | Same as primary without foreground |
+| Maintained only | Deep-sky FITS/XISF mosaics and scientific linear export | Existing workflows keep working under regression tests. No new features or research gates. |
+
+### 2.2 Success measures
+
+Initial targets are measured on the owner workstation (20 logical cores; record CPU, RAM, storage and GPU in R0). R0 confirms or adjusts them on the regression set before R1 starts.
+
+| Area | Measure | Initial target |
+| --- | --- | --- |
+| Alignment quality | Overlap star residual after global optimization, output pixels | P50 ≤ 0.35 px, P95 ≤ 0.8 px |
+| Sky placement | Catalog residual on anchored panels | P95 ≤ 1.0 source px; no panel placed with a wrong solve |
+| Seams | Visible seam at 100% and in the full-image view | No visible star doubling, edge or brightness step in owner review; seam brightness step ≤ 0.5% of local sky level |
+| Robustness | Panels linked automatically | All panels in the regression sets, including Test1 Panel 2, without manual control points |
+| Speed: align | Detection, matching, solving and optimization, 2 × 24.5 MP (Test1) | ≤ 30 s warm, ≤ 60 s cold |
+| Speed: align, large | 12 × 24 MP, two rows | ≤ 3 min |
+| Speed: preview | Fit-to-window preview after alignment | ≤ 1.5 s warm, ≤ 6 s cold; pan/zoom detail ≤ 0.5 s |
+| Speed: export | Full-resolution 16-bit TIFF, Test1 | ≤ 20 s; 12 × 24 MP ≤ 3 min |
+| Resources | Peak memory during export | Within the configured budget (default: the smaller of 40% of RAM and 8 GiB) |
+| Workflow | Clicks from "Add panels" to export with defaults | ≤ 5 with all automatic steps succeeding |
+
+### 2.3 Owner decisions recorded 2026-11-28
+
+1. The primary use case is **wide-angle nightscape** mosaics.
+2. **Scientific mode moves fully to the background.** Existing linear FITS and photometric paths stay readable and covered by regression tests. They do not constrain the new design, receive no new research work and do not define acceptance of the new stages.
+3. **Do not depend on a single solved panel.** A multi-panel project uses every panel that can be solved, derives hints for the others from the panel network, and anchors every panel to the catalog once its pose is approximately known ([Section 5.3](#53-multi-anchor-sky-placement)).
+4. Seti Astro Suite Pro (`C:\Software\setiastrosuitepro-main`) is an architectural reference. Its code is GPL; AstroMosaic is GPL-3.0 ([ADR-0009](adr/0009-gpl-v3-application-license.md)). Any copied code is an explicit, recorded decision with attribution. The default is independent implementation.
+
+### 2.4 Principles kept, changed and dropped
+
+| Principle | Decision |
+| --- | --- |
+| Original files are never modified | **Keep** |
+| Float32 pixels, explicit validity masks separate from intensity, no clipping during processing | **Keep.** They are cheap and prevent black borders, halos and false seams. |
+| Display stretch separate from processing | **Keep** |
+| Preview and export share one geometry | **Keep.** They share the same camera model, output projection and warp maps. |
+| Single-pass sampling of the original data | **Keep** |
+| Bounded memory, cancellation, CPU fallback, Windows 11 x64 | **Keep**, with larger default budgets and parallel workers |
+| Each panel needs an independently qualified whole-field WCS | **Drop.** Panels are qualified jointly by the global optimization and catalog anchoring. |
+| Per-panel TAN-SIP as the authoritative sky geometry | **Change** to a shared lens model plus per-panel rotation. TAN-SIP becomes an exported, derived representation. |
+| Photometric correctness before visual blending | **Change.** Visual quality is the default goal. Linear science export keeps the reference weighted blend. |
+| Frozen audit splits, chance controls and held-out reserves as phase gates | **Drop** for the new stages. Use the regression set and the metrics in [Section 10](#10-validation-approach). |
+| Real observations for acceptance | **Keep**, with a small fixed regression set instead of new archive searches |
+
+## 3. Target pipeline
+
+```text
+Add panels ──► Decode cache ──► Sky / foreground masks (auto + editable)
+                    │
+                    ├── SKY LAYER
+                    │     Star detection on sky mask
+                    │     Pairwise asterism matching + RANSAC ──► panel graph
+                    │     Parallel plate solve of every panel (blind or hinted)
+                    │     Initial poses (solves + graph propagation)
+                    │     Hinted re-solve of unsolved panels
+                    │     Catalog projection + matching in every panel
+                    │     Global bundle adjustment (shared lens, per-panel rotation)
+                    │     Brightness, color, vignetting and gradient fit on sky overlaps
+                    │     Seam selection + multiband blend ──► sky layer
+                    │
+                    ├── FOREGROUND LAYER (existing Phase 7 control points)
+                    │     Terrain matching + optimization ──► foreground layer
+                    │
+                    └── COMPOSITION (existing Phase 3E)
+                          Horizon seam, placement, crop ──► preview / export
+```
+
+The sky layer is solved only from stars in the celestial frame. The foreground layer is solved only from terrain features in the camera frame. Panels shot minutes apart have stars that moved relative to the ground (15″ per second of time), so a single joint solve of stars and ground produces either sky ghosting or foreground ghosting. Keeping them separate is AstroMosaic's main advantage over a general stitcher.
+
+## 4. Data handling and caches
+
+- **Decode once.** On import, decode each source into a float32 linear working cache (sRGB or ICC decoding, TIFF strips, channel order) stored as an `.npy` memory map in the project cache. All later steps read that cache. This removes the repeated sRGB decoding and TIFF window reads that dominated the measured 16–34 s previews.
+- **Pyramid.** Build 2×, 4×, 8× and 16× reduced levels with area averaging for preview, detection seeding and low-frequency blending bands.
+- **Identity.** Key each cache by source fingerprint and decoding settings. Caches stay rebuildable and outside version control. Report and bound their disk use (project setting; default 3× the decoded source size).
+- **Masks.** Store the sky mask in source coordinates (existing contract) and generate pyramid levels for it.
+- **Colour.** Processing works in linear RGB. The display transform and the sRGB/ICC export transform remain separate (existing ADR-0028/0029 contracts).
+
+## 5. Sky geometry: camera model and multi-anchor placement
+
+### 5.1 Camera model
+
+Each sky panel *i* has a rotation **R**ᵢ (three parameters, stored as a unit quaternion or rotation vector) from the camera frame to ICRS. A **lens group** shares the intrinsic parameters of panels taken with the same camera body, lens and focal length (from EXIF and the camera catalog, editable by the user):
+
+| Parameter | Default treatment |
+| --- | --- |
+| Projection type | Rectilinear, or fisheye (equisolid, equidistant, stereographic) chosen from the lens metadata or by the user |
+| Focal length in pixels *f* | Optimized; seeded from the focal length and pixel pitch (`camera_catalog.py`, `hints.py`) |
+| Radial distortion k₁, k₂ (k₃ optional) | Optimized; k₃ only when supported by enough edge stars |
+| Principal point offset (cx, cy) | Fixed at the image center initially; optimized only when the residual pattern shows a decentering signal |
+| Per-panel residual distortion | Off by default. A regularized low-order term per panel for sky stacks whose stacking software warped the frames. Enabled automatically only when it reduces held-back overlap residuals by a clear margin. |
+
+Mapping a source pixel to the sky: undistort → unit ray in the camera frame → **R**ᵢ → RA/Dec. The inverse is closed form for the projection, with a short Newton iteration for distortion. Everything is vectorized NumPy in float64 and does not use `SkyCoord` per pixel.
+
+**Atmospheric refraction.** Near the horizon, refraction lifts stars by up to about 35′, and the effect differs between panels at different altitudes. A rotation plus a lens model cannot absorb this fully. R3 measures the residual on low-altitude panels. When the capture time and location are available (EXIF plus a project location field), apply a standard refraction model to catalog positions. Otherwise allow the per-panel residual term limited to the vertical axis.
+
+### 5.2 Panel graph from stars
+
+1. Detect stars in the sky mask of each panel with SEP on the decoded cache, with local background, a saturation flag, a shape measure and a flux estimate. Cap at about 2,000 stars per panel, distributed over a grid so that edges are represented.
+2. For each candidate pair (overlap predicted by EXIF order, plate solves or, when there is no prior, every pair over the reduced level), match stars with similarity-invariant asterism hashing (triangles or quads). Estimate an initial transform with RANSAC on the projected rays, then refine it and keep the inliers. Use a matching radius that grows toward the image corners to allow for coma and distortion.
+3. Build the graph: nodes are panels and edges are verified pair matches with inlier count, spread and residual. Report disconnected components.
+
+### 5.3 Multi-anchor sky placement
+
+A single solved panel is not enough for multi-panel projects: chains of pairwise links accumulate drift over many panels, and one wrong solve would corrupt the mosaic. Placement therefore uses every available absolute constraint:
+
+1. **Parallel solve attempt on every panel.** Run the existing ASTAP-first chain ([ADR-0017](adr/0017-astap-first-validated-solving.md)) on every sky panel within a shared deadline and worker limit. Use the sky mask, the focal-length scale hint and any EXIF/GPS/time pointing hint. Accept a candidate as an **anchor candidate**, not as final geometry.
+2. **Consistency check of anchors.** Compare each anchor candidate with its graph neighbors: the relative rotation implied by two solves must agree with their pairwise star match. Reject solves that disagree with the network majority and record why.
+3. **Initial poses.** Propagate rotations from the anchors along the strongest graph edges (maximum spanning tree weighted by inliers). If no panel solves, place the network in a relative frame and continue; it is labelled *unanchored*.
+4. **Hinted re-solve.** For each panel that failed in step 1 but now has a predicted pose, run a hinted solve using the predicted center, scale and rotation. A hinted solve is far faster and more robust than a blind one.
+5. **Catalog anchoring of every panel.** Project Gaia (or the ASTAP catalog) stars through each panel's predicted camera model, match them within a tolerance that shrinks iteratively, and keep the verified matches. This step needs no blind solve. Each panel then has catalog stars across its whole field, including edges without overlap.
+6. **Global bundle adjustment** ([Section 5.4](#54-global-bundle-adjustment)) uses the inter-panel star matches and the catalog matches together.
+7. **Recovery.** A panel that is linked neither by stars nor by catalog is reported as *unplaced*, with a suggested action: edit the mask, adjust the hints or add manual control points (R6).
+
+### 5.4 Global bundle adjustment
+
+- Unknowns: 3 × N rotation parameters plus the intrinsics of each lens group (and the optional terms above).
+- Residuals:
+  - inter-panel: for each matched star pair, the angular distance between the two observed rays, expressed in output pixels at the nominal scale;
+  - catalog: for each catalog match, the distance between the observed ray and the catalog direction (after proper motion to the capture epoch and, if enabled, refraction).
+- Solver: `scipy.optimize.least_squares` with a sparse Jacobian pattern (`jac_sparsity`), a robust loss (`soft_l1` or `huber`) and iterative outlier rejection. The problem size is small: 40 panels × 3 + about 6 intrinsics.
+- Gauge: when anchored, the catalog terms fix the absolute orientation. When unanchored, fix the rotation of the most connected panel.
+- Diagnostics: residual P50/P95 per panel and per edge, a residual vector map, intrinsic parameter uncertainty, and links that are too weak or have collapsed.
+- Typical runtime target: under 5 s for 12 panels.
+
+### 5.5 Output projection and persistence
+
+- **Projections.** Rectilinear (TAN) and ZEA exist. Add equirectangular, cylindrical, Mercator, stereographic and Panini/Vedutismo, which are standard for Milky Way arches. The output grid is defined by projection, center, rotation (roll), scale and crop. It is independent of the panel solutions.
+- **Persisted alignment solution** (new manifest section, versioned): lens groups and intrinsics, per-panel rotations, anchor status (*solved*, *hinted*, *catalog-anchored*, *relative*, *unplaced*), match and residual summaries, settings and solver/catalog versions. Large match lists go into a rebuildable cache.
+- **Derived WCS.** For each panel, fit a TAN-SIP that approximates the camera model on its valid area and save it in the existing sidecar format for interoperability and for the existing exporters. For the mosaic, write the output-grid WCS where the projection has a FITS equivalent (TAN, ZEA, CAR, CEA, MER, STG).
+- **Compatibility.** Projects with only per-panel WCS keep opening and rendering through a *legacy WCS geometry* adapter. Running Align converts them to the new solution. Phase 11's per-panel regional TAN-SIP fitting is superseded; its Test1 evidence remains as a control.
+
+## 6. Rendering engine
+
+The renderer keeps output-tile ownership and single-pass sampling and changes how coordinates and pixels are produced:
+
+1. **Warp maps.** For each panel and output grid, evaluate the exact output → source mapping on a sparse node grid (every 16–32 output pixels), with float64 math and no `SkyCoord`. Interpolate it bicubically per tile into float32 maps relative to the tile origin. Check interpolation error at cell centers against exact evaluation and subdivide cells where it exceeds 0.02 px or where they touch the projection domain edge. Cache the node grid keyed by solution, panel and output grid.
+2. **Tight source windows.** Compute each tile's source window from its own map rather than a padded bounding box. This avoids the 1243 × 2093 source window measured for a single 128 × 128 tile.
+3. **Resampling.** Sample all channels and the validity mask in one call with OpenCV `cv2.remap` on float32 data (bicubic or Lanczos-4 with an optional anti-ringing clamp near bright stars; bilinear for preview). OpenCV's Apache-2.0 license is compatible with GPL-3.0 distribution. Fallback: a Numba-parallel bilinear and bicubic kernel if OpenCV fails the R1 dtype, channel or packaging checks.
+4. **Tiles and parallelism.** Use 512 × 512 default tiles (1024 for export when memory allows). Use a thread pool sized from the worker budget, because NumPy and OpenCV release the GIL. Process workers are used only if profiling shows GIL limits. Tiles go to the single writer in order through a bounded queue.
+5. **Budgets.** Set the default working memory to the smaller of 40% of physical RAM and 8 GiB, with a user override and the existing explicit caps. Keep cancellation and cleanup.
+6. **Preview.** Choose the pyramid level matching the display scale. Render progressively (coarse full view first, then the visible detail). The OpenGL path receives the same warp node grid as a texture so GPU and CPU previews agree. Remove the restriction that disables the GPU path when saved sky masks exist: masks come from the pyramid as textures.
+7. **Accumulation.** Use float32 accumulators for the visual path. The legacy scientific path keeps its float64 reference accumulation.
+
+## 7. Seams, blending and brightness
+
+### 7.1 Brightness, color, vignetting and gradients
+
+Nightscape panels differ in exposure, white balance, lens vignetting and sky gradients (light pollution, airglow, Moon). In order:
+
+1. **Vignetting per lens group.** Fit a shared radial falloff (polynomial in r², optionally centered on the principal point) from overlap samples on star-masked sky, jointly with step 2. Where the user supplies flats or the panels are already flat-corrected, turn it off.
+2. **Per-panel gain per channel.** Solve jointly over all overlaps with robust statistics, anchored to the reference panel. The existing `photometry/photo_fit.py` and `photo_match.py` serve as a starting point where they fit this model.
+3. **Low-order gradient per panel.** A plane or second-order surface per channel, fitted jointly on overlap differences so that only *relative* gradients are removed. An optional global background flattening step is available separately and is off by default.
+4. Exclude stars, saturated pixels, foreground and mask edges from all samples. Report the step size across each seam before and after correction.
+
+### 7.2 Seam selection
+
+- Baseline: distance-weighted (Voronoi-like) seams in output space, computed at a reduced pyramid level.
+- Optimized seam: a minimum-cost path through each overlap (graph cut or dynamic programming at reduced resolution) with a cost from color difference, gradient and star presence. Paths avoid crossing bright stars and remain inside valid sky.
+- Users can paint include/exclude areas per panel (for example, an airplane trail or a satellite streak), reusing the mask editor.
+
+### 7.3 Multiband blending
+
+- Laplacian pyramid blending in float32 with mask-aware smoothing, so invalid pixels never leak into valid data.
+- Pyramid depth from the overlap width and output scale (typically 5–8 levels).
+- Tiled implementation: compute the coarse bands at reduced resolution over the whole mosaic (small arrays) and the fine bands per tile with a halo matched to the kernel size. Stitch boundaries must be invisible when tiles are concatenated.
+- Modes: *Multiband* (default for visual export), *Feather* (distance-weighted with adjustable sharpness, as in Mosaic Master) and *Linear weighted* (scientific reference, existing).
+
+## 8. Foreground and composition
+
+- Keep the Phase 7 terrain control-point registration and the Phase 3E layer composition.
+- Run the foreground layer through the new renderer: decode cache, warp maps, parallel tiles and multiband blending between foreground panels.
+- Improve the horizon transition: a feathered seam along the mask boundary, with edge-aware refinement of the mask near trees and mountain ridges as a later item.
+- The foreground can use the same lens group intrinsics as the sky, because the lens is the same. This gives terrain alignment a better start.
+
+## 9. Desktop workflow
+
+- **Main flow:** Add panels → Masks (automatic, review optional) → **Align** → Preview → Adjust → Export. Add a **Create mosaic** action that runs all automatic steps with defaults.
+- **Align view:** panel graph with link strength; per-panel status badges (*solved*, *hinted*, *catalog-anchored*, *relative*, *unplaced*); residual overlay; lens group editor.
+- **Adjust:** projection, center and roll (drag on the preview), crop, seam mode, brightness and vignetting toggles, panel include/exclude.
+- **Manual control points (R6):** a sky control-point editor for the rare unlinked panel (click star pairs or pick a predicted match), feeding the same optimizer.
+- **Long operations** stay in workers with progress, cancellation and history (existing Phase 9/10 infrastructure).
+
+## 10. Validation approach
+
+Replace research-grade gates with a fixed **regression set** and automatic metrics:
+
+| Set | Content | Purpose |
+| --- | --- | --- |
+| Test1 | Two masked 50 mm RGB TIFF panels | Primary gate; Panel 2 must be placed without its own blind solve |
+| Owner multi-panel nightscape | At least 6 panels in two rows with foreground (supplied by the owner in R0) | Multi-anchor, drift, vignetting and seams |
+| Public wide-field controls | The native 20 mm and 35 mm linear TIFFs from the [public library](public-test-data.md) | Short focal length, strong distortion |
+| Fisheye or ultra-wide set | One set at 14–20 mm or fisheye (owner or public) | Projection types and refraction |
+| Legacy deep-sky control | The existing M31 two-panel FITS project | Maintained path regression only |
+
+For every set, record the metrics from [Section 2.2](#22-success-measures) automatically into a small JSON report: residuals, anchor statuses, seam steps, timings, peak memory, a fit-to-window PNG and two 100% crops at the seams. The owner's visual review of these images is part of each stage gate. Analytic synthetic fixtures (a known camera model rendering a synthetic star field) support unit tests of the camera model, matching and optimizer. Acceptance claims use real observations only ([AGENTS.md §7](../AGENTS.md)).
+
+## 11. Effect on the existing plan
+
+| Item | Action |
+| --- | --- |
+| Architecture plan revision 3.12 | Revise to **4.0** in R0: Sections 1, 3 (scope and invariants), 4 (blend, reprojection, scheduling, dependencies rows), 6.3, 6.5, 6.6, 7, 10 and 11. Mark the science-first text as historical. |
+| AGENTS.md | Update the plan revision reference in §1. The real-data requirement in §7 stays. Any further wording change is an owner decision. |
+| Phase 8D, 8E, 8F | Frozen. Evidence stays in place. Close their open topics as *Deferred* with the revisit trigger "owner request". |
+| Phase 11 and ADR-0033 | Superseded by R2–R4. Keep the Test1 controls as baselines. Mark ADR-0033 *Superseded*. |
+| Q-016, Q-035, Q-044 | Re-scope to the new stages (geometry: R2–R3; latency: R1). |
+| XISF, ZEA, per-band output | Maintained under regression tests; no new work. |
+| Dependencies | Add `opencv-python-headless` in R1 after the packaging check. Numba only if R1 chooses the fallback kernel. |
+| New ADRs | ADR-0034 product reorientation; ADR-0035 camera-model sky geometry and multi-anchor placement; ADR-0036 decode cache, warp maps and parallel renderer; ADR-0037 visual blending and brightness model. |
+
+## 12. Delivery stages
+
+R1 and R2 can proceed in parallel after R0. Every stage ends with source tests, the regression report, a Windows package build and owner review, following the local build handoff in [AGENTS.md §10](../AGENTS.md).
+
+### R0 — Reorientation records
+
+- **Scope:** Write ADR-0034. Revise the architecture plan to 4.0. Update `progression.md`, the phase table, `questions_open_topics.md` and the Phase 8/11 status lines. Collect the owner's multi-panel nightscape set and the fisheye set. Record the hardware. Run the current build on the regression set to produce baseline metrics (timings, memory, whether a merge is possible).
+- **Acceptance:** Documents are consistent and links pass. The regression manifest records file hashes. Baseline metrics exist for every set, including failures. Targets in [Section 2.2](#22-success-measures) are confirmed or adjusted with the owner.
+
+### R1 — Fast render core
+
+- **Scope:** Decode cache and pyramids; sparse warp node grids with verified interpolation; tight source windows; `cv2.remap` multi-channel sampling; 512/1024 tiles; thread-pool tile execution with an ordered writer; scaled budgets; per-stage profiling timers. First applied to the existing per-panel WCS geometry through the legacy adapter, so the gain is available before the new geometry lands. Add GPU preview support for masked panels.
+- **Acceptance:** Geometry parity with the current renderer: max mapping difference ≤ 0.02 px over the footprints. Pixel parity in interiors within interpolation-kernel tolerance; identical coverage except along a one-pixel boundary band. Test1 and the 91.5 MP TIFF project meet the preview and export targets. CPU usage scales to at least 8 workers. Peak memory stays within budget. Cancellation leaves no partial output that looks complete. Packaged build verified.
+- **Impact:** Closes most of Q-035. Changes default budgets in `RenderSpec`. Adds the OpenCV dependency and a packaging check.
+
+### R2 — Star features and the panel graph
+
+- **Scope:** Sky-masked star detection on the decode cache; asterism matching with RANSAC; pair candidate selection; graph building and diagnostics; CLI command `astromosaic align --links-only` with a JSON report; desktop graph display (read only).
+- **Acceptance:** Test1 Panel 1–Panel 2 link with ≥ 50 inliers spread over at least 60% of the overlap. Every adjacent pair in the owner set links. No false link in a shuffled-pair control (panels that do not overlap). Detection plus matching for Test1 ≤ 10 s.
+
+### R3 — Multi-anchor placement and bundle adjustment
+
+- **Scope:** Camera model and lens groups; parallel solve attempts; anchor consistency check; pose propagation; hinted re-solve; catalog projection and matching per panel; sparse robust bundle adjustment; optional refraction and residual terms; persisted alignment solution with manifest migration; derived per-panel TAN-SIP sidecars.
+- **Acceptance:** Test1 merges with Panel 2 placed by the network and the catalog, without its own blind solve. Overlap residual targets are met on Test1 and the owner set. The owner set reaches the catalog P95 target on every panel. A deliberately corrupted anchor (wrong solve injected) is rejected by the consistency check. An unanchored run (catalog disabled) still produces a seamless relative mosaic. The mosaic center and scale agree with an independent plate solve of a rendered crop within 1 output px. Old projects open unchanged; after Align they save and reopen through the new manifest version.
+- **Impact:** Supersedes Phase 11 and ADR-0033. Re-scopes Q-016 and Q-044.
+
+### R4 — Projections and renderer integration
+
+- **Scope:** Camera-model warp maps in the R1 renderer; equirectangular, cylindrical, Mercator, stereographic and Panini/Vedutismo projections; interactive center, roll and crop on the preview; FITS WCS for projections with a FITS equivalent; preview/export parity.
+- **Acceptance:** CPU preview, GPU preview and export agree on geometry within 0.05 px. Each projection renders the owner set without wrap or domain artifacts. The projection and crop survive save and reopen. Timing targets still hold.
+
+### R5 — Seams, multiband blending and brightness
+
+- **Scope:** Vignetting, gain and gradient fit; optimized seams with star avoidance; tiled multiband blending; Feather mode; per-panel include/exclude painting; seam diagnostics in the report.
+- **Acceptance:** In owner review, no visible seam at 100% or full view on all regression sets. Seam brightness step ≤ 0.5% of local sky. No star doubling or cut stars on seams. Tile boundaries are invisible (byte comparison against a single-tile render of a test region within tolerance). Export time stays within 1.5× of the R4 time.
+
+### R6 — Workflow and manual control points
+
+- **Scope:** Create mosaic flow; Align view; lens group editor; status badges; sky control-point editor; foreground layer through the new renderer and the shared lens intrinsics; improved horizon feather; CLI parity for the full flow (`astromosaic mosaic` with a project file).
+- **Acceptance:** The default flow from Add panels to export takes ≤ 5 actions on Test1 and the owner set. A panel made unlinkable on purpose (mask reduced) can be recovered with ≤ 3 manual star pairs. CLI and desktop produce matching outputs. Undo/redo covers the new edits.
+
+### R7 — Nightscape acceptance and beta handoff
+
+- **Scope:** Full regression run, documentation and user guide update, Windows package build and the release records required by [AGENTS.md §10](../AGENTS.md).
+- **Acceptance:** All Section 2.2 targets met or exceptions recorded with owner approval. Packaged build verified on the owner workstation: version, workflows and timings. Clean-machine acceptance remains tracked separately under the existing release procedure.
+
+## 13. Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Sky stacks warped by their stacking software do not follow one lens model | Regularized per-panel residual term (Section 5.1); detect it from per-panel residual patterns |
+| Refraction and atmospheric extinction near the horizon | Refraction model with time and location; exclude the lowest band from catalog residuals when metadata is missing |
+| Sparse stars (moonlight, clouds, short exposures, light pollution) | Lower detection thresholds on a reduced level; catalog matching from predicted poses; manual control points |
+| Trailed stars in untracked long exposures | Elongation-aware centroids and wider matching radii; report trail length |
+| Clouds or trees inside the sky mask | Mask editing; robust losses; per-panel exclusion areas |
+| OpenCV packaging or dtype limits | R1 packaging check first; Numba fallback kernel |
+| Scope creep back into research validation | Section 10 metrics are the gates; new research requires an explicit owner request |
+
+## Appendix A — Render performance findings
+
+Recorded 2026-11-28 from the current code. Line references refer to that commit.
+
+### A.1 Observed bottlenecks
+
+The bottleneck is **not** the `float32` working format. `float32` SIMD is faster and uses half the memory bandwidth of `float64`.
+
+1. **Single-threaded tile loop.** `_RasterPlan.tiles()` in [`pipeline/mosaic.py`](../src/astromosaic/pipeline/mosaic.py#L499-L518) iterates output tiles sequentially (`_fit_tile` → `_try_tile`). No executor is used during export.
+2. **Small tiles and budget.** `DEFAULT_TILE_SIZE = 128` and `DEFAULT_WORKING_BYTES = 64 MiB` ([`mosaic.py`](../src/astromosaic/pipeline/mosaic.py#L51-L53)) split large mosaics into tens of thousands of tiles and repeat `read_tile` calls.
+3. **Per-pixel `SkyCoord` round trips.** `TileSky.from_pixels()` and `TileSky.in_panel()` ([`geometry/__init__.py`](../src/astromosaic/geometry/__init__.py#L176-L198)) evaluate `output.forward`, `panel.inverse`, `panel.forward` and `output.inverse` through `SkyCoord` for every pixel to enforce `ROUND_TRIP_TOLERANCE`.
+4. **Per-channel float64 resampling.** `sample()` ([`resampling/__init__.py`](../src/astromosaic/resampling/__init__.py#L117-L139)) calls `scipy.ndimage.map_coordinates(..., order=1, output=np.float64)` once for validity and once per plane. Accumulators in [`_try_tile()`](../src/astromosaic/pipeline/mosaic.py#L387-L435) are float64.
+5. **CPU-only export.** OpenGL is used only for preview (`ui/preview_gl.py`).
+
+### A.2 Measurements
+
+Recorded 2026-11-28 ([journal](../progression.md#2026-11-28---diagnosed-merged-mosaic-render-latency)):
+
+- Saved M31 two-panel merge (2376 × 2381 linear FITS): preview 1.31 s, export 3.68 s.
+- 8917 × 10259 two-panel sRGB TIFF project: preview 16.3 s at a 512-edge overview and 34.0 s at 1024; 512 × 512 full-resolution detail 0.5–1.0 s. The 25% overview spent about 6.0 s in sRGB decoding, 3.9 s in TIFF window reads, 1.9 s in WCS mapping and 0.9 s in sampling.
+- On the rotated, disconnected TIFF pair, one 128 × 128 tile read a 1243 × 2093 source window and split 86 times.
+- Saved project sky masks use the CPU tile reader, so the GPU preview path is unavailable.
+
+Decoding and window reads dominate. The decode cache and pyramid (Section 4) are therefore the first R1 item, ahead of sampling optimizations.
+
+### A.3 Related techniques in Seti Astro Suite Pro
+
+From `C:\Software\setiastrosuitepro-main\src\setiastro\saspro\` (reference snapshot, GPL):
+
+- **Sparse WCS grid with Catmull-Rom interpolation** (`star_alignment.py`, `mosaic_master.py`): `_wcs_grid_map()` solves the exact WCS chain on a node grid; `_wcs_grid_tile()` fills 512 × 512 tiles by separable interpolation and falls back to exact evaluation where validation fails.
+- **OpenCV resampling:** `cv2.remap()` with float32 maps on contiguous channel planes; `cv2.warpPerspective()` fast path for small fields.
+- **Process workers with shared memory**, auto-tuned worker counts and buffer pools (`stacking_worker_tune.py`, `memory_utils.py`).
+- **Optional PyTorch GPU kernels and Numba `parallel=True` kernels** with CPU fallback.
+
+## Appendix B — Reference product techniques
+
+| Product | Relevant technique | Use in AstroMosaic |
+| --- | --- | --- |
+| PTGui | Control points between images; global optimization of per-image yaw/pitch/roll with shared lens parameters (focal length, a/b/c distortion, shift); seam optimization; multiband blending; exposure and vignetting correction; many output projections | Camera model and global optimizer (5.1, 5.4); seams and multiband (7.2, 7.3); vignetting (7.1); projections (5.5). Stars replace manual control points for the sky. |
+| Astro Pixel Processor | Star-based registration with distortion correction; local normalization of brightness and gradients between overlapping frames; multiband blending; multi-threaded processing | Catalog-assisted distortion (5.3–5.4); joint gain and gradient model (7.1); parallel renderer (6) |
+| Seti Astro Suite Pro, Mosaic Master | Plate solve per panel (ASTAP, in-house Gaia, Astrometry.net); WCS reprojection; overlap star matching with astroalign and homography/polynomial refinement; distance-transform feathering with adjustable sharpness; joint per-channel gain and background plane per panel from all overlaps (`solve_global_panel_match`) | Parallel solving of all panels (5.3); feather mode (7.3); joint gain and plane fit (7.1). AstroMosaic replaces sequential panel-to-mosaic refinement with a global optimization to avoid order dependence and drift. |
+| Hugin / Panorama Tools (open source, GPL) | Documented lens and photometric models (vignetting, response) and optimizer formulation | Reference for model formulation; independent implementation |
