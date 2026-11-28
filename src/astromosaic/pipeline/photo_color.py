@@ -147,6 +147,25 @@ class PhotoTileSource:
     def header(self) -> Header:
         return self._source.header
 
+    @property
+    def decode_settings(self) -> str:
+        """Describe every input that changes the decoded working pixels."""
+        color = self._color
+        profile = color.profile_sha256
+        if profile is None and color.matrix_profile is not None:
+            profile = sha256(color.matrix_profile).hexdigest()
+        descriptor = self.descriptor
+        return "|".join(
+            (
+                "photo-v1",
+                color.method,
+                profile or "-",
+                color.preset or "-",
+                str(self.sky_mask_fingerprint),
+                ",".join(descriptor.mask_provenance),
+            )
+        )
+
     def tile_bytes(self, region: Region, *, photometry: bool = False) -> int:
         pixels = region.width * region.height
         buffers = 28 if self._color.method == "matrix-icc" else 3

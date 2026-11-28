@@ -17,6 +17,7 @@ from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.display import normalize_preview, stretch_rgba
 from astromosaic.geometry import tan_output_wcs
 from astromosaic.io import open_panel
+from astromosaic.io.decode_cache import CACHE_ENV
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.mosaic import (
     PhotoExport,
@@ -245,12 +246,15 @@ def test_desktop_preview_names_the_panel_that_needs_a_wcs(tmp_path: Path) -> Non
 def test_adaptive_preview_averages_valid_subsamples_and_reuses_tone(tmp_path: Path) -> None:
     width, height = 2048, 12
     spec = RenderSpec(CENTER, (width, height), SCALE_ARCSEC, tile_size=127)
-    pattern = np.array([
-        [8, 0, 0, np.nan],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 4],
-    ], np.float32)
+    pattern = np.array(
+        [
+            [8, 0, 0, np.nan],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 4],
+        ],
+        np.float32,
+    )
     source = tmp_path / "area.fits"
     values = np.tile(pattern, (height // 4, width // 4))
     values[:, :4] = np.nan
@@ -293,7 +297,9 @@ def test_auto_framing_respects_partial_locks_and_recommends_a_crop(tmp_path: Pat
     spec = RenderSpec(CENTER, (124, 62), SCALE_ARCSEC, crop=region, projection="ZEA")
     automatic = preview_mosaic([source], spec, auto_frame=True)
     locked = preview_mosaic(
-        [source], spec, auto_frame=True,
+        [source],
+        spec,
+        auto_frame=True,
         frame_locks=frozenset(("center", "projection", "size", "scale", "crop")),
     )
     assert locked.fitted_grid == spec
@@ -309,8 +315,10 @@ def test_auto_framing_respects_partial_locks_and_recommends_a_crop(tmp_path: Pat
 
 @pytest.mark.parametrize("preserve", [False, True], ids=["preview-tone", "preserve-tone"])
 def test_photo_encodes_the_full_weighted_grid_and_preserves_coverage(
-    tmp_path: Path, preserve: bool
+    tmp_path: Path, preserve: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Point-sampled preview contract; the cached pyramid preview is checked separately.
+    monkeypatch.setenv(CACHE_ENV, "off")
     spec = RenderSpec(CENTER, (1536, 144), SCALE_ARCSEC, tile_size=91)
     header = spec.output_wcs().to_header()
     header["CRPIX1"] += 0.5
@@ -322,7 +330,11 @@ def test_photo_encodes_the_full_weighted_grid_and_preserves_coverage(
     panels = [tmp_path / f"sRGB-{index}.tiff" for index in (1, 2)]
     for path, pixels in zip(panels, (first, second), strict=True):
         tifffile.imwrite(
-            path, pixels, photometric="rgb", metadata=None, iccprofile=_matrix_icc(srgb=True),
+            path,
+            pixels,
+            photometric="rgb",
+            metadata=None,
+            iccprofile=_matrix_icc(srgb=True),
             description="AstroMosaic TIFF 1\n" + header.tostring(sep="\n", padding=False),
         )
     mask = tmp_path / "sky.fits"
@@ -336,7 +348,11 @@ def test_photo_encodes_the_full_weighted_grid_and_preserves_coverage(
     preview = preview_mosaic(panels, spec, weights=weights, sky_masks=masks, allow_visual=True)
     photo = tmp_path / "photo.tiff"
     result = render_mosaic(
-        panels, photo, spec, weights=weights, sky_masks=masks,
+        panels,
+        photo,
+        spec,
+        weights=weights,
+        sky_masks=masks,
         photo=PhotoExport(None if preserve else PhotoTone(midtones)),
     )
     assert (result.width, result.height) == spec.size
@@ -352,7 +368,8 @@ def test_photo_encodes_the_full_weighted_grid_and_preserves_coverage(
 
     first_linear, second_linear = decode(first), decode(second)
     blended = (
-        first_linear[:, :-1] + first_linear[:, 1:]
+        first_linear[:, :-1]
+        + first_linear[:, 1:]
         + 3 * (second_linear[:, :-1] + second_linear[:, 1:])
     ) / 8
     linear_samples = blended[1::3, 1::3]
@@ -361,11 +378,12 @@ def test_photo_encodes_the_full_weighted_grid_and_preserves_coverage(
     if not preserve:
         black, white = np.percentile(linear_samples[covered], (1, 99.5))
         linear_samples = np.clip((linear_samples - black) / (white - black), 0.0, 1.0)
-        linear_samples = (1 - midtones) * linear_samples / (
-            midtones + (1 - 2 * midtones) * linear_samples
+        linear_samples = (
+            (1 - midtones) * linear_samples / (midtones + (1 - 2 * midtones) * linear_samples)
         )
     encoded = np.where(
-        linear_samples <= 0.0031308, linear_samples * 12.92,
+        linear_samples <= 0.0031308,
+        linear_samples * 12.92,
         1.055 * linear_samples ** (1 / 2.4) - 0.055,
     )
     np.testing.assert_allclose(
@@ -407,8 +425,10 @@ def test_photo_encodes_the_full_weighted_grid_and_preserves_coverage(
             assert metadata["PHOTOWHT"] == pytest.approx(white, abs=1e-6)
     xy = ([0, 767, 1535], [0, 71, 143])
     np.testing.assert_allclose(
-        WCS(metadata).pixel_to_world_values(*xy), spec.output_wcs().pixel_to_world_values(*xy),
-        atol=1e-9, rtol=0,
+        WCS(metadata).pixel_to_world_values(*xy),
+        spec.output_wcs().pixel_to_world_values(*xy),
+        atol=1e-9,
+        rtol=0,
     )
     with pytest.raises(ValueError, match="uses sRGB-encoded samples"):
         render_mosaic([photo], tmp_path / "science.tiff", spec, assume_surface_brightness=True)
@@ -421,7 +441,10 @@ def test_reopen_legacy_photo_tiff_with_binary_coverage(tmp_path: Path) -> None:
     header["AMINTENT"] = "PHOTO"
     with tifffile.TiffWriter(photo) as writer:
         writer.write(
-            np.zeros((1, 2, 3), np.uint16), photometric="rgb", metadata=None, subifds=1,
+            np.zeros((1, 2, 3), np.uint16),
+            photometric="rgb",
+            metadata=None,
+            subifds=1,
             iccprofile=_matrix_icc(srgb=True),
             description="AstroMosaic TIFF 1\n" + header.tostring(sep="\n", padding=False),
         )
@@ -439,7 +462,10 @@ def test_photo_errors_cancel_and_retry(tmp_path: Path) -> None:
     linear = tmp_path / "linear.tif"
     for path, profile in ((source, _matrix_icc(srgb=True)), (linear, None)):
         tifffile.imwrite(
-            path, np.ones((16, 32, 3), np.uint16), photometric="rgb", metadata=None,
+            path,
+            np.ones((16, 32, 3), np.uint16),
+            photometric="rgb",
+            metadata=None,
             iccprofile=profile,
             description="AstroMosaic TIFF 1\n" + spec.output_wcs().to_header().tostring(sep="\n"),
         )
@@ -451,7 +477,9 @@ def test_photo_errors_cancel_and_retry(tmp_path: Path) -> None:
         render_mosaic([source], output.with_suffix(".xisf"), spec, photo=photo)
     with pytest.raises(ValueError, match="output byte limit"):
         render_mosaic(
-            [source], output, replace(spec, max_output_bytes=spec.size[0] * spec.size[1] * 8),
+            [source],
+            output,
+            replace(spec, max_output_bytes=spec.size[0] * spec.size[1] * 8),
             photo=photo,
         )
     with pytest.raises(ValueError, match="no valid input coverage"):
@@ -464,7 +492,10 @@ def test_photo_errors_cancel_and_retry(tmp_path: Path) -> None:
 
     with pytest.raises(MosaicCancelled):
         render_mosaic(
-            [source], output, spec, photo=photo,
+            [source],
+            output,
+            spec,
+            photo=photo,
             context=JobContext(is_cancelled=lambda: cancelled, on_progress=cancel_after_tile),
         )
     assert cancelled and not output.exists() and not list(tmp_path.glob("*.part"))
@@ -473,3 +504,41 @@ def test_photo_errors_cancel_and_retry(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         render_mosaic([source], output, spec, photo=photo)
     assert output.read_bytes() == original
+
+
+def test_cached_photo_preview_area_averages_decimated_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = RenderSpec(CENTER, (1536, 144), SCALE_ARCSEC, tile_size=91)
+    header = spec.output_wcs().to_header()
+    header["FILTER"] = "RGB"
+    row, col = np.indices(spec.size[::-1])
+    pixels = np.stack(
+        (col % 2 * 50000, np.full_like(col, 30000), np.full_like(col, 1000)), axis=-1
+    ).astype(np.uint16)
+    path = tmp_path / "stripes.tiff"
+    tifffile.imwrite(
+        path,
+        pixels,
+        photometric="rgb",
+        metadata=None,
+        iccprofile=_matrix_icc(srgb=True),
+        description="AstroMosaic TIFF 1\n" + header.tostring(sep="\n", padding=False),
+    )
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    cached = preview_mosaic([path], spec, allow_visual=True)
+    monkeypatch.setenv(CACHE_ENV, "off")
+    direct = preview_mosaic([path], spec, allow_visual=True)
+
+    high = ((50000 / 65535 + 0.055) / 1.055) ** 2.4
+    interior = cached.tile.valid.copy()
+    interior[:2] = interior[-2:] = False
+    interior[:, :2] = interior[:, -2:] = False
+    np.testing.assert_array_equal(cached.tile.valid, direct.tile.valid)
+    # One-pixel stripes alias in point samples; the 2x level averages each stripe pair.
+    np.testing.assert_allclose(cached.tile.pixels[interior, 0], high / 2, rtol=1e-5)
+    assert np.ptp(direct.tile.pixels[interior, 0]) > 0.5 * high
+    np.testing.assert_allclose(
+        cached.tile.pixels[interior, 1:], direct.tile.pixels[interior, 1:], rtol=1e-5
+    )
+    assert any((tmp_path / "cache").iterdir())

@@ -62,7 +62,7 @@ def _sources(root: Path) -> None:
     (root / "notes.txt").write_text("ignored")
 
 
-def test_develops_linear_tiffs_and_records_hashes(tmp_path: Path, fake_rawpy: list) -> None:
+def test_develops_linear_tiffs_and_records_hashes(tmp_path: Path, fake_rawpy: list[dict[str, object]]) -> None:
     source, destination = tmp_path / "nef", tmp_path / "out"
     _sources(source)
 
@@ -80,13 +80,14 @@ def test_develops_linear_tiffs_and_records_hashes(tmp_path: Path, fake_rawpy: li
         assert params["output_bps"] == 16
     with tifffile.TiffFile(destination / "linear" / "DSC_0002.tiff") as tiff:
         page = tiff.pages[0]
+        assert isinstance(page, tifffile.TiffPage)
         assert page.shape == (5, 7, 3) and page.dtype == np.uint16
         assert "FOCALLEN" in page.description
         assert int(page.asarray()[0, 0, 0]) == 2
     assert (source / "dsc_0001.nef").read_bytes() == b"a"
 
 
-def test_refuses_unexpected_count_without_output(tmp_path: Path, fake_rawpy: list) -> None:
+def test_refuses_unexpected_count_without_output(tmp_path: Path, fake_rawpy: list[dict[str, object]]) -> None:
     source, destination = tmp_path / "nef", tmp_path / "out"
     _sources(source)
 
@@ -96,7 +97,7 @@ def test_refuses_unexpected_count_without_output(tmp_path: Path, fake_rawpy: lis
     assert not destination.exists()
 
 
-def test_refuses_existing_destination(tmp_path: Path, fake_rawpy: list) -> None:
+def test_refuses_existing_destination(tmp_path: Path, fake_rawpy: list[dict[str, object]]) -> None:
     source, destination = tmp_path / "nef", tmp_path / "out"
     _sources(source)
     destination.mkdir()

@@ -32,6 +32,7 @@ from astromosaic.geometry import (
 from astromosaic.geometry.footprint import PixelBounds, raster_bounds, tan_footprint, zea_footprint
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
 from astromosaic.io import TIFF_SUFFIXES, XISF_SUFFIX, PanelSource, SkyMask, open_panel
+from astromosaic.io.decode_cache import CachedPanelSource, CacheLevel, default_decode_cache
 from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
@@ -45,7 +46,13 @@ from astromosaic.pipeline.refinement import (
     refine_panels,
     validate_refinement_inputs,
 )
-from astromosaic.resampling import PreviewInterpolator, sample, sample_source_points, source_window
+from astromosaic.resampling import (
+    PreviewInterpolator,
+    SamplingWindow,
+    sample,
+    sample_source_points,
+    source_window,
+)
 
 MIB = 1024**2
 DEFAULT_WORKING_BYTES = 64 * MIB
@@ -399,10 +406,17 @@ def _try_tile[P: _RasterPanel](
         if window is None:
             continue
         try:
-            sampled = (
-                sample_source_points(panel.source, window, interpolate)
-                if interpolate is not None else None
-            )
+            sampled = None
+            level = _pyramid_level(panel.source, window, px, py)
+            if level is not None:
+                reduced = _reduced_window(level, px, py, usable)
+                if reduced is None:
+                    continue
+                if not budget.reserve(output_bytes + panel.source.tile_bytes(reduced.region)):
+                    return None
+                sampled = sample(level.read(reduced.region), reduced, interpolate=interpolate)
+            elif interpolate is not None:
+                sampled = sample_source_points(panel.source, window, interpolate)
             if sampled is None:
                 reserved_bytes = output_bytes + panel.source.tile_bytes(window.region)
                 if not budget.reserve(reserved_bytes):
@@ -437,6 +451,90 @@ def _try_tile[P: _RasterPanel](
     shape = (region.height, region.width)
     pixel_shape = shape if channels == 1 else (*shape, channels)
     return _RenderedTile(Tile(region, pixels.reshape(pixel_shape), valid.reshape(shape)), rejected)
+
+
+def _decoded_panels(
+    panels: list[_Panel],
+    paths: Sequence[Path],
+    inputs: ExitStack,
+    spec: RenderSpec,
+    context: JobContext,
+    *,
+    pyramid: bool,
+) -> list[_Panel]:
+    """Read decoded photo panels through the per-user decode cache when it is enabled."""
+    cache = default_decode_cache()
+    if cache is None:
+        return panels
+    result = []
+    keys = set()
+    for path, panel in zip(paths, panels, strict=True):
+        source = panel.source
+        settings = getattr(source, "decode_settings", None)
+        if not isinstance(settings, str) or (
+            "project-foreground-mask" in source.descriptor.mask_provenance
+        ):
+            result.append(panel)
+            continue
+        context.check_cancelled()
+        try:
+            cached = inputs.enter_context(
+                cache.open(
+                    source,
+                    path,
+                    settings,
+                    build_bytes=max(1, spec.max_working_bytes // 2),
+                    context=context,
+                    pyramid=pyramid,
+                )
+            )
+        except ValueError as error:
+            raise ValueError(f"{panel.name}: {error}") from error
+        except OSError:
+            result.append(panel)  # a full or unwritable cache falls back to direct decoding
+            continue
+        keys.add(cached.key)
+        result.append(replace(panel, source=cached))
+    try:
+        cache.trim(frozenset(keys))
+    except OSError:
+        pass  # trimming is best effort; the next job retries it
+    return result
+
+
+def _pyramid_level(
+    source: PanelSource,
+    window: SamplingWindow,
+    px: NDArray[np.float64],
+    py: NDArray[np.float64],
+) -> CacheLevel | None:
+    """Return the coarsest reduced level no wider than the output sample spacing."""
+    if not isinstance(source, CachedPanelSource) or not source.pyramid:
+        return None
+    indices = window.indices
+    if indices.size < 2:
+        return None
+    adjacent = np.flatnonzero(np.diff(indices) == 1)
+    if not adjacent.size:
+        return None
+    first, second = indices[adjacent], indices[adjacent + 1]
+    spacing = float(np.median(np.hypot(px[second] - px[first], py[second] - py[first])))
+    level = source.level_for(spacing)
+    return level if level.factor > 1 else None
+
+
+def _reduced_window(
+    level: CacheLevel,
+    px: NDArray[np.float64],
+    py: NDArray[np.float64],
+    usable: NDArray[np.bool_],
+) -> SamplingWindow | None:
+    # A reduced pixel i averages source pixels [i f, (i + 1) f); its center is i f + (f - 1) / 2.
+    factor = level.factor
+    offset = (factor - 1) / 2
+    return source_window(
+        (px - offset) / factor, (py - offset) / factor, usable, level.width, level.height
+    )
 
 
 def _split(region: Region) -> tuple[Region, Region]:
@@ -614,6 +712,7 @@ class _OpenedSky:
     channels: int
     photo_preparation: PhotoPreparation
     photo_panels: list[PhotoPanel]
+    inputs: ExitStack
 
 
 @contextmanager
@@ -728,7 +827,7 @@ def _open_sky_mosaic(
                 raise ValueError(
                     f"The {format_name} mosaic exceeds the configured output byte limit."
                 )
-        yield _OpenedSky(panels, crop, channels, photo_preparation, photo_panels)
+        yield _OpenedSky(panels, crop, channels, photo_preparation, photo_panels, inputs)
 
 
 def preflight_sky_mosaic(
@@ -894,6 +993,10 @@ def _prepare_mosaic(
                 )
             if refinement.max_shift_px is None:
                 header.add_history(f"Automatic stellar match radius {radius:.6g} output pixels.")
+        if photo_panels:
+            panels = _decoded_panels(
+                panels, paths, sky.inputs, spec, context, pyramid=intent == "preview"
+            )
         size = crop.width, crop.height
         footprint_bytes = 0
         if _footprint_reservation(len(panels), spec.max_working_bytes):

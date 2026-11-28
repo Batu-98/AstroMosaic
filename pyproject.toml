@@ -54,7 +54,9 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
 python_version = "3.13"
 strict = true
 files = ["src", "tests"]
+# The root conftest shares its module name with tests/integration/conftest.py.
+exclude = ['^tests/conftest.py$']
 
 [[tool.mypy.overrides]]
-module = ["astropy.*", "fitsio", "reproject.*", "scipy.*", "seiza", "sep"]
+module = ["astropy.*", "fitsio", "rawpy", "reproject.*", "scipy.*", "seiza", "sep"]
 ignore_missing_imports = true

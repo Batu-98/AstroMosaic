@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 import traceback
 import uuid
 from collections.abc import Iterator
@@ -37,7 +38,11 @@ if TYPE_CHECKING:
 CACHE_SCHEMA = 1
 PYRAMID_FACTORS = (2, 4, 8, 16)
 DEFAULT_BUILD_BYTES = 256 * 1024**2
+DEFAULT_LIMIT_BYTES = 20 * 1024**3
+CACHE_ENV = "ASTROMOSAIC_DECODE_CACHE"
+LIMIT_ENV = "ASTROMOSAIC_DECODE_CACHE_GIB"
 _ENTRY_FILE = "entry.json"
+_STALE_PART_SECONDS = 24 * 3600
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,10 +94,18 @@ class CachedPanelSource:
     which must stay open for the lifetime of this object.
     """
 
-    def __init__(self, source: PanelSource, levels: tuple[CacheLevel, ...], key: str) -> None:
+    def __init__(
+        self,
+        source: PanelSource,
+        levels: tuple[CacheLevel, ...],
+        key: str,
+        *,
+        pyramid: bool = False,
+    ) -> None:
         self._source = source
         self.levels = levels
         self.key = key
+        self.pyramid = pyramid  # reduced levels may serve decimated preview samples
         self.descriptor: PanelDescriptor = source.descriptor
         self.sky_mask_fingerprint: SourceFingerprint | str | None = source.sky_mask_fingerprint
         self.photo_metadata: TiffPhotoMetadata | None = source.photo_metadata
@@ -129,8 +142,9 @@ class CachedPanelSource:
 class DecodeCache:
     """A folder of decode cache entries."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, limit_bytes: int = DEFAULT_LIMIT_BYTES) -> None:
         self.root = root
+        self.limit_bytes = limit_bytes
 
     def size_bytes(self) -> int:
         if not self.root.is_dir():
@@ -152,17 +166,52 @@ class DecodeCache:
         *,
         build_bytes: int = DEFAULT_BUILD_BYTES,
         context: JobContext = DEFAULT_JOB_CONTEXT,
+        pyramid: bool = False,
     ) -> Iterator[CachedPanelSource]:
         """Yield a cached view of ``source``, decoding it first when no entry exists."""
         key = cache_key(path, source.descriptor, settings)
         folder = self.entry(key)
         if _read_entry(folder) is None:
             self._build(source, key, build_bytes, context)
+        else:
+            os.utime(folder / _ENTRY_FILE)  # mark as recently used for trimming
         levels = _load_levels(folder)
         try:
-            yield CachedPanelSource(source, levels, key)
+            yield CachedPanelSource(source, levels, key, pyramid=pyramid)
         finally:
             del levels
+
+    def trim(self, keep: frozenset[str] = frozenset()) -> int:
+        """Delete least recently used entries until the cache fits its limit.
+
+        Entries in ``keep`` and entries still open elsewhere are skipped. Returns
+        the remaining size in bytes.
+        """
+        if not self.root.is_dir():
+            return 0
+        now = time.time()
+        entries = []
+        for folder in self.root.iterdir():
+            if not folder.is_dir():
+                continue
+            if folder.name.endswith(".part"):
+                if now - folder.stat().st_mtime > _STALE_PART_SECONDS:
+                    shutil.rmtree(folder, ignore_errors=True)
+                continue
+            marker = folder / _ENTRY_FILE
+            used = marker.stat().st_mtime if marker.exists() else 0.0
+            size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
+            entries.append((used, folder, size))
+        total = sum(size for _, _, size in entries)
+        for _, folder, size in sorted(entries, key=lambda item: item[0]):
+            if total <= self.limit_bytes:
+                break
+            if folder.name in keep:
+                continue
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                total -= size
+        return total
 
     def _build(self, source: PanelSource, key: str, build_bytes: int, context: JobContext) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -186,6 +235,30 @@ class DecodeCache:
             traceback.clear_frames(error.__traceback__)
             shutil.rmtree(partial, ignore_errors=True)
             raise
+
+
+def default_decode_cache() -> DecodeCache | None:
+    """Return the per-user decode cache, or ``None`` when it is turned off.
+
+    ``ASTROMOSAIC_DECODE_CACHE`` selects another folder, or ``off`` to disable
+    the cache. ``ASTROMOSAIC_DECODE_CACHE_GIB`` sets the disk limit (20 GiB).
+    """
+    setting = os.environ.get(CACHE_ENV, "").strip()
+    if setting.lower() in {"off", "0", "false", "no"}:
+        return None
+    if setting:
+        root = Path(setting)
+    elif os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        root = Path(os.environ["LOCALAPPDATA"]) / "AstroMosaic" / "cache" / "decode"
+    else:
+        root = Path.home() / ".cache" / "astromosaic" / "decode"
+    limit = DEFAULT_LIMIT_BYTES
+    if os.environ.get(LIMIT_ENV):
+        try:
+            limit = max(0, int(float(os.environ[LIMIT_ENV]) * 1024**3))
+        except ValueError as error:
+            raise ValueError(f"{LIMIT_ENV} must be a number of GiB.") from error
+    return DecodeCache(root, limit)
 
 
 def _read_entry(folder: Path) -> dict[str, Any] | None:
