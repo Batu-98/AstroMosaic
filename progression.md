@@ -2169,3 +2169,8 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed** Retained the ability to save an authored selection with no sky and gave that operation the explicit label **Apply as Foreground Only**. A blank draft still requires an edit before applying.
 - **Checked** Verified ground-only selections and that an unchanged apply preserves the original FITS attachment. The full source suite passed 293 tests with 11 skips. The native Windows mask-history test, Ruff, scoped mypy, and the Poetry lock check passed.
 - **Verified** The copied beta 35 desktop opened and saved both Test1 masks, showed the brush outline, and saved a foreground-only second panel. Both launcher hashes match the build records for clean source commit `c732680444cd19961a15497876e040086b5672da`. The copied CLI validated the M17 pair. The Windows shortcut points to the verified beta 35 launcher. [Windows build records](docs/windows-release.md#verification-status)
+
+### 2026-11-28 - Diagnose Test1 plate solving with the saved masks
+
+- **Checked** Replayed both saved panels through the source solve job with the current desktop settings. ASTAP D20 and Seiza/Gaia timed out during blind search on both panels. Verified every staged FITS sample, the complementary fill, and the unchanged project and TIFF checksums.
+- **Changed** Documented the solve input and the measured failure stages. Recorded the unresolved hinted recovery in [Q-044](questions_open_topics.md#q-044---test1-masked-panels-time-out-in-blind-search). [Replay summary](docs/phase-3d.md#test1-plate-solve-input)

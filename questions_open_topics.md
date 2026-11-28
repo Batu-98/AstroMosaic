@@ -203,6 +203,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility:** Evaluate more representative labeled horizons and compare revised candidates on independently marked sky and foreground, including narrow-field sky-only controls.
 - **Closure condition:** Verified improvement on withheld complex horizons with measured false sky and retained sky, alongside preserved sky-only behavior.
 
+### Q-044 - Test1 masked panels time out in blind search
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-11-28 / 2026-11-28
+- **Affected workflow:** Plate solving wide-field TIFF panels with a saved sky mask.
+- **Impact and evidence:** Both saved panels passed mask preparation. ASTAP D20 and Seiza/Gaia reached their 25-second and 30-second blind search limits on both panels. The TIFFs provide 50 mm focal length. Pointing and effective image scale are unavailable. [Test1 input and replay](docs/phase-3d.md#test1-plate-solve-input)
+- **Current assumption:** Both failures occurred before candidate validation. Recovery with a trusted scale or pointing remains unmeasured.
+- **Next action / responsibility:** Replay with independently established pointing and effective scale when available, and record the result against the existing catalog and edge checks.
+- **Closure condition:** Reproduce a qualified WCS with documented settings, or identify a specific limit with evidence from a correctly hinted replay.
+
 ### Q-040 - Desktop shortcut opens the legacy panel list
 
 - **Status / priority** Resolved / P2
