@@ -21,6 +21,13 @@ def format_decimal(value: float, locale: QLocale, precision: int = _SHORTEST) ->
     return _decimal_locale(locale).toString(float(value), "g", precision)
 
 
+def axis_value(x: float | None, y: float | None, locale: QLocale) -> float | str | None:
+    """Show square pixels as one number and keep legacy axis differences visible."""
+    if x == y:
+        return x
+    return " × ".join(format_decimal(value, locale) if value is not None else "—" for value in (x, y))
+
+
 def parse_decimal(text: str, locale: QLocale) -> float:
     number, valid = _decimal_locale(locale).toDouble(text.strip())
     if not valid or not isfinite(number):

@@ -6,6 +6,10 @@ from math import isfinite
 
 from astropy.io.fits import Header
 
+from astromosaic.astrometry.camera_catalog import camera_pixel_size
+
+_CATALOG_COMMENT = "Camera catalog native pixel size [um]"
+
 _NINA_VERSION = re.compile(r"n\.i\.n\.a\.\s+(\d{1,4})\.(\d{1,4})(?=\.|\s|$)", re.IGNORECASE)
 
 
@@ -89,6 +93,20 @@ def _effective_pitch(header: Header, key: str, binning_key: str) -> float | None
     if nina is not None and nina >= (1, 10):
         return pitch
     return None
+
+
+def add_catalog_pixel_size(header: Header) -> None:
+    """Add a nominal optical hint only where both pitch cards are absent."""
+    if "XPIXSZ" in header or "YPIXSZ" in header:
+        return
+    pitch = camera_pixel_size(header.get("INSTRUME"))
+    if pitch is not None:
+        for axis in ("X", "Y"):
+            header[f"{axis}PIXSZ"] = (pitch, _CATALOG_COMMENT)
+
+
+def pixel_size_from_catalog(header: Header) -> bool:
+    return "XPIXSZ" in header and header.comments["XPIXSZ"] == _CATALOG_COMMENT
 
 
 def read_optics(header: Header) -> PanelOptics:

@@ -30,7 +30,10 @@ from PySide6.QtWidgets import (
 
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.storage.project import PanelInspection, PanelSolveOutcome, ProjectPanel
-from astromosaic.ui.decimal_input import format_decimal, parse_decimal
+from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
+
+_PIXEL_SIZE = "Pixel size (µm)"
+_FOCAL_LENGTH = "Focal length (mm)"
 
 _WIDTHS = {
     "Panel": 160,
@@ -39,17 +42,15 @@ _WIDTHS = {
     "Solve result": 130,
     "Weight": 64,
     "Band": 65,
-    "Focal length (mm)": 133,
+    _PIXEL_SIZE: 120,
+    _FOCAL_LENGTH: 133,
     "Camera": 146,
     "Size (px)": 112,
     "Foreground": 125,
     "Sky mask": 110,
     "Link": 115,
     "Telescope": 150,
-    "Pixel X (µm)": 105,
-    "Pixel Y (µm)": 105,
-    "Optical X (″/px)": 121,
-    "Optical Y (″/px)": 121,
+    "Optical scale (″/px)": 151,
     "Embedded scale (″/px)": 154,
     "File type": 80,
     "Channels": 83,
@@ -60,8 +61,7 @@ _WIDTHS = {
     "BLANK": 75,
     "Embedded band": 120,
     "Embedded focal (mm)": 149,
-    "Embedded X (µm)": 129,
-    "Embedded Y (µm)": 129,
+    "Source pixel size (µm)": 158,
     "Suggested foreground": 148,
     "Mask sources": 160,
     "WCS source": 145,
@@ -81,7 +81,8 @@ VIEWS = {
         "Solve result",
         "Weight",
         "Band",
-        "Focal length (mm)",
+        _PIXEL_SIZE,
+        _FOCAL_LENGTH,
         "Camera",
         "Size (px)",
     ),
@@ -89,15 +90,12 @@ VIEWS = {
         "Panel",
         "Camera",
         "Telescope",
-        "Focal length (mm)",
-        "Pixel X (µm)",
-        "Pixel Y (µm)",
-        "Optical X (″/px)",
-        "Optical Y (″/px)",
+        _FOCAL_LENGTH,
+        _PIXEL_SIZE,
+        "Optical scale (″/px)",
         "Embedded scale (″/px)",
         "Embedded focal (mm)",
-        "Embedded X (µm)",
-        "Embedded Y (µm)",
+        "Source pixel size (µm)",
     ),
     "Files": (
         "Panel",
@@ -114,12 +112,7 @@ VIEWS = {
     ),
     "All properties": COLUMNS,
 }
-_OPTICS = {
-    "Focal length (mm)": "focal_length_mm",
-    "Pixel X (µm)": "pixel_size_x_um",
-    "Pixel Y (µm)": "pixel_size_y_um",
-}
-_EDITABLE = {"Weight", "Band", *_OPTICS}
+_EDITABLE = {"Weight", "Band", _FOCAL_LENGTH, _PIXEL_SIZE}
 _STAGES = {
     "existing-wcs": "Existing WCS",
     "gaia-dr3": "Gaia DR3",
@@ -138,6 +131,7 @@ class PanelRow:
     detail: str
     linked: bool
     source_linked: bool
+    catalog_pixel_size: bool
 
 
 def panel_row(
@@ -177,7 +171,6 @@ def panel_row(
 
     embedded = info.embedded_optics if info else PanelOptics()
     optics = embedded.with_overrides(panel.optics)
-    scale_x, scale_y = optics.scales_arcsec()
     descriptor = info.descriptor if info else None
     band = info.filter_name if info else None
     tag = panel.foreground_tag
@@ -205,16 +198,13 @@ def panel_row(
         "Sky mask": mask,
         "Link": ", ".join(attention) or "Linked",
         "Solve result": result,
-        "Focal length (mm)": optics.focal_length_mm,
-        "Pixel X (µm)": optics.pixel_size_x_um,
-        "Pixel Y (µm)": optics.pixel_size_y_um,
-        "Optical X (″/px)": scale_x,
-        "Optical Y (″/px)": scale_y,
+        _FOCAL_LENGTH: optics.focal_length_mm,
+        _PIXEL_SIZE: (optics.pixel_size_x_um, optics.pixel_size_y_um),
+        "Optical scale (″/px)": optics.scales_arcsec(),
         "Embedded scale (″/px)": info.embedded_scale_arcsec if info else None,
         "Embedded band": band,
         "Embedded focal (mm)": embedded.focal_length_mm,
-        "Embedded X (µm)": embedded.pixel_size_x_um,
-        "Embedded Y (µm)": embedded.pixel_size_y_um,
+        "Source pixel size (µm)": (embedded.pixel_size_x_um, embedded.pixel_size_y_um),
         "File type": source.path.suffix.lstrip(".").upper(),
         "Source path": str(source.path),
         "WCS sidecar": str(panel.wcs_sidecar.path) if panel.wcs_sidecar else None,
@@ -238,7 +228,10 @@ def panel_row(
                 "Mask sources": ", ".join(descriptor.mask_provenance) or None,
             }
         )
-    return PanelRow(panel, values, "\n".join(detail), not attention, statuses["Source"] == "Ready")
+    return PanelRow(
+        panel, values, "\n".join(detail), not attention, statuses["Source"] == "Ready",
+        info.catalog_pixel_size if info else False,
+    )
 
 
 class PanelTableModel(QAbstractTableModel):
@@ -289,6 +282,8 @@ class PanelTableModel(QAbstractTableModel):
             return None
         row, key = self.rows[index.row()], COLUMNS[index.column()]
         value = row.values.get(key)
+        if isinstance(value, tuple):
+            value = axis_value(value[0], value[1], self._view.locale())
         if role == _Role.CheckStateRole and key == "Sky":
             return Qt.CheckState.Checked if row.panel.include_sky else Qt.CheckState.Unchecked
         if role == _Role.EditRole:
@@ -304,14 +299,21 @@ class PanelTableModel(QAbstractTableModel):
         if role == _Role.ToolTipRole:
             if key in ("Panel", "WCS", "Link", "Solve result"):
                 return row.detail
-            if key in _OPTICS or key == "Band":
-                override = (
-                    row.panel.band_override
-                    if key == "Band"
-                    else getattr(row.panel.optics, _OPTICS[key])
-                )
+            if key in (_PIXEL_SIZE, _FOCAL_LENGTH, "Band"):
+                optics = row.panel.optics
+                override: str | float | None
+                if key == _PIXEL_SIZE:
+                    override = optics.pixel_size_x_um or optics.pixel_size_y_um
+                    if override is None and row.catalog_pixel_size:
+                        return (
+                            "Estimated from the camera catalog. Edit to override, or clear to reset."
+                        )
+                else:
+                    override = row.panel.band_override if key == "Band" else optics.focal_length_mm
                 origin = "Panel override" if override is not None else "Inherited"
                 return f"{origin}. Edit to override, or clear to inherit."
+            if key == "Source pixel size (µm)" and row.catalog_pixel_size:
+                return "Estimated from the camera catalog."
             if key == "Sky":
                 return "Include this panel in the sky layer"
             return str(value) if value is not None else None
@@ -338,9 +340,10 @@ class PanelTableModel(QAbstractTableModel):
                         raise ValueError("Enter a positive finite blend weight.")
                     updated = replace(panel, weight=number)
                 else:
-                    optics = replace(
-                        panel.optics,
-                        **{_OPTICS[key]: parse_decimal(entered, self._view.locale()) if entered else None},
+                    optic = parse_decimal(entered, self._view.locale()) if entered else None
+                    optics = (
+                        replace(panel.optics, pixel_size_x_um=optic, pixel_size_y_um=optic)
+                        if key == _PIXEL_SIZE else replace(panel.optics, focal_length_mm=optic)
                     )
                     updated = replace(panel, optics=optics)
             else:

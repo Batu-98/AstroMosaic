@@ -17,7 +17,12 @@ from uuid import uuid4
 
 import numpy as np
 
-from astromosaic.astrometry.hints import PanelOptics, positive_header_number, read_optics
+from astromosaic.astrometry.hints import (
+    PanelOptics,
+    pixel_size_from_catalog,
+    positive_header_number,
+    read_optics,
+)
 from astromosaic.astrometry.solve import (
     SolveOptions,
     SolverAttempt,
@@ -381,6 +386,7 @@ class PanelInspection:
     telescope_model: str | None = None
     embedded_scale_arcsec: float | None = None
     photo_color_hint: str = ""
+    catalog_pixel_size: bool = False
 
 
 def inspect_project_panel(panel: ProjectPanel, context: JobContext) -> PanelInspection:
@@ -409,6 +415,7 @@ def inspect_project_panel(panel: ProjectPanel, context: JobContext) -> PanelInsp
             else "EXIF/XMP sRGB" if photo is not None and photo.exif_srgb
             else "No photo profile declared"
         ),
+        pixel_size_from_catalog(header),
     )
     if panel.wcs_sidecar is not None:
         try:

@@ -159,10 +159,10 @@ def test_desktop_decimal_input_uses_its_locale(
             mosaic.settings()
 
         panel_settings.show_embedded_optics(PanelOptics(350, 3.75, 3.75))
-        assert panel_settings.pixel_size_x.text() == f"3{separator}75"
+        assert panel_settings.pixel_size.text() == f"3{separator}75"
         assert panel_settings.settings() == panel
-        panel_settings.pixel_size_x.setText(f"4{separator}25")
-        assert panel_settings.settings().optics.pixel_size_x_um == 4.25
+        panel_settings.pixel_size.setText(f"4{separator}25")
+        assert panel_settings.settings().optics == PanelOptics(pixel_size_x_um=4.25, pixel_size_y_um=4.25)
 
         table.properties.refresh([panel_row(panel, None, None, None)])
         weight = table.cell(0, "Weight")
@@ -646,10 +646,9 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
         assert isinstance(dialog, PanelSettings)
         dialog.weight.setText("1.5")
         assert dialog.focal_length.placeholderText() == "450 (embedded)"
-        assert dialog.pixel_size_x.placeholderText() == "3.75 (embedded)"
-        assert dialog.pixel_size_y.placeholderText() == "3.75 (embedded)"
+        assert dialog.pixel_size.placeholderText() == "3.75 (embedded)"
         assert dialog.focal_length.text() == "450"
-        assert dialog.pixel_size_x.text() == dialog.pixel_size_y.text() == "3.75"
+        assert dialog.pixel_size.text() == "3.75"
         dialog.focal_length.setText("500")
         dialog.wcs.setText(str(wcs))
         dialog.sky_mask.setText(str(mask))

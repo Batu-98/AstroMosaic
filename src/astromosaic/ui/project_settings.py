@@ -48,7 +48,7 @@ from astromosaic.storage.project import (
     default_composition,
     validate_composition,
 )
-from astromosaic.ui.decimal_input import format_decimal, parse_decimal
+from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 
 PANEL_FILES = "Linear panels (*.fits *.fit *.fts *.tif *.tiff *.xisf);;All files (*)"
 _OVERRIDES: tuple[ForegroundTag | None, ...] = (None, "mixed", "sky-only")
@@ -363,12 +363,11 @@ class PanelSettings(_SettingsDialog):
         self.camera_model = QLabel("Not available")
         self.camera_model.setTextFormat(Qt.TextFormat.PlainText)
         self.form.addRow("Camera (metadata)", self.camera_model)
-        self.pixel_size_x = self._optical_field(
-            "Effective X pixel size (µm)", panel.optics.pixel_size_x_um
+        pitch = axis_value(
+            panel.optics.pixel_size_x_um, panel.optics.pixel_size_y_um, self.locale()
         )
-        self.pixel_size_y = self._optical_field(
-            "Effective Y pixel size (µm)", panel.optics.pixel_size_y_um
-        )
+        self.pixel_size = self._optical_field("Pixel size (µm)", pitch)
+        self._legacy_pitch = pitch if isinstance(pitch, str) else None
         self.wcs = self._attachment("WCS sidecar", panel.wcs_sidecar, "WCS sidecar (*.json)")
         self.sky_mask = self._attachment(
             "FITS sky mask", panel.sky_mask, "FITS image (*.fits *.fit *.fts)"
@@ -387,22 +386,27 @@ class PanelSettings(_SettingsDialog):
         photo.addRow("Manual exposure (EV)", self.photo_ev)
         self.buttons()
 
-    def _optical_field(self, label: str, value: float | None) -> QLineEdit:
+    def _optical_field(self, label: str, value: float | str | None) -> QLineEdit:
         field = self.field(label, "" if value is None else value)
         if value is None:
             self._autofilled[field] = ""
-        field.setToolTip("Enter an override for this panel. Clear it to use embedded metadata.")
+        field.setToolTip("Enter an override for this panel. Clear it to use the source value.")
         return field
 
-    def show_embedded_optics(self, optics: PanelOptics, camera_model: str | None = None) -> None:
+    def show_embedded_optics(
+        self, optics: PanelOptics, camera_model: str | None = None, *, catalog_pitch: bool = False
+    ) -> None:
         self.camera_model.setText(camera_model or "Not available")
-        for field, value in (
-            (self.focal_length, optics.focal_length_mm),
-            (self.pixel_size_x, optics.pixel_size_x_um),
-            (self.pixel_size_y, optics.pixel_size_y_um),
+        pitch = axis_value(optics.pixel_size_x_um, optics.pixel_size_y_um, self.pixel_size.locale())
+        for field, value, origin in (
+            (self.focal_length, optics.focal_length_mm, "embedded"),
+            (self.pixel_size, pitch, "camera catalog estimate" if catalog_pitch else "embedded"),
         ):
-            text = format_decimal(value, field.locale()) if value is not None else ""
-            hint = f"{text} (embedded)" if text else "No usable embedded value"
+            text = (
+                value if isinstance(value, str)
+                else "" if value is None else format_decimal(value, field.locale())
+            )
+            hint = f"{text} ({origin})" if text else "No usable source value"
             field.setPlaceholderText(hint)
             field.setToolTip(f"{hint}. Edit to override. Clear to use the file value.")
             if field.text() == self._autofilled.get(field) and not field.isModified():
@@ -453,11 +457,12 @@ class PanelSettings(_SettingsDialog):
             return FileReference.capture(path)
 
         sky_mask = attachment(self.sky_mask, self.panel.sky_mask)
-        optics = PanelOptics(
-            self._optical_override(self.focal_length),
-            self._optical_override(self.pixel_size_x),
-            self._optical_override(self.pixel_size_y),
-        )
+        focal = self._optical_override(self.focal_length)
+        if self._legacy_pitch is not None and self.pixel_size.text() == self._legacy_pitch:
+            optics = replace(self.panel.optics, focal_length_mm=focal)
+        else:
+            pitch = self._optical_override(self.pixel_size)
+            optics = PanelOptics(focal, pitch, pitch)
         return replace(
             self.panel,
             weight=weight,

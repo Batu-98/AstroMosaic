@@ -13,7 +13,7 @@ from xml.etree import ElementTree
 from astropy.io import fits
 from tifffile import TiffPage
 
-from astromosaic.astrometry.hints import positive_header_number
+from astromosaic.astrometry.hints import add_catalog_pixel_size, positive_header_number
 from astromosaic.io.fits import optional_header_text
 
 _XMP_LIMIT = 128 * 1024
@@ -158,6 +158,8 @@ def read_tiff_metadata(
                 if model and model.isascii() and model.isprintable():
                     result["INSTRUME"] = (model[:68], "Embedded TIFF camera model")
                     break
+    if dimensions_match and zoom_valid:
+        add_catalog_pixel_size(result)
     fields = (exif, direct, xmp)
 
     def numbers(*keys: str) -> list[float | None]:

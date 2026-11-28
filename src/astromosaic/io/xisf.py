@@ -16,6 +16,7 @@ from astropy.io.fits.verify import VerifyError
 from numpy.typing import NDArray
 
 from astromosaic.astrometry.hints import (
+    add_catalog_pixel_size,
     nina_writer_version,
     positive_header_number,
     positive_number,
@@ -309,6 +310,7 @@ def open_xisf_panel(
 
         header = _fits_keywords(images[0])
         _add_image_properties(images[0], header)
+        add_catalog_pixel_size(header)
         provenance: tuple[str, ...] = ("finite-raw-pixels",)
         if coverage is not None:
             provenance += ("xisf-coverage-image",)

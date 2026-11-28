@@ -29,7 +29,12 @@ from astromosaic.astrometry.astap_probe import (
 )
 from astromosaic.astrometry.distortion import validate_models
 from astromosaic.astrometry.gaia_solve import GAIA_BROAD_SCALES, search_gaia, validate_gaia
-from astromosaic.astrometry.hints import PanelOptics, positive_header_number, read_optics
+from astromosaic.astrometry.hints import (
+    PanelOptics,
+    pixel_size_from_catalog,
+    positive_header_number,
+    read_optics,
+)
 from astromosaic.astrometry.solve_budget import (
     DEFAULT_PANEL_SECONDS,
     SolveBudget,
@@ -665,6 +670,8 @@ def solve_panel(
                 scale_origin = "embedded PIXSCALE"
             elif options.optics != PanelOptics():
                 scale_origin = "optical metadata with project overrides"
+            elif pixel_size_from_catalog(source.header):
+                scale_origin = "camera catalog estimate"
             else:
                 scale_origin = "embedded optical metadata"
         hints = {

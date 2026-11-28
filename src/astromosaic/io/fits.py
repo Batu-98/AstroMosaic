@@ -13,6 +13,7 @@ import numpy as np
 from astropy.io import fits
 from numpy.typing import NDArray
 
+from astromosaic.astrometry.hints import add_catalog_pixel_size
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
 
 _DEFAULT_TILE_BUDGET = 32 * 1024**2
@@ -50,7 +51,9 @@ class FitsTileSource:
 
     @property
     def header(self) -> fits.Header:
-        return self._hdu.header.copy()
+        header = self._hdu.header.copy()
+        add_catalog_pixel_size(header)
+        return header
 
     @staticmethod
     def tile_bytes(region: Region) -> int:

@@ -2179,3 +2179,8 @@ Copy this format into a new entry immediately above this template, preserving ch
 
 - **Checked** Verified the missing focal-plane pitch and tested a 5.94 µm override in a project copy. ASTAP received a 39.62° height hint. Panel 1 produced a candidate with 185 matches and insufficient strict edge support. Panel 2 produced no hinted candidate. Project and TIFF checksums matched.
 - **Next** Retain the result and verify recovery with an independently established effective scale and pointing when available. [Optical hint trial](docs/phase-3d.md#test1-optical-hint-trial)
+
+### 2026-11-28 - Bundled camera pitch and single-field optical edits
+
+- **Changed** Added an offline lookup from manufacturer camera specifications. TIFF, FITS and XISF inspection share the catalog fallback with plate solving. The panel table and settings offer one editable pixel-size field and display the inherited value or a legacy pair. [Camera catalog sources](docs/camera-pixel-sizes.md)
+- **Checked** The focused source tests verified metadata precedence, TIFF resampling guards, table edits, reset, and saved overrides. Next verify the copyable beta 36 Windows package on the two owner Test1 panels.

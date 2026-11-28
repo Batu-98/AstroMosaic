@@ -809,7 +809,9 @@ class ProjectWindow(QMainWindow):
             if self._panel_dialog is not None:
                 index, dialog = self._panel_dialog
                 info = self._inspections[index]
-                dialog.show_embedded_optics(info.embedded_optics, info.camera_model)
+                dialog.show_embedded_optics(
+                    info.embedded_optics, info.camera_model, catalog_pitch=info.catalog_pixel_size
+                )
                 dialog.band_override.setPlaceholderText(info.filter_name or "")
                 dialog.photo_source_info.setText(info.photo_color_hint or "Source unavailable")
         job.deleteLater()
@@ -1446,6 +1448,7 @@ class ProjectWindow(QMainWindow):
         dialog.show_embedded_optics(
             info.embedded_optics if info is not None else PanelOptics(),
             info.camera_model if info is not None else None,
+            catalog_pitch=info.catalog_pixel_size if info is not None else False,
         )
         if info is not None:
             dialog.band_override.setPlaceholderText(info.filter_name or "")

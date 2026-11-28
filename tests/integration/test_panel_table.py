@@ -182,7 +182,7 @@ def test_panel_grid_edits_and_appearance(
     fits.writeto(
         source,
         np.ones((8, 12), dtype=np.float32),
-        fits.Header({"FOCALLEN": 380, "XPIXSZ": 3.8, "INSTRUME": "Test camera", "FILTER": "R"}),
+        fits.Header({"FOCALLEN": 380, "INSTRUME": "Nikon Z 6II", "FILTER": "R"}),
     )
     project = MosaicProject((ProjectPanel(FileReference.capture(source)),))
     manifest = tmp_path / "test.astromosaic"
@@ -229,7 +229,16 @@ def test_panel_grid_edits_and_appearance(
         QTest.keyClick(table, Qt.Key.Key_Right)
         assert table.currentIndex() == table.cell(0, "Sky")
         assert table.cell(0, "WCS").data() == "Missing"
-        assert table.cell(0, "Camera").data() == "Test camera"
+        assert table.cell(0, "Camera").data() == "Nikon Z 6II"
+        pitch = table.cell(0, "Pixel size (µm)")
+        assert pitch.data() == "5.94" and not table.isColumnHidden(pitch.column())
+        assert "camera catalog" in pitch.data(Qt.ItemDataRole.ToolTipRole)
+        assert table.properties.setData(pitch, "4.25")
+        assert pitch.data() == "4.25"
+        assert window.project.panels[0].optics.pixel_size_x_um == 4.25
+        assert window.project.panels[0].optics.pixel_size_y_um == 4.25
+        assert table.properties.setData(pitch, "")
+        assert pitch.data() == "5.94"
         assert table.cell(0, "Size (px)").data() == "12 × 8"
         window.table_view.setCurrentText("Optics")
         focal = table.cell(0, "Focal length (mm)")
@@ -254,6 +263,7 @@ def test_panel_grid_edits_and_appearance(
         assert "positive" in window.status.text()
         assert table.properties.setData(table.cell(0, "Weight"), "1.5")
         assert table.properties.setData(table.cell(0, "Band"), "Ha")
+        assert table.properties.setData(pitch, "4.25")
         sky = table.cell(0, "Sky")
         table.setCurrentIndex(sky)
         QTest.keyClick(table, Qt.Key.Key_Space)
@@ -261,6 +271,7 @@ def test_panel_grid_edits_and_appearance(
         assert window._save()
         panel = load_project(manifest).panels[0]
         assert (panel.include_sky, panel.weight, panel.band_override) == (False, 1.5, "Ha")
+        assert panel.optics.pixel_size_x_um == panel.optics.pixel_size_y_um == 4.25
 
         dark = app.palette().color(QPalette.ColorRole.Window)
         assert dark.lightness() < 128
