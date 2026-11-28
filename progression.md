@@ -2190,3 +2190,8 @@ Copy this format into a new entry immediately above this template, preserving ch
 
 - **Checked** The first panel repeated a 185-match TAN under the standard policy with 1.684 px held-out P95 and two supported outer sectors. Local Gaia received the TAN center and catalog scale as hints and returned no qualified candidate. The scoped controls used temporary sidecars and the current source images.
 - **Next** Compare an independently solved reference or regional sky matches and preserve strict held-out verification for qualified geometry. [Test1 controls](docs/phase-3d.md#test1-edge-support-controls)
+
+### 2026-11-28 - Solve Test1 panel 1 in nine native tiles
+
+- **Checked** Verified all masked samples across the disjoint crops. Independent local searches solved the center with SIP-3 and passed its edge checks. Refit from the full-panel TAN passed the same checks for three tiles. The source and project checksums matched. [Nine-tile results](docs/phase-3d.md#test1-panel-1-nine-tile-solve)
+- **Next** Track the remaining association and held-out failures before attempting a whole-panel fit from regional evidence. [Test1 recovery](questions_open_topics.md#q-044---test1-masked-panels-time-out-in-blind-search)
