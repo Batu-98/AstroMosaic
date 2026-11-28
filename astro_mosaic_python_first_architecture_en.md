@@ -373,6 +373,7 @@ Record selected backend, fallback reason, dtype conversions, failed coordinate c
 | 8: Photo export and corrections | Full-resolution photo export, color profiles, exposure and brightness | See the [Phase 8 disposition](#106-phase-8-delivery-stages) for delivered and deferred criteria. |
 | 9: Desktop undo and redo | Reversible project edits, local mask and terrain editing, and safe restoration of worker results | Pass the [Phase 9A–9D gates](#107-phase-9-delivery-stages) for history, save state, resource bounds and Windows workflows. |
 | 10: Desktop workspace and preview workflow | Left navigation with dedicated Panels and Preview views, restored workspaces, project intake, solve review, linked sky outlines, and export review | Pass the [Phase 10A–10H gates](#108-phase-10-delivery-stages) at the Full HD reference and compact sizes, including native Windows source and portable workflows. |
+| 11: Wide-angle sky solving and mosaic merge | Overlapping solve windows, one continuous distortion-aware WCS per original panel, and a reproducible two-panel Test1 sky mosaic | Pass the [Phase 11A–11E gates](#109-phase-11-delivery-stages) for independent catalog and overlap accuracy, intended sky coverage, persistence and Windows delivery. |
 
 Memory and portability contracts begin in Phase 0; Phase 4 scales and verifies them. Do not postpone their architectural design until after the GUI or blend engine is complete.
 
@@ -511,6 +512,12 @@ Plan session-scoped undo and redo for the desktop. Begin with panel edits and th
 Use `0.1.0b28` and the 1920 × 1080 desktop as the reference. Measure the preview area and check accessibility in 10A. In 10B, add a left vertical menu to switch between dedicated Panels and Preview views, with a shared Command Panel and preview focus mode. Restore workspace settings and improve project intake in 10C. Add panel filtering and solve review in 10D, then preview scale and crop feedback in 10E. Link selection between the table and sky panel outlines in 10F. Review effective output settings before export in 10G and verify the whole workflow in 10H. [Detailed delivery and acceptance plan](docs/phase-10.md)
 
 Use the existing project history, render geometry and export contracts. Verify that desktop view settings and actions preserve saved-project compatibility and that representative exports agree with the Qt-free CLI. Check Full HD at 100%, 125% and 150% scaling, the compact layout, and CPU and OpenGL on Windows. [Project impact](docs/phase-10.md#project-impact) · [Windows acceptance](docs/phase-10.md#10h-windows-acceptance-and-handoff)
+
+### 10.9 Phase 11 Delivery Stages
+
+Use Test1 as the primary real-observation acceptance project. Freeze the two original panels, sky masks, intended merge footprint and audit samples in 11A. Recover regional catalog matches with overlapping source-resolution windows in 11B. Fit and qualify a continuous TAN/SIP WCS for each original panel in 11C. In 11D, measure independent overlap geometry and merge both sky panels using the composed output-to-source warp. In 11E, verify persistence, diagnostics, bounded work, and the copied Windows 11 x64 workflow. [Detailed plan and acceptance criteria](docs/phase-11.md)
+
+Persist the accepted panel WCS with its distortion and reconstruct the mosaic warp from the output grid and any qualified overlap correction. Preview and export sample original pixels through the same mapping. Keep separate geometry and photometric gates, preserve existing project behavior, and identify unsupported sky before qualifying a merge. [Proposed geometry decision](docs/adr/0033-wide-field-panel-wcs-and-sky-warp.md)
 
 ## 11. Validation and Acceptance Criteria
 

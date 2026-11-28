@@ -214,7 +214,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Edge-support control:** The first panel gives a provisional TAN fit under the standard policy, with 1.684 px held-out P95 and outer support in two sectors. The same fit's center and the catalog pitch did not qualify a hinted Gaia candidate. [Edge-support controls](docs/phase-3d.md#test1-edge-support-controls)
 - **Nine-tile control:** The independent center tile passed edge support. A separate fit initialized from the full-panel TAN passed in three tiles. The other six failed association or held-out accuracy in the initialized fit. [Nine-tile results](docs/phase-3d.md#test1-panel-1-nine-tile-solve)
 - **Current assumption:** The nominal pitch narrows the ASTAP scale search. Effective pitch and pointing for the processed TIFFs remain unverified.
-- **Next action / responsibility:** Replay with independently established pointing and effective scale when available, and record the result against the existing catalog and edge checks.
+- **Next action / responsibility:** Freeze Test1 and audit regions in Phase 11A, then compare overlapping solve windows against the disjoint baseline. Qualify the two original panel WCS solutions and measure a sky merge on the intended footprint. [Phase 11 delivery](docs/phase-11.md#delivery-and-acceptance)
 - **Closure condition:** Reproduce a qualified WCS with documented settings, or identify a specific limit with evidence from a correctly hinted replay.
 
 ### Q-040 - Desktop shortcut opens the legacy panel list
