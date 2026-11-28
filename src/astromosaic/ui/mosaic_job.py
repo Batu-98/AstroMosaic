@@ -541,7 +541,7 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
                 attachment_error = str(error)
         if saved is not None and saved.source_size != size:
             raise ValueError("The saved sky mask does not match the source dimensions.")
-        proposed = propose_mask(thumb, size, context) if self.propose else None
+        proposed = propose_mask(thumb, size, context)
         image = normalize_tile(thumb, size)
         context.check_cancelled()
         return MaskEditorFrame(image, saved, proposed, attachment_error)

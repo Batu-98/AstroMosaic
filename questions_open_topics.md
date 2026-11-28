@@ -193,6 +193,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Resolved Topics
 
+### Q-043 - Automatic sky masks on complex terrain
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-11-28 / 2026-11-28
+- **Affected workflow:** Phase 3D desktop sky mask proposal.
+- **Impact and evidence:** Test1 now retains 98.0% and 100.0% of the saved reference sky. The Paranal A and B proposals still select 6.9% and 1.7% of reference foreground as sky. Some brightly lit PA4 tree silhouettes produce gaps or no proposal. [Replay details](docs/phase-3d.md#beta-34-sky-mask-replay)
+- **Current assumption:** The bounded luminance detector proposes a sky boundary for review. The editor permits manual correction of gaps and false detections.
+- **Next action / responsibility:** Evaluate more representative labeled horizons and compare revised candidates on independently marked sky and foreground, including narrow-field sky-only controls.
+- **Closure condition:** Verified improvement on withheld complex horizons with measured false sky and retained sky, alongside preserved sky-only behavior.
+
 ### Q-040 - Desktop shortcut opens the legacy panel list
 
 - **Status / priority** Resolved / P2

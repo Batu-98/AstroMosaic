@@ -10,6 +10,7 @@ from time import monotonic
 from typing import cast
 
 from PySide6.QtCore import (
+    QPoint,
     QRect,
     QSettings,
     QSignalBlocker,
@@ -50,6 +51,7 @@ from shiboken6 import isValid
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import read_solution_diagnostics
 from astromosaic.core import Region
+from astromosaic.core.masks import FOREGROUND
 from astromosaic.display import DisplayFrame
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, SkyCalibrationRequirement
 from astromosaic.storage.project import (
@@ -247,7 +249,7 @@ class ProjectWindow(QMainWindow):
         view_menu.addAction("Reset Workspace", self._reset_workspace)
         panel_menu = self.menuBar().addMenu("&Panel")
         self.check_foreground = panel_menu.addAction("Check Foreground", self._check_foreground)
-        self.propose_mask = panel_menu.addAction("Propose Sky Mask…", self._propose_mask)
+        self.propose_mask = panel_menu.addAction("Auto Sky Mask…", self._propose_mask)
         layers_menu = self.menuBar().addMenu("&Layers")
         self.align_menu = layers_menu.addMenu("Align Foreground")
         self.review_points_action = self.align_menu.addAction(
@@ -342,6 +344,8 @@ class ProjectWindow(QMainWindow):
         more_menu = QMenu(more)
         self.relink_action = more_menu.addAction("Relink…", self._relink)
         self.mask_action = more_menu.addAction("Edit Sky Mask…", self._edit_mask)
+        more_menu.addAction(self.propose_mask)
+        panel_menu.insertAction(self.propose_mask, self.mask_action)
         more_menu.addSeparator()
         self.remove_action = more_menu.addAction("Remove Panel", self._remove)
         more.setMenu(more_menu)
@@ -386,6 +390,17 @@ class ProjectWindow(QMainWindow):
         controls.addLayout(solve_feedback)
         self._set_solve_summary("")
         self.panels = PanelTable()
+        self._panel_context_menu = QMenu(self.panels)
+        self._panel_context_menu.addAction(self.mask_action)
+        self._panel_context_menu.addAction(self.propose_mask)
+        self._panel_context_menu.addAction(self.check_foreground)
+        self._panel_context_menu.addSeparator()
+        self._context_panel_settings = self._panel_context_menu.addAction(
+            self.panel_button.text(), self._panel_settings
+        )
+        self._panel_context_menu.addAction(self.relink_action)
+        self._panel_context_menu.addAction(self.remove_action)
+        self.panels.panelMenuRequested.connect(self._popup_panel_context)
         self.table_view.currentTextChanged.connect(self.panels.show_view)
         self.panels.properties.panelEdited.connect(self._update_panel)
         self.panels.selectionModel().currentRowChanged.connect(self._selection_changed)
@@ -1031,9 +1046,8 @@ class ProjectWindow(QMainWindow):
             control.setEnabled(editable)
         self.mask_action.setEnabled(source_ready)
         self.check_foreground.setEnabled(source_ready)
-        self.propose_mask.setEnabled(
-            source_ready and self.project.panels[index].foreground_tag in ("mixed", "uncertain")
-        )
+        self.propose_mask.setEnabled(source_ready)
+        self._context_panel_settings.setEnabled(editable)
         self.revalidate_solve_action.setEnabled(source_ready and index in self.project.sky_indices())
         info = self._panel_inspection(index)
         self.solve_details_action.setEnabled(
@@ -1044,6 +1058,11 @@ class ProjectWindow(QMainWindow):
             )
         )
         self.solve_summary_details.setEnabled(self.solve_details_action.isEnabled())
+
+    @Slot(QPoint)
+    def _popup_panel_context(self, position: QPoint) -> None:
+        if self.panel_button.isEnabled():
+            self._panel_context_menu.popup(position)
 
     @Slot(object)
     def _select_preview_panel(self, path: Path) -> None:
@@ -2632,9 +2651,12 @@ class ProjectWindow(QMainWindow):
         current = mask.sky_fingerprint if mask is not None else None
         if panel.wcs_sidecar is not None and (panel.sky_mask is not None or previous != current):
             message += " Recompute or clear the WCS sidecar for the new mask revision."
+        override = panel.foreground_override
+        if override == "sky-only" and mask is not None and FOREGROUND in mask.labels:
+            override = None
         self._update_panel(
             job.index,
-            replace(panel, source_mask=mask, sky_mask=None),
+            replace(panel, source_mask=mask, sky_mask=None, foreground_override=override),
             summary=message,
             label="Edit Sky Mask",
         )

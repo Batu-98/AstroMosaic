@@ -104,19 +104,19 @@ def _horizon(
     if min(width, height) < 12 or np.count_nonzero(thumb.valid) < 0.3 * width * height:
         return empty
     samples = thumb.pixels[thumb.valid].astype(np.float64)
-    low, middle, high = np.percentile(samples, (5, 50, 95))
-    if high <= low:
-        return empty
-
-    image = np.where(thumb.valid, thumb.pixels.astype(np.float64), middle)
+    image = np.where(thumb.valid, thumb.pixels.astype(np.float64), np.median(samples))
     smooth = median_filter(image, size=3, mode="nearest")
     adjacent = thumb.valid[:-1] & thumb.valid[1:]
     differences = np.abs(np.diff(smooth, axis=0))[adjacent]
     noise = float(np.median(differences)) if differences.size else 0.0
-    threshold = max(3.0 * noise, 0.012 * (high - low))
+    column_low, column_high = np.percentile(smooth, (5, 95), axis=0)
+    # A bright sky glow in one part of the frame should not set the contrast floor elsewhere.
+    column_range = column_high - column_low
+    threshold = np.maximum(3.0 * noise, 0.012 * column_range)
 
     band = min(5, max(2, height // 48))
-    search = np.arange(max(2 * band, height // 9), min(height - 2 * band, 15 * height // 16) + 1)
+    # Search as far down as both ground-side bands have room to sample.
+    search = np.arange(max(2 * band, height // 9), height - 2 * band + 1)
     support = np.cumsum(thumb.valid, axis=0, dtype=np.int32)
     support = np.pad(support, ((1, 0), (0, 0)))
     prefix = np.pad(np.cumsum(smooth, axis=0), ((1, 0), (0, 0)))
@@ -132,7 +132,7 @@ def _horizon(
     levels = search[best]
     scores = strength[best, columns]
     polarity = contrast[best, columns] > 0
-    credible = scores >= threshold
+    credible = (scores > 0) & (scores >= threshold)
     neighbors = np.zeros(width, dtype=np.uint8)
     for offset in (-2, -1, 1, 2):
         center = slice(max(0, -offset), min(width, width - offset))
@@ -164,7 +164,7 @@ def _horizon(
     elif fraction >= 0.32:
         suggestion = "uncertain"
     # Strong steps need less padding around the boundary than low-contrast edges.
-    sharp = scores >= max(8 * noise, 0.10 * (high - low))
+    sharp = scores >= np.maximum(8 * noise, 0.10 * column_range)
     margin = np.where(sharp, max(2, band // 2), band + 1)
     return suggestion, levels, selected, margin
 

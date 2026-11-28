@@ -2152,3 +2152,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked** All three regressions failed before the fixes and passed afterward. The offscreen suite passed 292 tests with 11 skips. Native Windows passed 19 tests and two additional CPU and OpenGL zoom cases at simulated 150%. Ruff, scoped mypy, the Poetry lock check, and the M17, PA4 and SKY-07 outline baseline replays passed.
 - **Verified** Built the desktop and CLI from clean commit `ec1bac7f97b30db82ca2205cc0287316884dc884`. The portable M17 replay retained the raster under the outline limit and reduced its visible width from 69 to 57 px after 1:1. The copied desktop showed the calibration guidance and the CLI validated both panels. Updated the local shortcut to beta 33. [Windows build record](docs/windows-release.md#verification-status)
 - **Next** Track slow project storage and early export size checks in [Q-041](questions_open_topics.md#q-041---slow-project-storage-can-block-desktop-input) and [Q-042](questions_open_topics.md#q-042---export-review-checks-the-output-byte-limit-after-confirmation).
+
+### 2026-11-28 - Sky mask editor and automatic Test1 horizon recovery
+
+- **Changed** Expanded the mask editor, added a pointer-tracked brush outline, made foreground the complement of an applied sky selection, and added mask status and row actions in Panels. Automatic detection uses per-column contrast and searches closer to the image bottom.
+- **Checked** The focused source tests passed. Both real Test1 panels now suggest mixed content and recover 98.0% and 100.0% of the saved reference sky. [Mask replay](docs/phase-3d.md#beta-34-sky-mask-replay)
+- **Next** Verify the clean beta 34 package on Windows and retain difficult-horizon follow-up in [Q-043](questions_open_topics.md#q-043---automatic-sky-masks-on-complex-terrain).

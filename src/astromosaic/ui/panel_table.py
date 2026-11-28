@@ -16,7 +16,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QFont, QPainter, QPaintEvent, QPalette, QResizeEvent
+from PySide6.QtGui import QContextMenuEvent, QFont, QPainter, QPaintEvent, QPalette, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QLabel,
@@ -76,6 +76,7 @@ VIEWS = {
     "Overview": (
         "Panel",
         "Sky",
+        "Sky mask",
         "WCS",
         "Solve result",
         "Weight",
@@ -183,8 +184,13 @@ def panel_row(
     foreground = tag.replace("-", " ").capitalize() if tag else "Unchecked"
     if panel.foreground_override:
         foreground += " (manual)"
-    mask = "Edited" if panel.source_mask else "Attached" if panel.sky_mask else None
-    if mask is None and tag in ("mixed", "uncertain"):
+    mask = "None"
+    if panel.source_mask is not None:
+        mask = "Edited"
+    elif panel.sky_mask is not None:
+        status = statuses["Sky mask"]
+        mask = "FITS attached" if status == "Ready" else f"FITS {status.lower()}"
+    elif tag in ("mixed", "uncertain"):
         mask = "Needed"
     source = panel.source
     values: dict[str, object] = {
@@ -393,6 +399,8 @@ class _PinnedPanelCells(QWidget):
 
 
 class PanelTable(QTableView):
+    panelMenuRequested = Signal(QPoint)
+
     def __init__(self) -> None:
         super().__init__()
         self.properties = PanelTableModel(self)
@@ -455,6 +463,7 @@ class PanelTable(QTableView):
         status_labels = {
             "WCS": ("Unavailable", "Checking…"),
             "Solve result": tuple(_STAGES.values()),
+            "Sky mask": ("FITS attached", "FITS changed", "FITS missing", "FITS unavailable"),
         }
         for column, (name, width) in enumerate(_WIDTHS.items()):
             header_width = header.sectionSizeFromContents(column).width()
@@ -489,6 +498,21 @@ class PanelTable(QTableView):
         if self.horizontalScrollBar().value() > 0 and 0 <= point.x() < self.columnWidth(0):
             return self.properties.index(self.rowAt(point.y()), 0)
         return super().indexAt(point)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            index = self.currentIndex()
+            position = self.viewport().mapToGlobal(self.visualRect(index).center())
+        else:
+            index = self.indexAt(event.pos())
+            position = event.globalPos()
+        if index.isValid():
+            if index.row() != self.currentIndex().row():
+                self.setCurrentIndex(index)
+            self.panelMenuRequested.emit(position)
+            event.accept()
+        else:
+            event.ignore()
 
     def visualRect(self, index: _Index) -> QRect:
         rect = super().visualRect(index)

@@ -804,7 +804,8 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
     import os
     from time import monotonic
 
-    from PySide6.QtCore import QPoint, Qt, QTimer
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtGui import QContextMenuEvent, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -891,10 +892,23 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
 
     def adjust_proposal(dialog: MaskEditor) -> None:
         assert dialog.canvas.grid[15, 30] == SKY and dialog.canvas.grid[86, 58] == FOREGROUND
-        dialog.tool.setCurrentIndex(3)
+        dialog.undo_action.trigger()
+        assert not dialog.apply_button.isEnabled()
+        QTest.mouseClick(dialog.auto_button, left)
+        assert dialog.apply_button.isEnabled()
+        dialog.tool.setCurrentText("Erase Sky")
         dialog.radius.setValue(2)
-        QTest.mouseClick(dialog.canvas, left, pos=point(dialog, 30, 15))
-        assert dialog.canvas.grid[15, 30] == UNCLASSIFIED
+        center = point(dialog, 30, 15)
+        event = QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(center), QPointF(dialog.canvas.mapToGlobal(center)),
+            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(dialog.canvas, event)
+        brush = dialog.canvas.brush_rect()
+        assert brush.contains(center)
+        assert brush.width() == pytest.approx(5 * dialog.canvas.image_rect().width() / width)
+        QTest.mouseClick(dialog.canvas, left, pos=center)
+        assert dialog.canvas.grid[15, 30] == FOREGROUND
         QTest.mouseClick(dialog.apply_button, left)
 
     def trace_mask(dialog: MaskEditor) -> None:
@@ -904,7 +918,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         assert np.all(dialog.canvas.grid[:65] == SKY)
         assert np.all(dialog.canvas.grid[65:] == FOREGROUND)
         dialog.undo_action.trigger()
-        assert np.all(dialog.canvas.grid == UNCLASSIFIED) and not dialog.apply_button.isEnabled()
+        assert np.all(dialog.canvas.grid == FOREGROUND) and not dialog.apply_button.isEnabled()
         dialog.redo_action.trigger()
         assert np.all(dialog.canvas.grid[:65] == SKY)
         assert np.all(dialog.canvas.grid[65:] == FOREGROUND)
@@ -931,8 +945,22 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         rechecked = window.project.panels[0]
         assert rechecked.foreground_suggestion == "mixed"
         assert rechecked.foreground_tag == "sky-only"
-        assert not window.propose_mask.isEnabled()
+        assert window.propose_mask.isEnabled()
         set_tag(0)
+        assert not window.panels.isColumnHidden(window.panels.cell(0, "Sky mask").column())
+        assert window.panels.cell(0, "Sky mask").data() == "Needed"
+
+        window.panels.selectRow(1)
+        rect = window.panels.visualRect(window.panels.cell(0, "Sky mask"))
+        menu_event = QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, rect.center(),
+            window.panels.viewport().mapToGlobal(rect.center()),
+        )
+        QApplication.sendEvent(window.panels.viewport(), menu_event)
+        assert window.panels.currentIndex().row() == 0
+        assert window._panel_context_menu.isVisible()
+        assert window._panel_context_menu.actions()[:2] == [window.mask_action, window.propose_mask]
+        window._panel_context_menu.close()
 
         with monkeypatch.context() as patch:
             patch.setattr(mosaic_job, "read_thumbnail", pause)
@@ -943,9 +971,18 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
             until(lambda: window.job is None)
         assert window.status.text() == "Sky mask cancelled."
         assert window.project.panels[0].source_mask is None
+        set_tag(2)
         with_mask_dialog(window.propose_mask.trigger, adjust_proposal)
         first_mask = window.project.panels[0].source_mask
-        assert first_mask is not None and first_mask.grid()[15, 30] == UNCLASSIFIED
+        assert first_mask is not None and first_mask.grid()[15, 30] == FOREGROUND
+        assert UNCLASSIFIED not in first_mask.labels
+        assert window.panels.cell(0, "Sky mask").data() == "Edited"
+        assert window.project.panels[0].foreground_tag == "mixed"
+        region = Region(0, 0, width, height)
+        with open_panel(source, sky_mask=first_mask) as sky_source:
+            sky_valid = sky_source.read_tile(region).valid
+        with open_panel(source, foreground_mask=first_mask) as foreground_source:
+            np.testing.assert_array_equal(foreground_source.read_tile(region).valid, ~sky_valid)
 
         window.panels.selectRow(1)
         set_tag(1)
@@ -963,7 +1000,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         assert window.project.panels[1].foreground_override == "mixed"
 
         def check_reopened(dialog: MaskEditor) -> None:
-            assert dialog.canvas.grid[15, 30] == UNCLASSIFIED
+            assert dialog.canvas.grid[15, 30] == FOREGROUND
             assert dialog.canvas.grid[20, 60] == SKY and dialog.canvas.grid[86, 58] == FOREGROUND
             dialog.reject()
 

@@ -57,7 +57,7 @@ Choose an available **Sky band** for a band-specific preview and export. Panels 
 
 Choose **XISF mosaic** in the export dialog for a single file containing linear samples and coverage. **Add Panels** can reopen the exported sky image or another supported uncompressed XISF file. [XISF interchange](phase-5a.md)
 
-For a mixed panel, choose **Panel → Propose Sky Mask** and review the overlay, or draw the mask with **More → Edit Sky Mask**. Use **Panel Settings** to override the foreground tag. [Mixed-panel workflow](phase-3d.md#desktop-workflow)
+For a mixed panel, right-click its row and choose **Auto Sky Mask** or **Edit Sky Mask**. Select the sky and apply the mask. The remaining valid area becomes foreground. The **Sky mask** column shows the panel's current mask status. [Mixed-panel workflow](phase-3d.md#desktop-workflow)
 
 After **Layers → Align Foreground → Match Translations**, use **Foreground Alignment Details** to inspect paired panels, overlap support, correlation and rejection reasons. Select a pair and choose **Inspect Mask A** or **Inspect Mask B** to open its saved mask. Use **Review Control Points** to mark or refine shared terrain and fit a translation or similarity. [Foreground diagnostics](phase-6.md#local-foreground-diagnostics-results) · [Control point editing](phase-7.md#review-and-edit-control-points-in-the-desktop)
 

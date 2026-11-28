@@ -81,6 +81,23 @@ def test_foreground_check_distinguishes_partial_horizon_and_smooth_sky() -> None
     assert not np.any((mask.grid() == SKY) & partial)
 
 
+def test_horizon_near_bottom_survives_varying_sky_brightness() -> None:
+    width, height = 240, 200
+    y, x = np.mgrid[:height, :width]
+    glow = 0.2 + 3 * (x / width) ** 4
+    horizon = 189 + 3 * np.sin(x / 19)
+    ground = y >= horizon
+    pixels = np.where(ground, 0.06, glow + 0.002 * y).astype(np.float32)
+    thumb = Tile(Region(0, 0, width, height), pixels, np.ones(ground.shape, dtype=np.bool_))
+
+    assert suggest_foreground(thumb) == "mixed"
+    mask = propose_mask(thumb, (width, height), JobContext())
+    assert mask is not None
+    selected = mask.grid() == SKY
+    assert not np.any(selected & ground)
+    assert np.count_nonzero(selected) > 0.97 * np.count_nonzero(~ground)
+
+
 def test_thumbnail_and_source_mask_share_grid_across_tile_boundaries(tmp_path: Path) -> None:
     width, height, edge = 533, 171, 32
     y, x = np.mgrid[:height, :width]

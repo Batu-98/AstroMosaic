@@ -2,7 +2,7 @@
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -16,14 +16,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astromosaic.core.masks import FOREGROUND, SKY, UNCLASSIFIED, SourceMask, paint_stroke
+from astromosaic.core.masks import FOREGROUND, SKY, SourceMask, paint_stroke
 from astromosaic.display import DEFAULT_MIDTONES, stretch_rgba
 from astromosaic.ui.draft_history import add_draft_history_controls
 from astromosaic.ui.edit_history import EditHistory
 from astromosaic.ui.mosaic_job import MaskEditorFrame
 
-_COLORS = np.array([(175, 129, 214, 90), (64, 183, 231, 95), (246, 161, 67, 130)], dtype=np.uint8)
-_TOOLS = (None, SKY, FOREGROUND, UNCLASSIFIED)
+_COLORS = np.array([(246, 161, 67, 78), (64, 183, 231, 110), (246, 161, 67, 78)], dtype=np.uint8)
+_TOOLS = (None, SKY, FOREGROUND)
 
 
 class _MaskCanvas(QWidget):
@@ -34,14 +34,15 @@ class _MaskCanvas(QWidget):
         self.setMinimumSize(360, 260)
         self.setAccessibleName("Panel sky mask overlay")
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.source_size = frame.image.output_size
         self.width_cells, self.height_cells = frame.image.size
         self._base = self._image(stretch_rgba(frame.image, DEFAULT_MIDTONES / 100).tobytes())
         self._uncovered = frame.image.rgba[..., 3] == 0
-        initial = frame.proposed or frame.saved
         self._initial_labels = (
-            initial.labels if initial is not None else bytes(self.width_cells * self.height_cells)
+            frame.saved.labels if frame.saved is not None
+            else bytes((FOREGROUND,)) * (self.width_cells * self.height_cells)
         )
         self.history = EditHistory(self._initial_labels)
         self.grid = np.zeros((self.height_cells, self.width_cells), dtype=np.uint8)
@@ -49,6 +50,7 @@ class _MaskCanvas(QWidget):
         self.radius = 8
         self.show_overlay = True
         self._point: tuple[int, int] | None = None
+        self._hover: QPointF | None = None
         self._restore_grid()
 
     def _image(self, rgba: bytes) -> QImage:
@@ -66,6 +68,10 @@ class _MaskCanvas(QWidget):
 
     def reset_edits(self) -> None:
         if not self.painting and self.history.commit(self._initial_labels, "Reset Edits"):
+            self._restore_grid()
+
+    def use_proposal(self, mask: SourceMask) -> None:
+        if not self.painting and self.history.commit(mask.labels, "Auto Sky Mask"):
             self._restore_grid()
 
     def undo(self) -> None:
@@ -97,11 +103,34 @@ class _MaskCanvas(QWidget):
         painter = QPainter(self)
         try:
             painter.fillRect(self.rect(), QColor("#131b25"))
-            painter.drawImage(self.image_rect(), self._base)
+            rect = self.image_rect()
+            painter.drawImage(rect, self._base)
             if self.show_overlay:
-                painter.drawImage(self.image_rect(), self._overlay)
+                painter.drawImage(rect, self._overlay)
+            brush = self.brush_rect()
+            if not brush.isEmpty():
+                painter.setClipRect(rect)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                for color, width in ((Qt.GlobalColor.black, 3), (Qt.GlobalColor.white, 1)):
+                    painter.setPen(QPen(color, width))
+                    painter.drawEllipse(brush)
         finally:
             painter.end()
+
+    def brush_rect(self) -> QRectF:
+        rect = self.image_rect()
+        if self.tool is None or self._hover is None or not rect.contains(self._hover):
+            return QRectF()
+        x, y = self._cell(self._hover)
+        cell_width = rect.width() / self.width_cells
+        cell_height = rect.height() / self.height_cells
+        radius = self.radius + 0.5
+        return QRectF(
+            rect.x() + (x + 0.5 - radius) * cell_width,
+            rect.y() + (y + 0.5 - radius) * cell_height,
+            2 * radius * cell_width,
+            2 * radius * cell_height,
+        )
 
     def _cell(self, position: QPointF) -> tuple[int, int]:
         rect = self.image_rect()
@@ -122,9 +151,13 @@ class _MaskCanvas(QWidget):
         if event.type() == QEvent.Type.UngrabMouse and self.painting:
             self._point = None
             self._restore_grid()
+        if event.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
+            self._hover = None
+            self.update()
         return super().event(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        self._hover = event.position()
         if event.button() == Qt.MouseButton.LeftButton and self.image_rect().contains(
             event.position()
         ):
@@ -132,10 +165,14 @@ class _MaskCanvas(QWidget):
             self.edited.emit()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        self._hover = event.position()
         if self._point is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self._paint_to(event.position())
+        else:
+            self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._hover = event.position()
         if self._point is not None and event.button() == Qt.MouseButton.LeftButton:
             self._paint_to(event.position())
             self._point = None
@@ -150,29 +187,33 @@ class MaskEditor(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Sky mask — {name}")
-        self.resize(820, 660)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+        work = parent.screen().availableGeometry()
+        self.resize(min(1440, round(work.width() * 0.9)), min(960, round(work.height() * 0.88)))
+        self._saved = frame.saved
+        self._proposal = frame.proposed
         self.result_mask: SourceMask | None = None
         self.canvas = _MaskCanvas(frame, self)
 
         layout = QVBoxLayout(self)
-        if frame.attachment_error is not None or attached or proposed:
-            if frame.attachment_error is not None:
-                message = f"Attached FITS mask could not be displayed. {frame.attachment_error}"
-            elif attached:
-                message = "Applying edits replaces the attached FITS mask with the editable grid."
-            elif frame.proposed is None:
-                message = "No reliable horizon found. Trace the horizon or paint the mask."
-            else:
-                message = "Review the proposed horizon before applying the mask."
-            notice = QLabel(message)
+        if frame.attachment_error is not None or attached:
+            message = (
+                f"Attached FITS mask could not be displayed. {frame.attachment_error}"
+                if frame.attachment_error is not None
+                else "Applying edits replaces the FITS attachment in this project."
+            )
+            notice = QLabel(message, self)
             notice.setTextFormat(Qt.TextFormat.PlainText)
             notice.setWordWrap(True)
             layout.addWidget(notice)
-        layout.addWidget(self.canvas, 1)
 
         controls = QHBoxLayout()
+        self.auto_button = QPushButton("Auto Sky Mask")
+        self.auto_button.setAutoDefault(False)
+        self.auto_button.clicked.connect(self._use_proposal)
+        controls.addWidget(self.auto_button)
         self.tool = QComboBox()
-        self.tool.addItems(["Trace horizon", "Paint sky", "Paint foreground", "Paint unclassified"])
+        self.tool.addItems(["Trace Horizon", "Paint Sky", "Erase Sky"])
         self.tool.setAccessibleName("Mask tool")
         self.tool.currentIndexChanged.connect(self._tool_changed)
         controls.addWidget(self.tool)
@@ -181,9 +222,12 @@ class MaskEditor(QDialog):
         self.radius.setValue(self.canvas.radius)
         self.radius.setSuffix(" cells")
         self.radius.setAccessibleName("Brush radius")
+        radius_label = QLabel("Radius")
+        radius_label.setBuddy(self.radius)
+        controls.addWidget(radius_label)
         self.radius.valueChanged.connect(self._set_radius)
         controls.addWidget(self.radius)
-        self.tool.setCurrentIndex(1 if frame.proposed is not None or frame.saved is not None else 0)
+        self.tool.setCurrentIndex(1 if frame.saved is not None or proposed else 0)
         self._tool_changed(self.tool.currentIndex())
         controls.addStretch()
         overlay = QCheckBox("Show mask")
@@ -198,12 +242,15 @@ class MaskEditor(QDialog):
         self.reset_button.clicked.connect(self.canvas.reset_edits)
         controls.addWidget(self.reset_button)
         layout.addLayout(controls)
+        self.guidance = QLabel("Select the sky. The remaining valid area becomes foreground.")
+        self.guidance.setWordWrap(True)
+        layout.addWidget(self.guidance)
+        layout.addWidget(self.canvas, 1)
 
         width, height = frame.image.size
         legend = QLabel(
             '<span style="color: #40b7e7">■</span> Sky &nbsp; '
-            '<span style="color: #f6a143">■</span> Foreground &nbsp; '
-            '<span style="color: #af81d6">■</span> Unclassified'
+            '<span style="color: #f6a143">■</span> Outside sky'
             f" &nbsp;&nbsp; {width} × {height} mask cells"
         )
         layout.addWidget(legend)
@@ -221,14 +268,28 @@ class MaskEditor(QDialog):
             remove.clicked.connect(self._remove)
         layout.addWidget(buttons)
         self.canvas.edited.connect(self._update_actions)
+        if proposed:
+            self._use_proposal()
         self._update_actions()
 
     def _tool_changed(self, index: int) -> None:
         self.canvas.tool = _TOOLS[index]
         self.radius.setEnabled(self.canvas.tool is not None)
+        self.canvas.update()
 
     def _set_radius(self, radius: int) -> None:
         self.canvas.radius = radius
+        self.canvas.update()
+
+    def _use_proposal(self) -> None:
+        proposal = self._proposal
+        if proposal is None:
+            self.guidance.setText("No reliable horizon found. Trace the horizon or paint the sky.")
+            return
+        self.canvas.use_proposal(proposal)
+        self.guidance.setText(
+            "Review the proposed sky and fill any gaps. The remaining valid area becomes foreground."
+        )
 
     def _show_overlay(self, visible: bool) -> None:
         self.canvas.show_overlay = visible
@@ -237,15 +298,20 @@ class MaskEditor(QDialog):
     def _update_actions(self) -> None:
         idle = not self.canvas.painting
         self.tool.setEnabled(idle)
+        self.auto_button.setEnabled(idle)
         self.radius.setEnabled(idle and self.canvas.tool is not None)
         self.undo_action.setText("Undo (history limit reached)" if self.canvas.history.limit_reached else "Undo")
         self.undo_action.setEnabled(idle and self.canvas.history.undo_label is not None)
         self.redo_action.setEnabled(idle and self.canvas.history.redo_label is not None)
         self.reset_button.setEnabled(idle)
-        self.apply_button.setEnabled(idle and bool(self.canvas.grid.any()))
+        self.apply_button.setEnabled(idle and bool(np.any(self.canvas.grid == SKY)))
 
     def _apply(self) -> None:
-        self.result_mask = SourceMask(self.canvas.source_size, self.canvas.history.value)
+        if self._saved is not None and self._saved.labels == self.canvas.history.value:
+            self.result_mask = self._saved
+        else:
+            labels = np.where(self.canvas.grid == SKY, SKY, FOREGROUND).astype(np.uint8)
+            self.result_mask = SourceMask(self.canvas.source_size, labels.tobytes())
         self.accept()
 
     def _remove(self) -> None:
