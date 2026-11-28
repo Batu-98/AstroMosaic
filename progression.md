@@ -2185,3 +2185,8 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed** Added an offline lookup from manufacturer camera specifications. TIFF, FITS and XISF inspection share the catalog fallback with plate solving. The panel table and settings offer one editable pixel-size field and display the inherited value or a legacy pair. [Camera catalog sources](docs/camera-pixel-sizes.md)
 - **Checked** The focused source tests verified metadata precedence, TIFF resampling guards, table edits, reset, and saved overrides. Next verify the copyable beta 36 Windows package on the two owner Test1 panels.
 - **Verified** The full source suite passed 294 tests with 11 skips. The four native table tests, scoped source mypy, Ruff, and the Poetry lock check passed. The copied Windows desktop on the secondary display read both Test1 pitches, saved and reopened a 6 µm manual edit, and restored 5.94 µm after clearing it. The copied CLI inspected both raw inputs at 5.94 µm and 24.504 arcsec/pixel. Launcher versions and hashes match their records. The desktop shortcut points to beta 36. [Windows build records](docs/windows-release.md#verification-status)
+
+### 2026-11-28 - Compare Test1 edge-support recovery paths
+
+- **Checked** The first panel repeated a 185-match TAN under the standard policy with 1.684 px held-out P95 and two supported outer sectors. Local Gaia received the TAN center and catalog scale as hints and returned no qualified candidate. The scoped controls used temporary sidecars and the current source images.
+- **Next** Compare an independently solved reference or regional sky matches and preserve strict held-out verification for qualified geometry. [Test1 controls](docs/phase-3d.md#test1-edge-support-controls)

@@ -63,3 +63,9 @@ The exported TIFFs identify a Nikon Z 6II and Sequator. They retain the focal le
 Setting both pixel-size overrides to 5.94 µm in a project copy yields about 24.50 arcsec/pixel from the embedded 50 mm focal length. ASTAP receives a vertical field of view of 39.62°. The hinted Seiza/Gaia route also requires pointing.
 
 ASTAP D20 returned a candidate on the first panel with 185 unique matches. Strict edge validation rejected it with held-out outer support in two sectors. ASTAP found no candidate on the second panel with this field-of-view hint. Both blind fallback searches again timed out on each panel. The project and TIFF checksums matched after the trial.
+
+### Test1 edge-support controls
+
+With the same first panel, saved mask, and automatic beta 36 camera pitch, a local control without the strict edge requirement accepted a TAN fit. It retained 185 unique matches and 37 held-out matches. The outer 10 held-out stars covered only two sectors. The strict policy requires three sectors. Whole-field held-out P95 was 1.684 native pixels, and the edge P95 was unavailable. The control is suitable for evaluating a preview or obtaining a pointing seed.
+
+Using the TAN center at ICRS (259.36772°, −23.24248°) and the catalog pitch as hints still left the local Gaia search with eight candidate matches and a 0.029 false-match probability when the probe budget ran out. The strict test produced no accepted solution. The next comparison can use a confirmed unstacked reference or regional sky matches, including held-out matches near the usable edges, and can use shared stars to seed panel 2. Keep the panel's measured geometry and the preview-only control distinct.
