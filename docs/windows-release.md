@@ -53,7 +53,9 @@ Download public DSS reference images from their archives for optional reproducti
 
 ## Verification status
 
-The local checkout retains beta 28 through beta 35 in `dist/`. Earlier local packages and versioned build copies are in the sibling cleanup archive. Paths in older entries record the locations used for verification.
+The local checkout retains beta 28 through beta 36 in `dist/`. Earlier local packages and versioned build copies are in the sibling cleanup archive. Paths in older entries record the locations used for verification.
+
+Beta 36 is in `dist/AstroMosaic-0.1.0b36-windows-x64/` and `dist/astromosaic-cli-0.1.0b36-windows-x64/`. The build records identify clean source commit `5e06b51a5ce6c295ca5c4f800ac23b8bac19f088` and build start `2026-11-28T20:37:16.9295036+03:00`. The desktop SHA-256 is `1033C43255FBCA189D40F9CEB3824227426489CAEC86E4E1CB713EEE41EA8D76`. The console SHA-256 is `1B8741D949514B15ECCBAA222E9196D306ADAF21AE1C1440037CBE00E56679C2`. The copied desktop detected 5.94 µm on both Test1 panels and passed a manual table edit, save, reopen and clear on the secondary display. The copied console reported 5.94 µm and 24.504 arcsec/pixel on both source TIFFs. The desktop shortcut points to the beta 36 launcher. [Camera catalog sources](camera-pixel-sizes.md)
 
 Beta 35 is in `dist/AstroMosaic-0.1.0b35-windows-x64/` and `dist/astromosaic-cli-0.1.0b35-windows-x64/`. The build records identify clean commit `c732680444cd19961a15497876e040086b5672da` and build start `2026-11-28T18:18:05.3634870+03:00`. The desktop SHA-256 is `29CDC0D6012BEA5E887E1CB40A3D83493431955070B64B1BFEDD45444FEC35CA`. The console SHA-256 is `ACB82F372C3C9E025B20D2ADABE2EB1C91B832210EE2015D1FE760DFF2018F16`. The copied desktop reproduced both Test1 proposals and saved a foreground-only selection. The copied CLI validated both M17 panels. The desktop shortcut points to the verified beta 35 launcher. [Mask verification](phase-3d.md#beta-34-sky-mask-replay)
 
