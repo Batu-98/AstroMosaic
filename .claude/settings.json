@@ -1,38 +1,4 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(.venv/Scripts/pytest.exe:*)",
-      "Bash(.venv/Scripts/ruff.exe:*)",
-      "Bash(.venv/Scripts/mypy.exe:*)",
-      "Bash(.venv/Scripts/python.exe -m pytest:*)",
-      "Bash(.venv/Scripts/python.exe -m astromosaic --version)",
-      "Bash(git status:*)",
-      "Bash(git diff:*)",
-      "Bash(git log:*)",
-      "Bash(git show:*)",
-      "Bash(git branch:*)",
-      "Bash(poetry check:*)",
-      "PowerShell(.\\.venv\\Scripts\\pytest.exe:*)",
-      "PowerShell(.\\.venv\\Scripts\\ruff.exe:*)",
-      "PowerShell(.\\.venv\\Scripts\\mypy.exe:*)",
-      "PowerShell(git status:*)",
-      "PowerShell(git diff:*)",
-      "PowerShell(git log:*)",
-      "PowerShell(poetry check:*)"
-    ],
-    "deny": [
-      "Read(./data/**)",
-      "Read(./output/**)",
-      "Read(./**/*.fit)",
-      "Read(./**/*.fits)",
-      "Read(./**/*.fts)",
-      "Read(./**/*.xisf)",
-      "Read(./**/*.tif)",
-      "Read(./**/*.tiff)",
-      "Read(./**/*.TIF)",
-      "Read(./.env)"
-    ]
-  },
+{  
   "hooks": {
     "PreToolUse": [
       {
