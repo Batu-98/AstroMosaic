@@ -31,6 +31,7 @@ from astromosaic.geometry import (
 )
 from astromosaic.geometry.footprint import PixelBounds, raster_bounds, tan_footprint, zea_footprint
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
+from astromosaic.geometry.warp import TileWarp
 from astromosaic.io import TIFF_SUFFIXES, XISF_SUFFIX, PanelSource, SkyMask, open_panel
 from astromosaic.io.decode_cache import CachedPanelSource, CacheLevel, default_decode_cache
 from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
@@ -658,7 +659,12 @@ class _PreparedMosaic:
 
         def make_mapper() -> Callable[[_Panel], _Coordinates]:
             x, y = raster_pixels(region, scale, origin)
-            sky = TileSky.from_pixels(self.target, x, y)
+            # A sparse verified node grid, or exact evaluation for tiles too small for one.
+            mapping: TileWarp | TileSky | None = TileWarp.from_region(
+                self.target, region, scale, origin
+            )
+            if mapping is None:
+                mapping = TileSky.from_pixels(self.target, x, y)
             inside = None
             if sky_height is not None:
                 inside = (
@@ -667,7 +673,7 @@ class _PreparedMosaic:
 
             def locate(panel: _Panel) -> _Coordinates:
                 shift = panel.correction.shift if panel.correction else (0.0, 0.0)
-                px, py, usable = sky.in_panel(panel.geometry, shift)
+                px, py, usable = mapping.in_panel(panel.geometry, shift)
                 if inside is not None:
                     usable &= inside
                 return px, py, usable

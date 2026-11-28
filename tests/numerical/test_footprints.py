@@ -10,6 +10,7 @@ from astropy.wcs import WCS, Sip
 from astromosaic.core import Region
 from astromosaic.geometry import PanelGeometry, TileSky, tan_output_wcs
 from astromosaic.geometry.footprint import tan_footprint
+from astromosaic.geometry.warp import TileWarp
 from astromosaic.photometry import PanelCorrection
 from astromosaic.pipeline import mosaic
 from astromosaic.pipeline.mosaic import RenderSpec, _Coordinates, preview_mosaic, render_mosaic
@@ -92,16 +93,30 @@ def test_tan_selection_preserves_shifted_cropped_mosaic_and_keeps_sip(
     )
     monkeypatch.setattr(mosaic, "refine_panels", lambda *_args: fitted)
 
+    # Count one mapping per panel and tile, whether from the warp grid or exact evaluation.
     counts = {"tan": 0, "sip": 0}
-    locate = TileSky.in_panel
+    nested = [False]
+    locate, warp_locate = TileSky.in_panel, TileWarp.in_panel
 
     def count_mapping(
         self: TileSky, geometry: PanelGeometry, shift: tuple[float, float]
     ) -> _Coordinates:
-        counts["sip" if geometry.wcs.has_distortion else "tan"] += 1
+        if not nested[0]:
+            counts["sip" if geometry.wcs.has_distortion else "tan"] += 1
         return locate(self, geometry, shift)
 
+    def count_warp(
+        self: TileWarp, geometry: PanelGeometry, shift: tuple[float, float]
+    ) -> _Coordinates:
+        counts["sip" if geometry.wcs.has_distortion else "tan"] += 1
+        nested[0] = True
+        try:
+            return warp_locate(self, geometry, shift)
+        finally:
+            nested[0] = False
+
     monkeypatch.setattr(TileSky, "in_panel", count_mapping)
+    monkeypatch.setattr(TileWarp, "in_panel", count_warp)
     selected = tmp_path / "selected.fits"
     result = render_mosaic(sources, selected, spec, sky_masks={1: mask}, refinement=controls)
     assert 0 < counts["tan"] < result.tiles
