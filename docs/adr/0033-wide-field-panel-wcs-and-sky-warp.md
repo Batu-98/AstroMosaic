@@ -1,6 +1,6 @@
 # ADR-0033 — Persist wide-angle panel geometry and compose the sky warp
 
-**Status** Proposed for Phase 11.
+**Status** Superseded on 2026-11-29 by [ADR-0034](0034-nightscape-product-reorientation.md) and stages R2–R4 of the [reorientation plan](../core_base_update.md). The camera-model geometry decision follows as ADR-0035 in R3.
 
 Use overlapping source-pixel windows to collect verified correspondences for one continuous WCS per original panel. Save the accepted panel WCS and its distortion in the source- and mask-bound WCS sidecar. Keep window fits and support as evidence. Repeated stars in overlapping windows contribute one observation per panel, with held-out auditing kept independent of application-controlled fitting. [Phase 11 delivery gates](../phase-11.md#delivery-and-acceptance)
 

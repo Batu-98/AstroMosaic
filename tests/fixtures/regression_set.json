@@ -1,0 +1,202 @@
+{
+  "schema_version": 1,
+  "sets": [
+    {
+      "name": "test1",
+      "purpose": "Primary gate: two masked 50 mm RGB TIFF panels; Panel 2 must be placed without its own blind solve.",
+      "folder": "tests",
+      "status": "recorded",
+      "files": [
+        {
+          "name": "test1.astromosaic",
+          "size_bytes": 263853,
+          "sha256": "bfdcfc5ccfbf2479d9d49ddc13084ca499d6c4695db459568153131babdc079c"
+        },
+        {
+          "name": "s50_p1.tif",
+          "size_bytes": 147064950,
+          "sha256": "51b7352385ddc496b912c1d841079f8036e5013194c140ddac884b65eb2bbbf0"
+        },
+        {
+          "name": "s50_p2.tif",
+          "size_bytes": 147064950,
+          "sha256": "1bc6b19d02bc841b3b85f6118a145212faf3d2abc01676d610d9e40fa7e26afa"
+        }
+      ]
+    },
+    {
+      "name": "panaroma1",
+      "purpose": "Owner 23-panel Nikon D5300 24 mm NEF set in three rows; camera RAW, multi-anchor placement, sky-only row.",
+      "folder": "data/panaroma1/nef-raw-files",
+      "status": "recorded",
+      "files": [
+        {
+          "name": "DSC_4033.NEF",
+          "size_bytes": 29735283,
+          "sha256": "24c5dcaaa770cf3ab7500ea96fdbc86ea5e8fe93301e0ac6a7de51f261920dc9"
+        },
+        {
+          "name": "DSC_4034.NEF",
+          "size_bytes": 27682492,
+          "sha256": "5b04ba0cb1b5e39cff06a20292dca2660b7825b358c10047110b401b050e9778"
+        },
+        {
+          "name": "DSC_4035.NEF",
+          "size_bytes": 28231727,
+          "sha256": "b7f9fd3ee0e939b50dc2f3ad72b466d93ce091f5221bd9cf4292d650100fc412"
+        },
+        {
+          "name": "DSC_4036.NEF",
+          "size_bytes": 27823892,
+          "sha256": "fa7d530897925daeceacf4dc9151e27578f96f66bd35546b3f42654fffb33624"
+        },
+        {
+          "name": "DSC_4037.NEF",
+          "size_bytes": 27933725,
+          "sha256": "5a3df9054764ee0659a18a3e28b7c340a210b96b30e07396c05a4544bc11bb04"
+        },
+        {
+          "name": "DSC_4038.NEF",
+          "size_bytes": 28954576,
+          "sha256": "4cfd2efd10829e2e346c0ffc89035fb47b16f8d5aed3ba98b77b1a4d2f95ebd5"
+        },
+        {
+          "name": "DSC_4039.NEF",
+          "size_bytes": 29273450,
+          "sha256": "616cf130f402bb1ed98583818a52221700b53ff939f4121c51facaf11d4bd264"
+        },
+        {
+          "name": "DSC_4040.NEF",
+          "size_bytes": 30803793,
+          "sha256": "c2688cab1d6c8847bae56f731bb5d1819c0949c474b0804c59b95e37f2557ead"
+        },
+        {
+          "name": "DSC_4042.NEF",
+          "size_bytes": 29877127,
+          "sha256": "c5cffc0d84bdea2f38dbd293ecfa52f6e2a833e0cc3c4745dbef18e640b1964b"
+        },
+        {
+          "name": "DSC_4043.NEF",
+          "size_bytes": 29792002,
+          "sha256": "82b3da6ad9cbb0c21c505f29faa5226d4de1663793f7c299286b9c807fb6384a"
+        },
+        {
+          "name": "DSC_4044.NEF",
+          "size_bytes": 29609058,
+          "sha256": "bfdf8fbeb245318e00f9afa1e237d7c7eb93b6391b2fd554d03128f2b35a755a"
+        },
+        {
+          "name": "DSC_4045.NEF",
+          "size_bytes": 29806321,
+          "sha256": "4e8a5866f173dbc1e7e341b453ffc81e1feaa7ea4ba4253bddbcd07287eb3b48"
+        },
+        {
+          "name": "DSC_4046.NEF",
+          "size_bytes": 29682686,
+          "sha256": "f3ed63e0088c9db7f5de474336f62a4afa2db904c424852edfd74a1b102e6330"
+        },
+        {
+          "name": "DSC_4047.NEF",
+          "size_bytes": 29790946,
+          "sha256": "1befca989b63cc8304d90e401511ce7e738b75cc8f2ac580f7afef51be0a00fa"
+        },
+        {
+          "name": "DSC_4048.NEF",
+          "size_bytes": 29766697,
+          "sha256": "252640d905f306dd5198ad789be4c44c6e0453e011468f1b91a0a145e4765fc0"
+        },
+        {
+          "name": "DSC_4049.NEF",
+          "size_bytes": 29782087,
+          "sha256": "32811292cdbc3136cb96b79beb48f6f4c31405267ff609e9129f0f4634ffc96e"
+        },
+        {
+          "name": "DSC_4052.NEF",
+          "size_bytes": 29593006,
+          "sha256": "369e0c6dd65fb13163dcd640bf702975fc62827fd22c0979374822d2622d3b1e"
+        },
+        {
+          "name": "DSC_4054.NEF",
+          "size_bytes": 29782732,
+          "sha256": "18fe69c932af852b2449d673451f0e816ebbda63f14cfe420ad14316aababb2c"
+        },
+        {
+          "name": "DSC_4055.NEF",
+          "size_bytes": 29562569,
+          "sha256": "3136b72d8a391689b76d7d90970bac7d8b2c5d4f35daa2b48b0cf6970522a3bc"
+        },
+        {
+          "name": "DSC_4057.NEF",
+          "size_bytes": 29715496,
+          "sha256": "5cd64ec6eb58d48286e18f1ef238b3310d114e471243546ca58fad443ca4ab11"
+        },
+        {
+          "name": "DSC_4060.NEF",
+          "size_bytes": 29496754,
+          "sha256": "26ed77f1e66a2ecb1ed63abcc03fca4b048ed16a1875eaabcc7fefa426c45c91"
+        },
+        {
+          "name": "DSC_4062.NEF",
+          "size_bytes": 29417035,
+          "sha256": "c4e307e6f202a52a564c4db0b15318275da0480be77861aeacf14b15dcd09a63"
+        },
+        {
+          "name": "DSC_4063.NEF",
+          "size_bytes": 29589063,
+          "sha256": "6c5d67180765cbf8d0271df6d9822fbb43f7f8aa707040800fa032f25ab20e3e"
+        }
+      ]
+    },
+    {
+      "name": "public-dead-tree-20mm",
+      "purpose": "Public Nikon Z 6 20 mm linear TIFFs; short focal length and strong distortion.",
+      "folder": "data/public-test-data/nightscape-images/linear/dead-tree",
+      "status": "recorded",
+      "files": [
+        {
+          "name": "tree_vertical_008.tiff",
+          "size_bytes": 146994496,
+          "sha256": "420ffb624f113d0e5966359ad33cf8c68ae7dab6d4b83d27123c0198f32122e2"
+        },
+        {
+          "name": "tree_vertical_009.tiff",
+          "size_bytes": 146994496,
+          "sha256": "76f6216064367d8c839e484afaa2a4f01c2cb315967a69ecb33d7386d32ddb59"
+        },
+        {
+          "name": "tree_vertical_010.tiff",
+          "size_bytes": 146994496,
+          "sha256": "494ffd4de95408ddc76e57df892b6af8ca4444440038a8d5ffabeeb17e2c7097"
+        },
+        {
+          "name": "tree_vertical_011.tiff",
+          "size_bytes": 146994496,
+          "sha256": "1cbe5ed8ef6724a4875ef64747f040a72e2eb223e6fd5bd69f25ba31df9fdb34"
+        }
+      ]
+    },
+    {
+      "name": "public-milky-way-tree-35mm",
+      "purpose": "Public Nikon D750 35 mm linear TIFFs; wide-field control.",
+      "folder": "data/public-test-data/nightscape-images/linear/milky-way-tree",
+      "status": "recorded",
+      "files": [
+        {
+          "name": "milky_way_tree_1.tiff",
+          "size_bytes": 145929280,
+          "sha256": "fcddc5239d343ff4eeb67f99c6710a7301407113a103c8d86dc0b4d3dce40421"
+        },
+        {
+          "name": "milky_way_tree_2.tiff",
+          "size_bytes": 145929280,
+          "sha256": "7a468ff4c24fb6ea5f89001a23d22403860399dd7edcbe0095e151a45d90ef27"
+        },
+        {
+          "name": "milky_way_tree_3.tiff",
+          "size_bytes": 145929280,
+          "sha256": "6ac5aee79d3130d18c77a007e1e5f3249c2d58b484ede0f941438ffe3eaf9f74"
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Phase 11 — Wide-angle sky solving and mosaic merge
 
-**Status** Proposed delivery phase. Test1 is the primary acceptance project. [Architecture milestone](../astro_mosaic_python_first_architecture_en.md#109-phase-11-delivery-stages) · [Geometry decision](adr/0033-wide-field-panel-wcs-and-sky-warp.md)
+**Status** Superseded on 2026-11-29 by stages R2–R4 of the [reorientation plan](core_base_update.md) and [ADR-0034](adr/0034-nightscape-product-reorientation.md). Not pursued. The Test1 evidence below remains a control. [Architecture milestone](../astro_mosaic_python_first_architecture_en.md#109-phase-11-delivery-stages) · [Geometry decision](adr/0033-wide-field-panel-wcs-and-sky-warp.md)
 
 ## Goal
 

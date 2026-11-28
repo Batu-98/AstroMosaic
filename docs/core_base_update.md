@@ -1,7 +1,7 @@
 # Core Base Update: Nightscape Mosaic Reorientation Plan
 
 - **Date:** 2026-11-28
-- **Status:** Proposed plan. The owner approved the direction and the product decisions in [Section 2.3](#23-owner-decisions-recorded-2026-11-28). The architecture plan, ADRs and phase documents are updated in stage [R0](#r0--reorientation-records).
+- **Status:** Active plan. The owner approved the direction and the product decisions in [Section 2.3](#23-owner-decisions-recorded-2026-11-28). R0 recorded them in [ADR-0034](adr/0034-nightscape-product-reorientation.md) and architecture plan [revision 4.0](../astro_mosaic_python_first_architecture_en.md). The regression set is in the [regression manifest](regression-set.md).
 - **Supersedes:** The earlier version of this file, which covered only render performance. Those findings are retained and extended in [Appendix A](#appendix-a--render-performance-findings).
 - **Acceptance projects:** `tests/test1.astromosaic` (two masked 4040 × 6064 RGB TIFF nightscape panels, Nikon Z 6II, 50 mm) and the owner's 23-panel `panaroma1` NEF set ([Section 10](#10-validation-approach)).
 

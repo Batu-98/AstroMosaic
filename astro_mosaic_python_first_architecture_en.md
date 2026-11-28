@@ -4,9 +4,9 @@
 
 # AstroMosaic v1: Python-First Architecture and Implementation Plan
 
-- **Revision:** 3.12
-- **Date:** November 19, 2026
-- **Status:** Proposed implementation baseline following local source inspection
+- **Revision:** 4.0
+- **Date:** November 29, 2026
+- **Status:** Active baseline. Revision 4.0 reorients the product toward fast, high-quality nightscape mosaics ([ADR-0034](docs/adr/0034-nightscape-product-reorientation.md)). The detailed design and delivery stages R0–R7 are in the [reorientation plan](docs/core_base_update.md). Revision 3.12 text marked *historical* records the earlier science-first scope and the evidence of completed phases.
 - **Initial target:** Windows 11 x64
 - **Deferred platform support:** Linux and macOS may be added later. See [ADR-0003](docs/adr/0003-windows-first-platform-scope.md).
 - **Project directory:** `C:\Software\AstroMosaic_v1`
@@ -14,6 +14,8 @@
 - **Decision convention:** Infrastructure choices are ranked as **First preference** and **Second preference**. An alternative is activated by evidence or a product decision, not implemented automatically alongside the first choice.
 
 ## 1. Executive Decision
+
+**Revision 4.0.** AstroMosaic is a wide-angle nightscape and wide-field mosaic tool with PTGui-level visual quality and speed. Astronomy-specific features (sky masks, plate solving, star-based placement and the separate sky and foreground layers) exist to make sky mosaics easier and better than in a general panorama stitcher. Scientific linear FITS workflows remain supported under regression tests but no longer define the design or the acceptance of new stages. The stack below is unchanged; R1 adds `rawpy` and OpenCV after their packaging checks. [Product goal and success measures](docs/core_base_update.md#2-product-goal-scope-and-success-measures)
 
 Use Python for application orchestration, domain models, numerical workflows, project persistence, and the desktop interface. Use established compiled scientific libraries through Python APIs for heavy array operations. Keep GPU shader code and narrowly scoped compiled kernels available where measurements justify them.
 
@@ -62,9 +64,11 @@ The repository includes a GPL license. This plan incorporates architectural obse
 
 ### 3.1 First End-to-End Slice
 
-Accept calibrated, integrated, unstretched monochrome FITS panels from one filter, use or solve their WCS, align them into a Gnomonic output frame, perform conservative relative normalization, and export a linear float32 FITS mosaic.
+**Revision 4.0 primary workflow.** Import 2–40 wide-angle panels (camera RAW, RGB TIFF or JPEG, with optional separate foreground exposures), create sky masks automatically, place every sky panel with a shared lens model and catalog anchoring, blend seams invisibly with matched brightness and color, composite the foreground, preview interactively and export a full-resolution 16-bit TIFF quickly. [Scenarios](docs/core_base_update.md#21-scenarios) · [Target pipeline](docs/core_base_update.md#3-target-pipeline)
 
-Both FITS and TIFF are primary, first-class user workflows. FITS serves as the primary astronomical workflow with native celestial WCS, standard 32-bit floating-point data, and header preservation. Linear TIFF serves as the primary processing and post-processing interchange workflow for mono and RGB data, preserving sample values without clipping and using external WCS and coverage sidecars or embedded tags. Both formats receive first-class support across headless processing, desktop projects, and mosaic export. Camera RAW is deferred and may be added as an import-only workflow when needed. Additional projections, XISF, and per-band outputs follow as needed. See [ADR-0004](docs/adr/0004-open-source-image-workflow.md) and [ADR-0006](docs/adr/0006-dual-fits-and-tiff-workflow.md).
+*Historical (revision 3.12) first slice:* Accept calibrated, integrated, unstretched monochrome FITS panels from one filter, use or solve their WCS, align them into a Gnomonic output frame, perform conservative relative normalization, and export a linear float32 FITS mosaic.
+
+Both FITS and TIFF are primary, first-class user workflows. FITS serves as the primary astronomical workflow with native celestial WCS, standard 32-bit floating-point data, and header preservation. Linear TIFF serves as the primary processing and post-processing interchange workflow for mono and RGB data, preserving sample values without clipping and using external WCS and coverage sidecars or embedded tags. Both formats receive first-class support across headless processing, desktop projects, and mosaic export. Camera RAW import is scheduled in R1 through `rawpy` (revision 4.0). Additional projections, XISF, and per-band outputs follow as needed. See [ADR-0004](docs/adr/0004-open-source-image-workflow.md) and [ADR-0006](docs/adr/0006-dual-fits-and-tiff-workflow.md).
 
 The Phase 1 reference uses sky-only panels. The Phase 3 desktop workflow also supports panels that contain both sky and foreground. It stitches the sky and foreground in their own coordinate frames and offers a separate visual composite with automatic placement and user controls. See [ADR-0007](docs/adr/0007-sky-and-foreground-mosaics.md).
 
@@ -84,6 +88,8 @@ Initial FITS reference exclusions include individual-exposure calibration and st
 10. Candidate dependencies and performance targets are validated, not assumed from documentation or reference-code comments.
 11. Mixed panels contribute only their respective masked regions to sky and foreground stitching. Keep the stitched layers independently exportable and save visual composition edits separately from the sky WCS and scientific pixels.
 
+Revision 4.0 keeps invariants 1–8 and 10–11. Default memory budgets grow to the smaller of 40% of RAM and 8 GiB with parallel workers. Invariant 9 applies to the scientific path; the visual path removes relative gradients only. Two revision 3.12 requirements are dropped for new stages: an independently qualified whole-field WCS for each panel, and photometric gates before visual blending. [Principles kept, changed and dropped](docs/core_base_update.md#24-principles-kept-changed-and-dropped)
+
 ## 4. Ranked Infrastructure Decisions
 
 | Area | First preference | Second preference | Reason and alternative trigger |
@@ -95,14 +101,18 @@ Initial FITS reference exclusions include individual-exposure calibration and st
 | Fitting and sparse algebra | SciPy optimization/sparse routines | A small compiled extension for a demonstrated unmet requirement | Keep robust fitting and model logic in Python; avoid custom native numerical infrastructure initially. |
 | FITS and WCS | Astropy | `fitsio` for selected FITS I/O bottlenecks while retaining Astropy WCS | Validate scaling, endianness, HDUs, partial reads, and resource ownership. A replacement must pass the same data-contract tests. |
 | Source detection and aperture photometry | SEP | Photutils | SEP covers core array-based source measurements. Use Photutils if a required measurement/model or validation case warrants it. [E3] |
-| Reprojection baseline | `reproject` through a small adapter | A custom output-tile mapper using Astropy WCS and compiled sampling primitives | Start with an established reference. Build specialized sampling only for missing controls or measured bottlenecks. `reproject_exact` refers to a particular area-overlap algorithm; do not confuse it with the reference repository's function named `remap_exact`. [E4] |
+| Reprojection baseline (historical) | `reproject` through a small adapter | A custom output-tile mapper using Astropy WCS and compiled sampling primitives | Start with an established reference. Build specialized sampling only for missing controls or measured bottlenecks. `reproject_exact` refers to a particular area-overlap algorithm; do not confuse it with the reference repository's function named `remap_exact`. [E4] |
 | Offline plate solving | Validated existing WCS, then local ASTAP with hinted/FOV recovery, then local Gaia DR3 with hinted/scale-free recovery | Report why the qualified local chain could not publish a WCS | Phase 3.6 implements ASTAP priority, automatic catalog selection, at least 15 matches, bounded low-order SIP validation and a total solve deadline. [Implementation evidence](docs/phase-36-results.md) [E5] |
 | Preview renderer | QOpenGLWidget with a small shader pipeline and Python-managed resources | CPU tiled raster preview with a low-resolution reprojected proxy | Preserve responsive projection/framing as a GPU milestone. CPU fallback is functional but may update projection changes at lower resolution or frequency. [E7] |
 | Additional OpenGL bindings | Qt-provided OpenGL wrappers where sufficient | PyOpenGL for missing calls after an integration test | Minimize packages and verify context ownership; do not add multiple rendering frameworks speculatively. |
 | Final-image compute | CPU kernels through NumPy/SciPy/reproject | Optional accelerated backend after profiling | A GPU is never required for valid export. Choose a compute backend only after device coverage and precision tests; no default CUDA/Torch/ONNX dependency. |
-| Baseline blend | Normalized quality-weighted linear blend | Custom masked float32 multiband blend after its quality gate | The first choice supplies a trustworthy reference. Promote multiband blending only when it improves seams while meeting flux/profile tolerances. |
+| Baseline blend (historical) | Normalized quality-weighted linear blend | Custom masked float32 multiband blend after its quality gate | The first choice supplies a trustworthy reference. Promote multiband blending only when it improves seams while meeting flux/profile tolerances. |
+| Visual blend (4.0) | Masked float32 Laplacian multiband blend with optimized seams | Feather (distance-weighted) blend | Default for visual export from R5. The linear weighted blend remains the scientific reference. [Seams and blending](docs/core_base_update.md#7-seams-blending-and-brightness) |
+| Sky geometry (4.0) | Shared lens model per lens group, per-panel rotation, star-linked panel graph, multi-anchor catalog placement and sparse bundle adjustment with SciPy | Per-panel WCS through the legacy adapter | Replaces independently qualified per-panel WCS in R2–R3. TAN-SIP is exported as a derived representation. [Sky geometry](docs/core_base_update.md#5-sky-geometry-camera-model-and-multi-anchor-placement) |
+| Resampling (4.0) | Sparse warp node grids with verified interpolation and OpenCV `cv2.remap` on float32 | Numba-parallel bilinear and bicubic kernel | R1 replaces per-pixel `SkyCoord` mapping. The fallback is used only if OpenCV fails the dtype, channel or packaging checks. [Rendering engine](docs/core_base_update.md#6-rendering-engine) |
+| Camera RAW (4.0) | `rawpy` (LibRaw) linear decoding into the decode cache | Isolated developer tooling to linear TIFF | Added in R1 after the packaging and license notice check (rawpy MIT; LibRaw LGPL-2.1 or CDDL-1.0). |
 | Working storage | Tiled reads plus `.npy` memory-mapped working arrays and explicit ownership | Zarr if chunk compression or storage access patterns justify it | Keep the first storage implementation small. Memory mapping complements scheduling; it does not eliminate allocation or resident-memory accounting. |
-| Scheduling | Bounded thread workers for native operations and I/O | Spawn-based process workers for measured Python-bound or isolation needs | Do not layer process pools, BLAS threads, and Numba parallelism without a common concurrency budget. |
+| Scheduling | Bounded thread workers for native operations and I/O; from R1 a thread pool over 512–1024 px tiles with an ordered writer | Spawn-based process workers for measured Python-bound or isolation needs | Do not layer process pools, BLAS threads, and Numba parallelism without a common concurrency budget. |
 | Project format | Versioned JSON plus external source references and rebuildable cache | SQLite when transactional metadata or scale requires it | Save compact reproducible state; avoid embedding every pixel and undo image in the project file. |
 | Dependency management | Poetry with a committed lock and controlled updates | `pyproject.toml` with a generated, platform-tested requirements lock workflow | The reference shows Poetry plus an exported requirements file. Maintain one authoritative dependency definition. Do not copy its broad dependency manifest. |
 | Desktop bundling | PyInstaller in one-directory mode for the first distribution experiment | `pyside6-deploy` if it yields a better validated bundle | Start packaging early. Test native imports, Qt plugins, worker spawning, and external solver execution on the initial Windows target. Validate JIT cache paths if JIT is introduced. [E8][E9] |
@@ -118,7 +128,7 @@ If a later recorded decision returns to a .NET frontend, the previously requeste
 
 The engine initially depends on NumPy, SciPy, Astropy, SEP, and reproject. The desktop extra adds PySide6. The development group adds testing, linting, typing, and packaging tools.
 
-Keep optional acceleration and extra format dependencies out of the initial processing stack until their planned stages. Phase 3A uses tifffile and imagecodecs for [linear TIFF interoperability](docs/phase-3a.md). Revisit camera RAW when camera support is requested. Treat transitive compiled libraries as part of the package compatibility matrix even when our authored code remains Python.
+Keep optional acceleration and extra format dependencies out of the initial processing stack until their planned stages. Phase 3A uses tifffile and imagecodecs for [linear TIFF interoperability](docs/phase-3a.md). R1 adds `rawpy` and `opencv-python-headless` after their packaging checks, and Numba only if R1 selects the fallback kernel. Treat transitive compiled libraries as part of the package compatibility matrix even when our authored code remains Python.
 
 AstroMosaic will be distributed as open source and will use open-source libraries, codecs, and solver executables for supported workflows. Review exact licenses and bundled notices before redistribution. Track catalog and fixture data terms separately. Keep unrelated reference-suite dependencies outside the initial application.
 
@@ -209,6 +219,8 @@ New desktop sky previews can fit a temporary ICRS grid to the effective WCS of t
 
 ### 6.3 WCS Reuse, Solving, and Registration
 
+**Revision 4.0.** The solver chain below remains the per-panel solve step, but its result is an *anchor candidate*. R2 builds a star-linked panel graph. R3 checks anchors against the graph, propagates poses, re-solves failed panels with hints, anchors every panel to the catalog and runs a global bundle adjustment. Per-panel held-out qualification no longer gates a merge. The rest of this section is historical where it conflicts. [Multi-anchor placement](docs/core_base_update.md#53-multi-anchor-sky-placement)
+
 The planned Phase 3.6 policy tries the following local steps in order and stops at the first solution that passes the applicable quality and geometry checks. The existing Phase 2/3.5 implementation and evidence remain Gaia-first until this revision is implemented and verified.
 
 1. Validate and reuse the effective celestial WCS, including a source/mask-bound project sidecar when selected. Distinguish geometry-only legacy reuse from measured catalog validation; provide an explicit revalidation path.
@@ -250,6 +262,8 @@ Disconnected components cannot be relatively calibrated by overlap alone. A shar
 
 ### 6.5 Geometry and Resampling
 
+**Revision 4.0.** The mapping becomes output pixel → output projection → ray → panel rotation → camera model → source pixel, evaluated in float64 on sparse node grids and interpolated per tile. Projections add equirectangular, cylindrical, Mercator, stereographic and Panini. Reproject stays only as an independent comparison. [Output projection](docs/core_base_update.md#55-output-projection-and-persistence)
+
 The shared transformation chain is:
 
 ```text
@@ -270,6 +284,8 @@ Declare whether values represent surface brightness or integrated flux per pixel
 If a specialized mapper becomes necessary, benchmark cubic and Lanczos candidates against stellar centroid, FWHM, ringing, aperture flux, and runtime. Do not hard-code a Lanczos-3 promise when a selected backend only implements Lanczos-4.
 
 ### 6.6 Blending and Export
+
+**Revision 4.0.** Visual export defaults to optimized seams with multiband blending after vignetting, per-channel gain and relative gradient matching (R5). Full-resolution 16-bit TIFF is the primary visual output. The paragraphs below describe the scientific reference path.
 
 First implement normalized weighted linear blending with validity and available quality/noise information. Keep it as the baseline for every later blend mode.
 
@@ -305,6 +321,8 @@ Offer the requested overlap as a percentage of the shorter layer's height in the
 Consider generative fill later as an explicitly selected, local, open-source option for uncovered seam gaps in the visual composite. If implemented, mark generated pixels with a separate mask and record their provenance. Scientific layer exports contain observed data only.
 
 ## 7. Memory and Scheduling Model
+
+**Revision 4.0.** Sources are decoded once into a float32 `.npy` cache with a pyramid. Default tiles are 512 px (1024 for export), processed by a thread pool and written in order. The default working budget is the smaller of 40% of RAM and 8 GiB. Output-tile ownership below still applies. [Data handling](docs/core_base_update.md#4-data-handling-and-caches)
 
 ### 7.1 Output-Tile Ownership
 
@@ -373,7 +391,15 @@ Record selected backend, fallback reason, dtype conversions, failed coordinate c
 | 8: Photo export and corrections | Full-resolution photo export, color profiles, exposure and brightness | See the [Phase 8 disposition](#106-phase-8-delivery-stages) for delivered and deferred criteria. |
 | 9: Desktop undo and redo | Reversible project edits, local mask and terrain editing, and safe restoration of worker results | Pass the [Phase 9A–9D gates](#107-phase-9-delivery-stages) for history, save state, resource bounds and Windows workflows. |
 | 10: Desktop workspace and preview workflow | Left navigation with dedicated Panels and Preview views, restored workspaces, project intake, solve review, linked sky outlines, and export review | Pass the [Phase 10A–10H gates](#108-phase-10-delivery-stages) at the Full HD reference and compact sizes, including native Windows source and portable workflows. |
-| 11: Wide-angle sky solving and mosaic merge | Overlapping solve windows, one continuous distortion-aware WCS per original panel, and a reproducible two-panel Test1 sky mosaic | Pass the [Phase 11A–11E gates](#109-phase-11-delivery-stages) for independent catalog and overlap accuracy, intended sky coverage, persistence and Windows delivery. |
+| 11: Wide-angle sky solving and mosaic merge | *Superseded by R2–R4 (revision 4.0).* Overlapping solve windows, one continuous distortion-aware WCS per original panel, and a reproducible two-panel Test1 sky mosaic | Not pursued. Test1 evidence remains as a control. [Historical stages](#109-phase-11-delivery-stages) |
+| R0: Reorientation records | ADR-0034, revision 4.0, regression set and baseline metrics | [R0 scope and acceptance](docs/core_base_update.md#r0--reorientation-records) |
+| R1: Fast render core | Camera RAW import, decode cache, warp maps, OpenCV sampling and parallel tiles | [R1 gates](docs/core_base_update.md#r1--fast-render-core) |
+| R2: Star features and panel graph | Star detection and pairwise asterism matching | [R2 gates](docs/core_base_update.md#r2--star-features-and-the-panel-graph) |
+| R3: Multi-anchor placement | Camera model, anchors, catalog anchoring and bundle adjustment | [R3 gates](docs/core_base_update.md#r3--multi-anchor-placement-and-bundle-adjustment) |
+| R4: Projections and renderer integration | Wide projections on the new geometry | [R4 gates](docs/core_base_update.md#r4--projections-and-renderer-integration) |
+| R5: Seams and blending | Vignetting, gain, gradients, seams and multiband blending | [R5 gates](docs/core_base_update.md#r5--seams-multiband-blending-and-brightness) |
+| R6: Workflow | Create mosaic, align view and manual sky control points | [R6 gates](docs/core_base_update.md#r6--workflow-and-manual-control-points) |
+| R7: Nightscape acceptance | Regression set acceptance and beta handoff | [R7 gates](docs/core_base_update.md#r7--nightscape-acceptance-and-beta-handoff) |
 
 Memory and portability contracts begin in Phase 0; Phase 4 scales and verifies them. Do not postpone their architectural design until after the GUI or blend engine is complete.
 
@@ -499,6 +525,8 @@ Start 7A when the Phase 6A terrain references and 6B diagnostic checks are ready
 
 ### 10.6 Phase 8 Delivery Stages
 
+**Revision 4.0.** Phases 8D, 8E and 8F are frozen. Their evidence stays in place and their open criteria are deferred until an owner request.
+
 **Disposition, 2026-11-26.** The owner closed Phase 8 with the locally verified photo workflow through beta 15. The outstanding 8D criteria and remaining 8E and 8F work are recorded for follow-up. [Delivered scope and deferred criteria](docs/phase-8.md#phase-8-closure)
 
 Phase 8 starts with full-resolution photo export from the current sRGB sky preview. Stage 8A freezes the sky photo and scientific output intents, source coordinate frame, color transfer, profiles, fixtures and numerical limits for 8B. Later stages qualify selectable profile, color conversion, exposure, brightness, lens geometry and vignetting methods with independent measurements. The delivery gates cover scientific output parity, bounded sampling, saved project compatibility and desktop/CLI automation. [8A contract](docs/phase-8.md#8a-frozen-photo-export-contract) · [Delivery and acceptance](docs/phase-8.md#delivery-stages) · [ADR-0026](docs/adr/0026-configurable-color-photometry-and-optics.md)
@@ -515,11 +543,15 @@ Use the existing project history, render geometry and export contracts. Verify t
 
 ### 10.9 Phase 11 Delivery Stages
 
+**Superseded (revision 4.0).** Stages R2–R4 replace Phase 11 and [ADR-0033](docs/adr/0033-wide-field-panel-wcs-and-sky-warp.md). The text below is historical.
+
 Use Test1 as the primary real-observation acceptance project. Freeze the two original panels, sky masks, intended merge footprint and audit samples in 11A. Recover regional catalog matches with overlapping source-resolution windows in 11B. Fit and qualify a continuous TAN/SIP WCS for each original panel in 11C. In 11D, measure independent overlap geometry and merge both sky panels using the composed output-to-source warp. In 11E, verify persistence, diagnostics, bounded work, and the copied Windows 11 x64 workflow. [Detailed plan and acceptance criteria](docs/phase-11.md)
 
 Persist the accepted panel WCS with its distortion and reconstruct the mosaic warp from the output grid and any qualified overlap correction. Preview and export sample original pixels through the same mapping. Keep separate geometry and photometric gates, preserve existing project behavior, and identify unsupported sky before qualifying a merge. [Proposed geometry decision](docs/adr/0033-wide-field-panel-wcs-and-sky-warp.md)
 
 ## 11. Validation and Acceptance Criteria
+
+**Revision 4.0.** New stages are accepted on a fixed regression set with automatic metrics and owner visual review. Real observations remain required. The research-grade requirements below apply to the maintained scientific path and to completed phases. [Validation approach](docs/core_base_update.md#10-validation-approach) · [Regression manifest](docs/regression-set.md)
 
 **Phase 6 and 7 test data requirement.** Use real observational data exclusively for reproductions, automated and manual regressions, benchmarks, and acceptance in both phases. Establish truth from catalog matches, independently measured corresponding points, archive reference products, and independent sample and WCS checks. Keep source lineage for any calibrated or cropped copy. [Phase 6 data and provenance](docs/phase-6.md#test-data-requirement) · [Phase 7 real-data measurements](docs/phase-7.md#real-data-and-acceptance-measurements)
 

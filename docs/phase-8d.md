@@ -1,6 +1,6 @@
 # Phase 8D Advanced Matching Reference
 
-**Disposition** Phase 8 closed on the locally verified beta 15 scope. The experiments below preserve the original acceptance criteria and evidence for deferred methods. [Phase 8 closure](phase-8.md#phase-8-closure)
+**Disposition** Frozen on 2026-11-29 by [ADR-0034](adr/0034-nightscape-product-reorientation.md); revisit only on owner request. Phase 8 closed on the locally verified beta 15 scope. The experiments below preserve the original acceptance criteria and evidence for deferred methods. [Phase 8 closure](phase-8.md#phase-8-closure)
 
 The first 8D checkpoint freezes data, spatial splits and comparison limits for Advanced photo brightness matching. The offline diagnostic compares global linked RGB corrections with a Standard-style sequential baseline on the same observations. The 8D delivery gate also requires measured optical calibration and production integration. [Phase 8 delivery stages](phase-8.md#delivery-stages)
 
