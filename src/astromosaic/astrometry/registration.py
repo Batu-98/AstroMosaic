@@ -12,6 +12,7 @@ from scipy.spatial import cKDTree
 from astromosaic.astrometry.stars import StarField
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import PanelGeometry
+from astromosaic.geometry.camera_sky import SkyGeometry
 
 FloatArray = NDArray[np.float64]
 Bounds = tuple[float, float, float, float]
@@ -27,7 +28,7 @@ class ProjectedField:
 
 
 def projected_bounds(
-    geometry: PanelGeometry, target: PanelGeometry, width: int, height: int
+    geometry: SkyGeometry, target: PanelGeometry, width: int, height: int
 ) -> Bounds | None:
     # Sample each full-WCS edge to include curved and rotated footprints.
     x = np.linspace(-0.5, width - 0.5, 33)
@@ -43,7 +44,7 @@ def projected_bounds(
 
 
 def project_field(
-    stars: StarField, geometry: PanelGeometry, target: PanelGeometry, width: int, height: int
+    stars: StarField, geometry: SkyGeometry, target: PanelGeometry, width: int, height: int
 ) -> ProjectedField:
     bounds = projected_bounds(geometry, target, width, height)
     if not stars.stars:

@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core import Region
 from astromosaic.geometry import PanelGeometry, TileSky
+from astromosaic.geometry.camera_sky import SkyGeometry
 
 WARP_NODE_SPACING = 16  # raster pixels between nodes
 WARP_TOLERANCE = 0.02  # source pixels at every check point
@@ -139,7 +140,7 @@ class TileWarp:
         return cls(target, columns, rows, sky, tolerance)
 
     def in_panel(
-        self, geometry: PanelGeometry, shift: tuple[float, float] = (0.0, 0.0)
+        self, geometry: SkyGeometry, shift: tuple[float, float] = (0.0, 0.0)
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
         rows, columns = self.rows, self.columns
         node_shape = (rows.cells + 3, columns.cells + 3)

@@ -9,13 +9,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
-from astropy import units as u
 from astropy.coordinates import ICRS, SkyCoord
 from numpy.typing import NDArray
 
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import PanelGeometry, SkyProjection, sky_output_wcs
+from astromosaic.geometry.camera_sky import SkyGeometry, pixel_scale_arcsec
 from astromosaic.geometry.footprint import MAX_FOOTPRINT_COORDINATE
 
 if TYPE_CHECKING:
@@ -34,7 +34,7 @@ class FramingFit:
     suggested_rotation: float | None
 
 
-def _footprint(geometry: PanelGeometry, region: Region, edge: int) -> SkyCoord:
+def _footprint(geometry: SkyGeometry, region: Region, edge: int) -> SkyCoord:
     x = np.linspace(region.x - 0.5, region.x + region.width - 0.5, edge)
     y = np.linspace(region.y - 0.5, region.y + region.height - 0.5, edge)
     grid_x, grid_y = np.meshgrid(x, y)
@@ -67,7 +67,7 @@ def _coverage_crop(
 
 def fit_preview_grid(
     spec: RenderSpec,
-    panels: Sequence[tuple[Path, PanelGeometry, Region]],
+    panels: Sequence[tuple[Path, SkyGeometry, Region]],
     context: JobContext,
     *,
     locks: frozenset[FrameLock] = frozenset(),
@@ -83,7 +83,7 @@ def fit_preview_grid(
     for path, geometry, region in panels:
         context.check_cancelled()
         sky = _footprint(geometry, region, edge)
-        scale = [item.to_value(u.arcsec) for item in geometry.wcs.proj_plane_pixel_scales()]
+        scale = pixel_scale_arcsec(geometry)
         if sky.size == 0 or not all(np.isfinite(item) and item > 0 for item in scale):
             raise ValueError(
                 f"{path.name} has no usable sky footprint or pixel scale. Plate solve it again."

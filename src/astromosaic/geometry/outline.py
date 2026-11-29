@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import PanelGeometry
+from astromosaic.geometry.camera_sky import SkyGeometry
 from astromosaic.geometry.footprint import MAX_FOOTPRINT_COORDINATE
 
 _MAX_VERTICES = 1024
@@ -36,7 +37,7 @@ class OutlineBudget:
     def prepare(
         self,
         path: Path,
-        source: PanelGeometry,
+        source: SkyGeometry,
         target: PanelGeometry,
         size: tuple[int, int],
         shift: tuple[float, float],

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from math import cos, isfinite, radians, sin
 from threading import RLock
-from typing import Literal, Self, cast
+from typing import TYPE_CHECKING, Literal, Self, cast
 
 import numpy as np
 from astropy.coordinates import BaseCoordinateFrame, SkyCoord
@@ -13,6 +13,9 @@ from astropy.wcs.utils import wcs_to_celestial_frame
 from numpy.typing import NDArray
 
 from astromosaic.core import Region
+
+if TYPE_CHECKING:
+    from astromosaic.geometry.camera_sky import SkyGeometry
 
 ROUND_TRIP_TOLERANCE = 1e-4  # pixels
 _INVERSE_TOLERANCE = 1e-8  # pixels
@@ -190,7 +193,7 @@ class TileSky:
         return cls(x, y, output.forward(x, y), output)
 
     def in_panel(
-        self, geometry: PanelGeometry, shift: tuple[float, float] = (0.0, 0.0)
+        self, geometry: "SkyGeometry", shift: tuple[float, float] = (0.0, 0.0)
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
         dx, dy = shift
         sky = self.sky if shift == (0.0, 0.0) else self.geometry.forward(self.x - dx, self.y - dy)

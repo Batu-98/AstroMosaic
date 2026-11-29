@@ -115,6 +115,43 @@ class AlignmentSolution:
     def frame_panels(self, frame: int) -> tuple[int, ...]:
         return tuple(i for i, panel in enumerate(self.panels) if panel.frame == frame)
 
+    def render_cameras(self, frame: int) -> dict[int, PanelCamera]:
+        """Cameras of one frame in a level display frame.
+
+        The reference panel's camera frame has an arbitrary tilt and roll. For
+        rendering, the pole points along the panels' mean image "up" direction,
+        so latitude behaves like altitude, and longitude zero lies at the mean
+        viewing direction. Lines toward the pole stay vertical in the output.
+        """
+        cameras = {index: self.camera(index) for index in self.frame_panels(frame)}
+        placed = {index: camera for index, camera in cameras.items() if camera is not None}
+        matrices = np.stack([camera.matrix for camera in placed.values()])
+        view = matrices[:, :, 2].sum(axis=0)
+        up = -matrices[:, :, 1].sum(axis=0)
+        pole = up / np.linalg.norm(up)
+        ahead = view - np.dot(view, pole) * pole
+        if np.linalg.norm(ahead) < 1e-9:  # every panel looks along the pole
+            ahead = np.cross(pole, matrices[0, :, 0])
+        ahead /= np.linalg.norm(ahead)
+        level = np.stack((ahead, np.cross(pole, ahead), pole))
+        result = {}
+        for index, camera in placed.items():
+            vector = Rotation.from_matrix(level @ camera.matrix).as_rotvec()
+            result[index] = PanelCamera(
+                camera.intrinsics, (float(vector[0]), float(vector[1]), float(vector[2]))
+            )
+        return result
+
+    def largest_frame(self, panels: Sequence[int]) -> int | None:
+        """The frame that places most of the given panels; ties keep the lower number."""
+        counts = [
+            sum(self.panels[i].frame == number for i in panels)
+            for number in range(len(self.frames))
+        ]
+        if not counts or max(counts) == 0:
+            return None
+        return counts.index(max(counts))
+
     def to_json(self) -> dict[str, object]:
         def number(value: float | None) -> float | None:
             return None if value is None else float(value)

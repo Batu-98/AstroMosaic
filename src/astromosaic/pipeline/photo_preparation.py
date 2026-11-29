@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal
 
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import PanelGeometry
+from astromosaic.geometry.camera_sky import SkyGeometry
 from astromosaic.io import PanelSource
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings, validate_photo_ev
@@ -69,7 +70,7 @@ class PhotoPreparation:
 
     def prepare_panels(
         self,
-        panels: Iterable[tuple[Path, PanelSource, PanelGeometry]],
+        panels: Iterable[tuple[Path, PanelSource, SkyGeometry]],
         context: JobContext,
         *,
         refinement_requested: bool,

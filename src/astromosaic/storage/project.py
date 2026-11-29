@@ -47,6 +47,7 @@ from astromosaic.core.masks import (
     bounded_grid,
 )
 from astromosaic.geometry import read_panel_geometry
+from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.geometry.footprint import MAX_FOOTPRINT_COORDINATE
 from astromosaic.geometry.image import CompositionSpec, LayerPlacement
 from astromosaic.io import PanelSource, SkyMask, open_panel
@@ -375,6 +376,7 @@ class _PanelInputs(TypedDict):
     filter_overrides: dict[int, str]
     refinement: RefinementSpec | None
     photo_inputs: NotRequired[PhotoInputs]
+    cameras: NotRequired[dict[int, CameraGeometry]]
 
 
 def _check_reference(role: str, reference: FileReference, context: JobContext) -> None:
@@ -633,6 +635,17 @@ def _verified_inputs(
             raise ValueError(f"Unknown sky band {band!r}. Available bands are {choices}.")
         indices = tuple(bands[band])
         filter_name = band
+    cameras: dict[int, CameraGeometry] = {}
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(indices) if alignment is not None else None
+    if alignment is not None and frame is not None:
+        # The aligned frame replaces per-panel WCS; panels outside it cannot share its sky.
+        placed = alignment.render_cameras(frame)
+        indices = tuple(i for i in indices if i in placed)
+        anchored = alignment.frames[frame].status != "unanchored"
+        cameras = {
+            local: CameraGeometry(placed[index], anchored) for local, index in enumerate(indices)
+        }
     panels = [project.panels[i] for i in indices]
     if not panels:
         raise ValueError("Include at least one panel with sky samples in the sky layer.")
@@ -656,8 +669,12 @@ def _verified_inputs(
         "filter_overrides": {
             i: p.band_override for i, p in enumerate(panels) if p.band_override is not None
         },
-        "refinement": project.refinement,
+        "refinement": None if cameras else project.refinement,
     }
+    if cameras:
+        # The bundle adjustment already registered the stars, so refinement is not repeated.
+        inputs["cameras"] = cameras
+        inputs["wcs_sidecars"] = {}
     if use_photo:
         inputs["photo_inputs"] = PhotoInputs(
             project.photo_settings,

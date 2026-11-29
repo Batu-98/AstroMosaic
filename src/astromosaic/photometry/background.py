@@ -18,6 +18,7 @@ from astromosaic.astrometry.registration import (
 )
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import PanelGeometry, TileSky
+from astromosaic.geometry.camera_sky import SkyGeometry
 from astromosaic.io import PanelSource
 from astromosaic.photometry import normalized_pixel
 from astromosaic.resampling import sample, source_window
@@ -30,7 +31,7 @@ _MIN_PAIR_SAMPLES = 32
 @dataclass(frozen=True, slots=True)
 class BackgroundPanel:
     source: PanelSource
-    geometry: PanelGeometry
+    geometry: SkyGeometry
     bounds: Bounds | None
     exclusions: FloatArray
     shift: tuple[float, float]

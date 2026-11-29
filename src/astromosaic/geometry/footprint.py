@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core import Region
 from astromosaic.geometry import ROUND_TRIP_TOLERANCE, PanelGeometry
+from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry
 
 # Restrict corner projection to a well-conditioned part of the TAN hemisphere.
 _MAX_TAN_DISTANCE_DEG = 80.0
@@ -155,8 +156,51 @@ def _within_tan_domain(sky: SkyCoord, geometry: PanelGeometry) -> bool:
     return bool(np.all(sky.separation(center).deg < _MAX_TAN_DISTANCE_DEG))
 
 
+_CAMERA_EDGE_SAMPLES = 65
+
+
+def camera_footprint(
+    source: CameraGeometry,
+    target: PanelGeometry,
+    source_size: tuple[int, int],
+    target_size: tuple[int, int],
+    shift: tuple[float, float],
+) -> PixelBounds | None:
+    """Bound a camera-model panel from densely sampled detector edges.
+
+    The lens model maps the detector rectangle continuously, so the image of its
+    edge encloses the image of its interior. The padding covers the curvature
+    between samples. Any edge sample outside either model keeps the full path.
+    """
+    if max(*source_size, *target_size, *map(abs, shift)) > MAX_FOOTPRINT_COORDINATE or not (
+        np.isfinite(shift).all()
+    ):
+        return None
+    lower, upper = raster_bounds(Region(0, 0, *source_size)).corners()[[0, 3]]
+    lower -= ROUND_TRIP_TOLERANCE
+    upper += ROUND_TRIP_TOLERANCE
+    t = np.linspace(0.0, 1.0, _CAMERA_EDGE_SAMPLES)
+    xs = lower[0] + t * (upper[0] - lower[0])
+    ys = lower[1] + t * (upper[1] - lower[1])
+    x = np.concatenate((xs, xs, np.full_like(ys, lower[0]), np.full_like(ys, upper[0])))
+    y = np.concatenate((np.full_like(xs, lower[1]), np.full_like(xs, upper[1]), ys, ys))
+    try:
+        points = target.inverse(source.forward(x, y))
+    except (ValueError, ArithmeticError):
+        return None
+    if not np.isfinite(points).all() or np.max(np.abs(points)) > MAX_FOOTPRINT_COORDINATE:
+        return None
+    # The largest gap between edge samples bounds how far the edge can bulge between them.
+    gap = np.hypot(*np.diff(points.reshape(4, -1, 2), axis=1).transpose(2, 0, 1)).max()
+    bounds = enclosing_bounds(points + shift)
+    if bounds is None:
+        return None
+    pad = float(gap)
+    return PixelBounds(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad)
+
+
 def tan_footprint(
-    source: PanelGeometry,
+    source: SkyGeometry,
     target: PanelGeometry,
     source_size: tuple[int, int],
     target_size: tuple[int, int],
@@ -168,6 +212,8 @@ def tan_footprint(
     functions. With a positive denominator at all four corners, its extrema
     on the rectangle occur at the corners. Other projections keep the full path.
     """
+    if isinstance(source, CameraGeometry):
+        return camera_footprint(source, target, source_size, target_size, shift)
     if (
         not _simple_icrs_projection(source, _TAN_AXES)
         or not _simple_icrs_projection(target, _TAN_AXES)
@@ -220,13 +266,15 @@ def _sip_padding(
 
 
 def zea_footprint(
-    source: PanelGeometry,
+    source: SkyGeometry,
     target: PanelGeometry,
     source_size: tuple[int, int],
     target_size: tuple[int, int],
     shift: tuple[float, float],
 ) -> PixelBounds | None:
     """Enclose TAN or TAN-SIP support in a ZEA output, including curved edges."""
+    if isinstance(source, CameraGeometry):
+        return camera_footprint(source, target, source_size, target_size, shift)
     axes = _TAN_SIP_AXES if source.wcs.sip is not None else _TAN_AXES
     if (
         not _simple_icrs_projection(source, axes)

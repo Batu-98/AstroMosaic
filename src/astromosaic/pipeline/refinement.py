@@ -9,6 +9,7 @@ from astromosaic.astrometry.registration import EdgeReport, Residuals, project_f
 from astromosaic.astrometry.stars import measure_stars
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import PanelGeometry
+from astromosaic.geometry.camera_sky import SkyGeometry
 from astromosaic.io import PanelSource
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.background import (
@@ -73,7 +74,7 @@ def validate_refinement_inputs(sources: Sequence[PanelSource]) -> None:
 
 
 def refine_panels(
-    panels: Sequence[tuple[PanelSource, PanelGeometry]],
+    panels: Sequence[tuple[PanelSource, SkyGeometry]],
     target: PanelGeometry,
     spec: RefinementSpec,
     budget: int,

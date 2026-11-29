@@ -33,6 +33,7 @@ from astromosaic.geometry import (
     read_panel_geometry,
     sky_output_wcs,
 )
+from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry
 from astromosaic.geometry.footprint import PixelBounds, raster_bounds, tan_footprint, zea_footprint
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
 from astromosaic.geometry.warp import TileWarp
@@ -215,7 +216,7 @@ type _Scale = tuple[float, float]
 class _Panel:
     name: str
     source: PanelSource
-    geometry: PanelGeometry
+    geometry: SkyGeometry
     weight: float
     wcs_origin: str = "primary WCS"
     correction: PanelCorrection | None = None
@@ -300,6 +301,14 @@ def _set_calibration(
         header.add_history("User declared a common surface-brightness scale for all panels.")
     if missing_filters:
         header.add_history(f"Used {band} for panels with missing filter metadata.")
+
+
+def _remove_sky_wcs(header: fits.Header, target: PanelGeometry) -> None:
+    """Drop the celestial WCS of an unanchored export, whose axes are not sky axes."""
+    for key in target.wcs.to_header():
+        header.remove(key, ignore_missing=True, remove_all=True)
+    header["AMFRAME"] = ("UNANCHORED", "Relative star-aligned frame; no sky WCS")
+    header.add_history("Unanchored alignment: positions are relative, not celestial.")
 
 
 def _export_header(
@@ -957,6 +966,7 @@ def _open_sky_mosaic(
     auto_frame: bool = False,
     intent: SkyRenderIntent = "scientific",
     photo_inputs: PhotoInputs | None = None,
+    cameras: Mapping[int, CameraGeometry] | None = None,
 ) -> Iterator[_OpenedSky]:
     if not paths:
         raise ValueError("Supply at least one FITS, TIFF, or XISF panel.")
@@ -965,9 +975,10 @@ def _open_sky_mosaic(
         raise ValueError("Supply one positive finite weight per input panel.")
     sky_masks = {} if sky_masks is None else sky_masks
     wcs_sidecars = {} if wcs_sidecars is None else wcs_sidecars
+    cameras = {} if cameras is None else cameras
     filter_overrides = {} if filter_overrides is None else filter_overrides
-    if any(index not in range(len(paths)) for index in (*sky_masks, *wcs_sidecars)):
-        raise ValueError("Sky mask and WCS sidecar indices must refer to input panels.")
+    if any(index not in range(len(paths)) for index in (*sky_masks, *wcs_sidecars, *cameras)):
+        raise ValueError("Sky mask, WCS sidecar and camera indices must refer to input panels.")
     if any(index not in range(len(paths)) for index in filter_overrides):
         raise ValueError("Filter override indices must refer to input panels.")
 
@@ -1011,7 +1022,10 @@ def _open_sky_mosaic(
                 }[descriptor.wcs_provenance]
                 if visual_allowed:
                     detail = " Run Plate Solve for this panel."
-                if index in wcs_sidecars:
+                geometry: SkyGeometry
+                if index in cameras:
+                    geometry, provenance = cameras[index], "aligned camera model"
+                elif index in wcs_sidecars:
                     from astromosaic.astrometry.solve import load_solution, read_solution_quality
 
                     sidecar = wcs_sidecars[index]
@@ -1070,6 +1084,7 @@ def preflight_sky_mosaic(
     filter_overrides: Mapping[int, str] | None = None,
     photo_inputs: PhotoInputs | None = None,
     intent: SkyRenderIntent = "scientific",
+    cameras: Mapping[int, CameraGeometry] | None = None,
 ) -> SkyPreflight:
     """Check scientific sky metadata and refinement eligibility without preparing tiles."""
     with _open_sky_mosaic(
@@ -1086,6 +1101,7 @@ def preflight_sky_mosaic(
         filter_overrides=filter_overrides,
         photo_inputs=photo_inputs,
         intent=intent,
+        cameras=cameras,
     ) as sky:
         # Check that the calibrated metadata can be represented in the export header.
         output_wcs = spec.output_wcs()
@@ -1119,6 +1135,7 @@ def _prepare_mosaic(
     frame_locks: frozenset[FrameLock] = frozenset(),
     inspect_crop: bool = False,
     photo_inputs: PhotoInputs | None = None,
+    cameras: Mapping[int, CameraGeometry] | None = None,
 ) -> Iterator[_PreparedMosaic]:
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -1138,6 +1155,7 @@ def _prepare_mosaic(
         auto_frame=auto_frame,
         intent=intent,
         photo_inputs=photo_inputs,
+        cameras=cameras,
     ) as sky:
         panels = sky.panels
         crop = sky.crop
@@ -1147,6 +1165,11 @@ def _prepare_mosaic(
         report = None
         photo_report = None
         framing = None
+        unanchored = any(not camera.anchored for camera in (cameras or {}).values())
+        if unanchored:
+            # A saved sky grid has no meaning in a relative frame; fit one at the saved scale.
+            auto_frame = True
+            frame_locks = frozenset({"scale"})
         if auto_frame or inspect_crop:
             regions = []
             for index, (path, panel) in enumerate(zip(paths, panels, strict=True)):
@@ -1218,6 +1241,8 @@ def _prepare_mosaic(
                 )
             if refinement.max_shift_px is None:
                 header.add_history(f"Automatic stellar match radius {radius:.6g} output pixels.")
+        if unanchored:
+            _remove_sky_wcs(header, target)
         if photo_panels:
             panels = _decoded_panels(
                 panels, paths, sky.inputs, spec, context, pyramid=intent == "preview"
@@ -1259,6 +1284,7 @@ def render_mosaic(
     filter_overrides: Mapping[int, str] | None = None,
     photo: PhotoExport | None = None,
     photo_inputs: PhotoInputs | None = None,
+    cameras: Mapping[int, CameraGeometry] | None = None,
 ) -> MosaicResult:
     """Reproject original samples and publish the finished mosaic on success."""
     with _prepare_mosaic(
@@ -1277,6 +1303,7 @@ def render_mosaic(
         intent="photo" if photo is not None else "scientific",
         frame_locks=photo.frame_locks if photo is not None else frozenset(),
         photo_inputs=photo_inputs,
+        cameras=cameras,
     ) as mosaic:
         raster = mosaic.raster()
         if photo is not None:
@@ -1577,6 +1604,7 @@ def preview_mosaic(
     inspect_crop: bool = False,
     photo_inputs: PhotoInputs | None = None,
     include_outlines: bool = False,
+    cameras: Mapping[int, CameraGeometry] | None = None,
 ) -> PreviewFrame:
     """Sample the saved or fitted sky grid without opening an output file."""
     with _prepare_mosaic(
@@ -1596,6 +1624,7 @@ def preview_mosaic(
         frame_locks=frame_locks,
         inspect_crop=inspect_crop,
         photo_inputs=photo_inputs,
+        cameras=cameras,
     ) as mosaic:
         raster = mosaic.raster()
         if window is not None:

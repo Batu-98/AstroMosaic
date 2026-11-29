@@ -17,6 +17,7 @@ from astromosaic.astrometry.stars import StarBudgetError, measure_stars
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import PanelGeometry, TileSky, raster_pixels
+from astromosaic.geometry.camera_sky import SkyGeometry, geometry_key
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo_match import (
     LUMINANCE,
@@ -48,7 +49,7 @@ _STAR_WORKING_BYTES = 16 * 1024**2
 class PhotoPanel:
     path: Path
     source: PhotoTileSource
-    geometry: PanelGeometry
+    geometry: SkyGeometry
     color: PhotoColor
     ev: float
 
@@ -448,7 +449,7 @@ def prepare_photo_fit(
             tuple(
                 (
                     panel.path,
-                    panel.geometry.wcs.to_header(relax=True).tostring(),
+                    geometry_key(panel.geometry),
                     panel.source.descriptor.fingerprint,
                     panel.source.sky_mask_fingerprint,
                     panel.color.method,
