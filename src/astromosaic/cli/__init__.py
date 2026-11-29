@@ -22,7 +22,13 @@ from astromosaic.cli.render_options import (
 from astromosaic.cli.solve_options import add_solve_options, solve_options
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
+    from astromosaic.alignment.features import StarList
+    from astromosaic.alignment.solution import AlignmentSolution
     from astromosaic.core.job import JobContext
+    from astromosaic.io import PanelSource
+    from astromosaic.storage.project import MosaicProject
 
 
 def _run_solve(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str, object], int]:
@@ -141,6 +147,53 @@ def _run_mosaic(
     return payload, 0
 
 
+def _anchor_alignment(
+    project: MosaicProject,
+    solution: AlignmentSolution,
+    stars: Mapping[int, StarList],
+    arguments: argparse.Namespace,
+    job: JobContext,
+) -> tuple[AlignmentSolution, list[dict[str, object]]]:
+    """Fix each frame on the sky from checked sidecar and central-crop solves."""
+    from astromosaic.alignment.anchor_solve import (
+        AstapCrops,
+        anchor_report,
+        anchor_solution,
+        collect_anchors,
+    )
+    from astromosaic.astrometry.solve import load_solution
+    from astromosaic.core.resources import default_working_bytes
+    from astromosaic.storage.project import open_project_sky_panel
+
+    budget = default_working_bytes()
+    sidecars = {}
+    for index, panel in enumerate(project.panels):
+        if panel.wcs_sidecar is None or solution.camera(index) is None:
+            continue
+        try:
+            with open_project_sky_panel(panel, budget, job) as source:
+                sidecars[index], _ = load_solution(panel.wcs_sidecar.path, source)
+        except (OSError, ValueError):
+            continue  # a stale or unreadable sidecar is not an anchor
+    astap = None
+    if arguments.astap is not None and arguments.astap_catalog is not None:
+        astap = AstapCrops(
+            arguments.astap,
+            arguments.astap_catalog,
+            arguments.astap_database,
+            budget_seconds=arguments.anchor_budget,
+        )
+
+    def open_source(index: int) -> AbstractContextManager[PanelSource]:
+        return open_project_sky_panel(project.panels[index], budget, job)
+
+    run = collect_anchors(
+        solution, sidecars, open_source=open_source, stars=stars, astap=astap, context=job
+    )
+    solution = anchor_solution(solution, run)
+    return solution, anchor_report(solution, run)
+
+
 def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str, object], int]:
     from astromosaic.alignment.graph import build_panel_graph, graph_report
     from astromosaic.core.resources import default_working_bytes
@@ -168,18 +221,22 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
         components = [group for group in graph.components if len(group) > 1]
         adjusted = adjust_components(components, graph.links, stars, graph.lenses)
         job.check_cancelled()
-        # Catalog anchors are not implemented yet, so every component is unanchored.
         report["adjustment"] = adjustment_report(adjusted)
+        from astromosaic.alignment.solution import solution_from_adjustment
+
+        solution = solution_from_adjustment(
+            len(project.panels),
+            adjusted,
+            project.alignment_sources_key(),
+            version("astromosaic"),
+        )
+        if not arguments.no_anchors:
+            solution, report["anchoring"] = _anchor_alignment(
+                project, solution, stars, arguments, job
+            )
         if arguments.save:
-            from astromosaic.alignment.solution import solution_from_adjustment
             from astromosaic.storage.project import save_project
 
-            solution = solution_from_adjustment(
-                len(project.panels),
-                adjusted,
-                project.alignment_sources_key(),
-                version("astromosaic"),
-            )
             # A cancellation-guarded publish needs a new path, so check before replacing.
             job.check_cancelled()
             save_project(
@@ -187,6 +244,7 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
             )
             report["saved"] = {
                 "placed": sum(panel.status != "unplaced" for panel in solution.panels),
+                "anchored_frames": sum(frame.status == "anchored" for frame in solution.frames),
                 "unplaced": [
                     index + 1
                     for index, panel in enumerate(solution.panels)
@@ -265,6 +323,26 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
         "--save",
         action="store_true",
         help="Save the adjusted panel rotations and lens in the project (manifest version 11).",
+    )
+    align.add_argument(
+        "--no-anchors",
+        action="store_true",
+        help="Leave every frame unanchored; do not check WCS sidecars or solve crops.",
+    )
+    align.add_argument("--astap", type=Path, help="Local ASTAP executable for crop anchors.")
+    align.add_argument("--astap-catalog", type=Path, help="Local ASTAP star catalog directory.")
+    align.add_argument(
+        "--astap-database",
+        default="auto",
+        choices=("auto", "d05", "d20", "d50", "d80"),
+        help="Use Automatic selection or pin an installed D-series catalog.",
+    )
+    align.add_argument(
+        "--anchor-budget",
+        type=float,
+        default=120,
+        metavar="SECONDS",
+        help="Time limit for all ASTAP crop solves (120).",
     )
     add_project_commands(
         commands.add_parser(

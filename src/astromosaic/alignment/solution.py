@@ -3,32 +3,35 @@
 The solution is the R3 manifest section described in the
 [reorientation plan, Section 5.5](../../../docs/core_base_update.md#55-output-projection-and-persistence).
 Each star-linked component is one *frame*: its panels share a lens and their
-rotations take camera rays into the frame. Without catalog anchors the frame is
-the reference panel's camera frame and the component is *unanchored*; panels
-without an accepted link are *unplaced*. Large match lists are not stored here.
+rotations take camera rays into the frame, which is the reference panel's camera
+frame. Accepted catalog anchors give the frame's rotation to the sky; the frame
+is then *anchored*, its anchor panels are *anchored* and the others *linked*.
+Without anchors the component is *unanchored*. Panels without an accepted link
+are *unplaced*. Large match lists are not stored here.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.anchors import ANCHOR_SOURCES, AnchorCheck, FrameAnchoring
 from astromosaic.geometry.camera import LENS_PROJECTIONS, LensIntrinsics, PanelCamera
 
 if TYPE_CHECKING:
     # The bundle adjustment imports SciPy's optimizer, which loading a project does not need.
     from astromosaic.alignment.bundle import AdjustedComponent, LensTerm
 
-SOLUTION_FORMAT = 1
-type FrameStatus = Literal["unanchored"]
-type PanelStatus = Literal["unanchored", "unplaced"]
-_FRAME_STATUSES = ("unanchored",)
-_PANEL_STATUSES = ("unanchored", "unplaced")
+SOLUTION_FORMAT = 2  # 2 adds the frame's sky rotation and anchor checks
+type FrameStatus = Literal["anchored", "unanchored"]
+type PanelStatus = Literal["anchored", "linked", "unanchored", "unplaced"]
+_FRAME_STATUSES = ("anchored", "unanchored")
+_PANEL_STATUSES = ("anchored", "linked", "unanchored", "unplaced")
 _LENS_TERMS = ("focal", "k1", "k2", "cx", "cy")
 
 
@@ -48,10 +51,20 @@ class SolvedFrame:
     kept: int
     p50_px: float | None
     p95_px: float | None
+    # Rotation from the frame to ICRS; present exactly when the frame is anchored.
+    sky_rotation: tuple[float, float, float] | None = None
+    anchors: tuple[AnchorCheck, ...] = ()
 
     def __post_init__(self) -> None:
         if self.status not in _FRAME_STATUSES or self.reference < 0:
             raise ValueError("Invalid alignment frame.")
+        vector = self.sky_rotation
+        if (self.status == "anchored") != (vector is not None) or (
+            vector is not None and (len(vector) != 3 or not all(isfinite(v) for v in vector))
+        ):
+            raise ValueError("An anchored frame needs a sky rotation; others none.")
+        if self.status == "anchored" and not any(check.accepted for check in self.anchors):
+            raise ValueError("An anchored frame needs an accepted anchor.")
         if any(term not in _LENS_TERMS for term in self.fitted_terms):
             raise ValueError("Unknown fitted lens term.")
         if not (0 <= self.kept <= self.matches) or not (
@@ -104,6 +117,34 @@ class AlignmentSolution:
         for number, frame in enumerate(self.frames):
             if frame.reference >= len(self.panels) or self.panels[frame.reference].frame != number:
                 raise ValueError("A frame reference panel must belong to that frame.")
+            anchored = frame.status == "anchored"
+            for member in self.frame_panels(number):
+                if (self.panels[member].status in ("anchored", "linked")) != anchored:
+                    raise ValueError("Panel and frame anchor statuses disagree.")
+
+    def with_anchoring(self, frame: int, anchoring: FrameAnchoring) -> AlignmentSolution:
+        """The solution with one frame anchored, or left unanchored, by checked solves."""
+        vector = None
+        if anchoring.rotation is not None:
+            values = Rotation.from_matrix(anchoring.rotation).as_rotvec()
+            vector = (float(values[0]), float(values[1]), float(values[2]))
+        frames = list(self.frames)
+        frames[frame] = replace(
+            frames[frame],
+            status="unanchored" if vector is None else "anchored",
+            sky_rotation=vector,
+            anchors=anchoring.checks,
+        )
+        accepted = set(anchoring.accepted)
+        panels = list(self.panels)
+        for index in self.frame_panels(frame):
+            status: PanelStatus = (
+                "unanchored" if vector is None else "anchored" if index in accepted else "linked"
+            )
+            panels[index] = replace(panels[index], status=status)
+        return AlignmentSolution(
+            self.sources_key, tuple(frames), tuple(panels), self.application_version
+        )
 
     def camera(self, index: int) -> PanelCamera | None:
         """The panel's camera in its frame, or None when it is unplaced."""
@@ -116,15 +157,19 @@ class AlignmentSolution:
         return tuple(i for i, panel in enumerate(self.panels) if panel.frame == frame)
 
     def render_cameras(self, frame: int) -> dict[int, PanelCamera]:
-        """Cameras of one frame in a level display frame.
+        """Cameras of one frame on the sky, or in a level display frame.
 
-        The reference panel's camera frame has an arbitrary tilt and roll. For
-        rendering, the pole points along the panels' mean image "up" direction,
-        so latitude behaves like altitude, and longitude zero lies at the mean
-        viewing direction. Lines toward the pole stay vertical in the output.
+        An anchored frame maps to ICRS through its sky rotation. An unanchored
+        frame is the reference panel's camera frame with an arbitrary tilt and
+        roll. For rendering, its pole points along the panels' mean image "up"
+        direction, so latitude behaves like altitude, and longitude zero lies at
+        the mean viewing direction. Lines toward the pole stay vertical.
         """
         cameras = {index: self.camera(index) for index in self.frame_panels(frame)}
         placed = {index: camera for index, camera in cameras.items() if camera is not None}
+        sky = self.frames[frame].sky_rotation
+        if sky is not None:
+            return _rotated(placed, Rotation.from_rotvec(sky).as_matrix())
         matrices = np.stack([camera.matrix for camera in placed.values()])
         view = matrices[:, :, 2].sum(axis=0)
         up = -matrices[:, :, 1].sum(axis=0)
@@ -133,14 +178,7 @@ class AlignmentSolution:
         if np.linalg.norm(ahead) < 1e-9:  # every panel looks along the pole
             ahead = np.cross(pole, matrices[0, :, 0])
         ahead /= np.linalg.norm(ahead)
-        level = np.stack((ahead, np.cross(pole, ahead), pole))
-        result = {}
-        for index, camera in placed.items():
-            vector = Rotation.from_matrix(level @ camera.matrix).as_rotvec()
-            result[index] = PanelCamera(
-                camera.intrinsics, (float(vector[0]), float(vector[1]), float(vector[2]))
-            )
-        return result
+        return _rotated(placed, np.stack((ahead, np.cross(pole, ahead), pole)))
 
     def largest_frame(self, panels: Sequence[int]) -> int | None:
         """The frame that places most of the given panels; ties keep the lower number."""
@@ -180,6 +218,20 @@ class AlignmentSolution:
                     "kept": frame.kept,
                     "p50_px": number(frame.p50_px),
                     "p95_px": number(frame.p95_px),
+                    "sky_rotation_vector": (
+                        None if frame.sky_rotation is None else list(frame.sky_rotation)
+                    ),
+                    "anchors": [
+                        {
+                            "panel": check.panel,
+                            "source": check.source,
+                            "accepted": check.accepted,
+                            "fit_px": float(check.fit_px),
+                            "offset_deg": number(check.offset_deg),
+                            "reason": check.reason,
+                        }
+                        for check in frame.anchors
+                    ],
                 }
                 for frame in self.frames
             ],
@@ -200,7 +252,7 @@ class AlignmentSolution:
     @classmethod
     def from_json(cls, value: object, panel_count: int) -> AlignmentSolution:
         data = _object(value)
-        if data["format"] != SOLUTION_FORMAT:
+        if data["format"] not in (1, SOLUTION_FORMAT):
             raise ValueError("Unsupported alignment solution format.")
         version = data["application_version"]
         if not isinstance(version, str) or not version:
@@ -239,8 +291,47 @@ def _optional_real(value: object) -> float | None:
     return None if value is None else _real(value)
 
 
+def _rotated(cameras: Mapping[int, PanelCamera], matrix: np.ndarray) -> dict[int, PanelCamera]:
+    """The cameras after one common rotation of their frame."""
+    result = {}
+    for index, camera in cameras.items():
+        vector = Rotation.from_matrix(matrix @ camera.matrix).as_rotvec()
+        result[index] = PanelCamera(
+            camera.intrinsics, (float(vector[0]), float(vector[1]), float(vector[2]))
+        )
+    return result
+
+
+def _vector(value: object) -> tuple[float, float, float] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 3:
+        raise ValueError("Invalid rotation vector.")
+    return _real(value[0]), _real(value[1]), _real(value[2])
+
+
+def _decode_anchor(value: object) -> AnchorCheck:
+    data = _object(value)
+    reason = data["reason"]
+    if data["source"] not in ANCHOR_SOURCES or not isinstance(data["accepted"], bool):
+        raise ValueError("Invalid anchor check.")
+    if reason is not None and not isinstance(reason, str):
+        raise ValueError("Invalid anchor check reason.")
+    return AnchorCheck(
+        _integer(data["panel"]),
+        data["source"],
+        data["accepted"],
+        _real(data["fit_px"]),
+        _optional_real(data["offset_deg"]),
+        reason,
+    )
+
+
 def _decode_frame(value: object) -> SolvedFrame:
     data = _object(value)
+    anchors = data.get("anchors", [])
+    if not isinstance(anchors, list):
+        raise ValueError("Expected a list of anchor checks.")
     lens = _object(data["lens"])
     projection = lens["projection"]
     if projection not in LENS_PROJECTIONS:
@@ -268,19 +359,18 @@ def _decode_frame(value: object) -> SolvedFrame:
         _integer(data["kept"]),
         _optional_real(data["p50_px"]),
         _optional_real(data["p95_px"]),
+        _vector(data.get("sky_rotation_vector")),
+        tuple(_decode_anchor(item) for item in anchors),
     )
 
 
 def _decode_placement(value: object) -> PanelPlacement:
     data = _object(value)
     frame = data["frame"]
-    vector = data["rotation_vector"]
-    if vector is not None and (not isinstance(vector, list) or len(vector) != 3):
-        raise ValueError("Invalid panel rotation vector.")
     return PanelPlacement(
         data["status"],
         None if frame is None else _integer(frame),
-        None if vector is None else (_real(vector[0]), _real(vector[1]), _real(vector[2])),
+        _vector(data["rotation_vector"]),
         _optional_real(data["p50_px"]),
         _optional_real(data["p95_px"]),
     )
