@@ -141,6 +141,22 @@ def _run_mosaic(
     return payload, 0
 
 
+def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str, object], int]:
+    if not arguments.links_only:
+        raise ValueError("Panel placement is not available yet; use --links-only.")
+    from astromosaic.alignment.graph import build_panel_graph, graph_report
+    from astromosaic.core.resources import default_working_bytes
+    from astromosaic.storage.project import load_project
+
+    project = load_project(arguments.path)
+    graph = build_panel_graph(
+        project, default_working_bytes(), job, projection=arguments.projection
+    )
+    job.check_cancelled()
+    report = graph_report(graph)
+    return {"project": str(arguments.path), "projection": arguments.projection, **report}, 0
+
+
 def main(argv: list[str] | None = None, *, context: JobContext | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="astromosaic", description="Work with linear FITS, TIFF, and XISF panels."
@@ -171,6 +187,19 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
     )
     add_render_options(mosaic)
     mosaic.add_argument("--progress", action="store_true", help="Report tile progress to stderr.")
+    align = commands.add_parser("align", help="Link the sky panels of a saved project by stars.")
+    align.add_argument("path", type=Path, help="Saved .astromosaic project.")
+    align.add_argument(
+        "--links-only",
+        action="store_true",
+        help="Report the star-matched panel graph without placing panels (required for now).",
+    )
+    align.add_argument(
+        "--projection",
+        choices=("rectilinear", "equidistant", "equisolid", "stereographic"),
+        default="rectilinear",
+        help="Lens projection of every panel (default: rectilinear).",
+    )
     add_project_commands(
         commands.add_parser(
             "project", help="Create, inspect, solve, prepare or export saved AstroMosaic projects."
@@ -211,6 +240,8 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
             result, status = _run_mosaic(arguments, job)
         elif arguments.command == "solve":
             result, status = _run_solve(arguments, job)
+        elif arguments.command == "align":
+            result, status = _run_align(arguments, job)
         else:
             from astromosaic.pipeline.smoke import run_smoke
 

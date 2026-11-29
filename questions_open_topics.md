@@ -234,6 +234,19 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   3. Whether the settled view must show the final multiband blend.
 - **Closure condition** The owner's remaining choices are recorded in the plan.
 
+### Q-047 - R2 link acceptance margin and agreement with plate solves
+
+- **Status / priority** Open / P1
+- **Opened / updated** 2026-11-29
+- **Affected workflow** R2 panel graph (`astromosaic align --links-only`) and the R3 anchor consistency check that will use its links.
+- **Impact and evidence**
+  - Synthetic controls without true overlap reach 14–21 inliers against acceptance thresholds of 28–32 computed from star density. Refinement gathers chance matches, so the margin is thinner than the expected-chance count alone suggests. True links have 439–653 inliers.
+  - On the `dsfsf` pair, the link's fitted focal length (5,960 px) matches the Gaia solves (5,963 px). With the link's focal length and k1, the solves fit the camera model at 85–87″ RMS, against 225″ with an undistorted lens. The relative rotation still differs from the solve-derived rotation by 6.0′ (about 10 px at 34.6″/px), above the link residual P95 of 3.3 px.
+  - `panaroma1` has not been run, because its TIFF derivatives are in `output/`, which this environment cannot read.
+- **Current assumption** Links are accepted on the density-based count test. The 6′ difference comes from the single-k1 lens model and the solves' SIP terms, and the R3 bundle adjustment resolves it.
+- **Next action / responsibility** Agent: add a residual-based check (for example a false link's P95 near the final radius) if a real shuffled-pair control produces a false link. Owner: run `astromosaic align <panaroma1 project> --links-only` and share the JSON report. R3: compare bundle-adjusted rotations against the solves.
+- **Closure condition** The `panaroma1` adjacent pairs link with no false link in a shuffled-pair control, and the R3 rotations agree with verified solves within the overlap residual target.
+
 ## Resolved Topics
 
 ### Q-043 - Automatic sky masks on complex terrain

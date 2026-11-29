@@ -96,7 +96,7 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 | 10 - Desktop workspace and preview workflow | Complete locally | Beta 31 passed source and portable acceptance. Public distribution retains the clean-machine and redistribution checks. [10H evidence](docs/phase-10.md#10h-local-windows-results) |
 | 11 - Wide-angle sky solving and mosaic merge | Superseded | Replaced by R2–R4 under [ADR-0034](docs/adr/0034-nightscape-product-reorientation.md). Test1 evidence remains a control. [Phase 11 plan](docs/phase-11.md) |
 | R0 - Reorientation records | Records and baseline complete; owner review pending | ADR-0034, plan revision 4.0, the [regression manifest](docs/regression-set.md) and baseline metrics are recorded. The owner confirms targets and reviews the baseline mosaic. [R0 scope](docs/core_base_update.md#r0--reorientation-records) |
-| R1–R7 - Nightscape stages | Planned | See the [delivery stages](docs/core_base_update.md#12-delivery-stages). |
+| R1–R7 - Nightscape stages | R1 in progress; R2 links and R3 camera model started | See the [delivery stages](docs/core_base_update.md#12-delivery-stages). |
 
 ## Journal Rules
 
@@ -2330,3 +2330,43 @@ Copy this format into a new entry immediately above this template, preserving ch
   - Full suite: 293 passed, 38 skipped (the two skipped native parity cases are gone).
   - Ruff passes, and mypy reports only the 10 earlier errors.
 - **Next** R1 packaging check (OpenCV, Q-005 notices), then the remaining Q-046 decisions for R4a.
+
+### 2026-11-29 - R3: panel camera model and WCS pose seeding
+
+- **Changed**
+  - Started R3 with the part that does not need the R2 panel graph. New [`geometry/camera.py`](src/astromosaic/geometry/camera.py) implements the [Section 5.1 camera model](docs/core_base_update.md#51-camera-model). `LensIntrinsics` has the projection (rectilinear, equidistant, equisolid or stereographic), focal length in pixels, radial k₁–k₃ and principal-point offset. `PanelCamera` adds a camera-to-ICRS rotation vector and a parity flag for mirrored panels, such as rows stored bottom-up.
+  - Mapping is vectorized float64 NumPy without `SkyCoord`. Pixel → sky uses a closed-form projection and a Newton inverse of the distortion, clamped to the increasing branch. Rays beyond the projection's field, or beyond the radius where distortion folds, are reported invalid.
+  - `fit_rotation` (Kabsch) fits a rotation, or optionally a reflection, from ray/sky pairs. It is the shared primitive for anchor consistency and pose propagation. `camera_from_wcs` seeds a panel pose from a solved WCS and returns the fit residual over a pixel grid, which measures how well the lens model explains that solve.
+  - Not yet used by the pipeline. Lens groups from EXIF, persistence and the placement steps follow.
+- **Checked**
+  - New `tests/numerical/test_camera_model.py` (20 tests). Round trips for all four projections, with and without parity, stay within 1e-7 px using strong distortion and a decentered axis. Each projection's radius matches its definition. Out-of-field and folded-distortion rays are rejected. The rotation fit recovers a known rotation to below 0.5″ with 2″ noise and detects a reflection. TAN WCS seeding reproduces the solution within 1e-6″ in both parities, and an equidistant model fitted to a rectilinear 67° × 44° solve leaves residuals above 1°.
+  - On 1 MP with an equisolid lens, pixel → sky took 0.26 s and sky → pixel 0.09 s.
+  - Full suite: 313 passed, 38 skipped. Ruff passes, and mypy reports only the 10 earlier errors. The suite needs `python -m pytest`, because `test_owner_nef_baseline.py` imports `tools`.
+- **Next** R2 (star detection and the panel graph) has not started, and R3 steps 2–4 and the inter-panel bundle terms depend on it. R3 work that does not need R2: lens groups from EXIF and the camera catalog, catalog projection and matching per panel (step 5), and a catalog-only bundle adjustment of one lens group.
+
+### 2026-11-29 - R2: star detection, asterism links and `align --links-only`
+
+- **Changed**
+  - Started R2 on the owner's request before continuing R3. New Qt-free package [`alignment/`](src/astromosaic/alignment).
+  - [`features.py`](src/astromosaic/alignment/features.py) detects stars with SEP on the valid, sky-masked samples. It works in 1024 px tiles with a 32 px halo, keeps stars at least 3 px from invalid samples, rejects extended, elongated and truncated objects, and keeps up to 2,000 stars spread over an 8 × 8 grid. Each tile runs first at 3× the threshold and falls back to 5σ only when it finds too few stars, because SEP took 0.2–2 s per tile in dense Milky Way fields at 5σ. Detection also records 32 px coverage cells and the valid-sample count.
+  - [`links.py`](src/astromosaic/alignment/links.py) matches a pair from the lens group's camera rays (R3 camera model).
+    - Triangles of six nearest neighbors give side-ratio invariants with longest-side and handedness checks, and matched triangles vote for star pairs.
+    - RANSAC tries up to 4,000 Kabsch rotations scored on repeated votes.
+    - Mutual nearest neighbors are collected at radii of 25, 12, 6 and 3 px, growing to 2× at the corners. Focal scale and k1 are refined together with the rotation once at least 40 inliers are found.
+    - A link is accepted when its inliers exceed the expected chance count + 6σ + 10. Reports include inliers, expected chance, residual P50/P95, overlap fraction and the share of the overlap inside the inlier hull.
+  - [`graph.py`](src/astromosaic/alignment/graph.py) runs detection on every project sky panel with its saved mask and builds the lens from the panel optics. It matches every pair in a lens group (no solve or placement prior) and reports components and unlinked panels. New CLI command `astromosaic align PROJECT --links-only [--projection ...]` prints the JSON report. Without `--links-only` it stops, because placement arrives in R3.
+- **Checked**
+  - New `tests/numerical/test_panel_links.py` (7 tests).
+    - Detection behind a sky mask recovers injected stars within 0.1 px P95 and spreads them across the field. It also counts valid samples exactly and stops on cancellation.
+    - Two 90° rectilinear cameras 55° apart link with 653 inliers (more than 98% correct), with rotation error under 0.01°, k1 recovered within 0.01 and focal length within 1% from a 3% wrong seed.
+    - A 170° pair and a different-sky control are rejected.
+    - The CLI requires `--links-only`.
+  - Test1 (real, saved masks): Panels 1–2 link with 439 inliers (4.6 expected by chance) over 26% of the sky. The inlier hull covers 75% of the overlap, with residual P95 of 3.0 px. Detection took 7.1 s and matching 0.2 s, meeting the ≥50 inliers, ≥60% spread and ≤10 s R2 targets. Before the two-threshold change, detection took 48 s.
+  - The `dsfsf`, `t2`, `rdsw` and `sdsf` projects (all the same 6000 × 4000 pair) link with 515 inliers, P95 3.3 px and 87% spread. The fitted focal length matches the Gaia solves within 0.05%, but the relative rotation differs from the solve-derived one by 6.0′ (Q-047).
+  - Full suite: 320 passed, 38 skipped. Ruff passes, and mypy reports only the 10 earlier errors.
+  - Not checked:
+    - `panaroma1`: its TIFFs are in `output/`, which this environment cannot read.
+    - A real shuffled-pair control.
+    - Detection through the decode cache: it reads the source directly for now.
+    - The desktop graph view.
+- **Next** Owner runs `align --links-only` on `panaroma1`. R2 remaining: decode-cache reads, pair candidates from EXIF order or solves for large sets, shuffled-pair control on real data, desktop graph display (read only). R3: catalog matching per panel and bundle adjustment.
