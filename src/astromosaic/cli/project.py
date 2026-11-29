@@ -30,6 +30,7 @@ from astromosaic.cli.solve_options import add_solve_options, solve_options
 if TYPE_CHECKING:
     from astromosaic.core.job import JobContext
     from astromosaic.core.masks import SourceMask
+    from astromosaic.pipeline.mosaic import MosaicResult
     from astromosaic.storage.project import MosaicProject
 
 _REPORT_VERSION = 1
@@ -277,7 +278,7 @@ def _create(arguments: Namespace, context: JobContext) -> int:
         context.check_cancelled()
         reference = FileReference.capture(path)
         label = (
-            _label_mask(labels[index], path, spec.max_working_bytes, context)
+            _label_mask(labels[index], path, spec.working_bytes, context)
             if index in labels
             else None
         )
@@ -293,7 +294,7 @@ def _create(arguments: Namespace, context: JobContext) -> int:
             include_sky=index not in ground_only,
             band_override=bands[index].strip() if index in bands else None,
         )
-        with open_project_sky_panel(panel, spec.max_working_bytes, context) as source:
+        with open_project_sky_panel(panel, spec.working_bytes, context) as source:
             if panel.wcs_sidecar is not None:
                 load_solution(panel.wcs_sidecar.path, source)
         panels.append(panel)
@@ -504,6 +505,12 @@ def _render_progress_event(done: int, total: int) -> None:
     _write_event("progress", stage="render", completed_pixels=done, total_pixels=total)
 
 
+def _mosaic_fields(mosaic: MosaicResult) -> dict[str, object]:
+    fields = asdict(mosaic)
+    del fields["profile"]  # timings vary between runs and are not part of the JSON schema
+    return fields
+
+
 def _foreground_progress(done: int, total: int, json_output: bool) -> None:
     if json_output:
         _write_event("progress", stage="foreground-fit", completed=done, total=total)
@@ -584,7 +591,7 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
             intent="photo", tone=tone_choice, grid="auto" if project.auto_frame_preview else "saved"
         )
         mosaic = render_project_photo(project, arguments.output, job, tone=tone, band=band)
-        result.update(asdict(mosaic))
+        result.update(_mosaic_fields(mosaic))
         summary = f"Exported sky photo with {mosaic.width} x {mosaic.height} pixels."
         return "\n".join([summary, *mosaic.photo.lines()]) if mosaic.photo is not None else summary
     try:
@@ -592,7 +599,7 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     except RefinementRejected as error:
         result["refinement"] = asdict(error.report)
         raise
-    result.update(asdict(mosaic))
+    result.update(_mosaic_fields(mosaic))
     del result["photo"]
     label = f"sky band {band!r}" if band is not None else f"{arguments.layer} layer"
     return f"Exported {label} with {mosaic.width} x {mosaic.height} pixels."

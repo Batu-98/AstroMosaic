@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from math import cos, isfinite, radians, sin
+from threading import RLock
 from typing import Literal, Self, cast
 
 import numpy as np
@@ -18,6 +19,8 @@ _INVERSE_TOLERANCE = 1e-8  # pixels
 # FITS header rounding can move a nominal rim point slightly inside the ZEA disk.
 _ZEA_MIN_NATIVE_LATITUDE = -90.0 + 1e-4  # degrees
 SkyProjection = Literal["TAN", "ZEA"]
+# Render workers share WCS objects, which astropy does not guarantee to be thread-safe.
+WCS_LOCK = RLock()
 
 
 def raster_pixels(
@@ -84,6 +87,10 @@ class PanelGeometry:
         )
 
     def forward(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> SkyCoord:
+        with WCS_LOCK:
+            return self._forward(x, y)
+
+    def _forward(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> SkyCoord:
         if self._plain_zea:
             xy = np.stack(np.broadcast_arrays(x, y), axis=-1)
             result = self.wcs.wcs.p2s(xy.reshape(-1, 2), 0)
@@ -98,6 +105,10 @@ class PanelGeometry:
 
     def inverse(self, sky: SkyCoord) -> NDArray[np.float64]:
         """Return pixel coordinates with NaN for failed or singular inversions."""
+        with WCS_LOCK:
+            return self._inverse(sky)
+
+    def _inverse(self, sky: SkyCoord) -> NDArray[np.float64]:
         sphere = sky.transform_to(self.frame).spherical
         world = np.empty((sky.size, 2), dtype=np.float64)
         world[:, self.wcs.wcs.lng] = sphere.lon.deg

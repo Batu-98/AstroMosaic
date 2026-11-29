@@ -98,7 +98,7 @@ def test_automatic_oxford_fit_replays_after_cancel_and_accepts_unordered_views(
     assert fit["model"] == "similarity" and fit["groups"] == [[1, 2, 3]]
     assert all(e["status"] == "accepted" and e["held_out_p95_px"] <= 2 for e in fit["edges"])
     assert all(e["inliers"] >= 8 for e in fit["edges"])
-    assert matching["reserved_peak_bytes"] <= load_project(_BOAT).render.max_working_bytes
+    assert matching["reserved_peak_bytes"] <= load_project(_BOAT).render.working_bytes
     assert all(0 < p["outside_footprint"] and p["features"] <= 512 for p in matching["panels"])
     assert all(p["patch_trials"] <= 64 and p["submitted"] <= 32 for p in matching["pairs"])
     for point in matching["points"]:

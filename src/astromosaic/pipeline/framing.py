@@ -73,7 +73,7 @@ def fit_preview_grid(
     locks: frozenset[FrameLock] = frozenset(),
 ) -> FramingFit:
     """Estimate the output framing without reading panel pixels or changing the saved grid."""
-    edge = min(33, isqrt(spec.max_working_bytes // 1024))
+    edge = min(33, isqrt(spec.working_bytes // 1024))
     if edge < 3:
         raise ValueError("The working byte budget cannot fit the automatic framing samples.")
 

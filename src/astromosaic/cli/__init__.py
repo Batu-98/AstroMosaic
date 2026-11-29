@@ -135,6 +135,7 @@ def _run_mosaic(
     payload = asdict(result)
     del payload["common_pixels"]
     del payload["photo"]
+    del payload["profile"]  # timings vary between runs and are not part of the JSON schema
     if result.refinement is None:
         del payload["refinement"]
     return payload, 0

@@ -8,6 +8,7 @@ from astropy.io import fits
 from astropy.wcs import WCS, Sip
 
 from astromosaic.core import Region
+from astromosaic.core.resources import WORKERS_ENV
 from astromosaic.geometry import PanelGeometry, TileSky, tan_output_wcs
 from astromosaic.geometry.footprint import tan_footprint
 from astromosaic.geometry.warp import TileWarp
@@ -94,6 +95,8 @@ def test_tan_selection_preserves_shifted_cropped_mosaic_and_keeps_sip(
     monkeypatch.setattr(mosaic, "refine_panels", lambda *_args: fitted)
 
     # Count one mapping per panel and tile, whether from the warp grid or exact evaluation.
+    # The counters below are not thread-safe, so render on one worker.
+    monkeypatch.setenv(WORKERS_ENV, "1")
     counts = {"tan": 0, "sip": 0}
     nested = [False]
     locate, warp_locate = TileSky.in_panel, TileWarp.in_panel

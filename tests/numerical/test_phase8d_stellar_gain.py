@@ -105,7 +105,7 @@ def test_stellar_gate_accepts_injected_gain(tmp_path: Path, method: str) -> None
             assert fit.gain == pytest.approx(gain, rel=0.01)
             assert fit.offset == pytest.approx(offset, abs=2e-4)
             assert fit.stellar_gain is not None and fit.stellar_gain.status == "supported"
-        assert rendered.peak_reserved_bytes <= grid.max_working_bytes
+        assert rendered.peak_reserved_bytes <= grid.working_bytes
 
 
 def test_stellar_gate_rejects_calibrated_sdss_gain(tmp_path: Path) -> None:

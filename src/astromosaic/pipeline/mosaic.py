@@ -1,12 +1,16 @@
-"""Render an ICRS sky mosaic with a bounded, synchronous tile loop."""
+"""Render an ICRS sky mosaic with bounded, parallel tile workers and an ordered writer."""
 
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from functools import partial
 from importlib.metadata import version
-from math import isfinite, isqrt
+from math import ceil, isfinite, isqrt
 from pathlib import Path
+from threading import Event, Lock
+from time import perf_counter
 from typing import Literal, Protocol
 
 import numpy as np
@@ -21,6 +25,7 @@ from astromosaic.core.job import DEFAULT_JOB_CONTEXT
 from astromosaic.core.job import JobContext as JobContext
 from astromosaic.core.job import MosaicCancelled as MosaicCancelled
 from astromosaic.core.masks import SKY, SourceMask
+from astromosaic.core.resources import cpu_workers, default_working_bytes
 from astromosaic.geometry import (
     PanelGeometry,
     SkyProjection,
@@ -56,9 +61,12 @@ from astromosaic.resampling import (
 )
 
 MIB = 1024**2
-DEFAULT_WORKING_BYTES = 64 * MIB
 DEFAULT_OUTPUT_BYTES = 2048 * MIB
-DEFAULT_TILE_SIZE = 128
+DEFAULT_TILE_SIZE = 512
+EXPORT_TILE_SIZE = 1024
+# Saved before R1 as explicit values; manifests carrying them migrate to automatic.
+LEGACY_TILE_SIZE = 128
+LEGACY_WORKING_BYTES = 64 * MIB
 DEFAULT_SKY_BAND = "Unspecified"
 # Include live WCS/frame and inverse-iteration arrays, blend buffers, and endian conversion.
 _OUTPUT_BYTES_PER_PIXEL = 1024
@@ -89,10 +97,18 @@ class RenderSpec:
     scale_arcsec: float
     rotation_deg: float = 0.0
     crop: Region | None = None
-    tile_size: int = DEFAULT_TILE_SIZE
-    max_working_bytes: int = DEFAULT_WORKING_BYTES
+    # ``None`` selects the automatic values; a number is an explicit cap.
+    tile_size: int | None = None
+    max_working_bytes: int | None = None
     max_output_bytes: int = DEFAULT_OUTPUT_BYTES
     projection: SkyProjection = "TAN"
+
+    @property
+    def working_bytes(self) -> int:
+        """The working memory budget: the explicit cap, or 40% of RAM up to 8 GiB."""
+        if self.max_working_bytes is None:
+            return default_working_bytes()
+        return self.max_working_bytes
 
     def output_region(self) -> Region:
         width, height = self.size
@@ -102,7 +118,7 @@ class RenderSpec:
             and 0 <= crop.y < crop.y + crop.height <= height
         ):
             raise ValueError("Expected a positive output size and a nonempty in-bounds crop.")
-        if min(self.tile_size, self.max_working_bytes, self.max_output_bytes) < 1:
+        if min(self.tile_size or 1, self.working_bytes, self.max_output_bytes) < 1:
             raise ValueError("Tile size and resource budgets must be positive.")
         return crop
 
@@ -126,6 +142,21 @@ class SkyPreflight:
 
 
 @dataclass(frozen=True, slots=True)
+class RenderProfile:
+    """Wall time of one raster pass and the summed worker time of each stage."""
+
+    workers: int
+    tile_size: int
+    tiles: int
+    wall_seconds: float
+    map_seconds: float
+    read_seconds: float
+    sample_seconds: float
+    blend_seconds: float
+    write_seconds: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
 class MosaicResult:
     width: int
     height: int
@@ -138,6 +169,7 @@ class MosaicResult:
     refinement: RefinementReport | None = None
     common_pixels: int | None = None
     photo: PhotoReport | None = None
+    profile: RenderProfile | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +196,7 @@ class PreviewFrame:
     tone_levels: tuple[float, float] | None = None
     photo: PhotoReport | None = None
     outlines: tuple[DetectorOutline, ...] = ()
+    profile: RenderProfile | None = None
 
 
 class _RasterPanel(Protocol):
@@ -356,12 +389,43 @@ def _export_header(
     return header
 
 
+type _StageSeconds = tuple[float, float, float, float]  # map, read, sample, blend
+_NO_SECONDS: _StageSeconds = (0.0, 0.0, 0.0, 0.0)
+
+
 @dataclass(frozen=True, slots=True)
 class _RenderedTile:
     tile: Tile
     rejected_coordinates: int
     contributions: NDArray[np.uint8] | None = None
     common_coverage: NDArray[np.bool_] | None = None
+    seconds: _StageSeconds = _NO_SECONDS
+
+
+def _add_seconds(first: _StageSeconds, second: _StageSeconds) -> _StageSeconds:
+    return (
+        first[0] + second[0], first[1] + second[1], first[2] + second[2], first[3] + second[3]
+    )
+
+
+class _SourceLocks:
+    """One lock per panel source: file-backed sources share a seekable stream."""
+
+    def __init__(self) -> None:
+        self._guard = Lock()
+        self._locks: dict[int, Lock] = {}
+
+    def __call__(self, source: object) -> Lock:
+        with self._guard:
+            return self._locks.setdefault(id(source), Lock())
+
+
+_SOURCE_LOCKS = _SourceLocks()
+
+
+def _read_lock(source: PanelSource) -> AbstractContextManager[object]:
+    # Decode cache entries are memory maps, which concurrent readers may slice freely.
+    return nullcontext() if isinstance(source, CachedPanelSource) else _SOURCE_LOCKS(source)
 
 
 @dataclass(slots=True)
@@ -394,12 +458,14 @@ def _try_tile[P: _RasterPanel](
 
     rejected = 0
     map_panel = None
+    map_s = read_s = sample_s = blend_s = 0.0
     # Visual output accumulates in float32; the scientific path keeps the float64 reference.
     numerator = np.zeros((count, channels), dtype=np.float32 if visual else np.float64)
     denominator = np.zeros(count, dtype=np.float64)
     weight_scale = np.zeros(count, dtype=np.float64)
     for panel in panels:
         context.check_cancelled()
+        started = perf_counter()
         if map_panel is None:
             map_panel = make_mapper()
         correction = panel.correction
@@ -407,6 +473,8 @@ def _try_tile[P: _RasterPanel](
         rejected += count - int(np.count_nonzero(usable))
         descriptor = panel.source.descriptor
         window = source_window(px, py, usable, descriptor.width, descriptor.height)
+        mark = perf_counter()
+        map_s += mark - started
         if window is None:
             continue
         try:
@@ -418,20 +486,26 @@ def _try_tile[P: _RasterPanel](
                     continue
                 if not budget.reserve(output_bytes + panel.source.tile_bytes(reduced.region)):
                     return None
-                sampled = sample_panel(
-                    level.read(reduced.region), reduced, interpolate=interpolate, visual=visual
-                )
+                section = level.read(reduced.region)
+                read_s, mark = read_s + perf_counter() - mark, perf_counter()
+                sampled = sample_panel(section, reduced, interpolate=interpolate, visual=visual)
+                del section
             elif interpolate is not None:
-                sampled = sample_source_points(panel.source, window, interpolate)
+                with _read_lock(panel.source):
+                    sampled = sample_source_points(panel.source, window, interpolate)
+                read_s, mark = read_s + perf_counter() - mark, perf_counter()
             if sampled is None:
                 reserved_bytes = output_bytes + panel.source.tile_bytes(window.region)
                 if not budget.reserve(reserved_bytes):
                     return None
-                tile = panel.source.read_tile(window.region)
+                with _read_lock(panel.source):
+                    tile = panel.source.read_tile(window.region)
+                read_s, mark = read_s + perf_counter() - mark, perf_counter()
                 sampled = sample_panel(tile, window, interpolate=interpolate, visual=visual)
                 del tile
         except (OSError, ValueError) as error:
             raise ValueError(f"{panel.name}: {error}") from error
+        sample_s, mark = sample_s + perf_counter() - mark, perf_counter()
         indices, values = sampled
         if correction is not None:
             correction.apply(values, px[indices], py[indices], descriptor.width, descriptor.height)
@@ -446,7 +520,9 @@ def _try_tile[P: _RasterPanel](
         )
         denominator[indices] = denominator[indices] * previous + current
         weight_scale[indices] = scale
+        blend_s += perf_counter() - mark
 
+    started = perf_counter()
     valid = denominator > 0
     pixels = np.full(numerator.shape, np.nan, dtype=np.float32)
     channel_valid = valid[:, None]
@@ -456,7 +532,12 @@ def _try_tile[P: _RasterPanel](
         raise ValueError("A corrected mosaic sample exceeds the supported float32 range.")
     shape = (region.height, region.width)
     pixel_shape = shape if channels == 1 else (*shape, channels)
-    return _RenderedTile(Tile(region, pixels.reshape(pixel_shape), valid.reshape(shape)), rejected)
+    blend_s += perf_counter() - started
+    return _RenderedTile(
+        Tile(region, pixels.reshape(pixel_shape), valid.reshape(shape)),
+        rejected,
+        seconds=(map_s, read_s, sample_s, blend_s),
+    )
 
 
 def _decoded_panels(
@@ -489,7 +570,7 @@ def _decoded_panels(
                     source,
                     path,
                     settings,
-                    build_bytes=max(1, spec.max_working_bytes // 2),
+                    build_bytes=max(1, spec.working_bytes // 2),
                     context=context,
                     pyramid=pyramid,
                 )
@@ -562,6 +643,120 @@ def _split(region: Region) -> tuple[Region, Region]:
 
 
 type _TileRenderer = Callable[[Region, _Scale, _WorkingBudget, JobContext], _RenderedTile | None]
+_MIN_PARALLEL_TILE = 128
+
+
+@dataclass(slots=True)
+class _ProfileTotals:
+    """Collects per-tile stage times on the consuming (writer) thread."""
+
+    workers: int = 1
+    tile_size: int = 0
+    tiles: int = 0
+    stages: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0])
+    write_seconds: float = 0.0
+    started: float = field(default_factory=perf_counter)
+
+    def add(self, rendered: _RenderedTile) -> None:
+        self.tiles += 1
+        for index, seconds in enumerate(rendered.seconds):
+            self.stages[index] += seconds
+
+    def result(self) -> RenderProfile:
+        map_s, read_s, sample_s, blend_s = self.stages
+        return RenderProfile(
+            self.workers,
+            self.tile_size,
+            self.tiles,
+            perf_counter() - self.started,
+            map_s,
+            read_s,
+            sample_s,
+            blend_s,
+            self.write_seconds,
+        )
+
+
+def _tile_reservation(edge: int, channels: int) -> int:
+    return _TILE_FIXED_BYTES + edge * edge * (_OUTPUT_BYTES_PER_PIXEL + 64 * (channels - 1))
+
+
+def _tiling(
+    tile_size: int | None,
+    bounds: Region,
+    limit: int,
+    channels: int,
+    *,
+    export: bool,
+    serial: bool,
+) -> tuple[int, int]:
+    """Return the tile side and worker count for one raster pass."""
+    cpus = 1 if serial else cpu_workers()
+
+    def workers_for(edge: int) -> int:
+        # Leave each worker room for its source windows as well as its output tile.
+        return max(1, min(cpus, limit // (2 * _tile_reservation(edge, channels))))
+
+    if tile_size is not None:
+        return tile_size, workers_for(tile_size)
+    edge = DEFAULT_TILE_SIZE
+    if export and workers_for(EXPORT_TILE_SIZE) >= workers_for(DEFAULT_TILE_SIZE):
+        edge = EXPORT_TILE_SIZE
+    # Small rasters use smaller tiles so that every worker has one.
+    while edge > _MIN_PARALLEL_TILE and (
+        ceil(bounds.width / edge) * ceil(bounds.height / edge) < workers_for(edge)
+    ):
+        edge //= 2
+    return edge, workers_for(edge)
+
+
+def _ordered_tiles(
+    regions: Iterable[Region],
+    render_tile: _TileRenderer,
+    job_limit: int,
+    workers: int,
+    context: JobContext,
+    scale: _Scale,
+    peaks: list[int],
+) -> Iterator[_RenderedTile]:
+    """Render tiles on a thread pool and yield them in submission order.
+
+    At most ``workers`` tiles are queued or rendering, each within ``job_limit`` bytes.
+    Closing the iterator stops the remaining jobs before it returns.
+    """
+    stop = Event()
+    is_cancelled = context.is_cancelled
+
+    def cancelled() -> bool:
+        return stop.is_set() or (is_cancelled is not None and is_cancelled())
+
+    worker_context = replace(context, is_cancelled=cancelled, on_progress=None)
+
+    def job(region: Region) -> list[_RenderedTile]:
+        local = _WorkingBudget(job_limit)
+        try:
+            return list(_fit_tile(region, render_tile, local, worker_context, scale))
+        finally:
+            peaks.append(local.peak)
+
+    def finished(future: Future[list[_RenderedTile]]) -> Iterator[_RenderedTile]:
+        for rendered in future.result():
+            context.check_cancelled()  # as the serial loop does before each tile
+            yield rendered
+
+    pending: deque[Future[list[_RenderedTile]]] = deque()
+    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-tile") as pool:
+        try:
+            for region in regions:
+                pending.append(pool.submit(job, region))
+                if len(pending) >= workers:
+                    yield from finished(pending.popleft())
+            while pending:
+                yield from finished(pending.popleft())
+        finally:
+            stop.set()
+            for future in pending:
+                future.cancel()
 
 
 def _fit_tile(
@@ -594,6 +789,7 @@ class _RasterPlan:
     footprint_bytes: int = 0
     profile_bytes: int = 0
     photo: PhotoReport | None = None
+    serial: bool = False  # the GPU preview interpolator runs on one thread
 
     def peak_reserved_bytes(self, raster_peak: int) -> int:
         if self.photo is not None:
@@ -602,23 +798,42 @@ class _RasterPlan:
 
     def tiles(
         self, width: int, height: int, budget: _WorkingBudget, context: JobContext,
-        *, window: Region | None = None,
+        *, window: Region | None = None, export: bool = False,
+        profile: _ProfileTotals | None = None,
     ) -> Iterator[_RenderedTile]:
         fixed_bytes = self.footprint_bytes + self.profile_bytes
         if not budget.reserve(fixed_bytes):
             raise ValueError("The working byte budget cannot fit the panel footprints and profiles.")
-        tile_budget = _WorkingBudget(budget.limit - fixed_bytes)
+        limit = budget.limit - fixed_bytes
         bounds = Region(0, 0, width, height) if window is None else window
         scale = (self.size[0] / width, self.size[1] / height) if window is None else (1.0, 1.0)
-        step = self.spec.tile_size
+        step, workers = _tiling(
+            self.spec.tile_size, bounds, limit, self.channels, export=export, serial=self.serial
+        )
+        if profile is not None:
+            profile.workers, profile.tile_size = workers, step
         right, bottom = bounds.x + bounds.width, bounds.y + bounds.height
-        try:
-            for y in range(bounds.y, bottom, step):
-                for x in range(bounds.x, right, step):
-                    region = Region(x, y, min(step, right - x), min(step, bottom - y))
+        regions = (
+            Region(x, y, min(step, right - x), min(step, bottom - y))
+            for y in range(bounds.y, bottom, step)
+            for x in range(bounds.x, right, step)
+        )
+        if workers == 1:
+            tile_budget = _WorkingBudget(limit)
+            try:
+                for region in regions:
                     yield from _fit_tile(region, self.render_tile, tile_budget, context, scale)
+            finally:
+                budget.reserve(fixed_bytes + tile_budget.peak)
+            return
+        peaks: list[int] = []
+        try:
+            yield from _ordered_tiles(
+                regions, self.render_tile, limit // workers, workers, context, scale, peaks
+            )
         finally:
-            budget.reserve(fixed_bytes + tile_budget.peak)
+            # At most ``workers`` jobs hold reservations at once.
+            budget.reserve(fixed_bytes + sum(sorted(peaks)[-workers:]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -714,6 +929,7 @@ class _PreparedMosaic:
             footprint_bytes=self.footprint_bytes,
             profile_bytes=self.profile_bytes,
             photo=self.photo,
+            serial=interpolate is not None,
         )
 
 
@@ -771,7 +987,7 @@ def _open_sky_mosaic(
     crop = spec.output_region()
     photo = intent == "photo"
     photo_preparation = PhotoPreparation(
-        photo_inputs, panel_count=len(paths), intent=intent, max_working_bytes=spec.max_working_bytes
+        photo_inputs, panel_count=len(paths), intent=intent, max_working_bytes=spec.working_bytes
     )
     visual_allowed = photo_preparation.visual_allowed
     format_name = None
@@ -793,7 +1009,7 @@ def _open_sky_mosaic(
                 source = inputs.enter_context(
                     open_panel(
                         path,
-                        max_tile_bytes=spec.max_working_bytes,
+                        max_tile_bytes=spec.working_bytes,
                         sky_mask=sky_masks.get(index),
                         keep_icc=visual_allowed,
                     )
@@ -999,7 +1215,7 @@ def _prepare_mosaic(
                 [(panel.source, panel.geometry) for panel in panels],
                 target,
                 replace(refinement, max_shift_px=radius),
-                spec.max_working_bytes,
+                spec.working_bytes,
                 context,
             )
             panels = [
@@ -1021,7 +1237,7 @@ def _prepare_mosaic(
             )
         size = crop.width, crop.height
         footprint_bytes = 0
-        if _footprint_reservation(len(panels), spec.max_working_bytes):
+        if _footprint_reservation(len(panels), spec.working_bytes):
             panel_footprint = tan_footprint if spec.projection == "TAN" else zea_footprint
             for index, panel in enumerate(panels):
                 context.check_cancelled()
@@ -1114,7 +1330,7 @@ def _write_raster(
     total = width * height
     layers = mosaic.seam_width is not None
     max_bytes = mosaic.spec.max_output_bytes
-    budget = _WorkingBudget(mosaic.spec.max_working_bytes)
+    budget = _WorkingBudget(mosaic.spec.working_bytes)
     covered = completed = tiles = rejected = common = 0
     context.check_cancelled()
     format_name = _output_format(destination)
@@ -1157,11 +1373,15 @@ def _write_raster(
             layers=layers,
             publish_check=context.check_cancelled,
         )
+    profile = _ProfileTotals()
     with writer_context as writer:
-        for rendered in mosaic.tiles(width, height, budget, context):
+        for rendered in mosaic.tiles(width, height, budget, context, export=True, profile=profile):
+            profile.add(rendered)
+            started = perf_counter()
             if photo is not None:
                 encode_photo_tile(rendered.tile, photo.tone)
             writer.write(rendered.tile, rendered.contributions)
+            profile.write_seconds += perf_counter() - started
             covered += int(np.count_nonzero(rendered.tile.valid))
             if rendered.common_coverage is not None:
                 common += int(np.count_nonzero(rendered.common_coverage))
@@ -1186,6 +1406,7 @@ def _write_raster(
         refinement=mosaic.refinement,
         common_pixels=common if layers else None,
         photo=mosaic.photo,
+        profile=profile.result(),
     )
 
 
@@ -1202,7 +1423,7 @@ def _preview_frame(
     width, height = size
     has_layers = mosaic.seam_width is not None
     frame_bytes = width * height * (4 * mosaic.channels + 1 + int(has_layers) + int(samples > 1))
-    budget = _WorkingBudget(mosaic.spec.max_working_bytes - frame_bytes)
+    budget = _WorkingBudget(mosaic.spec.working_bytes - frame_bytes)
     if budget.limit < _TILE_FIXED_BYTES:
         raise ValueError("The working byte budget cannot fit the preview and its render tiles.")
     context.check_cancelled()
@@ -1213,7 +1434,11 @@ def _preview_frame(
     valid = np.empty(shape, np.bool_)
     common = np.zeros(shape, np.bool_) if has_layers else None
     origin = window or Region(0, 0, width, height)
-    for rendered in mosaic.tiles(width * samples, height * samples, budget, context, window=window):
+    profile = _ProfileTotals()
+    for rendered in mosaic.tiles(
+        width * samples, height * samples, budget, context, window=window, profile=profile
+    ):
+        profile.add(rendered)
         tile = rendered.tile
         region = tile.region
         if counts is None:
@@ -1253,6 +1478,7 @@ def _preview_frame(
         common,
         mosaic.seam_width,
         photo=mosaic.photo,
+        profile=profile.result(),
     )
 
 
@@ -1271,7 +1497,7 @@ def _preview_raster(
     reference = _bounded_size(mosaic.size, _PREVIEW_EDGE)
     size, samples = (
         (reference, 1) if adaptive_edge is None
-        else _overview_sampling(mosaic.size, adaptive_edge, mosaic.spec.max_working_bytes)
+        else _overview_sampling(mosaic.size, adaptive_edge, mosaic.spec.working_bytes)
     )
     proxy_edge = _PROXY_EDGE
     if resolution_scale != 100:
@@ -1407,7 +1633,7 @@ def preview_mosaic(
             frame.tile.pixels.nbytes + frame.tile.valid.nbytes
             + raster.footprint_bytes + raster.profile_bytes
         )
-        budget = OutlineBudget(mosaic.spec.max_working_bytes - retained_bytes)
+        budget = OutlineBudget(mosaic.spec.working_bytes - retained_bytes)
         outlines = tuple(
             budget.prepare(
                 path, panel.geometry, mosaic.target,

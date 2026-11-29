@@ -86,7 +86,7 @@ def test_rgb_proxy_and_preview_sample_the_same_export_rectangle(tmp_path: Path) 
     assert proxy[0].tile.valid.shape == (15, 160)
     assert proxy[0].output_size == preview.output_size == (1536, 144)
     assert preview.tile.valid.shape == (48, 512)
-    assert preview.peak_reserved_bytes <= spec.max_working_bytes
+    assert preview.peak_reserved_bytes <= spec.working_bytes
     total = 160 * 15 + 512 * 48
     assert progress[-1] == (total, total)
     assert all(a[0] < b[0] for a, b in zip(progress, progress[1:], strict=False))
@@ -132,7 +132,7 @@ def test_auto_frame_encloses_both_panels_across_the_ra_wrap(tmp_path: Path) -> N
     left, right = (preview_mosaic([path], fitted).tile.valid for path in paths)
     assert (left & right).any() and (left & ~right).any() and (right & ~left).any()
     np.testing.assert_array_equal(preview.tile.valid, left | right)
-    assert preview.peak_reserved_bytes <= fitted.max_working_bytes
+    assert preview.peak_reserved_bytes <= fitted.working_bytes
 
     destination = tmp_path / "adopted.fits"
     render_mosaic(paths, destination, fitted)
@@ -269,7 +269,7 @@ def test_adaptive_preview_averages_valid_subsamples_and_reuses_tone(tmp_path: Pa
     np.testing.assert_allclose(filtered.tile.pixels[:, 1:], 12 / 15, atol=1e-5)
     assert reference.tile.pixels[1, 2] == pytest.approx(0)
     assert filtered.tone_levels == (0.0, 0.0)
-    assert filtered.peak_reserved_bytes <= spec.max_working_bytes
+    assert filtered.peak_reserved_bytes <= spec.working_bytes
 
     proxies: list[PreviewFrame] = []
     half = preview_mosaic(
@@ -356,7 +356,7 @@ def test_photo_encodes_the_full_weighted_grid_and_preserves_coverage(
         photo=PhotoExport(None if preserve else PhotoTone(midtones)),
     )
     assert (result.width, result.height) == spec.size
-    assert result.peak_reserved_bytes <= spec.max_working_bytes
+    assert result.peak_reserved_bytes <= spec.working_bytes
     rgba = imagecodecs.tiff_decode(photo.read_bytes())
     assert rgba.dtype == np.uint16 and rgba.shape == (*first.shape[:2], 4)
     pixels = rgba[..., :3]

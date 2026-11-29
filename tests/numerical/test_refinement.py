@@ -31,7 +31,7 @@ from astromosaic.geometry import read_panel_geometry, tan_output_wcs
 from astromosaic.io import open_panel
 from astromosaic.photometry.background import BackgroundPanel, fit_background
 from astromosaic.pipeline.mosaic import (
-    DEFAULT_WORKING_BYTES,
+    LEGACY_WORKING_BYTES,
     RenderSpec,
     preview_mosaic,
     render_mosaic,
@@ -202,7 +202,7 @@ def test_narrow_overlap_prefers_offset_to_plane(tmp_path: Path) -> None:
                 )
             )
         coefficients, report = fit_background(
-            panels, ((0, 1),), target, "plane", DEFAULT_WORKING_BYTES, JobContext()
+            panels, ((0, 1),), target, "plane", LEGACY_WORKING_BYTES, JobContext()
         )
 
     assert report.model == "offset"
@@ -227,7 +227,7 @@ def test_saturated_stars_are_excluded_from_flux_and_masked_for_background(tmp_pa
     path = tmp_path / "saturated.fits"
     fits.writeto(path, pixels.astype(np.float32), fits.Header({"SATURATE": 120}))
     with open_panel(path) as panel:
-        field = measure_stars(panel, DEFAULT_WORKING_BYTES, JobContext())
+        field = measure_stars(panel, LEGACY_WORKING_BYTES, JobContext())
 
     measured = np.array([(star.x, star.y) for star in field.stars]).reshape(-1, 2)
     for position in unsaturated:

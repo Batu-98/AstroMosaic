@@ -83,6 +83,8 @@ from astromosaic.pipeline.layers import (
     propose_composition,
 )
 from astromosaic.pipeline.mosaic import (
+    LEGACY_TILE_SIZE,
+    LEGACY_WORKING_BYTES,
     MosaicResult,
     PhotoExport,
     PhotoInputs,
@@ -581,7 +583,7 @@ def project_sky_bands(project: MosaicProject, context: JobContext) -> dict[str, 
         try:
             _check_reference("Source", panel.source, context)
             with open_panel(
-                panel.source.path, max_tile_bytes=project.render.max_working_bytes
+                panel.source.path, max_tile_bytes=project.render.working_bytes
             ) as source:
                 if source.descriptor.fingerprint != panel.source.fingerprint:
                     raise ValueError("The source changed during band discovery.")
@@ -752,7 +754,7 @@ def align_project_foreground(
 ) -> MosaicProject:
     """Align the masked ground sources and optionally report each completed pair."""
     inputs = project.foreground_inputs()
-    budget = project.render.max_working_bytes
+    budget = project.render.working_bytes
     with ExitStack() as stack:
         candidates = []
         for index, mask in inputs:
@@ -774,7 +776,7 @@ def align_project_foreground(
 @contextmanager
 def _point_sources(project: MosaicProject, context: JobContext) -> Iterator[dict[int, PanelSource]]:
     inputs = project.foreground_inputs()
-    budget = project.render.max_working_bytes
+    budget = project.render.working_bytes
     with ExitStack() as stack:
         yield {
             index: stack.enter_context(
@@ -798,7 +800,7 @@ def fit_project_foreground_points(
     """Evaluate manual points using active ground masks and verified source files."""
     with _point_sources(project, context) as sources:
         return fit_ground_control_points(
-            sources, points, project.render.max_working_bytes, context, model=model, anchor=anchor
+            sources, points, project.render.working_bytes, context, model=model, anchor=anchor
         )
 
 
@@ -814,7 +816,7 @@ def fit_project_foreground_features(
     with _point_sources(project, context) as sources:
         return fit_ground_features(
             sources,
-            project.render.max_working_bytes,
+            project.render.working_bytes,
             context,
             model=model,
             anchor=anchor,
@@ -893,7 +895,7 @@ def _project_foreground(project: MosaicProject, context: JobContext) -> Iterator
                     open_project_ground_panel(
                         project.panels[item.index],
                         masks[item.index],
-                        project.render.max_working_bytes,
+                        project.render.working_bytes,
                         context,
                     )
                 ),
@@ -1087,6 +1089,11 @@ def save_project(
     project.validate()
     directory = path.absolute().parent
     render = asdict(project.render)
+    # Automatic resources keep the former default values, which every manifest version reads.
+    if render["tile_size"] is None:
+        render["tile_size"] = LEGACY_TILE_SIZE
+    if render["max_working_bytes"] is None:
+        render["max_working_bytes"] = LEGACY_WORKING_BYTES
     schema_version = _PROJECTION_SCHEMA_VERSION
     if project.render.projection == "TAN":
         schema_version = _TAN_SCHEMA_VERSION
@@ -1253,14 +1260,19 @@ def _decode_render(value: object, schema_version: int) -> RenderSpec:
     crop = None
     if render["crop"] is not None:
         crop = _decode_region(render["crop"])
+    # The former defaults (128 px, 64 MiB) mean automatic tile size and working memory.
+    tile_size: int | None = _integer(render["tile_size"])
+    working_bytes: int | None = _integer(render["max_working_bytes"])
+    tile_size = None if tile_size == LEGACY_TILE_SIZE else tile_size
+    working_bytes = None if working_bytes == LEGACY_WORKING_BYTES else working_bytes
     return RenderSpec(
         (_number(ra), _number(dec)),
         (_integer(width), _integer(height)),
         _number(render["scale_arcsec"]),
         _number(render["rotation_deg"]),
         crop,
-        _integer(render["tile_size"]),
-        _integer(render["max_working_bytes"]),
+        tile_size,
+        working_bytes,
         _integer(render["max_output_bytes"]),
         projection=projection,
     )

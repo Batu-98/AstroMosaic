@@ -57,7 +57,7 @@ class TerrainImageJob(BackgroundJob[dict[int, TerrainImage]]):
 
     def perform(self, context: JobContext) -> dict[int, TerrainImage]:
         masks = dict(self.project.foreground_inputs())
-        remaining = self.project.render.max_working_bytes
+        remaining = self.project.render.working_bytes
         frames = {}
         for index in self.panels:
             panel, mask = self.project.panels[index], masks[index]

@@ -159,9 +159,17 @@ def add_render_options(parser: ArgumentParser) -> None:
         action="store_true",
         help="Declare a common surface-brightness scale for ambiguous BUNIT values.",
     )
-    parser.add_argument("--tile-size", type=int, metavar="PIXELS", help="Maximum tile side (128).")
     parser.add_argument(
-        "--memory-mib", type=int, metavar="MIB", help="Estimated working buffer budget (64 MiB)."
+        "--tile-size",
+        type=int,
+        metavar="PIXELS",
+        help="Maximum tile side (automatic: 512, or 1024 for exports when memory allows).",
+    )
+    parser.add_argument(
+        "--memory-mib",
+        type=int,
+        metavar="MIB",
+        help="Estimated working buffer budget (automatic: 40%% of RAM, at most 8 GiB).",
     )
     parser.add_argument(
         "--output-limit-mib", type=int, metavar="MIB", help="Maximum output file size (2048 MiB)."
@@ -172,8 +180,6 @@ def render_options(arguments: Namespace) -> tuple[RenderSpec, RefinementSpec | N
     from astromosaic.core import Region
     from astromosaic.pipeline.mosaic import (
         DEFAULT_OUTPUT_BYTES,
-        DEFAULT_TILE_SIZE,
-        DEFAULT_WORKING_BYTES,
         MIB,
         RenderSpec,
     )
@@ -186,10 +192,8 @@ def render_options(arguments: Namespace) -> tuple[RenderSpec, RefinementSpec | N
         rotation_deg=arguments.rotation,
         projection=arguments.projection,
         crop=Region(*arguments.crop) if arguments.crop else None,
-        tile_size=DEFAULT_TILE_SIZE if arguments.tile_size is None else arguments.tile_size,
-        max_working_bytes=(
-            DEFAULT_WORKING_BYTES if arguments.memory_mib is None else arguments.memory_mib * MIB
-        ),
+        tile_size=arguments.tile_size,
+        max_working_bytes=None if arguments.memory_mib is None else arguments.memory_mib * MIB,
         max_output_bytes=(
             DEFAULT_OUTPUT_BYTES
             if arguments.output_limit_mib is None

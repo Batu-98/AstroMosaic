@@ -255,7 +255,7 @@ def test_standard_fit_is_shared_saved_and_cancelable(tmp_path: Path) -> None:
     spec = replace(grid, crop=Region(51, 49, 96, 72))
     cropped = render_project_photo(project, destination, _JOB, tone=None, grid=spec)
     assert cropped.photo == preview.photo
-    assert cropped.peak_reserved_bytes <= grid.max_working_bytes
+    assert cropped.peak_reserved_bytes <= grid.working_bytes
     exported = tifffile.imread(destination)
     np.testing.assert_allclose(
         exported[..., :3],

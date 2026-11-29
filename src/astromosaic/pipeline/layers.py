@@ -24,6 +24,7 @@ from astromosaic.photometry import PanelCorrection
 from astromosaic.pipeline.foreground import ForegroundAlignment, GroundPanel
 from astromosaic.pipeline.mosaic import (
     RenderSpec,
+    _add_seconds,
     _Coordinates,
     _footprint_reservation,
     _PreparedMosaic,
@@ -106,7 +107,7 @@ class ForegroundLayer:
             header.add_history(
                 f"Ground match {left}-{right}: correlation {edge.correlation:.5f}, support {edge.support}."
             )
-        footprint_bytes = _footprint_reservation(len(self.panels), self.spec.max_working_bytes)
+        footprint_bytes = _footprint_reservation(len(self.panels), self.spec.working_bytes)
         footprints = (
             tuple(self._footprint(panel, placement) for panel in self.panels)
             if footprint_bytes
@@ -393,4 +394,5 @@ def _blend(
         sky.rejected_coordinates + ground.rejected_coordinates,
         contributions,
         common,
+        _add_seconds(sky.seconds, ground.seconds),
     )

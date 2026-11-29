@@ -177,7 +177,7 @@ def test_tight_preview_budget_keeps_raster_when_outlines_cannot_fit() -> None:
         replace(project, render=spec, auto_frame_preview=False), JobContext(), allow_visual=True
     )
     assert frame.tile.valid.any()
-    assert frame.peak_reserved_bytes <= spec.max_working_bytes
+    assert frame.peak_reserved_bytes <= spec.working_bytes
     assert len(frame.outlines) == len(project.panels)
     assert all(outline.vertices is None and "resource limit" in outline.reason for outline in frame.outlines)
 

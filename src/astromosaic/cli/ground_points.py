@@ -125,7 +125,7 @@ def fit_project_points(arguments: Namespace, result: dict[str, object], context:
         if destination.exists() or destination.is_symlink():
             raise FileExistsError(f"The output file already exists: {destination}")
     project = load_project(arguments.path)
-    budget = project.render.max_working_bytes
+    budget = project.render.working_bytes
     anchor = arguments.anchor - 1 if arguments.anchor is not None else None
     if arguments.automatic:
         holdouts = _load_points(arguments.holdout, context, budget) if arguments.holdout else ()

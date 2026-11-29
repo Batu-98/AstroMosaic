@@ -45,7 +45,7 @@ def pa4_10_geometry(pa4_project: MosaicProject) -> PanelGeometry:
     panel = pa4_project.panels[9]
     assert panel.wcs_sidecar is not None
     with open_project_sky_panel(
-        panel, pa4_project.render.max_working_bytes, JobContext()
+        panel, pa4_project.render.working_bytes, JobContext()
     ) as source:
         geometry, _ = load_solution(panel.wcs_sidecar.path, source)
     assert tuple(geometry.wcs.wcs.ctype) == ("RA---TAN-SIP", "DEC--TAN-SIP")

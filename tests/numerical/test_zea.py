@@ -157,7 +157,7 @@ def test_zea_wide_crop_preserves_same_samples_across_preview_and_formats(tmp_pat
     limited = replace(_WIDE, max_working_bytes=256 * 1024)
     tight = tmp_path / "limited.fits"
     report = render_mosaic(paths, tight, limited, weights=weights)
-    assert report.tiles > 1 and report.peak_reserved_bytes <= limited.max_working_bytes
+    assert report.tiles > 1 and report.peak_reserved_bytes <= limited.working_bytes
     with fitsio.FITS(tight) as reopened:
         np.testing.assert_array_equal(reopened[0].read(), frame.tile.pixels)
         np.testing.assert_array_equal(reopened["COVERAGE"].read(), coverage)

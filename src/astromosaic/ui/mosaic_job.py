@@ -483,7 +483,7 @@ class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
     def perform(self, context: JobContext) -> tuple[MosaicProject, tuple[str, ...]]:
         panels = list(self.project.panels)
         problems = []
-        budget = self.project.render.max_working_bytes
+        budget = self.project.render.working_bytes
         for done, index in enumerate(self.indices, start=1):
             panel = panels[index]
             try:
@@ -519,7 +519,7 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
     def perform(self, context: JobContext) -> MaskEditorFrame:
         panel = self.project.panels[self.index]
         attached = panel.sky_mask
-        budget = self.project.render.max_working_bytes
+        budget = self.project.render.working_bytes
         thumb, size = _panel_thumbnail(panel, MASK_EDGE, budget, context)
         saved = panel.source_mask
         attachment_error = None

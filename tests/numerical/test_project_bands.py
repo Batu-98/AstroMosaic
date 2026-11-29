@@ -117,7 +117,7 @@ def test_bands_preserve_independent_values_and_wcs(tmp_path: Path) -> None:
         output = tmp_path / f"{band} mosaic{suffix}"
         summary = render_project(reopened, output, context, band=band)
         assert summary.covered_pixels == int(valid.sum())
-        assert summary.peak_reserved_bytes <= reopened.render.max_working_bytes
+        assert summary.peak_reserved_bytes <= reopened.render.working_bytes
         assert summary.panels == (2 if band == "H-alpha" else 1)
         if suffix == ".fits":
             with fitsio.FITS(output) as hdus:
