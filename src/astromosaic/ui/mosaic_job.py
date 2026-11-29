@@ -57,7 +57,6 @@ from astromosaic.storage.project import (
     solve_project_panels,
 )
 from astromosaic.ui.export_review import ExportDescription, ExportRequest
-from astromosaic.ui.preview_compute import create_preview_surface, open_preview_sampler
 from astromosaic.ui.preview_state import PreviewOverview, PreviewRequest, PreviewResult
 
 
@@ -331,16 +330,11 @@ class PreviewJob(_ProjectJob[PreviewResult]):
         *,
         adaptive_edge: int | None = None,
         resolution_scale: int = 100,
-        use_gpu: bool = False,
     ) -> None:
         super().__init__(request.selection.project, parent)
         self.request = request
         self.adaptive_edge = adaptive_edge
         self.resolution_scale = resolution_scale
-        self.gpu_sampled = False
-        self._surface = create_preview_surface(
-            self, enabled=use_gpu and request.selection.layer == "sky"
-        )
 
     def _publish_proxy(self, preview: PreviewFrame) -> None:
         self.proxy_ready.emit(normalize_preview(preview), preview.visual_only)
@@ -350,16 +344,14 @@ class PreviewJob(_ProjectJob[PreviewResult]):
         crop_grid = self.request.crop_grid
         adaptive = self.request.adaptive_from
         if selection.layer == "sky":
-            with open_preview_sampler(self._surface) as sampler:
-                preview = preview_project(
-                    self.project, context, self._publish_proxy if adaptive is None else None,
-                    band=selection.band,
-                    allow_visual=True,
-                    adaptive_edge=self.adaptive_edge, resolution_scale=self.resolution_scale,
-                    grid=adaptive.grid if adaptive is not None else crop_grid,
-                    inspect_crop=crop_grid is not None, interpolate=sampler,
-                )
-                self.gpu_sampled = sampler is not None and sampler.used
+            preview = preview_project(
+                self.project, context, self._publish_proxy if adaptive is None else None,
+                band=selection.band,
+                allow_visual=True,
+                adaptive_edge=self.adaptive_edge, resolution_scale=self.resolution_scale,
+                grid=adaptive.grid if adaptive is not None else crop_grid,
+                inspect_crop=crop_grid is not None,
+            )
         else:
             preview = preview_project_layer(
                 self.project, selection.layer, context, self._publish_proxy, band=selection.band,
@@ -380,28 +372,20 @@ class PreviewJob(_ProjectJob[PreviewResult]):
 
 
 class PreviewDetailJob(_ProjectJob[DisplayFrame]):
-    def __init__(
-        self, overview: PreviewOverview, parent: QObject, window: Region, *, use_gpu: bool = False
-    ) -> None:
+    def __init__(self, overview: PreviewOverview, parent: QObject, window: Region) -> None:
         super().__init__(overview.selection.project, parent)
         self.overview = overview
         self.window = window
-        self.gpu_sampled = False
-        self._surface = create_preview_surface(
-            self, enabled=use_gpu and overview.selection.layer == "sky"
-        )
 
     def perform(self, context: JobContext) -> DisplayFrame:
         selection = self.overview.selection
         levels = self.overview.frame.tone_levels
         assert levels is not None
         if selection.layer == "sky":
-            with open_preview_sampler(self._surface) as sampler:
-                frame = preview_project(
-                    self.project, context, band=selection.band, grid=self.overview.grid,
-                    window=self.window, allow_visual=True, interpolate=sampler,
-                )
-                self.gpu_sampled = sampler is not None and sampler.used
+            frame = preview_project(
+                self.project, context, band=selection.band, grid=self.overview.grid,
+                window=self.window, allow_visual=True,
+            )
         else:
             frame = preview_project_layer(self.project, selection.layer, context, window=self.window)
         display = normalize_preview(frame, levels=levels)

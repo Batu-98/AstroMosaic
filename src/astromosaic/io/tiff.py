@@ -4,7 +4,6 @@ import os
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
-from mmap import ACCESS_READ, mmap
 from pathlib import Path
 from typing import IO, Literal
 
@@ -177,7 +176,6 @@ class TiffTileSource:
         coverage: _Segments | None,
         sky_mask: FitsTileSource | None,
         photo_metadata: TiffPhotoMetadata,
-        resources: ExitStack,
     ) -> None:
         self.descriptor = descriptor
         self._science = science
@@ -187,34 +185,6 @@ class TiffTileSource:
         self._sky_mask = sky_mask
         self.photo_metadata = photo_metadata
         self._decode_bytes = max(science.decode_bytes, coverage.decode_bytes if coverage else 0)
-        self._resources = resources
-        self._mapped_pixels: NDArray[np.generic] | None = None
-
-    def read_sample_pixels(
-        self, rows: NDArray[np.intp], columns: NDArray[np.intp]
-    ) -> NDArray[np.float32] | None:
-        """Gather points directly from an eligible TIFF's original contiguous bytes."""
-        science = self._science
-        page = science.page
-        if (
-            self._coverage is not None or self._sky_mask is not None
-            or page.samplesperpixel == 4 or page.is_tiled or science.separate
-            or not page.is_memmappable
-        ):
-            return None
-        if self._mapped_pixels is None:
-            try:
-                mapping = self._resources.enter_context(
-                    mmap(science.stream.fileno(), 0, access=ACCESS_READ)
-                )
-            except OSError:
-                return None
-            self._mapped_pixels = np.ndarray(
-                (science.height, science.width, page.samplesperpixel),
-                dtype=science.dtype, buffer=mapping, offset=page.dataoffsets[0],
-            )
-            self._resources.callback(setattr, self, "_mapped_pixels", None)
-        return self._mapped_pixels[rows, columns].astype(np.float32, copy=False)
 
     @property
     def header(self) -> fits.Header:
@@ -388,5 +358,5 @@ def open_tiff_panel(
             icc_profile_sha256=profile_sha256,
         )
         yield TiffTileSource(
-            science, descriptor, header, max_tile_bytes, coverage, mask, photo_metadata, resources
+            science, descriptor, header, max_tile_bytes, coverage, mask, photo_metadata
         )

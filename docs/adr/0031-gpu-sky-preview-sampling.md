@@ -1,7 +1,7 @@
 # ADR-0031 GPU sampling for desktop sky preview
 
 - **Date** 2026-11-26
-- **Status** Accepted for the local Windows desktop.
+- **Status** Superseded on 2026-11-29 by [ADR-0038](0038-retire-gpu-preview-compute-sampler.md). The compute sampler has been removed.
 
 ## Context
 

@@ -29,7 +29,6 @@ from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
 from astromosaic.pipeline.masking import read_thumbnail
 from astromosaic.pipeline.mosaic import MosaicResult, PreviewFrame, RenderSpec, SkyCalibrationError
 from astromosaic.pipeline.smoke import write_smoke_panel
-from astromosaic.resampling import PreviewInterpolator
 from astromosaic.storage.project import (
     FileReference,
     MosaicProject,
@@ -622,12 +621,11 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
         resolution_scale: int,
         grid: RenderSpec | None,
         inspect_crop: bool,
-        interpolate: PreviewInterpolator | None,
     ) -> PreviewFrame:
         return preview_project(
             project, pause_on_progress(context), on_proxy, band=band, allow_visual=allow_visual,
             adaptive_edge=adaptive_edge, resolution_scale=resolution_scale,
-            grid=grid, inspect_crop=inspect_crop, interpolate=interpolate,
+            grid=grid, inspect_crop=inspect_crop,
         )
 
     def set_geometry() -> None:

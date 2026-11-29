@@ -1878,8 +1878,7 @@ class ProjectWindow(QMainWindow):
             return
         request = self._preview_state.start_adaptive(overview)
         job = PreviewJob(
-            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale(),
-            use_gpu=self._use_gpu_preview,
+            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale()
         )
         self._launch_job(job, "Updating the preview for this window size…")
 
@@ -1908,9 +1907,7 @@ class ProjectWindow(QMainWindow):
         padded = window.with_halo(*overview.frame.output_size, 48)
         if padded.width * padded.height <= MAX_DETAIL_PIXELS:
             window = padded
-        job = self._detail_job = PreviewDetailJob(
-            overview, self, window, use_gpu=self._use_gpu_preview
-        )
+        job = self._detail_job = PreviewDetailJob(overview, self, window)
         self._detail_revision = self._revision
         job.finished.connect(self._finish_detail)
         job.start()
@@ -1989,8 +1986,7 @@ class ProjectWindow(QMainWindow):
         layer = selection.layer
         self._live_ready = self._live_ready or layer == "sky"
         job = PreviewJob(
-            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale(),
-            use_gpu=self._use_gpu_preview,
+            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale()
         )
         job.proxy_ready.connect(self._show_proxy)
         self._launch_job(job, f"Preparing {layer} preview…")
@@ -2008,7 +2004,7 @@ class ProjectWindow(QMainWindow):
         self._show_crop_bounds(draft.grid.output_region())
         job = PreviewJob(
             request, self, adaptive_edge=self.viewport.overview_edge(),
-            resolution_scale=self.viewport.resolution_scale(), use_gpu=self._use_gpu_preview,
+            resolution_scale=self.viewport.resolution_scale(),
         )
         job.proxy_ready.connect(self._show_proxy)
         self._launch_job(job, "Preparing the full sky grid for crop editing…")
@@ -2547,8 +2543,6 @@ class ProjectWindow(QMainWindow):
             if frame.has_coverage
             else "No coverage at this preview resolution."
         )
-        if layer == "sky" and frame.has_coverage:
-            text += " OpenGL GPU sampling." if job.gpu_sampled else " CPU sampling."
         if layer == "sky" and not frame.has_coverage:
             if job.project.auto_frame_preview:
                 text += " Try a smaller selection or choose a sky grid in Mosaic Settings."

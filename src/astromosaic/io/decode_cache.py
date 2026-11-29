@@ -122,14 +122,6 @@ class CachedPanelSource:
         actual = region.with_halo(self.descriptor.width, self.descriptor.height, halo)
         return self.levels[0].read(actual)
 
-    def read_sample_pixels(
-        self, rows: NDArray[np.intp], columns: NDArray[np.intp]
-    ) -> NDArray[np.float32] | None:
-        level = self.levels[0]
-        pixels = np.array(level.pixels[rows, columns], dtype=np.float32)
-        pixels[~level.valid[rows, columns]] = np.nan
-        return pixels
-
     def level_for(self, factor: float) -> CacheLevel:
         """Return the coarsest level whose factor does not exceed ``factor``."""
         chosen = self.levels[0]

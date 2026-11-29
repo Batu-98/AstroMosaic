@@ -2316,3 +2316,17 @@ Copy this format into a new entry immediately above this template, preserving ch
   - OpenGL probe on the owner workstation: RTX 4070, OpenGL 4.6, 32768 px textures, 32 fragment texture units, 12 GiB reported, NVX memory info and bindless and sparse texture extensions available.
   - Documentation-only change; no application tests were run for it.
 - **Next** Owner decisions in Q-046, then the R1 packaging check (OpenCV, Q-005 notices).
+
+### 2026-11-29 - Retired the GPU preview compute sampler
+
+- **Changed**
+  - On the owner's decision (Q-046), removed the OpenGL 4.3 compute sampler (`ui/preview_compute.py`) and its `PreviewInterpolator` hook in resampling, the pipeline and the project API.
+  - Also removed the direct TIFF point reads (`PointSampleSource`, `read_sample_pixels`, the per-job memory map) and the one-worker preview restriction.
+  - Previews now sample on the parallel CPU workers. The GPU Acceleration setting and `--cpu-preview` still choose the OpenGL or CPU display of the finished frame, and the completion message no longer names a sampling backend.
+  - Recorded the decision in [ADR-0038](docs/adr/0038-retire-gpu-preview-compute-sampler.md), which supersedes ADR-0031, and updated the reorientation plan, Phase 3C and Q-035/Q-046.
+- **Checked**
+  - Deleted the native GPU/CPU sampling parity test and the `serial` tiling case. The GPU settings test now checks the display backend.
+  - The native OpenGL settings and viewport tests (`ASTROMOSAIC_TEST_OPENGL=1`) passed 6 of 6.
+  - Full suite: 293 passed, 38 skipped (the two skipped native parity cases are gone).
+  - Ruff passes, and mypy reports only the 10 earlier errors.
+- **Next** R1 packaging check (OpenCV, Q-005 notices), then the remaining Q-046 decisions for R4a.

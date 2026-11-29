@@ -102,7 +102,6 @@ from astromosaic.pipeline.mosaic import (
 )
 from astromosaic.pipeline.mosaic import SkyPreflight as SkyPreflight
 from astromosaic.pipeline.refinement import RefinementSpec
-from astromosaic.resampling import PreviewInterpolator
 
 _TAN_SCHEMA_VERSION = 4
 _PROJECTION_SCHEMA_VERSION = 5
@@ -711,7 +710,6 @@ def preview_project(
     grid: RenderSpec | None = None,
     window: Region | None = None,
     inspect_crop: bool = False,
-    interpolate: PreviewInterpolator | None = None,
 ) -> PreviewFrame:
     return preview_mosaic(
         spec=grid if grid is not None else project.render,
@@ -724,7 +722,6 @@ def preview_project(
         resolution_scale=resolution_scale,
         window=window,
         inspect_crop=inspect_crop,
-        interpolate=interpolate,
         include_outlines=allow_visual,
         **_verified_inputs(project, context, band, use_photo=allow_visual),
     )

@@ -172,7 +172,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Opened / updated** 2026-11-26
 - **Affected workflow** Add Panels, first sky preview, and repeated previews on large TIFF inputs.
 - **Impact and evidence** Two real 6000 × 4000 RGB TIFFs took about 2.5 s to add while foreground detection scanned 48 million source pixels. Each CPU overview requested 232 million source pixel positions across 240 TIFF windows. The first proxy arrived in 3.0–9.1 s and the overview took 11.1–18.3 s. [Source measurements](progression.md#2026-11-26---desktop-diagnosis---measured-panel-import-and-sky-preview-latency)
-- **Current assumption** The owner selected GPU acceleration without adding a preview cache. The native sky preview now samples on hardware OpenGL and accesses compatible TIFF source points directly. [GPU sampling decision](docs/adr/0031-gpu-sky-preview-sampling.md)
+- **Current assumption** The R1 decode cache, warp grids and parallel CPU tiles replace the earlier GPU compute sampler, which was retired on 2026-11-29 ([ADR-0038](docs/adr/0038-retire-gpu-preview-compute-sampler.md)). The R4a GPU mosaic viewer is the planned interactive path.
 - **Progress** 2026-11-28. A saved two-panel M31 merge exported in 3.68 s. A 91.5 MP sRGB TIFF grid took 16.3–34.0 s for an overview, with sRGB decode and TIFF window reads dominating. A rotated panel expanded a 128 × 128 tile into a 1243 × 2093 source window and split it 86 times. Saved source masks keep the GPU path off. [Merged-mosaic measurements](progression.md#2026-11-28---diagnosed-merged-mosaic-render-latency)
 - **Re-scoped** 2026-11-29. R1 (decode cache, warp maps, parallel tiles) addresses this topic. The R0 baseline rendered the 10-panel `panaroma1` export (16995 × 18323 RGB) in 492 s on the CPU with a 104 MiB peak.
 - **Progress** 2026-11-29. R1 decode cache and pyramid wired into photo preview and export. Saved `t2` project (8917 × 10259, two sRGB TIFFs): overview 13.1 s → 1.8 s at a 512 edge and 15.6 s → 3.8 s at 1024 once cached; the first, cache-building run took 7.8 s.
@@ -227,14 +227,12 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   - The native parity test (`ASTROMOSAIC_TEST_OPENGL=1`) fails on the PA4 photo pair, where tone levels differ at the 5th digit (0.0100474 vs 0.0100479). The cause is that CPU photo previews have used `cv2.remap` since the R1 sampling change, while the shader computes exact float64 bilinear values. M17 still passes.
   - [Viewer design](docs/core_base_update.md#61-gpu-mosaic-viewer)
 - **Current assumption** The PTGui-style viewer (Section 6.1) replaces the sampler in R4a. R4a starts after R1 and runs alongside R2 and R3. Testing covers the owner's NVIDIA RTX 4070, while other GPUs use the CPU fallback whenever a check fails. While the view is settling, the viewer shows a feather blend, then switches to CPU final-blend tiles.
+- **Progress** 2026-11-29. The owner chose to retire the compute sampler now. It was removed together with the `PreviewInterpolator` hook, the TIFF point reads and the one-worker preview restriction. The native parity test that compared the two paths was deleted. [ADR-0038](docs/adr/0038-retire-gpu-preview-compute-sampler.md)
 - **Next action / responsibility** The owner decides:
-  1. Retire the compute sampler now, or keep it until R4a.
-  2. Start R4a right after R1, or after R3.
-  3. Which GPU families must be supported.
-  4. Whether the settled view must show the final multiband blend.
-
-  The agent then fixes or retires the PA4 parity test to match.
-- **Closure condition** The owner's choices are recorded in the plan, and the compute sampler is either retired or passes the native parity test.
+  1. Start R4a right after R1, or after R3.
+  2. Which GPU families must be supported.
+  3. Whether the settled view must show the final multiband blend.
+- **Closure condition** The owner's remaining choices are recorded in the plan.
 
 ## Resolved Topics
 

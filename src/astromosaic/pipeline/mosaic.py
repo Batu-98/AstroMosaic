@@ -5,7 +5,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from functools import partial
 from importlib.metadata import version
 from math import ceil, isfinite, isqrt
 from pathlib import Path
@@ -53,10 +52,8 @@ from astromosaic.pipeline.refinement import (
     validate_refinement_inputs,
 )
 from astromosaic.resampling import (
-    PreviewInterpolator,
     SamplingWindow,
     sample_panel,
-    sample_source_points,
     source_window,
 )
 
@@ -447,7 +444,6 @@ def _try_tile[P: _RasterPanel](
     budget: _WorkingBudget,
     context: JobContext,
     channels: int,
-    interpolate: PreviewInterpolator | None = None,
     *,
     visual: bool = False,
 ) -> _RenderedTile | None:
@@ -488,12 +484,8 @@ def _try_tile[P: _RasterPanel](
                     return None
                 section = level.read(reduced.region)
                 read_s, mark = read_s + perf_counter() - mark, perf_counter()
-                sampled = sample_panel(section, reduced, interpolate=interpolate, visual=visual)
+                sampled = sample_panel(section, reduced, visual=visual)
                 del section
-            elif interpolate is not None:
-                with _read_lock(panel.source):
-                    sampled = sample_source_points(panel.source, window, interpolate)
-                read_s, mark = read_s + perf_counter() - mark, perf_counter()
             if sampled is None:
                 reserved_bytes = output_bytes + panel.source.tile_bytes(window.region)
                 if not budget.reserve(reserved_bytes):
@@ -501,7 +493,7 @@ def _try_tile[P: _RasterPanel](
                 with _read_lock(panel.source):
                     tile = panel.source.read_tile(window.region)
                 read_s, mark = read_s + perf_counter() - mark, perf_counter()
-                sampled = sample_panel(tile, window, interpolate=interpolate, visual=visual)
+                sampled = sample_panel(tile, window, visual=visual)
                 del tile
         except (OSError, ValueError) as error:
             raise ValueError(f"{panel.name}: {error}") from error
@@ -688,10 +680,9 @@ def _tiling(
     channels: int,
     *,
     export: bool,
-    serial: bool,
 ) -> tuple[int, int]:
     """Return the tile side and worker count for one raster pass."""
-    cpus = 1 if serial else cpu_workers()
+    cpus = cpu_workers()
 
     def workers_for(edge: int) -> int:
         # Leave each worker room for its source windows as well as its output tile.
@@ -789,7 +780,6 @@ class _RasterPlan:
     footprint_bytes: int = 0
     profile_bytes: int = 0
     photo: PhotoReport | None = None
-    serial: bool = False  # the GPU preview interpolator runs on one thread
 
     def peak_reserved_bytes(self, raster_peak: int) -> int:
         if self.photo is not None:
@@ -808,7 +798,7 @@ class _RasterPlan:
         bounds = Region(0, 0, width, height) if window is None else window
         scale = (self.size[0] / width, self.size[1] / height) if window is None else (1.0, 1.0)
         step, workers = _tiling(
-            self.spec.tile_size, bounds, limit, self.channels, export=export, serial=self.serial
+            self.spec.tile_size, bounds, limit, self.channels, export=export
         )
         if profile is not None:
             profile.workers, profile.tile_size = workers, step
@@ -862,7 +852,6 @@ class _PreparedMosaic:
         *,
         origin: tuple[int, int] = (0, 0),
         sky_height: int | None = None,
-        interpolate: PreviewInterpolator | None = None,
     ) -> _RenderedTile | None:
         candidates: Iterable[_Panel] = self.panels
         if self.footprint_bytes or sky_height is not None:
@@ -911,17 +900,13 @@ class _PreparedMosaic:
             budget,
             context,
             self.channels,
-            interpolate,
             # OpenCV rounds positions to 1/32 px, so only photo previews use it.
             visual=self.visual_only and self.preview,
         )
 
-    def raster(self, interpolate: PreviewInterpolator | None = None) -> _RasterPlan:
-        render_tile = self.try_tile if interpolate is None else partial(
-            self.try_tile, interpolate=interpolate
-        )
+    def raster(self) -> _RasterPlan:
         return _RasterPlan(
-            render_tile,
+            self.try_tile,
             len(self.panels),
             self.channels,
             self.header,
@@ -932,7 +917,6 @@ class _PreparedMosaic:
             footprint_bytes=self.footprint_bytes,
             profile_bytes=self.profile_bytes,
             photo=self.photo,
-            serial=interpolate is not None,
         )
 
 
@@ -1592,7 +1576,6 @@ def preview_mosaic(
     window: Region | None = None,
     inspect_crop: bool = False,
     photo_inputs: PhotoInputs | None = None,
-    interpolate: PreviewInterpolator | None = None,
     include_outlines: bool = False,
 ) -> PreviewFrame:
     """Sample the saved or fitted sky grid without opening an output file."""
@@ -1614,7 +1597,7 @@ def preview_mosaic(
         inspect_crop=inspect_crop,
         photo_inputs=photo_inputs,
     ) as mosaic:
-        raster = mosaic.raster(interpolate)
+        raster = mosaic.raster()
         if window is not None:
             return replace(_preview_detail(raster, window, context), visual_only=mosaic.visual_only)
         frame = _preview_raster(

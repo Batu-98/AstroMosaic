@@ -105,8 +105,7 @@ def test_gpu_preference_switches_preview_and_falls_back(
         assert isinstance(job, PreviewJob)
         wait_idle()
         assert job.result is not None, job.error
-        assert job.gpu_sampled == gpu
-        assert ("OpenGL GPU sampling" if gpu else "CPU sampling") in window.status.text()
+        assert window.viewport.backend == ("OpenGL" if gpu else "CPU")
 
     try:
         secondary = next((screen for screen in app.screens() if screen != app.primaryScreen()), None)
@@ -116,7 +115,6 @@ def test_gpu_preference_switches_preview_and_falls_back(
         window._open_project(manifest)
         wait_idle()
         build(gpu=native)
-        assert window.viewport.backend == ("OpenGL" if native else "CPU")
 
         frame = window.viewport.frame
         _choose(window, monkeypatch, before=True, after=False)

@@ -146,28 +146,25 @@ def test_ordered_tiles_surface_worker_errors() -> None:
 def test_tiling_scales_tiles_and_workers_with_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(WORKERS_ENV, "8")
     large = Region(0, 0, 20_000, 10_000)
-    assert _tiling(None, large, 8 * 1024 * MIB, 3, export=False, serial=False) == (
+    assert _tiling(None, large, 8 * 1024 * MIB, 3, export=False) == (
         DEFAULT_TILE_SIZE,
         8,
     )
     # A 1024 px export tile needs four times the bytes; it is used only without losing workers.
-    assert (
-        _tiling(None, large, 8 * 1024 * MIB, 1, export=True, serial=False)[0] == DEFAULT_TILE_SIZE
-    )
-    assert _tiling(None, large, 64 * 1024 * MIB, 1, export=True, serial=False) == (
+    assert _tiling(None, large, 8 * 1024 * MIB, 1, export=True)[0] == DEFAULT_TILE_SIZE
+    assert _tiling(None, large, 64 * 1024 * MIB, 1, export=True) == (
         EXPORT_TILE_SIZE,
         8,
     )
-    assert _tiling(None, large, LEGACY_WORKING_BYTES, 1, export=False, serial=False)[1] == 1
-    assert _tiling(None, large, 8 * 1024 * MIB, 1, export=False, serial=True)[1] == 1
-    assert _tiling(None, Region(0, 0, 512, 512), 8 * 1024 * MIB, 1, export=False, serial=False) == (
+    assert _tiling(None, large, LEGACY_WORKING_BYTES, 1, export=False)[1] == 1
+    assert _tiling(None, Region(0, 0, 512, 512), 8 * 1024 * MIB, 1, export=False) == (
         128,
         8,
     )
-    assert _tiling(77, large, 8 * 1024 * MIB, 1, export=True, serial=False) == (77, 8)
+    assert _tiling(77, large, 8 * 1024 * MIB, 1, export=True) == (77, 8)
     monkeypatch.setenv(WORKERS_ENV, "none")
     with pytest.raises(ValueError, match=WORKERS_ENV):
-        _tiling(None, large, 8 * 1024 * MIB, 1, export=False, serial=False)
+        _tiling(None, large, 8 * 1024 * MIB, 1, export=False)
 
 
 def test_automatic_resources_round_trip_through_former_default_values(tmp_path: Path) -> None:
