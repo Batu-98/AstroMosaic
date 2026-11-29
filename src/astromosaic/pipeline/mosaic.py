@@ -636,6 +636,7 @@ class _PreparedMosaic:
     suggested_rotation: float | None = None
     profile_bytes: int = 0
     photo: PhotoReport | None = None
+    preview: bool = False
 
     def try_tile(
         self,
@@ -693,7 +694,8 @@ class _PreparedMosaic:
             context,
             self.channels,
             interpolate,
-            visual=self.visual_only,
+            # OpenCV rounds positions to 1/32 px, so only photo previews use it.
+            visual=self.visual_only and self.preview,
         )
 
     def raster(self, interpolate: PreviewInterpolator | None = None) -> _RasterPlan:
@@ -1035,7 +1037,7 @@ def _prepare_mosaic(
             target, panels, channels, header, size, spec, report, footprint_bytes, bool(photo_panels),
             framing.suggested_crop if framing is not None else None,
             framing.suggested_rotation if framing is not None else None,
-            photo_preparation.profile_bytes, photo_report,
+            photo_preparation.profile_bytes, photo_report, preview=intent == "preview",
         )
 
 

@@ -276,3 +276,30 @@ def test_standard_fit_is_shared_saved_and_cancelable(tmp_path: Path) -> None:
     assert reversed_preview.photo is not None
     assert reversed_preview.photo.reference_panel == 2
     assert reversed_preview.photo.panels[0].brightness == fit
+
+
+def test_only_photo_previews_use_opencv_sampling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic import resampling
+
+    grid = RenderSpec((120, -25), (96, 64), 4)
+    x, y = np.meshgrid(np.linspace(0, 1, 96), np.linspace(0, 1, 64))
+    pixels = _encode(0.01 + 0.02 * np.stack((x, y, x * y), -1))
+    source = _write(tmp_path / "a.tif", pixels, grid, icc=_SRGB.read_bytes())
+    project = MosaicProject((source,), grid, assume_surface_brightness=True)
+    calls: list[bool] = []
+    original = resampling.sample_visual
+
+    def counted(*args: object) -> object:
+        result = original(*args)  # type: ignore[arg-type]
+        calls.append(result is not None)
+        return result
+
+    monkeypatch.setattr(resampling, "sample_visual", counted)
+    preview = preview_project(project, _JOB, allow_visual=True)
+    assert calls and all(calls) and preview.tile.valid.any()
+    # Exports keep the float64 reference: OpenCV rounds positions to 1/32 px.
+    calls.clear()
+    render_project_photo(project, tmp_path / "out.tiff", _JOB, tone=None)
+    assert not calls

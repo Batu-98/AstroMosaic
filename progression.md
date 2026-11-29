@@ -2282,4 +2282,10 @@ Copy this format into a new entry immediately above this template, preserving ch
 
 - **Changed** Added `opencv-python-headless` 4.14 (Apache-2.0). Photo (visual) panels sample through `resampling.sample_visual`: one bilinear `cv2.remap` call on a float32 stack of all channels plus the validity mask. Their weighted numerator accumulates in float32. Scientific panels, and windows or maps over OpenCV's 32767 px limit, keep the float64 `map_coordinates` reference. OpenCV rounds positions to 1/32 source px; recorded in [the rendering plan](docs/core_base_update.md#6-rendering-engine).
 - **Checked** Synthetic 512² RGB tile: `cv2.remap` 7 ms against 33 ms for the reference; an exact NumPy float32 bilinear took 52 ms. New `tests/numerical/test_visual_sampling.py` (3 tests): mono and RGB values within the gradient bound for a 1/64 px shift, visual coverage contains the reference coverage and adds only points within 1/64 px of the grid, the tile stays unchanged, and the fallback matches the reference. Full suite: 284 passed, 40 skipped. Ruff passes; mypy reports only the 10 earlier errors. Warm-cache preview, reference → OpenCV: `t2` 0.68 → 0.70 s at a 512 edge and 1.62 → 1.34 s at 1024; `dsfsf` 0.93 → 0.63 s and 0.60 → 0.51 s. Coverage was identical. The largest value difference was 0.013 (99th-percentile level 0.10) at sharp stars; against the reference with positions snapped to 1/32 px it is 0.0014, so the difference is OpenCV's position rounding.
-- **Next** Owner choice: keep OpenCV for photo export too, or limit it to preview. Then 512/1024 tiles with a thread pool and ordered writer.
+- **Next** 512/1024 tiles with a thread pool and ordered writer.
+
+### 2026-11-29 - R1: OpenCV sampling limited to photo previews
+
+- **Changed** Owner choice: OpenCV sampling and float32 accumulation apply only to photo-panel previews. Photo and scientific exports keep the float64 `map_coordinates` reference unchanged, because OpenCV's 1/32 px rounding shifts sharp star values by up to 0.013. Recorded in [the rendering plan](docs/core_base_update.md#6-rendering-engine).
+- **Checked** New test: a photo preview calls the OpenCV sampler and a photo TIFF export does not. Full suite: 285 passed, 40 skipped; Ruff passes; mypy reports only the 10 earlier errors.
+- **Next** 512/1024 tiles with a thread pool and ordered writer.
