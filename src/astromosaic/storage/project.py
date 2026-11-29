@@ -17,6 +17,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from astromosaic.alignment.solution import AlignmentSolution
 from astromosaic.astrometry.hints import (
     PanelOptics,
     pixel_size_from_catalog,
@@ -110,6 +111,7 @@ _TERRAIN_SCHEMA_VERSION = 7
 _POINT_REVIEW_SCHEMA_VERSION = 8
 _ADAPTIVE_SCHEMA_VERSION = 9
 _PHOTO_SCHEMA_VERSION = 10
+_ALIGNMENT_SCHEMA_VERSION = 11
 _MAX_MANIFEST_BYTES = 4 * 1024**2
 type Layer = Literal["sky", "foreground", "composition"]
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
@@ -249,6 +251,7 @@ class MosaicProject:
     auto_frame_preview: bool = False
     frame_locks: frozenset[FrameLock] = frozenset()
     photo_settings: PhotoSettings = PhotoSettings()
+    alignment: AlignmentSolution | None = None
 
     def validate(self) -> None:
         spec = self.render
@@ -317,6 +320,25 @@ class MosaicProject:
                 i for i, _ in inputs
             ):
                 return self.foreground.alignment
+        return None
+
+    def alignment_sources_key(self) -> str:
+        """Bind an alignment solution to the ordered panel sources it was computed from."""
+        digest = sha256(b"astromosaic-alignment-sources-v1\n")
+        for index, panel in enumerate(self.panels):
+            fp = panel.source.fingerprint
+            digest.update(f"{index}:{fp.size_bytes}:{fp.modified_ns}\n".encode("ascii"))
+        return digest.hexdigest()
+
+    def current_alignment(self) -> AlignmentSolution | None:
+        """The saved alignment while its panel sources and order are unchanged."""
+        solution = self.alignment
+        if (
+            solution is not None
+            and len(solution.panels) == len(self.panels)
+            and solution.sources_key == self.alignment_sources_key()
+        ):
+            return solution
         return None
 
     def reviewable_terrain(self) -> TerrainFitEvidence | None:
@@ -1120,6 +1142,10 @@ def save_project(
         or any(panel.photo_profile is not None or panel.photo_ev != 0 for panel in project.panels)
     ):
         schema_version = _PHOTO_SCHEMA_VERSION
+    # A solution for other panel sources or another panel order is not saved.
+    alignment = project.current_alignment()
+    if alignment is not None:
+        schema_version = _ALIGNMENT_SCHEMA_VERSION
     if schema_version == _TAN_SCHEMA_VERSION:
         del render["projection"]
     data = {
@@ -1140,6 +1166,7 @@ def save_project(
                 "brightness": project.photo_settings.brightness,
             }
         } if schema_version >= _PHOTO_SCHEMA_VERSION else {}),
+        **({"alignment": alignment.to_json()} if alignment is not None else {}),
         "panels": [
             {
                 "source": _encode_reference(panel.source, directory),
@@ -1486,7 +1513,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _PHOTO_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _ALIGNMENT_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -1501,6 +1528,8 @@ def load_project(path: Path) -> MosaicProject:
         directory = path.absolute().parent
         if schema_version < _PHOTO_SCHEMA_VERSION and "photo" in data:
             raise ValueError("Photo settings require project manifest version 10.")
+        if schema_version < _ALIGNMENT_SCHEMA_VERSION and "alignment" in data:
+            raise ValueError("An alignment solution requires project manifest version 11.")
         project = MosaicProject(
             tuple(
                 _decode_panel(record, directory, schema_version)
@@ -1517,6 +1546,10 @@ def load_project(path: Path) -> MosaicProject:
             photo_settings=(
                 _decode_photo(data["photo"], directory)
                 if schema_version >= _PHOTO_SCHEMA_VERSION else PhotoSettings()
+            ),
+            alignment=(
+                AlignmentSolution.from_json(data["alignment"], len(data["panels"]))
+                if "alignment" in data else None
             ),
         )
         project.validate()

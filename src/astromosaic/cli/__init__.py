@@ -149,6 +149,8 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
     folder = arguments.save_stars
     if folder is not None and folder.exists():
         raise ValueError(f"The star folder already exists: {folder}")
+    if arguments.save and arguments.links_only:
+        raise ValueError("--save needs the bundle adjustment; omit --links-only.")
     project = load_project(arguments.path)
     graph = build_panel_graph(
         project,
@@ -167,8 +169,30 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
         adjusted = adjust_components(components, graph.links, stars, graph.lenses)
         job.check_cancelled()
         # Catalog anchors are not implemented yet, so every component is unanchored.
-        # The adjusted rotations are reported but not saved in the project.
         report["adjustment"] = adjustment_report(adjusted)
+        if arguments.save:
+            from astromosaic.alignment.solution import solution_from_adjustment
+            from astromosaic.storage.project import save_project
+
+            solution = solution_from_adjustment(
+                len(project.panels),
+                adjusted,
+                project.alignment_sources_key(),
+                version("astromosaic"),
+            )
+            # A cancellation-guarded publish needs a new path, so check before replacing.
+            job.check_cancelled()
+            save_project(
+                arguments.path, replace(project, alignment=solution), replace_existing=True
+            )
+            report["saved"] = {
+                "placed": sum(panel.status != "unplaced" for panel in solution.panels),
+                "unplaced": [
+                    index + 1
+                    for index, panel in enumerate(solution.panels)
+                    if panel.status == "unplaced"
+                ],
+            }
     if folder is not None:
         from astromosaic.alignment.features import save_star_list
 
@@ -236,6 +260,11 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
         type=Path,
         metavar="FOLDER",
         help="Write each panel's detected stars to a new folder as panel-N.npz files.",
+    )
+    align.add_argument(
+        "--save",
+        action="store_true",
+        help="Save the adjusted panel rotations and lens in the project (manifest version 11).",
     )
     add_project_commands(
         commands.add_parser(
