@@ -50,7 +50,7 @@ from astromosaic.pipeline.refinement import (
 from astromosaic.resampling import (
     PreviewInterpolator,
     SamplingWindow,
-    sample,
+    sample_panel,
     sample_source_points,
     source_window,
 )
@@ -384,6 +384,8 @@ def _try_tile[P: _RasterPanel](
     context: JobContext,
     channels: int,
     interpolate: PreviewInterpolator | None = None,
+    *,
+    visual: bool = False,
 ) -> _RenderedTile | None:
     count = region.width * region.height
     output_bytes = _TILE_FIXED_BYTES + count * (_OUTPUT_BYTES_PER_PIXEL + 64 * (channels - 1))
@@ -392,7 +394,8 @@ def _try_tile[P: _RasterPanel](
 
     rejected = 0
     map_panel = None
-    numerator = np.zeros((count, channels), dtype=np.float64)
+    # Visual output accumulates in float32; the scientific path keeps the float64 reference.
+    numerator = np.zeros((count, channels), dtype=np.float32 if visual else np.float64)
     denominator = np.zeros(count, dtype=np.float64)
     weight_scale = np.zeros(count, dtype=np.float64)
     for panel in panels:
@@ -415,7 +418,9 @@ def _try_tile[P: _RasterPanel](
                     continue
                 if not budget.reserve(output_bytes + panel.source.tile_bytes(reduced.region)):
                     return None
-                sampled = sample(level.read(reduced.region), reduced, interpolate=interpolate)
+                sampled = sample_panel(
+                    level.read(reduced.region), reduced, interpolate=interpolate, visual=visual
+                )
             elif interpolate is not None:
                 sampled = sample_source_points(panel.source, window, interpolate)
             if sampled is None:
@@ -423,7 +428,7 @@ def _try_tile[P: _RasterPanel](
                 if not budget.reserve(reserved_bytes):
                     return None
                 tile = panel.source.read_tile(window.region)
-                sampled = sample(tile, window, interpolate=interpolate)
+                sampled = sample_panel(tile, window, interpolate=interpolate, visual=visual)
                 del tile
         except (OSError, ValueError) as error:
             raise ValueError(f"{panel.name}: {error}") from error
@@ -433,8 +438,8 @@ def _try_tile[P: _RasterPanel](
 
         # Scale at each pixel so both very large and very small finite weights remain usable.
         scale = np.maximum(weight_scale[indices], panel.weight)
-        previous = weight_scale[indices] / scale
-        current = panel.weight / scale
+        previous = (weight_scale[indices] / scale).astype(numerator.dtype)
+        current = (panel.weight / scale).astype(numerator.dtype)
         numerator[indices] = (
             numerator[indices] * previous[:, None]
             + values.reshape(indices.size, channels) * current[:, None]
@@ -680,7 +685,16 @@ class _PreparedMosaic:
 
             return locate
 
-        return _try_tile(region, candidates, make_mapper, budget, context, self.channels, interpolate)
+        return _try_tile(
+            region,
+            candidates,
+            make_mapper,
+            budget,
+            context,
+            self.channels,
+            interpolate,
+            visual=self.visual_only,
+        )
 
     def raster(self, interpolate: PreviewInterpolator | None = None) -> _RasterPlan:
         render_tile = self.try_tile if interpolate is None else partial(

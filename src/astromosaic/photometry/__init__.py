@@ -18,7 +18,7 @@ class PanelCorrection:
 
     def apply(
         self,
-        values: NDArray[np.float64],
+        values: NDArray[np.float32] | NDArray[np.float64],
         x: NDArray[np.float64],
         y: NDArray[np.float64],
         width: int,
