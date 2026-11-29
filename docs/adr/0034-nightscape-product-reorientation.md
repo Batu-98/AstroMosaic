@@ -1,7 +1,7 @@
 # ADR-0034 - Reorient AstroMosaic toward fast nightscape mosaics
 
 - **Date** 2026-11-29
-- **Status** Accepted by the owner on 2026-11-28. Applies from stage R0 of the [reorientation plan](../core_base_update.md).
+- **Status** Accepted by the owner on 2026-11-28. Applies from stage R0 of the [reorientation plan](../core_base_update.md). Amended on 2026-11-29 (decisions 8 and 9).
 - **Supersedes** The science-first scope of architecture plan revision 3.12 and [ADR-0033](0033-wide-field-panel-wcs-and-sky-warp.md).
 
 ## Context
@@ -19,7 +19,13 @@ The R0 baseline on the current build confirms the gap. The owner's 23-panel `pan
 5. **Speed is a requirement.** A decode cache, warp maps, OpenCV sampling and a parallel tile renderer replace per-pixel `SkyCoord` and small single-threaded tiles.
 6. **Validation uses a fixed regression set** and automatic metrics with owner visual review. Frozen audit splits, chance controls and new archive searches are dropped for the new stages. Real observations remain required for acceptance.
 7. Camera RAW import (NEF first, through `rawpy`) moves into R1.
-8. **Owner rule (2026-11-29): no panel is placed without a catalog solve.** A pose predicted from the panel graph is only a hint and is never final placement. The graph guides hinted solves and joins the bundle adjustment; a panel that cannot be verified against the catalog is reported as unplaced.
+8. *Withdrawn later on 2026-11-29, see decision 9.* ~~Owner rule (2026-11-29): no panel is placed without a catalog solve.~~ A pose predicted from the panel graph was only a hint and never final placement; a panel that could not be verified against the catalog was reported as unplaced.
+9. **Product first (owner, 2026-11-29).** The owner withdrew decision 8 and relaxed the gates that still forced scientific work:
+   - **Placement.** The star-linked panel graph is the placement backbone. A panel joined to the placed network by a verified star link is placed (*linked*) without its own catalog match. A connected component without any anchor is still merged and exported in a relative frame (*unanchored*), without a sky WCS.
+   - **Anchors.** An anchor solve must show the panel is at the right sky position: enough catalog matches well above chance, a scale consistent with the lens group, and agreement with the graph. Wide panels are solved on a central crop of about 20°. The ADR-0017 RMS, held-out and edge-support gates no longer apply to anchors; they remain for the legacy per-panel solve.
+   - **Catalog role.** Catalog matches fix the absolute orientation, calibrate the lens and detect gross errors, with low weight against inter-panel matches. Refraction, proper motion and aberration are not modelled in R3; matches below 15° altitude are left out when time and location are known.
+   - **Targets.** The overlap, catalog and seam targets are relaxed. The independent plate solve of a rendered crop is dropped from R3.
+   - **Renderer and sequence.** R3 moves aligned projects from Astropy WCS to camera-model warp maps. R4a starts after R3. Visual exports may switch to `cv2.remap` if they miss the export target.
 
 The principles kept, changed and dropped are listed in [Section 2.4](../core_base_update.md#24-principles-kept-changed-and-dropped). Original files stay immutable, validity masks stay separate from intensity, display stretch stays separate from processing, and preview and export share one geometry.
 

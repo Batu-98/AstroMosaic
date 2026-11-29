@@ -64,7 +64,7 @@ The repository includes a GPL license. This plan incorporates architectural obse
 
 ### 3.1 First End-to-End Slice
 
-**Revision 4.0 primary workflow.** Import 2–40 wide-angle panels (camera RAW, RGB TIFF or JPEG, with optional separate foreground exposures), create sky masks automatically, place every sky panel with a shared lens model and catalog anchoring, blend seams invisibly with matched brightness and color, composite the foreground, preview interactively and export a full-resolution 16-bit TIFF quickly. [Scenarios](docs/core_base_update.md#21-scenarios) · [Target pipeline](docs/core_base_update.md#3-target-pipeline)
+**Revision 4.0 primary workflow.** Import 2–40 wide-angle panels (camera RAW, RGB TIFF or JPEG, with optional separate foreground exposures), create sky masks automatically, place every sky panel with a shared lens model, star links between panels and catalog anchoring, blend seams invisibly with matched brightness and color, composite the foreground, preview interactively and export a full-resolution 16-bit TIFF quickly. [Scenarios](docs/core_base_update.md#21-scenarios) · [Target pipeline](docs/core_base_update.md#3-target-pipeline)
 
 *Historical (revision 3.12) first slice:* Accept calibrated, integrated, unstretched monochrome FITS panels from one filter, use or solve their WCS, align them into a Gnomonic output frame, perform conservative relative normalization, and export a linear float32 FITS mosaic.
 
@@ -219,7 +219,7 @@ New desktop sky previews can fit a temporary ICRS grid to the effective WCS of t
 
 ### 6.3 WCS Reuse, Solving, and Registration
 
-**Revision 4.0.** The solver chain below remains the per-panel solve step, but its result is an *anchor candidate*. R2 builds a star-linked panel graph. R3 checks anchors against the graph, propagates poses, re-solves failed panels with hints, anchors every panel to the catalog and runs a global bundle adjustment. Per-panel held-out qualification no longer gates a merge. The rest of this section is historical where it conflicts. [Multi-anchor placement](docs/core_base_update.md#53-multi-anchor-sky-placement)
+**Revision 4.0.** The solver chain below remains the per-panel solve step, but its result is an *anchor candidate*. R2 builds a star-linked panel graph. R3 checks anchors against the graph, propagates poses, re-solves failed panels with hints, matches every panel against the catalog and runs a global bundle adjustment. Per-panel held-out qualification no longer gates a merge. Since owner decision 9 of [ADR-0034](docs/adr/0034-nightscape-product-reorientation.md) (2026-11-29), an anchor needs only a correctness check on a central crop, the gates below apply only to the legacy per-panel solve, and a panel with a verified star link to the placed network is placed without its own catalog match. The rest of this section is historical where it conflicts. [Multi-anchor placement](docs/core_base_update.md#53-multi-anchor-sky-placement)
 
 The planned Phase 3.6 policy tries the following local steps in order and stops at the first solution that passes the applicable quality and geometry checks. The existing Phase 2/3.5 implementation and evidence remain Gaia-first until this revision is implemented and verified.
 
@@ -395,8 +395,8 @@ Record selected backend, fallback reason, dtype conversions, failed coordinate c
 | R0: Reorientation records | ADR-0034, revision 4.0, regression set and baseline metrics | [R0 scope and acceptance](docs/core_base_update.md#r0--reorientation-records) |
 | R1: Fast render core | Camera RAW import, decode cache, warp maps, OpenCV sampling and parallel tiles | [R1 gates](docs/core_base_update.md#r1--fast-render-core) |
 | R2: Star features and panel graph | Star detection and pairwise asterism matching | [R2 gates](docs/core_base_update.md#r2--star-features-and-the-panel-graph) |
-| R3: Multi-anchor placement | Camera model, anchors, catalog anchoring and bundle adjustment | [R3 gates](docs/core_base_update.md#r3--multi-anchor-placement-and-bundle-adjustment) |
-| R4a: GPU mosaic viewer | Interactive OpenGL viewer that samples pyramid textures through the shared warp grids, with CPU fallback; starts after R1 | [R4a gates](docs/core_base_update.md#r4a--gpu-mosaic-viewer) |
+| R3: Multi-anchor placement | Camera model, anchors, catalog anchoring, bundle adjustment and camera-model rendering | [R3 gates](docs/core_base_update.md#r3--multi-anchor-placement-and-bundle-adjustment) |
+| R4a: GPU mosaic viewer | Interactive OpenGL viewer that samples pyramid textures through the shared warp grids, with CPU fallback; starts after R3 (owner, 2026-11-29) | [R4a gates](docs/core_base_update.md#r4a--gpu-mosaic-viewer) |
 | R4b: Projections and renderer integration | Wide projections on the new geometry and live projection dragging in the viewer | [R4b gates](docs/core_base_update.md#r4b--projections-and-renderer-integration) |
 | R5: Seams and blending | Vignetting, gain, gradients, seams and multiband blending | [R5 gates](docs/core_base_update.md#r5--seams-multiband-blending-and-brightness) |
 | R6: Workflow | Create mosaic, align view and manual sky control points | [R6 gates](docs/core_base_update.md#r6--workflow-and-manual-control-points) |
