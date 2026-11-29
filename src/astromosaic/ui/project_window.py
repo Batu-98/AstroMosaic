@@ -85,10 +85,12 @@ from astromosaic.ui.mosaic_job import (
     MosaicJob,
     PanelInspectionJob,
     PanelIntakeJob,
+    PanelLinksJob,
     PlateSolveJob,
     PreviewDetailJob,
     PreviewJob,
 )
+from astromosaic.ui.panel_links import PanelLinksDialog
 from astromosaic.ui.panel_table import VIEWS, PanelTable, panel_row
 from astromosaic.ui.plate_solve_details import PlateSolveDetails
 from astromosaic.ui.plate_solve_settings import PlateSolveSettings, load_plate_solve_settings
@@ -125,6 +127,7 @@ _Job = (
     | ForegroundAlignmentJob
     | CompositionProposalJob
     | PlateSolveJob
+    | PanelLinksJob
 )
 _LAYERS: tuple[Layer, ...] = ("sky", "foreground", "composition")
 _CALIBRATION_GUIDANCE: dict[SkyCalibrationRequirement, str] = {
@@ -268,6 +271,10 @@ class ProjectWindow(QMainWindow):
         tools_menu = self.menuBar().addMenu("&Tools")
         self.plate_solve_settings_action = tools_menu.addAction(
             "Plate Solve Settings…", self._plate_solve_settings
+        )
+        self.panel_links_action = tools_menu.addAction("Panel Links…", self._panel_links)
+        self.panel_links_action.setToolTip(
+            "Match stars between sky panels and show which panels overlap."
         )
         self.command_panel = CommandPanel(self, self._session_command)
         self.command_panel.running_changed.connect(self._command_running_changed)
@@ -1048,6 +1055,11 @@ class ProjectWindow(QMainWindow):
             control.setEnabled(editable)
         self.mask_action.setEnabled(source_ready)
         self.check_foreground.setEnabled(source_ready)
+        self.panel_links_action.setEnabled(
+            not self._is_running()
+            and self._preview_state.crop is None
+            and len(self.project.sky_indices()) >= 2
+        )
         self.propose_mask.setEnabled(source_ready)
         self._context_panel_settings.setEnabled(editable)
         self.revalidate_solve_action.setEnabled(source_ready and index in self.project.sky_indices())
@@ -1653,6 +1665,34 @@ class ProjectWindow(QMainWindow):
             solve_error=outcome.error if outcome is not None else None,
             has_wcs=has_wcs,
         )
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _panel_links(self) -> None:
+        if self._is_running() or len(self.project.sky_indices()) < 2:
+            return
+        self._launch_job(PanelLinksJob(self.project, self), "Matching stars between sky panels…")
+
+    def _finish_panel_links(self, job: PanelLinksJob) -> None:
+        if job.cancellation_requested or job.cancelled:
+            self._report_operation("Panel linking cancelled.")
+            return
+        if job.result is None:
+            self._report_operation(
+                "Could not link the sky panels.", detail=job.error or "Unknown error."
+            )
+            return
+        self.progress.setValue(100)
+        graph = job.result
+        self._report_operation(
+            f"Linked {len(graph.accepted)} of {len(graph.links)} tried panel pairs "
+            f"into {len(graph.components)} group(s)."
+        )
+        if self._close_after_job:
+            return
+        dialog = PanelLinksDialog(graph, self)
         try:
             dialog.exec()
         finally:
@@ -2426,6 +2466,8 @@ class ProjectWindow(QMainWindow):
             self._finish_layer_job(job)
         elif isinstance(job, PlateSolveJob):
             self._finish_plate_solve(job)
+        elif isinstance(job, PanelLinksJob):
+            self._finish_panel_links(job)
         elif job.result is not None:
             self.progress.setValue(100)
             text = f"Saved {job.destination.name} · {job.result.covered_pixels:,} covered pixels."

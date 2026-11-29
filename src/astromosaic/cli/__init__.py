@@ -148,12 +148,27 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
     from astromosaic.core.resources import default_working_bytes
     from astromosaic.storage.project import load_project
 
+    folder = arguments.save_stars
+    if folder is not None and folder.exists():
+        raise ValueError(f"The star folder already exists: {folder}")
     project = load_project(arguments.path)
     graph = build_panel_graph(
-        project, default_working_bytes(), job, projection=arguments.projection
+        project,
+        default_working_bytes(),
+        job,
+        projection=arguments.projection,
+        all_pairs=arguments.all_pairs,
     )
     job.check_cancelled()
     report = graph_report(graph)
+    if folder is not None:
+        from astromosaic.alignment.features import save_star_list
+
+        folder.mkdir(parents=True)
+        for item in graph.panels:
+            if item.stars is not None:
+                save_star_list(item.stars, folder / f"panel-{item.index + 1}.npz")
+        report["star_folder"] = str(folder)
     return {"project": str(arguments.path), "projection": arguments.projection, **report}, 0
 
 
@@ -199,6 +214,17 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
         choices=("rectilinear", "equidistant", "equisolid", "stereographic"),
         default="rectilinear",
         help="Lens projection of every panel (default: rectilinear).",
+    )
+    align.add_argument(
+        "--all-pairs",
+        action="store_true",
+        help="Match every pair, including pairs the linked network predicts not to overlap.",
+    )
+    align.add_argument(
+        "--save-stars",
+        type=Path,
+        metavar="FOLDER",
+        help="Write each panel's detected stars to a new folder as panel-N.npz files.",
     )
     add_project_commands(
         commands.add_parser(

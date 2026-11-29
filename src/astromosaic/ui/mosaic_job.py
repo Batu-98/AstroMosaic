@@ -10,6 +10,7 @@ from time import monotonic
 import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal
 
+from astromosaic.alignment.graph import PanelGraph, build_panel_graph
 from astromosaic.astrometry.solve import SolveOptions, SolveStep
 from astromosaic.astrometry.solve_budget import SolveBudget
 from astromosaic.core import Region, Tile
@@ -481,6 +482,17 @@ class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
                 context.on_progress(done, len(self.indices))
         context.check_cancelled()
         return replace(self.project, panels=tuple(panels)), tuple(problems)
+
+
+class PanelLinksJob(_ProjectJob[PanelGraph]):
+    """Detect stars on every sky panel and link the panels by star patterns."""
+
+    label = "panel links"
+    progress_label = "Detected stars in"
+    progress_units = "panels"
+
+    def perform(self, context: JobContext) -> PanelGraph:
+        return build_panel_graph(self.project, self.project.render.working_bytes, context)
 
 
 @dataclass(frozen=True, slots=True)

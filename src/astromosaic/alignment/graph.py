@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from itertools import combinations
 from time import perf_counter
+from typing import cast
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.spatial.transform import Rotation
 
 from astromosaic.alignment.features import StarList, detect_stars
 from astromosaic.alignment.links import PairLink, match_pair
@@ -13,10 +18,18 @@ from astromosaic.astrometry.hints import read_optics
 from astromosaic.astrometry.registration import components
 from astromosaic.core.job import JobContext
 from astromosaic.geometry.camera import LensIntrinsics, LensProjection
-from astromosaic.storage.project import MosaicProject, open_project_sky_panel
+from astromosaic.storage.project import MosaicProject, ProjectPanel, open_project_sky_panel
 
 # Panels whose focal lengths in pixels differ by less than this share a lens group.
 _FOCAL_GROUP_TOLERANCE = 0.01
+# Pairs in one component are tried only when the composed rotations predict this overlap.
+_MIN_PREDICTED_OVERLAP = 0.02
+_OVERLAP_GRID = 24
+# A shared group lens needs this many links that each refined their own lens.
+_GROUP_LENS_LINKS = 3
+_GROUP_LENS_INLIERS = 100
+
+FloatArray = NDArray[np.float64]
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +54,9 @@ class PanelGraph:
     components: tuple[tuple[int, ...], ...]  # project panel indices, linked panels only
     detect_seconds: float
     match_seconds: float
+    skipped_pairs: int = 0  # pairs predicted not to overlap within one component
+    # Lens per panel index used for the final links (the shared group lens when fitted).
+    lenses: Mapping[int, LensIntrinsics] = field(default_factory=dict)
 
     @property
     def accepted(self) -> tuple[PairLink, ...]:
@@ -67,18 +83,214 @@ def _same_group(first: LensIntrinsics, second: LensIntrinsics) -> bool:
     ) and abs(first.focal_px / second.focal_px - 1) < _FOCAL_GROUP_TOLERANCE
 
 
+def predicted_overlap(lens: LensIntrinsics, left_to_right: FloatArray) -> float:
+    """Fraction of the left frame that a rotation puts inside the right frame."""
+    xs = np.linspace(0, lens.width - 1, _OVERLAP_GRID)
+    ys = np.linspace(0, lens.height - 1, _OVERLAP_GRID)
+    x, y = (axis.ravel() for axis in np.meshgrid(xs, ys))
+    rays, valid = lens.pixels_to_rays(x, y)
+    rx, ry, mapped = lens.rays_to_pixels(rays @ left_to_right.T)
+    inside = valid & mapped & (rx >= 0) & (ry >= 0)
+    inside &= (rx <= lens.width - 1) & (ry <= lens.height - 1)
+    return float(np.mean(inside))
+
+
+class _Poses:
+    """Rotations from each linked panel's camera frame to its component's frame."""
+
+    def __init__(self) -> None:
+        self.root: dict[int, int] = {}
+        self.pose: dict[int, FloatArray] = {}
+
+    def component(self, panel: int) -> int | None:
+        return self.root.get(panel)
+
+    def relative(self, left: int, right: int) -> FloatArray:
+        """Predicted rotation taking left camera rays to right camera rays."""
+        return self.pose[right].T @ self.pose[left]
+
+    def join(self, link: PairLink) -> None:
+        assert link.rotation_vector is not None
+        between = Rotation.from_rotvec(link.rotation_vector).as_matrix()  # left -> right
+        left, right = link.left, link.right
+        for panel in (left, right):
+            if panel not in self.root:
+                self.root[panel] = panel
+                self.pose[panel] = np.eye(3)
+        if self.root[left] == self.root[right]:
+            return  # a loop closure; R3 adjusts the whole network
+        # Express the right component in the left component's frame.
+        transform = self.pose[left] @ between.T @ self.pose[right].T
+        old, new = self.root[right], self.root[left]
+        for panel, root in list(self.root.items()):
+            if root == old:
+                self.root[panel] = new
+                self.pose[panel] = transform @ self.pose[panel]
+
+
+def group_lens(lens: LensIntrinsics, links: Sequence[PairLink]) -> LensIntrinsics | None:
+    """Shared focal length and k1 from the strong links of one lens group.
+
+    Uses inlier-weighted medians of the per-pair fits; returns ``None`` when fewer
+    than three links have enough inliers to have refined their lens.
+    """
+    strong = [link for link in links if link.accepted and link.inliers >= _GROUP_LENS_INLIERS]
+    if len(strong) < _GROUP_LENS_LINKS:
+        return None
+    weights = np.array([link.inliers for link in strong], dtype=np.float64)
+
+    def weighted_median(values: list[float]) -> float:
+        order = np.argsort(values)
+        cumulative = np.cumsum(weights[order])
+        return float(np.asarray(values)[order][np.searchsorted(cumulative, cumulative[-1] / 2)])
+
+    focal = weighted_median([link.focal_scale for link in strong])
+    k1 = weighted_median([link.k1 for link in strong])
+    return replace(lens, focal_px=lens.focal_px * focal, k1=k1)
+
+
+def _link_pass(
+    pairs: Sequence[tuple[PanelFeatures, PanelFeatures]],
+    lenses: Mapping[int, LensIntrinsics],
+    context: JobContext,
+    *,
+    all_pairs: bool,
+    fit_lens: bool,
+    on_stage: Callable[[str], None] | None,
+) -> tuple[list[PairLink], int]:
+    poses = _Poses()
+    links: list[PairLink] = []
+    skipped = 0
+    for first, second in pairs:
+        context.check_cancelled()
+        lens = lenses[first.index]
+        shared = poses.component(first.index)
+        if (
+            not all_pairs
+            and shared is not None
+            and shared == poses.component(second.index)
+            and predicted_overlap(lens, poses.relative(first.index, second.index))
+            < _MIN_PREDICTED_OVERLAP
+        ):
+            skipped += 1
+            continue
+        if on_stage is not None:
+            on_stage(f"Matching panels {first.index + 1} and {second.index + 1}")
+        link = match_pair(
+            first.index,
+            second.index,
+            cast(StarList, first.stars),
+            cast(StarList, second.stars),
+            lens,
+            fit_lens=fit_lens,
+        )
+        links.append(link)
+        if link.accepted:
+            poses.join(link)
+    return links, skipped
+
+
+def link_panels(
+    features: Sequence[PanelFeatures],
+    context: JobContext,
+    *,
+    all_pairs: bool = False,
+    on_stage: Callable[[str], None] | None = None,
+) -> tuple[list[PairLink], int, dict[int, LensIntrinsics]]:
+    """Match panel pairs in a lens group, nearest in project order first.
+
+    Project order usually follows capture order, so neighbors link first. Once two
+    panels share a component, the composed link rotations predict their overlap,
+    and pairs predicted not to overlap are skipped unless ``all_pairs`` is set.
+
+    The first pass lets each strong pair fit its own focal scale and k1. When a group
+    has enough strong links, a second pass re-matches every pair with the group's
+    shared lens held fixed, so that rotations composed along the graph agree.
+    Returns the tried links, the number of skipped pairs and each panel's lens.
+    """
+    usable = [item for item in features if item.stars is not None and item.lens is not None]
+    pairs = [
+        (first, second)
+        for first, second in combinations(usable, 2)
+        if _same_group(cast(LensIntrinsics, first.lens), cast(LensIntrinsics, second.lens))
+    ]
+    pairs.sort(key=lambda pair: (pair[1].index - pair[0].index, pair[0].index))
+    lenses = {item.index: cast(LensIntrinsics, item.lens) for item in usable}
+    links, skipped = _link_pass(
+        pairs, lenses, context, all_pairs=all_pairs, fit_lens=True, on_stage=on_stage
+    )
+    refined = dict(lenses)
+    changed = False
+    for item in usable:
+        if refined[item.index] is not lenses[item.index]:
+            continue  # already set from its group
+        members = [
+            other.index
+            for other in usable
+            if _same_group(cast(LensIntrinsics, item.lens), cast(LensIntrinsics, other.lens))
+        ]
+        group = set(members)
+        shared = group_lens(
+            lenses[item.index],
+            [link for link in links if link.left in group and link.right in group],
+        )
+        if shared is not None:
+            changed = True
+            for member in members:
+                refined[member] = shared
+    if not changed:
+        return links, skipped, refined
+    second, skipped = _link_pass(
+        pairs, refined, context, all_pairs=all_pairs, fit_lens=False, on_stage=on_stage
+    )
+    return second, skipped, refined
+
+
+def _panel_features(
+    index: int,
+    panel: ProjectPanel,
+    max_working_bytes: int,
+    context: JobContext,
+    projection: LensProjection,
+) -> PanelFeatures:
+    # Detection reads the source directly. A decode cache entry of its own was slower on
+    # the first run (Test1 11.4 s against 7.1 s) and duplicated about 400 MiB per panel,
+    # because the preview entries are keyed by photo color settings.
+    begin = perf_counter()
+    try:
+        with open_project_sky_panel(panel, max_working_bytes, context) as source:
+            optics = read_optics(source.header).with_overrides(panel.optics)
+            descriptor = source.descriptor
+            lens = panel_lens(
+                descriptor.width,
+                descriptor.height,
+                optics.focal_length_mm,
+                optics.pixel_size_x_um,
+                projection,
+            )
+            if lens is None:
+                return PanelFeatures(index, "missing focal length or pixel size")
+            # Per-tile progress would restart for every panel; the graph reports panels.
+            quiet = JobContext(context.is_cancelled, None, context.checkpoint)
+            stars = detect_stars(source, max_working_bytes, quiet)
+    except ValueError as error:
+        return PanelFeatures(index, str(error))
+    return PanelFeatures(index, "detected", stars, lens, perf_counter() - begin)
+
+
 def build_panel_graph(
     project: MosaicProject,
     max_working_bytes: int,
     context: JobContext,
     *,
     projection: LensProjection = "rectilinear",
+    all_pairs: bool = False,
     on_stage: Callable[[str], None] | None = None,
 ) -> PanelGraph:
-    """Detect stars on every sky panel and link each pair within a lens group.
+    """Detect stars on every sky panel and link the panels of each lens group.
 
-    No plate solution or prior placement is used, so every pair is tried; this
-    keeps the result an independent check of any existing solves.
+    No plate solution or prior placement is used, so the graph is an independent
+    check of any existing solves.
     """
     started = perf_counter()
     features: list[PanelFeatures] = []
@@ -90,53 +302,45 @@ def build_panel_graph(
             continue
         if on_stage is not None:
             on_stage(f"Detecting stars in panel {index + 1}")
-        begin = perf_counter()
-        try:
-            with open_project_sky_panel(panel, max_working_bytes, context) as source:
-                optics = read_optics(source.header).with_overrides(panel.optics)
-                descriptor = source.descriptor
-                lens = panel_lens(
-                    descriptor.width,
-                    descriptor.height,
-                    optics.focal_length_mm,
-                    optics.pixel_size_x_um,
-                    projection,
-                )
-                if lens is None:
-                    features.append(PanelFeatures(index, "missing focal length or pixel size"))
-                    continue
-                stars = detect_stars(source, max_working_bytes, context)
-        except ValueError as error:
-            features.append(PanelFeatures(index, str(error)))
-            continue
-        features.append(PanelFeatures(index, "detected", stars, lens, perf_counter() - begin))
+        features.append(_panel_features(index, panel, max_working_bytes, context, projection))
+        if context.on_progress is not None:
+            context.on_progress(index + 1, len(project.panels))
     detected = perf_counter()
 
-    links: list[PairLink] = []
-    usable = [item for item in features if item.stars is not None and item.lens is not None]
-    for first, second in combinations(usable, 2):
-        context.check_cancelled()
-        assert first.lens is not None and second.lens is not None
-        assert first.stars is not None and second.stars is not None
-        if not _same_group(first.lens, second.lens):
-            continue
-        if on_stage is not None:
-            on_stage(f"Matching panels {first.index + 1} and {second.index + 1}")
-        links.append(match_pair(first.index, second.index, first.stars, second.stars, first.lens))
+    links, skipped, lenses = link_panels(features, context, all_pairs=all_pairs, on_stage=on_stage)
+    return PanelGraph(
+        tuple(features),
+        tuple(links),
+        graph_components(links),
+        detected - started,
+        perf_counter() - detected,
+        skipped,
+        lenses,
+    )
 
+
+def component_poses(links: Sequence[PairLink]) -> dict[int, tuple[int, FloatArray]]:
+    """Each linked panel's component root and camera-to-component rotation.
+
+    Rotations are composed along accepted links in the order they were found, which
+    is a spanning tree of each component; loop closures are left for R3.
+    """
+    poses = _Poses()
+    for link in links:
+        if link.accepted:
+            poses.join(link)
+    return {panel: (poses.root[panel], poses.pose[panel]) for panel in poses.root}
+
+
+def graph_components(links: Sequence[PairLink]) -> tuple[tuple[int, ...], ...]:
+    """Connected panel groups (project indices) from the accepted links."""
     linked = sorted({i for link in links if link.accepted for i in (link.left, link.right)})
     position = {panel: n for n, panel in enumerate(linked)}
     groups = components(
         len(linked),
         [(position[link.left], position[link.right]) for link in links if link.accepted],
     )
-    return PanelGraph(
-        tuple(features),
-        tuple(links),
-        tuple(tuple(linked[n] for n in group) for group in groups),
-        detected - started,
-        perf_counter() - detected,
-    )
+    return tuple(tuple(linked[n] for n in group) for group in groups)
 
 
 def graph_report(graph: PanelGraph) -> dict[str, object]:
@@ -158,6 +362,12 @@ def graph_report(graph: PanelGraph) -> dict[str, object]:
                 "stars": 0 if item.stars is None else len(item.stars),
                 "sky_fraction": rounded(item.sky_fraction),
                 "focal_px": None if item.lens is None else rounded(item.lens.focal_px, 1),
+                "fitted_focal_px": rounded(graph.lenses[item.index].focal_px, 1)
+                if item.index in graph.lenses
+                else None,
+                "fitted_k1": rounded(graph.lenses[item.index].k1, 4)
+                if item.index in graph.lenses
+                else None,
                 "seconds": rounded(item.seconds, 2),
             }
             for item in graph.panels
@@ -185,6 +395,7 @@ def graph_report(graph: PanelGraph) -> dict[str, object]:
         ],
         "components": [[index + 1 for index in group] for group in graph.components],
         "unlinked_panels": unlinked,
+        "skipped_pairs": graph.skipped_pairs,
         "seconds": {
             "detect": rounded(graph.detect_seconds, 2),
             "match": rounded(graph.match_seconds, 2),

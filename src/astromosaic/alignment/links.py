@@ -262,8 +262,13 @@ def match_pair(
     lens: LensIntrinsics,
     *,
     seed: int = 0,
+    fit_lens: bool = True,
 ) -> PairLink:
-    """Match two panels taken with the same lens group."""
+    """Match two panels taken with the same lens group.
+
+    With ``fit_lens`` a well-supported pair refines its own focal scale and k1;
+    without it the given lens is kept, so rotations from many pairs are consistent.
+    """
     if (left.width, left.height) != (lens.width, lens.height) or (right.width, right.height) != (
         lens.width,
         lens.height,
@@ -339,8 +344,8 @@ def match_pair(
         li, ri = _mutual_matches(crays @ rotation.T, target, radius)
         if li.size < 3:
             break
-        fit_lens = li.size >= _LENS_FIT_INLIERS and radius_px <= _RADII_PX[1]
-        rotation, current = _refine(current, left, right, li, ri, rotation, fit_lens)
+        refine_lens = fit_lens and li.size >= _LENS_FIT_INLIERS and radius_px <= _RADII_PX[1]
+        rotation, current = _refine(current, left, right, li, ri, rotation, refine_lens)
 
     cells_x, cells_y = _overlap_cells(current, rotation, left, right)
     overlap = cells_x.size * COVERAGE_CELL**2 / max(left.valid_pixels, 1.0)

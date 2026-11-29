@@ -208,3 +208,64 @@ def test_align_command_requires_links_only(capsys: pytest.CaptureFixture[str]) -
 
     assert main(["align", "missing.astromosaic"]) == 1
     assert "--links-only" in capsys.readouterr().err
+
+
+def test_panel_graph_links_a_strip_and_skips_predicted_gaps() -> None:
+    from astromosaic.alignment.graph import PanelFeatures, graph_components, link_panels
+
+    rng = np.random.default_rng(21)
+    sky, flux = _sky(rng, 40000)
+    base = Rotation.from_euler("yxz", [0.3, -0.2, 0.05])
+    # A 96-degree-wide lens turned 50 degrees per panel: only neighbors overlap.
+    features = [
+        PanelFeatures(
+            index,
+            "detected",
+            _panel(rng, sky, flux, base * Rotation.from_euler("y", np.radians(50 * index)))[0],
+            SEED_LENS,
+        )
+        for index in range(5)
+    ]
+    links, skipped, lenses = link_panels(features, DEFAULT_JOB_CONTEXT)
+    accepted = {(link.left, link.right) for link in links if link.accepted}
+    assert accepted == {(0, 1), (1, 2), (2, 3), (3, 4)}
+    assert graph_components(links) == ((0, 1, 2, 3, 4),)
+    # Pairs two or more steps apart are 100 degrees or more apart and are not tried.
+    assert skipped == 6
+    assert len(links) == 4
+
+    # Four strong links give the group lens; the second pass keeps it fixed.
+    assert lenses[0] is lenses[4]
+    assert lenses[0].k1 == pytest.approx(-0.03, abs=0.01)
+    assert lenses[0].focal_px == pytest.approx(TRUE_LENS.focal_px, rel=0.01)
+    assert all(link.k1 == lenses[0].k1 for link in links)
+    every, none_skipped, _ = link_panels(features, DEFAULT_JOB_CONTEXT, all_pairs=True)
+    assert none_skipped == 0 and len(every) == 10
+    assert {(link.left, link.right) for link in every if link.accepted} == accepted
+
+
+def test_star_lists_round_trip_and_turn_into_a_control_frame(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from astromosaic.alignment.features import load_star_list, save_star_list
+    from tools.link_control import rotate_into_frame
+
+    coverage = np.ones((ceil(400 / COVERAGE_CELL), ceil(640 / COVERAGE_CELL)), dtype=bool)
+    coverage[:, :5] = False  # the left 160 columns are not sky
+    values = np.array([10.0, 600.0])
+    stars = StarList(
+        640, 400, values, np.array([20.0, 390.0]), values, values, values, values, coverage, 1234
+    )
+    path = tmp_path / "panel-1.npz"
+    save_star_list(stars, path)
+    loaded = load_star_list(path)
+    assert loaded.valid_count == 1234 and np.array_equal(loaded.coverage, coverage)
+    assert np.array_equal(loaded.x, stars.x) and np.array_equal(loaded.y, stars.y)
+
+    # One clockwise quarter turn into a 420 x 660 portrait frame (offsets 10 and 10).
+    turned = rotate_into_frame(stars, 1, 420, 660)
+    assert turned is not None
+    assert np.allclose(turned.x, [399 - 20 + 10, 399 - 390 + 10])
+    assert np.allclose(turned.y, [10 + 10, 600 + 10])
+    # The invalid left columns become the top rows of the turned frame.
+    assert not turned.coverage[: 150 // COVERAGE_CELL].any()
+    assert turned.coverage[200 // COVERAGE_CELL : 640 // COVERAGE_CELL, 1:-1].all()
+    assert rotate_into_frame(stars, 0, 100, 100) is None

@@ -96,7 +96,7 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 | 10 - Desktop workspace and preview workflow | Complete locally | Beta 31 passed source and portable acceptance. Public distribution retains the clean-machine and redistribution checks. [10H evidence](docs/phase-10.md#10h-local-windows-results) |
 | 11 - Wide-angle sky solving and mosaic merge | Superseded | Replaced by R2–R4 under [ADR-0034](docs/adr/0034-nightscape-product-reorientation.md). Test1 evidence remains a control. [Phase 11 plan](docs/phase-11.md) |
 | R0 - Reorientation records | Records and baseline complete; owner review pending | ADR-0034, plan revision 4.0, the [regression manifest](docs/regression-set.md) and baseline metrics are recorded. The owner confirms targets and reviews the baseline mosaic. [R0 scope](docs/core_base_update.md#r0--reorientation-records) |
-| R1–R7 - Nightscape stages | R1 in progress; R2 links and R3 camera model started | See the [delivery stages](docs/core_base_update.md#12-delivery-stages). |
+| R1–R7 - Nightscape stages | R1 in progress; R2 in source except `panaroma1` acceptance; R3 camera model started | See the [delivery stages](docs/core_base_update.md#12-delivery-stages). |
 
 ## Journal Rules
 
@@ -2370,3 +2370,42 @@ Copy this format into a new entry immediately above this template, preserving ch
     - Detection through the decode cache: it reads the source directly for now.
     - The desktop graph view.
 - **Next** Owner runs `align --links-only` on `panaroma1`. R2 remaining: decode-cache reads, pair candidates from EXIF order or solves for large sets, shuffled-pair control on real data, desktop graph display (read only). R3: catalog matching per panel and bundle adjustment.
+
+### 2026-11-29 - R2: pair ordering, real false-link control and the Panel Links view
+
+- **Changed**
+  - Pair candidates: [`alignment/graph.py`](src/astromosaic/alignment/graph.py) tries pairs nearest in project order first (project order stands in for capture order; no capture time is stored). It composes accepted link rotations per component and skips pairs in one component whose predicted overlap is below 2%. `--all-pairs` turns the skip off. The report adds `skipped_pairs` and each link's rotation vector, and `component_poses` exposes the composed rotations for R3.
+  - Decode cache: tried and dropped for detection. Test1 took 11.4 s with a cold cache, 5.9 s warm and 7.1 s direct, and an entry of its own would duplicate about 400 MiB per panel, because preview entries are keyed by photo color settings. SEP holds the GIL, so threads do not speed detection up.
+  - `align --save-stars FOLDER` writes `panel-N.npz` star lists (positions, flux, coverage; no image samples). New [`tools/link_control.py`](tools/link_control.py) matches two star folders across projects after quarter turns, as a real false-link control.
+  - Desktop: Tools → Panel Links… runs `PanelLinksJob` off the UI thread with per-panel progress and cancellation. [`ui/panel_links.py`](src/astromosaic/ui/panel_links.py) shows a summary (groups, unlinked and unmeasured panels), a layout of linked panels at their relative optical-axis directions with accepted links as edges, and a table of every tried pair. The view is read only.
+- **Checked**
+  - New tests:
+    - Five synthetic 96° panels 50° apart link as one chain: 4 tried and 6 skipped, with the same accepted set as `--all-pairs` (10 tried) and no false links.
+    - Star list save and load, plus the quarter-turn transform and coverage.
+    - Offscreen dialog contents and layout, and the window action enable rule and background job.
+  - Real control: Test1 and `dsfsf` star lists matched across projects give 64 pairs with 0 false links. The highest result reached 57% of its threshold (Q-047).
+  - Test1 with the current code: 439 inliers, 75% spread, 7.3 s.
+  - Full suite: 324 passed, 38 skipped, before the last test-typing fix (the two desktop tests passed again after it). Ruff passes, and mypy reports only the 10 earlier errors.
+  - Not checked:
+    - The Panel Links view in the real desktop app with real panels (offscreen tests only).
+    - `panaroma1` (its derivatives are in `output/`).
+    - A packaged build.
+- **Next** Owner runs `align --links-only` on `panaroma1` and opens Tools → Panel Links on Test1. Then R3: catalog matching per panel and the bundle adjustment.
+
+### 2026-11-29 - R2: `panaroma1` links, shared group lens and SEP overflow fix
+
+- **Changed**
+  - The owner removed the CLAUDE.md data-access rule and the project hooks (`.claude/settings.json` is now empty, which also removes the ruff and progression hooks). This session then ran `panaroma1` through the CLI from `output/r0-baseline-panaroma1/linear/`, using a temporary scratchpad project.
+  - Fixed a crash on the first wide-angle set. SEP's deblender overflowed on unmasked ground blobs, so detection now runs without deblending (`deblend_nthresh=1`), and a tile that still exceeds SEP limits yields no detections instead of failing the panel.
+  - [`link_panels`](src/astromosaic/alignment/graph.py) now runs two passes. Pass 1 lets strong pairs fit their own focal scale and k1. When a lens group has at least 3 links with at least 100 inliers, pass 2 re-matches every pair with the group's inlier-weighted median lens held fixed (`match_pair(fit_lens=False)`). The report adds `fitted_focal_px` and `fitted_k1`.
+- **Checked**
+  - `panaroma1` (23 × 6016 × 4016, no sky masks):
+    - All 23 panels link into one component, with 72 accepted of 90 tried pairs and 163 skipped. Pass 1 alone left panel 2 unlinked.
+    - The group lens is 6,122 → 5,964 px (33.9″/px), with k1 −0.067.
+    - Loop closures against a maximum-inlier spanning tree: median 31′ → 9.5′, P95 66′, max 104′ (on 4–5, 48 inliers).
+    - Detection took 83–135 s and matching 49 s.
+  - Against the R0 baseline solves (10 panels), links between solved panels agree within 12–25′. The solves themselves fit the camera model at 590–1,530″ RMS, and panels 6 and 7 are solved far from their linked neighbors.
+  - False-link control: `panaroma1` against Test1 gives 368 pairs with 0 false links (max 73% of threshold). `panaroma1` against `dsfsf` is not a control: they share sky, and the 114 links are true overlaps (Q-047).
+  - Test1 still links (439 inliers, 75% spread). Detection took 13–17 s in this session for both `f171903` and the current code, against 7.1 s earlier, so the R2 time target depends on the host state (Q-047).
+  - Full suite: 324 passed, 38 skipped, before the nthresh restore. Ruff passes, and mypy reports only the 10 earlier errors.
+- **Next** R3: catalog matching per panel and the bundle adjustment, starting from the shared lens and composed rotations. Find out why the host slowed down before re-timing R2.

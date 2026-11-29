@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import ceil
+from pathlib import Path
 from typing import cast
 
 import numpy as np
@@ -33,6 +34,9 @@ _MASK_CLEARANCE = 3  # pixels between a detection and invalid samples
 _MAX_SIGMA = 8.0
 _MAX_ELONGATION = 3.0
 _EXTRACT_ATTEMPTS = 4
+_EMPTY_OBJECTS = np.dtype(
+    [(name, np.float64) for name in ("x", "y", "a", "b", "flux", "peak")] + [("flag", np.int16)]
+)
 _FAST_THRESHOLD_FACTOR = 3.0
 _TILE_STAR_FACTOR = 3.0  # stars wanted per tile, relative to an even share
 _MIN_TILE_STARS = 20
@@ -130,7 +134,11 @@ def _extract(
     masked: NDArray[np.bool_],
     threshold: float,
 ) -> NDArray[np.void]:
-    """Run SEP, raising the threshold when a dense field fills its pixel buffers."""
+    """Run SEP, raising the threshold when a dense field fills its pixel buffers.
+
+    A tile that still exceeds SEP's limits yields no detections instead of failing
+    the panel; the remaining tiles keep the panel measurable.
+    """
     for attempt in range(_EXTRACT_ATTEMPTS):
         try:
             return cast(
@@ -141,15 +149,16 @@ def _extract(
                     err=rms,
                     mask=masked,
                     minarea=4,
-                    deblend_cont=1.0,  # no deblending: blends fail the shape cut
+                    # No deblending: blends fail the shape cut, and deblending large
+                    # foreground blobs overflows SEP's sub-object limit.
+                    deblend_nthresh=1,
+                    deblend_cont=1.0,
                 ),
             )
         except Exception as error:  # noqa: BLE001 - SEP reports buffer limits as Exception
-            if attempt == _EXTRACT_ATTEMPTS - 1 or not any(
-                word in str(error).lower() for word in ("full", "overflow", "limit")
-            ):
+            if not any(word in str(error).lower() for word in ("full", "overflow", "limit")):
                 raise
-    raise AssertionError("unreachable")
+    return cast(NDArray[np.void], np.empty(0, dtype=_EMPTY_OBJECTS))
 
 
 def _detect(data: NDArray[np.float32], valid: NDArray[np.bool_], threshold: float) -> FloatArray:
@@ -274,3 +283,30 @@ def detect_stars(
     coverage = coverage_counts * 2 >= cell_area
     valid_count = int(coverage_counts.sum())
     return StarList(width, height, x, y, flux, peak, fwhm, elongation, coverage, valid_count)
+
+
+_STAR_FILE_FIELDS = ("x", "y", "flux", "peak", "fwhm", "elongation")
+
+
+def save_star_list(stars: StarList, path: Path) -> None:
+    """Write detected star positions and coverage (no image samples) to an ``.npz`` file."""
+    with path.open("xb") as handle:
+        np.savez_compressed(
+            handle,
+            size=np.array([stars.width, stars.height]),
+            coverage=stars.coverage,
+            valid_count=np.array(-1 if stars.valid_count is None else stars.valid_count),
+            **{name: getattr(stars, name) for name in _STAR_FILE_FIELDS},
+        )
+
+
+def load_star_list(path: Path) -> StarList:
+    with np.load(path, allow_pickle=False) as data:
+        width, height = (int(value) for value in data["size"])
+        count = int(data["valid_count"])
+        x, y, flux, peak, fwhm, elongation = (
+            np.asarray(data[name], dtype=np.float64) for name in _STAR_FILE_FIELDS
+        )
+        coverage = np.asarray(data["coverage"], dtype=bool)
+    valid = None if count < 0 else count
+    return StarList(width, height, x, y, flux, peak, fwhm, elongation, coverage, valid)

@@ -294,6 +294,16 @@ R1 and R2 can proceed in parallel after R0. R4a can start once R1 is accepted an
 ### R2 — Star features and the panel graph
 
 - **Scope:** Sky-masked star detection on the decode cache; asterism matching with RANSAC; pair candidate selection; graph building and diagnostics; CLI command `astromosaic align --links-only` with a JSON report; desktop graph display (read only).
+- **Status (2026-11-29):**
+  - Done in source:
+    - Detection, links and pair ordering in [`alignment/`](../src/astromosaic/alignment).
+    - The command `astromosaic align PROJECT --links-only [--all-pairs] [--save-stars FOLDER]`.
+    - The read-only Tools → Panel Links view.
+  - Pair candidates: pairs are tried nearest in project order first. Within a linked component, pairs whose composed rotations predict less than 2% overlap are skipped.
+  - Decode cache: detection reads the source directly. An alignment cache entry was slower on the first run (Test1 11.4 s against 7.1 s) and would duplicate about 400 MiB per panel, because preview entries are keyed by photo color settings.
+  - Test1 passes the inlier, spread and time targets.
+  - `panaroma1` (2026-11-29): all 23 panels form one component with 72 links, including the sky-only upper row. A second pass with the group's shared lens (5,964 px, k1 −0.067) brought the median loop closure from 31′ to 9.5′. The largest closure is 104′, on the weak 4–5 link. A Test1 star control gave 368 pairs and 0 false links.
+  - Open: the R2 time target is not reliably met (Test1 7–17 s on the same host, see Q-047), and a packaged build.
 - **Acceptance:** Test1 Panel 1–Panel 2 link with ≥ 50 inliers spread over at least 60% of the overlap. Every adjacent pair in `panaroma1` links, including the sky-only upper row, and the three rows form one connected component. No false link in a shuffled-pair control (panels that do not overlap). Detection plus matching for Test1 ≤ 10 s.
 
 ### R3 — Multi-anchor placement and bundle adjustment
