@@ -142,8 +142,6 @@ def _run_mosaic(
 
 
 def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str, object], int]:
-    if not arguments.links_only:
-        raise ValueError("Panel placement is not available yet; use --links-only.")
     from astromosaic.alignment.graph import build_panel_graph, graph_report
     from astromosaic.core.resources import default_working_bytes
     from astromosaic.storage.project import load_project
@@ -161,6 +159,16 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
     )
     job.check_cancelled()
     report = graph_report(graph)
+    if not arguments.links_only:
+        from astromosaic.alignment.bundle import adjust_components, adjustment_report
+
+        stars = {item.index: item.stars for item in graph.panels if item.stars is not None}
+        components = [group for group in graph.components if len(group) > 1]
+        adjusted = adjust_components(components, graph.links, stars, graph.lenses)
+        job.check_cancelled()
+        # Catalog anchors are not implemented yet, so every component is unanchored.
+        # The adjusted rotations are reported but not saved in the project.
+        report["adjustment"] = adjustment_report(adjusted)
     if folder is not None:
         from astromosaic.alignment.features import save_star_list
 
@@ -202,12 +210,15 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
     )
     add_render_options(mosaic)
     mosaic.add_argument("--progress", action="store_true", help="Report tile progress to stderr.")
-    align = commands.add_parser("align", help="Link the sky panels of a saved project by stars.")
+    align = commands.add_parser(
+        "align",
+        help="Link the sky panels of a saved project by stars and adjust them in a relative frame.",
+    )
     align.add_argument("path", type=Path, help="Saved .astromosaic project.")
     align.add_argument(
         "--links-only",
         action="store_true",
-        help="Report the star-matched panel graph without placing panels (required for now).",
+        help="Report the star-matched panel graph without the bundle adjustment.",
     )
     align.add_argument(
         "--projection",

@@ -248,10 +248,24 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   - Not a false-link control: `dsfsf` shares sky with `panaroma1` (its panel 1 center equals `panaroma1` panel 20 at RA 345.8°, Dec +38.2°). Its 114 "control" links are true overlaps. Quarter turns are camera roll, so the control only works for unrelated sky.
   - The R0 baseline Gaia solves of panels 6 and 7 (Dec −36° and −25°) disagree with their star-linked neighbors. With the fitted lens, the solves fit the camera model at 590–1,530″ RMS.
   - Test1 detection took 7.1 s in the morning and 13–17 s later, for both the committed and the current code. A SEP microbenchmark stayed unchanged and CPU load read 0%, so the 10 s target depends on the host state.
+  - R3 relative bundle adjustment, 2026-11-29: on `panaroma1` the spanning-tree loop closures drop from a median of 9.0 to 0.35 px, and the overlap residual reaches P50 0.34 and P95 0.81 px once the principal point (+30, −36 px) and k2 are fitted. The 4–5 link drops from 116 to 0.7 px, so it was a lens-model error, not a false link. Without the principal point, P50 stays at 2.4 px.
 - **Current assumption** Links are accepted on the density-based count test. The 6′ difference comes from the single-k1 lens model and the solves' SIP terms, and the R3 bundle adjustment resolves it.
 - **Product-first update (2026-11-29)** By [ADR-0034 decision 9](docs/adr/0034-nightscape-product-reorientation.md), a panel with a verified star link to the placed network is placed (*linked*) without its own catalog match. A false link would now place a panel wrongly rather than only mislead a hinted solve, so the link acceptance margin carries more weight. R3 adds loop-closure and bundle-residual checks that flag a collapsed link.
 - **Next action / responsibility** Agent: add a residual-based check (for example a false link's P95 near the final radius) if a real shuffled-pair control produces a false link. Owner: run `astromosaic align <panaroma1 project> --links-only` and share the JSON report. R3: compare bundle-adjusted rotations against the solves.
 - **Closure condition** The `panaroma1` adjacent pairs link with no false link in a shuffled-pair control, and the R3 rotations agree with verified solves within the overlap residual target.
+
+### Q-048 - Extended lens terms fitted from few links
+
+- **Status / priority** Open / P2
+- **Opened / updated** 2026-11-29
+- **Affected workflow** R3 relative bundle adjustment (`astromosaic align`) and every later render that uses its lens.
+- **Impact and evidence**
+  - The adjustment fits the focal length and k1, then tries k2 and the principal point with at least 400 matches. It keeps them when the P95 residual drops by at least 10%.
+  - Test1 has one link (439 matches). The extended terms lower P50/P95 from 1.07/2.99 to 0.19/0.52 px, but give k1 +0.12, k2 −0.29 and a principal point of (+26, +16) px. These values are fitted only on the overlap and may bend the parts of the frame outside it.
+  - `panaroma1` (72 links, 20,075 matches) gives k1 −0.080, k2 +0.022 and (+30, −36) px, spread over whole frames.
+- **Current assumption** The overlap residual is the product target, and the 10% gain rule keeps the extra terms out when they do not help. Catalog matches over the whole frame (R3 step 5) will constrain the lens outside the overlap.
+- **Next action / responsibility** Agent: once camera-model rendering exists, render Test1 and compare frame edges with the default-term lens. Add a held-back match test or a minimum spread over the frame if the extended lens bends the edges. Owner: review the Test1 render.
+- **Closure condition** The extended lens is kept only when held-back matches or catalog matches confirm it, or the owner accepts the Test1 render.
 
 ## Resolved Topics
 

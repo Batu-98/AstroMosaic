@@ -130,9 +130,10 @@ def _panel(
     noise_px: float = 0.3,
     keep: float = 0.85,
     spurious: int = 100,
+    lens: LensIntrinsics = TRUE_LENS,
 ) -> tuple[StarList, np.ndarray]:
     rays = sky @ rotation.as_matrix()  # camera = R^T * sky
-    x, y, valid = TRUE_LENS.rays_to_pixels(rays)
+    x, y, valid = lens.rays_to_pixels(rays)
     inside = valid & (x >= 0) & (y >= 0) & (x <= WIDTH - 1) & (y <= HEIGHT - 1)
     inside &= rng.random(inside.size) < keep
     ids = np.flatnonzero(inside)
@@ -203,11 +204,11 @@ def test_overlap_geometry_with_different_skies_does_not_link() -> None:
     assert link.inliers < 15 + link.expected_chance + 6 * np.sqrt(link.expected_chance) + 10
 
 
-def test_align_command_requires_links_only(capsys: pytest.CaptureFixture[str]) -> None:
+def test_align_command_reports_a_missing_project(capsys: pytest.CaptureFixture[str]) -> None:
     from astromosaic.cli import main
 
     assert main(["align", "missing.astromosaic"]) == 1
-    assert "--links-only" in capsys.readouterr().err
+    assert "missing.astromosaic" in capsys.readouterr().err
 
 
 def test_panel_graph_links_a_strip_and_skips_predicted_gaps() -> None:
@@ -269,3 +270,93 @@ def test_star_lists_round_trip_and_turn_into_a_control_frame(tmp_path) -> None: 
     assert not turned.coverage[: 150 // COVERAGE_CELL].any()
     assert turned.coverage[200 // COVERAGE_CELL : 640 // COVERAGE_CELL, 1:-1].all()
     assert rotate_into_frame(stars, 0, 100, 100) is None
+
+
+def test_bundle_adjustment_closes_a_full_ring() -> None:
+    from dataclasses import replace
+
+    from astromosaic.alignment.bundle import adjust_components, adjustment_report
+    from astromosaic.alignment.graph import PanelFeatures, graph_components, link_panels
+
+    rng = np.random.default_rng(31)
+    sky, flux = _sky(rng, 40000)
+    base = Rotation.from_euler("yxz", [0.3, -0.2, 0.05])
+    truth = [base * Rotation.from_euler("y", np.radians(45 * index)) for index in range(8)]
+    # The optical axis is off the image center, which the default lens terms cannot fit.
+    decentered = replace(TRUE_LENS, cx=12.0, cy=-15.0)
+    features = [
+        PanelFeatures(
+            index,
+            "detected",
+            _panel(rng, sky, flux, rotation, noise_px=0.5, lens=decentered)[0],
+            SEED_LENS,
+        )
+        for index, rotation in enumerate(truth)
+    ]
+    links, _, lenses = link_panels(features, DEFAULT_JOB_CONTEXT)
+    components = graph_components(links)
+    assert components == (tuple(range(8)),)
+    # Corrupt one link with 30 wrong star pairs; the adjustment must reject them.
+    target = max((link for link in links if link.accepted), key=lambda link: link.inliers)
+    assert target.left_indices is not None and target.right_indices is not None
+    wrong = rng.permutation(len(features[target.right].stars))[:30]  # type: ignore[arg-type]
+    corrupted = replace(
+        target,
+        left_indices=np.r_[target.left_indices, target.left_indices[:30]],
+        right_indices=np.r_[target.right_indices, wrong],
+    )
+    links = [corrupted if link is target else link for link in links]
+    # Perturb every link rotation by 0.02 degrees so the spanning tree drifts; the
+    # adjustment works from the star pairs and must not inherit the drift.
+    links = [
+        replace(
+            link,
+            rotation_vector=tuple(
+                (
+                    Rotation.from_rotvec(np.radians(0.02) * rng.normal(size=3) / np.sqrt(3))
+                    * Rotation.from_rotvec(link.rotation_vector)
+                ).as_rotvec()
+            ),
+        )
+        if link.accepted
+        else link
+        for link in links
+    ]
+    stars = {item.index: item.stars for item in features if item.stars is not None}
+
+    (adjusted,) = adjust_components(components, links, stars, lenses)
+
+    # The principal point and the frame orientation trade off weakly, so compare what
+    # the mosaic depends on: where each panel's pixels land in its neighbor.
+    xs, ys = (
+        axis.ravel()
+        for axis in np.meshgrid(np.linspace(0, WIDTH - 1, 30), np.linspace(0, HEIGHT - 1, 20))
+    )
+    for index in range(8):
+        other = (index + 1) % 8
+        rays, _ = decentered.pixels_to_rays(xs, ys)
+        tx, ty, tmapped = decentered.rays_to_pixels(
+            rays @ (truth[other].inv() * truth[index]).as_matrix().T
+        )
+        rays, _ = adjusted.lens.pixels_to_rays(xs, ys)
+        fx, fy, fmapped = adjusted.lens.rays_to_pixels(
+            rays @ (adjusted.poses[other].T @ adjusted.poses[index]).T
+        )
+        inside = tmapped & fmapped & (tx >= 0) & (ty >= 0) & (tx < WIDTH) & (ty < HEIGHT)
+        transfer = np.hypot(tx - fx, ty - fy)[inside]
+        assert np.median(transfer) < 0.3 and transfer.max() < 1.0
+    assert adjusted.p95_px < 1.5
+    assert adjusted.tree_p95_px > 2 * adjusted.p95_px
+    assert adjusted.matches - adjusted.kept >= 25
+    assert adjusted.lens.focal_px == pytest.approx(TRUE_LENS.focal_px, rel=0.003)
+    assert adjusted.lens.k1 == pytest.approx(-0.03, abs=0.005)
+    assert adjusted.extended_tested and "cx" in adjusted.lens_terms
+    assert adjusted.p95_px < 0.9 * adjusted.default_p95_px
+    assert adjusted.lens.cx == pytest.approx(12.0, abs=1.5)
+    assert adjusted.lens.cy == pytest.approx(-15.0, abs=1.5)
+    closures = [edge for edge in adjusted.edges if not edge.in_tree]
+    assert closures and all(edge.p95_px < 1.5 for edge in closures)
+
+    (report,) = adjustment_report([adjusted])
+    assert report["status"] == "unanchored"
+    assert report["panels"] == list(range(1, 9))

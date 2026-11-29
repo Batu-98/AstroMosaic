@@ -141,7 +141,7 @@ Each sky panel *i* has a rotation **R**ᵢ (three parameters, stored as a unit q
 | Projection type | Rectilinear, or fisheye (equisolid, equidistant, stereographic) chosen from the lens metadata or by the user |
 | Focal length in pixels *f* | Optimized; seeded from the focal length and pixel pitch (`camera_catalog.py`, `hints.py`) |
 | Radial distortion k₁, k₂ (k₃ optional) | Optimized; k₃ only when supported by enough edge stars |
-| Principal point offset (cx, cy) | Fixed at the image center initially; optimized only when the residual pattern shows a decentering signal |
+| Principal point offset (cx, cy) | Fixed at the image center initially; optimized only when the residual pattern shows a decentering signal. The R3 adjustment tries cx, cy and k2 with at least 400 matches and keeps them when the overlap P95 drops by at least 10%. `panaroma1` needed them (P50 2.4 → 0.34 px; [Q-048](../questions_open_topics.md#q-048---extended-lens-terms-fitted-from-few-links)) |
 | Per-panel residual distortion | Off by default. A regularized low-order term per panel for sky stacks whose stacking software warped the frames. Enabled automatically only when it reduces held-back overlap residuals by a clear margin. |
 
 Mapping a source pixel to the sky: undistort → unit ray in the camera frame → **R**ᵢ → RA/Dec. The inverse is closed form for the projection, with a short Newton iteration for distortion. Everything is vectorized NumPy in float64 and does not use `SkyCoord` per pixel.
