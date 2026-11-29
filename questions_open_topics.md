@@ -214,6 +214,28 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility** The owner reviews the baseline mosaic visually and optionally supplies a fisheye or ultra-wide set. The agent locates or recreates the M31 FITS control.
 - **Closure condition** The regression manifest with hashes exists, baseline metrics are recorded for every set and the owner accepts the R1–R7 targets.
 
+### Q-046 - GPU mosaic viewer scope and the compute sampler
+
+- **Status / priority** Open / P1
+- **Opened / updated** 2026-11-29
+- **Affected workflow** Desktop sky preview; stage R1 (masked-panel GPU item) and the new [R4a GPU mosaic viewer](docs/core_base_update.md#r4a--gpu-mosaic-viewer).
+- **Impact and evidence**
+  - The [ADR-0031](docs/adr/0031-gpu-sky-preview-sampling.md) compute shader puts only the four-neighbor weighted sum on the GPU. Mapping, neighbor gathering, blending and toning stay on the CPU.
+  - On one synthetic 512 × 512 three-channel tile it took 43.7 ms, against 12.3 ms for `cv2.remap` and 33.9 ms for the float64 reference.
+  - It also forces previews onto one worker.
+  - Masked panels were not excluded from it. They read through the tile reader and then use the shader.
+  - The native parity test (`ASTROMOSAIC_TEST_OPENGL=1`) fails on the PA4 photo pair, where tone levels differ at the 5th digit (0.0100474 vs 0.0100479). The cause is that CPU photo previews have used `cv2.remap` since the R1 sampling change, while the shader computes exact float64 bilinear values. M17 still passes.
+  - [Viewer design](docs/core_base_update.md#61-gpu-mosaic-viewer)
+- **Current assumption** The PTGui-style viewer (Section 6.1) replaces the sampler in R4a. R4a starts after R1 and runs alongside R2 and R3. Testing covers the owner's NVIDIA RTX 4070, while other GPUs use the CPU fallback whenever a check fails. While the view is settling, the viewer shows a feather blend, then switches to CPU final-blend tiles.
+- **Next action / responsibility** The owner decides:
+  1. Retire the compute sampler now, or keep it until R4a.
+  2. Start R4a right after R1, or after R3.
+  3. Which GPU families must be supported.
+  4. Whether the settled view must show the final multiband blend.
+
+  The agent then fixes or retires the PA4 parity test to match.
+- **Closure condition** The owner's choices are recorded in the plan, and the compute sampler is either retired or passes the native parity test.
+
 ## Resolved Topics
 
 ### Q-043 - Automatic sky masks on complex terrain

@@ -396,7 +396,8 @@ Record selected backend, fallback reason, dtype conversions, failed coordinate c
 | R1: Fast render core | Camera RAW import, decode cache, warp maps, OpenCV sampling and parallel tiles | [R1 gates](docs/core_base_update.md#r1--fast-render-core) |
 | R2: Star features and panel graph | Star detection and pairwise asterism matching | [R2 gates](docs/core_base_update.md#r2--star-features-and-the-panel-graph) |
 | R3: Multi-anchor placement | Camera model, anchors, catalog anchoring and bundle adjustment | [R3 gates](docs/core_base_update.md#r3--multi-anchor-placement-and-bundle-adjustment) |
-| R4: Projections and renderer integration | Wide projections on the new geometry | [R4 gates](docs/core_base_update.md#r4--projections-and-renderer-integration) |
+| R4a: GPU mosaic viewer | Interactive OpenGL viewer that samples pyramid textures through the shared warp grids, with CPU fallback; starts after R1 | [R4a gates](docs/core_base_update.md#r4a--gpu-mosaic-viewer) |
+| R4b: Projections and renderer integration | Wide projections on the new geometry and live projection dragging in the viewer | [R4b gates](docs/core_base_update.md#r4b--projections-and-renderer-integration) |
 | R5: Seams and blending | Vignetting, gain, gradients, seams and multiband blending | [R5 gates](docs/core_base_update.md#r5--seams-multiband-blending-and-brightness) |
 | R6: Workflow | Create mosaic, align view and manual sky control points | [R6 gates](docs/core_base_update.md#r6--workflow-and-manual-control-points) |
 | R7: Nightscape acceptance | Regression set acceptance and beta handoff | [R7 gates](docs/core_base_update.md#r7--nightscape-acceptance-and-beta-handoff) |
