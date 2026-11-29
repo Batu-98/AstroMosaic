@@ -879,18 +879,21 @@ class _PreparedMosaic:
                 )
 
         def make_mapper() -> Callable[[_Panel], _Coordinates]:
-            x, y = raster_pixels(region, scale, origin)
             # A sparse verified node grid, or exact evaluation for tiles too small for one.
             mapping: TileWarp | TileSky | None = TileWarp.from_region(
                 self.target, region, scale, origin
             )
             if mapping is None:
-                mapping = TileSky.from_pixels(self.target, x, y)
+                mapping = TileSky.from_pixels(self.target, *raster_pixels(region, scale, origin))
             inside = None
             if sky_height is not None:
+                # Separable in columns and rows, so the full pixel grid is not needed.
+                x = raster_pixels(Region(region.x, 0, region.width, 1), scale, origin)[0]
+                y = raster_pixels(Region(0, region.y, 1, region.height), scale, origin)[1]
                 inside = (
-                    (x >= -0.5) & (x < self.size[0] - 0.5) & (y >= -0.5) & (y < sky_height - 0.5)
-                )
+                    ((y >= -0.5) & (y < sky_height - 0.5))[:, None]
+                    & ((x >= -0.5) & (x < self.size[0] - 0.5))[None, :]
+                ).ravel()
 
             def locate(panel: _Panel) -> _Coordinates:
                 shift = panel.correction.shift if panel.correction else (0.0, 0.0)

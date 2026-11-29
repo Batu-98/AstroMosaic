@@ -121,6 +121,21 @@ def test_domain_edge_cells_fall_back_to_exact_evaluation() -> None:
     assert inside and unusable
 
 
+def test_unmapped_nodes_do_not_spread_into_interpolated_cells() -> None:
+    # The ZEA disk (radius about 100 px) leaves the tile corners unmapped while most
+    # interior cells interpolate, so a NaN node must stay local to the cells it supports.
+    region = Region(0, 0, 256, 256)
+    target = _geometry(
+        sky_output_wcs((10.0, 40.0), (256, 256), 4100.0, 0.0, region, projection="ZEA")
+    )
+    panel = _geometry(
+        sky_output_wcs((10.0, 40.0), (256, 256), 4300.0, 31.0, region, projection="ZEA")
+    )
+    error, inside, unusable = _compare(target, panel, region)
+    assert inside > 20_000 and unusable > 5_000
+    assert error <= WARP_TOLERANCE
+
+
 def test_failed_check_and_small_tiles_use_exact_values() -> None:
     panel = _wide_sip_panel()
     target = _output(panel, "TAN", (9600, 6400))

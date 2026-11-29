@@ -41,7 +41,9 @@ class _Axis:
     cells: int
     pixels: NDArray[np.float64]  # raster indices of the tile pixels
     cell: NDArray[np.intp]  # local cell per pixel
-    weights: NDArray[np.float64]  # per pixel, four Catmull-Rom weights
+    # Pixels × (cells + 3) Catmull-Rom weights, four nonzero per row. A dense matrix lets
+    # BLAS do the separable interpolation, which is faster than gathering and releases the GIL.
+    matrix: NDArray[np.float64]
 
     @classmethod
     def build(cls, length: int, first: int, scale: float, offset: int, spacing: int) -> Self:
@@ -52,6 +54,9 @@ class _Axis:
         first_cell = int(global_cell[0])
         cells = int(global_cell[-1]) - first_cell + 1
         weights = _catmull_rom((index + phase - global_cell * spacing) / spacing)
+        local = global_cell - first_cell
+        matrix = np.zeros((length, cells + 3), dtype=np.float64)
+        matrix[np.arange(length)[:, None], local[:, None] + np.arange(4)] = weights
         return cls(
             scale,
             offset,
@@ -60,8 +65,8 @@ class _Axis:
             first_cell,
             cells,
             index.astype(np.float64),
-            global_cell - first_cell,
-            weights,
+            local,
+            matrix,
         )
 
     def coordinate(self, index: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -143,7 +148,8 @@ class TileWarp:
         all_x, all_y, all_usable = self.points.in_panel(geometry, shift)
         grid_x, grid_y = all_x[:nodes].reshape(node_shape), all_y[:nodes].reshape(node_shape)
 
-        ok = sliding_window_view(all_usable[:nodes].reshape(node_shape), (4, 4)).all(axis=(2, 3))
+        node_usable = all_usable[:nodes].reshape(node_shape)
+        ok = sliding_window_view(node_usable, (4, 4)).all(axis=(2, 3))
         with np.errstate(invalid="ignore"):
             for index, (fx, fy) in enumerate(_CHECKS):
                 part = slice(nodes + index * cells, nodes + (index + 1) * cells)
@@ -152,8 +158,10 @@ class TileWarp:
                     _at_fraction(grid_y, fx, fy) - all_y[part].reshape(cell_shape),
                 )
                 ok &= all_usable[part].reshape(cell_shape) & (error <= self.tolerance)
-            source_x = self._interpolate(grid_x).ravel()
-            source_y = self._interpolate(grid_y).ravel()
+            # Zero weights do not mask NaN in a product, so unusable nodes become zero first;
+            # every cell that depends on one is evaluated exactly below.
+            grid = np.where(node_usable, np.stack((grid_x, grid_y)), 0.0)
+            source_x, source_y = (rows.matrix @ grid @ columns.matrix.T).reshape(2, -1)
         mapped = ok[np.ix_(rows.cell, columns.cell)].ravel()
 
         exact = np.flatnonzero(~mapped)
@@ -166,17 +174,6 @@ class TileWarp:
             )
             source_x[exact], source_y[exact], mapped[exact] = exact_x, exact_y, exact_usable
         return source_x, source_y, mapped
-
-    def _interpolate(self, nodes: NDArray[np.float64]) -> NDArray[np.float64]:
-        columns, rows = self.columns, self.rows
-        support = np.arange(4)
-        across = np.einsum(
-            "nwk,wk->nw", nodes[:, columns.cell[:, None] + support], columns.weights
-        )  # (node rows, width)
-        result: NDArray[np.float64] = np.einsum(
-            "hkw,hk->hw", across[rows.cell[:, None] + support], rows.weights
-        )
-        return result
 
 
 def _at_fraction(nodes: NDArray[np.float64], fx: float, fy: float) -> NDArray[np.float64]:
