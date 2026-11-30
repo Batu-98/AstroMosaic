@@ -1,0 +1,189 @@
+"""Align a project's sky panels: panel graph, bundle adjustment, anchors and catalog matching.
+
+The CLI ``align`` command and the desktop Align action share this flow
+([reorientation plan, Section 5](../../../docs/core_base_update.md#5-sky-geometry-camera-model-and-multi-anchor-placement)).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from importlib.metadata import version
+from pathlib import Path
+
+from astromosaic.alignment.features import StarList
+from astromosaic.alignment.graph import PanelGraph, build_panel_graph, graph_report
+from astromosaic.alignment.links import PairLink
+from astromosaic.alignment.solution import AlignmentSolution
+from astromosaic.core.job import JobContext
+from astromosaic.geometry.camera import LensProjection
+from astromosaic.io import PanelSource
+from astromosaic.storage.project import MosaicProject
+
+
+@dataclass(frozen=True, slots=True)
+class AlignOptions:
+    projection: LensProjection = "rectilinear"
+    all_pairs: bool = False
+    anchors: bool = True
+    astap: Path | None = None
+    astap_catalog: Path | None = None
+    astap_database: str = "auto"
+    anchor_budget_seconds: float = 120.0
+    catalog_match: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class AlignResult:
+    graph: PanelGraph
+    solution: AlignmentSolution | None  # None when only the panel graph was built
+    report: dict[str, object]
+
+    def summary(self) -> str:
+        if self.solution is None:
+            return "No alignment was computed."
+        panels = self.solution.panels
+        placed = sum(panel.status != "unplaced" for panel in panels)
+        anchored = sum(panel.status == "anchored" for panel in panels)
+        frames = len(self.solution.frames)
+        text = f"Placed {placed} of {len(panels)} panel(s) in {frames} frame(s)"
+        if anchored:
+            text += f"; {anchored} anchored on the sky"
+        elif placed:
+            text += "; not anchored on the sky (relative frame, no sky WCS)"
+        return text + "."
+
+
+def _anchor_alignment(
+    project: MosaicProject,
+    solution: AlignmentSolution,
+    stars: Mapping[int, StarList],
+    options: AlignOptions,
+    budget: int,
+    context: JobContext,
+) -> tuple[AlignmentSolution, list[dict[str, object]]]:
+    """Fix each frame on the sky from checked sidecar and central-crop solves."""
+    from astromosaic.alignment.anchor_solve import (
+        AstapCrops,
+        anchor_report,
+        anchor_solution,
+        collect_anchors,
+    )
+    from astromosaic.astrometry.solve import load_solution
+    from astromosaic.storage.project import open_project_sky_panel
+
+    sidecars = {}
+    for index, panel in enumerate(project.panels):
+        if panel.wcs_sidecar is None or solution.camera(index) is None:
+            continue
+        try:
+            with open_project_sky_panel(panel, budget, context) as source:
+                geometry, detail = load_solution(panel.wcs_sidecar.path, source)
+        except (OSError, ValueError):
+            continue  # a stale or unreadable sidecar is not an anchor
+        if detail.startswith("camera-model"):
+            continue  # derived from an earlier alignment, so not an independent anchor
+        sidecars[index] = geometry
+    astap = None
+    if options.astap is not None and options.astap_catalog is not None:
+        astap = AstapCrops(
+            options.astap,
+            options.astap_catalog,
+            options.astap_database,
+            budget_seconds=options.anchor_budget_seconds,
+        )
+
+    def open_source(index: int) -> AbstractContextManager[PanelSource]:
+        return open_project_sky_panel(project.panels[index], budget, context)
+
+    run = collect_anchors(
+        solution,
+        sidecars,
+        open_source=open_source,
+        stars=stars,
+        astap=astap,
+        context=context,
+        on_stage=context.on_stage,
+    )
+    solution = anchor_solution(solution, run)
+    return solution, anchor_report(solution, run)
+
+
+def _catalog_alignment(
+    solution: AlignmentSolution,
+    links: Sequence[PairLink],
+    stars: Mapping[int, StarList],
+    options: AlignOptions,
+    context: JobContext,
+) -> tuple[AlignmentSolution, dict[str, object]]:
+    """Match the catalog over every panel of each anchored frame and adjust with it."""
+    from astromosaic.alignment.catalog_match import (
+        astap_catalog_query,
+        catalog_adjust_frame,
+        catalog_report,
+    )
+
+    anchored = [n for n, frame in enumerate(solution.frames) if frame.status == "anchored"]
+    if not anchored:
+        return solution, {"status": "skipped", "reason": "No frame is anchored."}
+    if options.astap_catalog is None:
+        return solution, {"status": "skipped", "reason": "No ASTAP catalog was given."}
+    if context.on_stage is not None:
+        context.on_stage("Matching catalog stars in every panel")
+    query = astap_catalog_query(options.astap_catalog, options.astap_database, context)
+    frames = []
+    for number in anchored:
+        before = solution.frames[number]
+        result = catalog_adjust_frame(solution, number, links, stars, query, context=context)
+        if result is not None:
+            verified = [item.panel for item in result.matches if item.accepted]
+            solution = solution.with_catalog_adjustment(number, result.component, verified)
+        frames.append(catalog_report(number, before, solution.frames[number], result))
+    return solution, {"status": "done", "frames": frames}
+
+
+def align_project(
+    project: MosaicProject,
+    options: AlignOptions,
+    budget: int,
+    context: JobContext,
+    *,
+    links_only: bool = False,
+) -> AlignResult:
+    """Build the panel graph and, unless ``links_only``, the placed and anchored solution."""
+    graph = build_panel_graph(
+        project,
+        budget,
+        context,
+        projection=options.projection,
+        all_pairs=options.all_pairs,
+        on_stage=context.on_stage,
+    )
+    context.check_cancelled()
+    report = graph_report(graph)
+    if links_only:
+        return AlignResult(graph, None, report)
+    from astromosaic.alignment.bundle import adjust_components, adjustment_report
+    from astromosaic.alignment.solution import solution_from_adjustment
+
+    if context.on_stage is not None:
+        context.on_stage("Adjusting panel rotations and the lens")
+    stars = {item.index: item.stars for item in graph.panels if item.stars is not None}
+    components = [group for group in graph.components if len(group) > 1]
+    adjusted = adjust_components(components, graph.links, stars, graph.lenses)
+    context.check_cancelled()
+    report["adjustment"] = adjustment_report(adjusted)
+    solution = solution_from_adjustment(
+        len(project.panels), adjusted, project.alignment_sources_key(), version("astromosaic")
+    )
+    if options.anchors:
+        solution, report["anchoring"] = _anchor_alignment(
+            project, solution, stars, options, budget, context
+        )
+        if options.catalog_match:
+            solution, report["catalog"] = _catalog_alignment(
+                solution, graph.links, stars, options, context
+            )
+    context.check_cancelled()
+    return AlignResult(graph, solution, report)

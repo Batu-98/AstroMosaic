@@ -40,6 +40,7 @@ _WIDTHS = {
     "Sky": 46,
     "WCS": 94,
     "Solve result": 130,
+    "Alignment": 100,
     "Weight": 64,
     "Band": 65,
     _PIXEL_SIZE: 120,
@@ -79,6 +80,7 @@ VIEWS = {
         "Sky mask",
         "WCS",
         "Solve result",
+        "Alignment",
         "Weight",
         "Band",
         _PIXEL_SIZE,
@@ -140,6 +142,7 @@ def panel_row(
     info: PanelInspection | None,
     outcome: PanelSolveOutcome | None,
     project_band: str | None,
+    alignment: str | None = None,
 ) -> PanelRow:
     references = panel.references()
     statuses = {role: ref.status() for role, ref in references}
@@ -199,6 +202,7 @@ def panel_row(
         "Sky mask": mask,
         "Link": ", ".join(attention) or "Linked",
         "Solve result": result,
+        "Alignment": alignment,
         _FOCAL_LENGTH: optics.focal_length_mm,
         _PIXEL_SIZE: (optics.pixel_size_x_um, optics.pixel_size_y_um),
         "Optical scale (″/px)": optics.scales_arcsec(),
@@ -467,6 +471,7 @@ class PanelTable(QTableView):
         status_labels = {
             "WCS": ("Unavailable", "Checking…"),
             "Solve result": tuple(_STAGES.values()),
+            "Alignment": ("Unanchored", "Unplaced", "Outdated"),
             "Sky mask": ("FITS attached", "FITS changed", "FITS missing", "FITS unavailable"),
         }
         for column, (name, width) in enumerate(_WIDTHS.items()):

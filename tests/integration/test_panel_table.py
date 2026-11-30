@@ -205,7 +205,7 @@ def test_panel_grid_edits_and_appearance(
         if system_font_size == 9:
             assert table.rowHeight(0) < 32
         assert table.viewport().height() >= table.rowHeight(0)
-        critical_columns = ("Panel", "Sky", "WCS", "Solve result", "Weight", "Band")
+        critical_columns = ("Panel", "Sky", "WCS", "Solve result", "Alignment", "Weight", "Band")
         assert COLUMNS[: len(critical_columns)] == critical_columns
         header = table.horizontalHeader()
         for name in critical_columns:

@@ -21,6 +21,7 @@ from astromosaic.geometry.image import CompositionSpec
 from astromosaic.io import open_panel
 from astromosaic.io.fits import open_fits_sky_mask
 from astromosaic.photometry.photo import PhotoTone
+from astromosaic.pipeline.alignment import AlignOptions, AlignResult, align_project
 from astromosaic.pipeline.foreground import (
     ForegroundAlignmentRejected,
     ForegroundGraphResiduals,
@@ -493,6 +494,21 @@ class PanelLinksJob(_ProjectJob[PanelGraph]):
 
     def perform(self, context: JobContext) -> PanelGraph:
         return build_panel_graph(self.project, self.project.render.working_bytes, context)
+
+
+class AlignJob(_ProjectJob[AlignResult]):
+    """Link, adjust and anchor the sky panels; the window saves the solution in the project."""
+
+    label = "alignment"
+    progress_label = "Detected stars in"
+    progress_units = "panels"
+
+    def __init__(self, project: MosaicProject, options: AlignOptions, parent: QObject) -> None:
+        super().__init__(project, parent)
+        self.options = options
+
+    def perform(self, context: JobContext) -> AlignResult:
+        return align_project(self.project, self.options, self.project.render.working_bytes, context)
 
 
 @dataclass(frozen=True, slots=True)

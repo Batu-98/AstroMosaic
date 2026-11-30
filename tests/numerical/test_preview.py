@@ -239,7 +239,9 @@ def test_desktop_preview_names_the_panel_that_needs_a_wcs(tmp_path: Path) -> Non
     source = tmp_path / "unsolved.fits"
     fits.writeto(source, np.ones((8, 8), np.float32))
     spec = RenderSpec(CENTER, (12, 10), SCALE_ARCSEC)
-    with pytest.raises(ValueError, match=r"unsolved\.fits.*Run Plate Solve for this panel"):
+    with pytest.raises(
+        ValueError, match=r"unsolved\.fits.*Run Align for the sky panels, or Plate Solve"
+    ):
         preview_mosaic([source], spec, auto_frame=True, allow_visual=True)
 
 

@@ -53,6 +53,7 @@ from astromosaic.astrometry.solve import read_solution_diagnostics
 from astromosaic.core import Region
 from astromosaic.core.masks import FOREGROUND
 from astromosaic.display import DisplayFrame
+from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, SkyCalibrationRequirement
 from astromosaic.storage.project import (
     FileReference,
@@ -76,6 +77,7 @@ from astromosaic.ui.export_review import (
 from astromosaic.ui.foreground_details import ForegroundAlignmentDetails
 from astromosaic.ui.mask_editor import MaskEditor
 from astromosaic.ui.mosaic_job import (
+    AlignJob,
     CompositionProposalJob,
     ExportReviewJob,
     ForegroundAlignmentJob,
@@ -128,6 +130,7 @@ _Job = (
     | CompositionProposalJob
     | PlateSolveJob
     | PanelLinksJob
+    | AlignJob
 )
 _LAYERS: tuple[Layer, ...] = ("sky", "foreground", "composition")
 _CALIBRATION_GUIDANCE: dict[SkyCalibrationRequirement, str] = {
@@ -272,6 +275,10 @@ class ProjectWindow(QMainWindow):
         self.plate_solve_settings_action = tools_menu.addAction(
             "Plate Solve Settings…", self._plate_solve_settings
         )
+        self.align_sky_action = tools_menu.addAction("Align Sky Panels", self._align_sky)
+        self.align_sky_action.setToolTip(
+            "Link the sky panels by their stars, adjust them together and anchor them on the sky."
+        )
         self.panel_links_action = tools_menu.addAction("Panel Links…", self._panel_links)
         self.panel_links_action.setToolTip(
             "Match stars between sky panels and show which panels overlap."
@@ -344,6 +351,13 @@ class ProjectWindow(QMainWindow):
         self.plate_solve_button.setToolTip("Solve sky panels that need a usable WCS.")
         self.plate_solve_button.clicked.connect(self._plate_solve)
         main_panel_row.addWidget(self.plate_solve_button)
+        self.align_button = QPushButton("Align")
+        self.align_button.setToolTip(
+            "Link the sky panels by their stars, adjust them together and anchor them on the sky "
+            "with ASTAP from Plate Solve Settings."
+        )
+        self.align_button.clicked.connect(self._align_sky)
+        main_panel_row.addWidget(self.align_button)
         more = QToolButton()
         more.setText("More")
         more.setAccessibleName("More panel actions")
@@ -689,18 +703,30 @@ class ProjectWindow(QMainWindow):
         self._refresh(self.panels.currentIndex().row())
         self._report_operation(summary)
 
+    def _alignment_labels(self) -> list[str | None]:
+        """Each panel's placement from the saved alignment, or Outdated when the panels changed."""
+        count = len(self.project.panels)
+        if self.project.alignment is None:
+            return [None] * count
+        solution = self.project.current_alignment()
+        if solution is None:
+            return ["Outdated"] * count
+        return [panel.status.capitalize() for panel in solution.panels]
+
     def _refresh(self, selected: int = -1) -> None:
         if self._solved_panels is not self.project.panels:
             self._solved_panels = ()
             if self._solve_outcomes and not isinstance(self.job, PlateSolveJob):
                 self._set_solve_summary("")
             self._solve_outcomes.clear()
+        alignment = self._alignment_labels()
         rows = [
             panel_row(
                 panel,
                 self._panel_inspection(index),
                 self._solve_outcomes.get(index),
                 self.project.filter_name,
+                alignment[index],
             )
             for index, panel in enumerate(self.project.panels)
         ]
@@ -982,6 +1008,9 @@ class ProjectWindow(QMainWindow):
         self.scientific_export.setEnabled(idle and ready and layer == "sky")
         self.preview_button.setEnabled(idle and ready)
         self.plate_solve_button.setEnabled(idle and sky)
+        can_align = idle and len(self.project.sky_indices()) >= 2
+        self.align_button.setEnabled(can_align)
+        self.align_sky_action.setEnabled(can_align)
         action = None
         if idle:
             if not self.project.panels:
@@ -1674,6 +1703,33 @@ class ProjectWindow(QMainWindow):
         if self._is_running() or len(self.project.sky_indices()) < 2:
             return
         self._launch_job(PanelLinksJob(self.project, self), "Matching stars between sky panels…")
+
+    def _align_sky(self) -> None:
+        if self._is_running() or len(self.project.sky_indices()) < 2:
+            return
+        solve = load_plate_solve_settings()
+        options = AlignOptions(
+            astap=solve.astap,
+            astap_catalog=solve.astap_catalog,
+            astap_database=solve.astap_database,
+        )
+        message = "Aligning sky panels…"
+        if solve.astap is None or solve.astap_catalog is None:
+            message = "Aligning sky panels without ASTAP; set it in Plate Solve Settings to anchor them…"
+        self._launch_job(AlignJob(self.project, options, self), message)
+
+    def _finish_align(self, job: AlignJob) -> None:
+        if job.cancellation_requested or job.cancelled:
+            self._report_operation("Alignment cancelled.")
+            return
+        result = job.result
+        if result is None or result.solution is None:
+            self._report_operation("Could not align the sky panels.", detail=job.error or "Unknown error.")
+            return
+        self.progress.setValue(100)
+        self._commit_project(replace(self.project, alignment=result.solution), "Align Sky Panels")
+        self._refresh(self.panels.currentIndex().row())
+        self._report_operation(result.summary() + " Build Preview to see the aligned mosaic.")
 
     def _finish_panel_links(self, job: PanelLinksJob) -> None:
         if job.cancellation_requested or job.cancelled:
@@ -2468,6 +2524,8 @@ class ProjectWindow(QMainWindow):
             self._finish_plate_solve(job)
         elif isinstance(job, PanelLinksJob):
             self._finish_panel_links(job)
+        elif isinstance(job, AlignJob):
+            self._finish_align(job)
         elif job.result is not None:
             self.progress.setValue(100)
             text = f"Saved {job.destination.name} · {job.result.covered_pixels:,} covered pixels."

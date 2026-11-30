@@ -1021,7 +1021,7 @@ def _open_sky_mosaic(
                     "primary-header": "primary WCS",
                 }[descriptor.wcs_provenance]
                 if visual_allowed:
-                    detail = " Run Plate Solve for this panel."
+                    detail = " Run Align for the sky panels, or Plate Solve for this panel."
                 geometry: SkyGeometry
                 if index in cameras:
                     geometry, provenance = cameras[index], "aligned camera model"
