@@ -150,3 +150,107 @@ def test_predicted_crop_center_matches_the_solved_direction() -> None:
     expected_ra, expected_dec = spherical(center.cartesian.xyz.value.reshape(3, -1).T)
     # The TAN fit of the distorted lens differs by about one arcsecond.
     assert abs(ra - expected_ra[0]) < 1e-3 and abs(dec - expected_dec[0]) < 1e-3
+
+
+def _crop_solve(index: int) -> PanelGeometry:
+    """A TAN solve of the central crop in crop pixels, as ASTAP reports it."""
+    window = central_crop(LENS)
+    camera = PanelCamera(LENS, _vector(Rotation.from_matrix(SKY) * POSES[index]))
+    x, y = np.meshgrid(
+        np.linspace(window.x, window.x + window.width - 1, 12),
+        np.linspace(window.y, window.y + window.height - 1, 12),
+    )
+    ra, dec, _ = camera.pixels_to_sky(x.ravel(), y.ravel())
+    pixels = (x.ravel() - window.x, y.ravel() - window.y)
+    wcs = fit_wcs_from_points(pixels, SkyCoord(ra, dec, unit="deg"))
+    return read_panel_geometry(wcs.to_header(), window.width, window.height)
+
+
+def test_a_crop_that_failed_blind_is_retried_hinted(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from astromosaic.alignment import anchor_solve
+
+    calls: list[tuple[int, bool]] = []
+
+    def solve_crop(source, window, camera, astap, setup, position, seconds, context):  # type: ignore[no-untyped-def]
+        index = int(source)
+        calls.append((index, position is not None))
+        if index == 0 and position is None:
+            raise RuntimeError("No solution found")
+        return _crop_solve(index)
+
+    monkeypatch.setattr(anchor_solve, "check_astap_setup", lambda *args: object())
+    monkeypatch.setattr(anchor_solve, "_solve_crop", solve_crop)
+    # Two panels, as in Test1: the other placements are dropped.
+    base = _solution()
+    unplaced = PanelPlacement("unplaced")
+    solution = AlignmentSolution(
+        base.sources_key,
+        base.frames,
+        (*base.panels[:2], unplaced, unplaced),
+        base.application_version,
+    )
+    run = collect_anchors(
+        solution,
+        {},
+        open_source=lambda index: nullcontext(index),  # type: ignore[arg-type]
+        astap=anchor_solve.AstapCrops(Path("astap"), Path("catalog")),
+        context=DEFAULT_JOB_CONTEXT,
+    )
+    # Panel 1 fails blind, Panel 2 solves blind, then Panel 1 solves hinted from that orientation.
+    # Both blind searches start together; the order of the calls may vary.
+    assert sorted(calls[:2]) == [(0, False), (1, False)] and calls[2:] == [(0, True)]
+    assert [(a.panel, a.method, a.outcome) for a in run.attempts] == [
+        (0, "blind", "failed"),
+        (1, "blind", "candidate"),
+        (0, "hinted", "candidate"),
+    ]
+    assert set(run.anchoring[0].accepted) == {0, 1}
+
+
+def test_the_first_blind_solve_stops_the_other_searches(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from contextlib import nullcontext
+    from pathlib import Path
+    from time import perf_counter, sleep
+
+    from astromosaic.alignment import anchor_solve
+    from astromosaic.core.job import MosaicCancelled
+
+    def solve_crop(source, window, camera, astap, setup, position, seconds, context):  # type: ignore[no-untyped-def]
+        index = int(source)
+        if index == 0 and position is None:
+            # A slow blind search that only ends when it is stopped.
+            limit = perf_counter() + 10
+            while perf_counter() < limit:
+                if context.is_cancelled():
+                    raise MosaicCancelled("stopped")
+                sleep(0.01)
+            raise TimeoutError
+        return _crop_solve(index)
+
+    monkeypatch.setattr(anchor_solve, "check_astap_setup", lambda *args: object())
+    monkeypatch.setattr(anchor_solve, "_solve_crop", solve_crop)
+    base = _solution()
+    unplaced = PanelPlacement("unplaced")
+    solution = AlignmentSolution(
+        base.sources_key,
+        base.frames,
+        (*base.panels[:2], unplaced, unplaced),
+        base.application_version,
+    )
+    begin = perf_counter()
+    run = collect_anchors(
+        solution,
+        {},
+        open_source=lambda index: nullcontext(index),  # type: ignore[arg-type]
+        astap=anchor_solve.AstapCrops(Path("astap"), Path("catalog")),
+        context=DEFAULT_JOB_CONTEXT,
+    )
+    assert perf_counter() - begin < 5
+    assert [(a.panel, a.method, a.outcome) for a in run.attempts] == [
+        (0, "blind", "stopped"),
+        (1, "blind", "candidate"),
+        (0, "hinted", "candidate"),
+    ]

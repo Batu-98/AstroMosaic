@@ -4,17 +4,21 @@ Saved WCS sidecars are checked first. With a local ASTAP setup, central crops
 of the remaining panels are then solved: blind until the frame has an
 orientation, then hinted at the crop center that orientation predicts
 ([reorientation plan, Section 5.3](../../../docs/core_base_update.md#53-multi-anchor-sky-placement),
-steps 1, 2 and 4). Solving stops when enough candidates agree or the time
-budget runs out.
+steps 1, 2 and 4). Blind searches run side by side, and the first solve
+stops the others. A crop that failed or stopped blind is retried hinted once
+another crop gives the frame an orientation. Solving stops when enough candidates
+agree or the time budget runs out.
 """
 
 from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from time import perf_counter
 
 import numpy as np
@@ -43,6 +47,8 @@ ENOUGH_ANCHORS = 3
 _CROP_STARS = 30  # fewer detected stars in the crop than this are not worth a solve
 # Hinted solves around a wrong orientation keep failing; then search blind again.
 _HINTED_FAILURES = 3
+# Blind crop searches run side by side; ASTAP runs single-threaded.
+_PARALLEL_BLIND = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +64,7 @@ class AstapCrops:
 class AnchorAttempt:
     panel: int
     method: str  # "wcs-sidecar", "blind" or "hinted"
-    outcome: str  # "candidate", "failed", "skipped" or "timeout"
+    outcome: str  # "candidate", "failed", "skipped", "stopped" or "timeout"
     seconds: float = 0.0
     detail: str | None = None
 
@@ -133,6 +139,60 @@ def _solve_crop(
     return read_panel_geometry(candidate.header, window.width, window.height)
 
 
+def _attempt_crops(
+    batch: Sequence[tuple[int, PanelCamera, Region]],
+    rotation: np.ndarray | None,
+    open_source: Callable[[int], AbstractContextManager[PanelSource]],
+    astap: AstapCrops,
+    setup: AstapSetup,
+    seconds: float,
+    context: JobContext,
+    on_stage: Callable[[str], None] | None,
+) -> list[tuple[tuple[int, PanelCamera, Region], tuple[AnchorAttempt, AnchorCandidate | None]]]:
+    """Solve crops concurrently; once one gives a candidate, the others stop."""
+    stop = Event()
+
+    def stopped() -> bool:
+        return stop.is_set() or (context.is_cancelled is not None and context.is_cancelled())
+
+    local = JobContext(is_cancelled=stopped)
+
+    def attempt(
+        item: tuple[int, PanelCamera, Region],
+    ) -> tuple[AnchorAttempt, AnchorCandidate | None]:
+        index, camera, window = item
+        position = None if rotation is None else _predicted_center(camera, window, rotation)
+        method = "blind" if position is None else "hinted"
+        if on_stage is not None:
+            on_stage(f"Solving the central crop of panel {index + 1} ({method})")
+        begin = perf_counter()
+        try:
+            with open_source(index) as source:
+                geometry = _solve_crop(
+                    source, window, camera, astap, setup, position, seconds, local
+                )
+            candidate = anchor_candidate(
+                index, camera, geometry, "astap-crop", window, offset=(window.x, window.y)
+            )
+            stop.set()
+            return AnchorAttempt(index, method, "candidate", perf_counter() - begin), candidate
+        except MosaicCancelled:
+            return AnchorAttempt(index, method, "stopped", perf_counter() - begin), None
+        except (TimeoutError, subprocess.TimeoutExpired):
+            return AnchorAttempt(index, method, "timeout", perf_counter() - begin), None
+        except (OSError, RuntimeError, ValueError) as error:
+            detail = str(error)
+            return AnchorAttempt(index, method, "failed", perf_counter() - begin, detail), None
+
+    if len(batch) == 1:
+        results = [attempt(batch[0])]
+    else:
+        with ThreadPoolExecutor(len(batch), thread_name_prefix="anchor-crop") as pool:
+            results = list(pool.map(attempt, batch))
+    context.check_cancelled()
+    return list(zip(batch, results, strict=True))
+
+
 def collect_anchors(
     solution: AlignmentSolution,
     sidecars: Mapping[int, PanelGeometry],
@@ -190,66 +250,47 @@ def collect_anchors(
                 if stars is None or count >= _CROP_STARS:
                     order.append((count, index, camera, window))
             order.sort(key=lambda item: (-item[0], item[1]))
+            queue = [(index, camera, window) for _, index, camera, window in order]
+            # A crop that failed blind is tried once more, hinted, once the frame has an orientation.
+            deferred: list[tuple[int, PanelCamera, Region]] = []
+            retried: set[int] = set()
             failures = 0
-            for _, index, camera, window in order:
+            while queue or (deferred and anchoring.rotation is not None):
+                if not queue:
+                    queue, deferred = deferred, []
+                    retried.update(item[0] for item in queue)
                 if _enough(anchoring):
                     break
                 context.check_cancelled()
                 if setup is None:
                     run.attempts.append(
-                        AnchorAttempt(index, "blind", "skipped", 0.0, setup_problem)
+                        AnchorAttempt(queue[0][0], "blind", "skipped", 0.0, setup_problem)
                     )
                     break
                 remaining = astap.budget_seconds - (perf_counter() - started)
                 if remaining <= 1:
                     run.attempts.append(
-                        AnchorAttempt(index, "blind", "skipped", 0.0, "The anchor budget is spent.")
+                        AnchorAttempt(
+                            queue[0][0], "blind", "skipped", 0.0, "The anchor budget is spent."
+                        )
                     )
                     break
                 rotation = anchoring.rotation if failures < _HINTED_FAILURES else None
-                position = None if rotation is None else _predicted_center(camera, window, rotation)
-                method = "blind" if position is None else "hinted"
-                if on_stage is not None:
-                    on_stage(f"Solving the central crop of panel {index + 1} ({method})")
-                begin = perf_counter()
-                try:
-                    with open_source(index) as source:
-                        geometry = _solve_crop(
-                            source,
-                            window,
-                            camera,
-                            astap,
-                            setup,
-                            position,
-                            min(astap.attempt_seconds, remaining),
-                            context,
-                        )
-                    candidates.append(
-                        anchor_candidate(
-                            index,
-                            camera,
-                            geometry,
-                            "astap-crop",
-                            window,
-                            offset=(window.x, window.y),
-                        )
-                    )
-                    run.attempts.append(
-                        AnchorAttempt(index, method, "candidate", perf_counter() - begin)
-                    )
-                    failures = 0
-                except MosaicCancelled:
-                    raise
-                except (TimeoutError, subprocess.TimeoutExpired):
-                    failures += position is not None
-                    run.attempts.append(
-                        AnchorAttempt(index, method, "timeout", perf_counter() - begin)
-                    )
-                except (OSError, RuntimeError, ValueError) as error:
-                    failures += position is not None
-                    run.attempts.append(
-                        AnchorAttempt(index, method, "failed", perf_counter() - begin, str(error))
-                    )
+                # Blind searches run side by side; the first solve stops the others.
+                count = _PARALLEL_BLIND if rotation is None else 1
+                batch = [queue.pop(0) for _ in range(min(count, len(queue)))]
+                seconds = min(astap.attempt_seconds, remaining)
+                for (index, camera, window), (attempt, candidate) in _attempt_crops(
+                    batch, rotation, open_source, astap, setup, seconds, context, on_stage
+                ):
+                    run.attempts.append(attempt)
+                    if candidate is not None:
+                        candidates.append(candidate)
+                        failures = 0
+                    elif attempt.method == "hinted":
+                        failures += 1
+                    elif index not in retried:
+                        deferred.append((index, camera, window))
                 anchoring = anchor_frame(candidates)
         run.anchoring[number] = anchoring
     return run
