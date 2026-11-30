@@ -94,6 +94,19 @@ def _grid(
 
 
 @dataclass(frozen=True, slots=True)
+class WarpCells:
+    """Exact node values and the state of every cell of one tile and panel."""
+
+    x: NDArray[np.float64]  # (rows + 3, columns + 3) source x at each node
+    y: NDArray[np.float64]
+    node_usable: NDArray[np.bool_]
+    interpolated: NDArray[np.bool_]  # (rows, columns): the cell passed every check
+    # Any support node or check point maps into the panel. A cell without one is treated as
+    # outside the panel, which holds while the panel spans more than three cells on the raster.
+    touched: NDArray[np.bool_]
+
+
+@dataclass(frozen=True, slots=True)
 class TileWarp:
     """Output → panel coordinates for one raster tile.
 
@@ -120,15 +133,21 @@ class TileWarp:
         *,
         spacing: int = WARP_NODE_SPACING,
         tolerance: float = WARP_TOLERANCE,
+        always: bool = False,
     ) -> Self | None:
-        """Return None when exact evaluation of the tile is cheaper than the grid."""
+        """Return None when exact evaluation of the tile is cheaper than the grid.
+
+        ``always`` builds the grid regardless, as the GPU viewer needs one per panel.
+        """
         if spacing < 1:
             raise ValueError("The warp node spacing must be positive.")
         columns = _Axis.build(region.width, region.x, scale[0], origin[0], spacing)
         rows = _Axis.build(region.height, region.y, scale[1], origin[1], spacing)
         cells = columns.cells * rows.cells
-        if (columns.cells + 3) * (rows.cells + 3) + len(_CHECKS) * cells >= region.width * (
-            region.height
+        if (
+            not always
+            and (columns.cells + 3) * (rows.cells + 3) + len(_CHECKS) * cells
+            >= region.width * region.height
         ):
             return None
         # Nodes and check points share one exact evaluation to keep per-call overhead low.
@@ -139,9 +158,8 @@ class TileWarp:
         )
         return cls(target, columns, rows, sky, tolerance)
 
-    def in_panel(
-        self, geometry: SkyGeometry, shift: tuple[float, float] = (0.0, 0.0)
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
+    def cells(self, geometry: SkyGeometry, shift: tuple[float, float] = (0.0, 0.0)) -> WarpCells:
+        """Evaluate the nodes and check points and classify every cell."""
         rows, columns = self.rows, self.columns
         node_shape = (rows.cells + 3, columns.cells + 3)
         cell_shape = (rows.cells, columns.cells)
@@ -151,30 +169,50 @@ class TileWarp:
 
         node_usable = all_usable[:nodes].reshape(node_shape)
         ok = sliding_window_view(node_usable, (4, 4)).all(axis=(2, 3))
+        touched = sliding_window_view(node_usable, (4, 4)).any(axis=(2, 3))
         with np.errstate(invalid="ignore"):
             for index, (fx, fy) in enumerate(_CHECKS):
                 part = slice(nodes + index * cells, nodes + (index + 1) * cells)
+                check_usable = all_usable[part].reshape(cell_shape)
                 error = np.hypot(
                     _at_fraction(grid_x, fx, fy) - all_x[part].reshape(cell_shape),
                     _at_fraction(grid_y, fx, fy) - all_y[part].reshape(cell_shape),
                 )
-                ok &= all_usable[part].reshape(cell_shape) & (error <= self.tolerance)
+                ok &= check_usable & (error <= self.tolerance)
+                touched |= check_usable
+        return WarpCells(grid_x, grid_y, node_usable, ok, touched)
+
+    def in_panel(
+        self, geometry: SkyGeometry, shift: tuple[float, float] = (0.0, 0.0)
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
+        rows, columns = self.rows, self.columns
+        state = self.cells(geometry, shift)
+        with np.errstate(invalid="ignore"):
             # Zero weights do not mask NaN in a product, so unusable nodes become zero first;
             # every cell that depends on one is evaluated exactly below.
-            grid = np.where(node_usable, np.stack((grid_x, grid_y)), 0.0)
+            grid = np.where(state.node_usable, np.stack((state.x, state.y)), 0.0)
             source_x, source_y = (rows.matrix @ grid @ columns.matrix.T).reshape(2, -1)
-        mapped = ok[np.ix_(rows.cell, columns.cell)].ravel()
+        mapped = state.interpolated[np.ix_(rows.cell, columns.cell)].ravel()
 
         exact = np.flatnonzero(~mapped)
         if exact.size:
             width = columns.cell.size
-            x = columns.coordinate(columns.pixels[exact % width])
-            y = rows.coordinate(rows.pixels[exact // width])
-            exact_x, exact_y, exact_usable = TileSky.from_pixels(self.target, x, y).in_panel(
-                geometry, shift
+            exact_x, exact_y, exact_usable = self.exact(
+                geometry, columns.pixels[exact % width], rows.pixels[exact // width], shift
             )
             source_x[exact], source_y[exact], mapped[exact] = exact_x, exact_y, exact_usable
         return source_x, source_y, mapped
+
+    def exact(
+        self,
+        geometry: SkyGeometry,
+        columns: NDArray[np.float64],
+        rows: NDArray[np.float64],
+        shift: tuple[float, float] = (0.0, 0.0),
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
+        """Evaluate raster indices exactly, without the node grid."""
+        x, y = self.columns.coordinate(columns), self.rows.coordinate(rows)
+        return TileSky.from_pixels(self.target, x, y).in_panel(geometry, shift)
 
 
 def _at_fraction(nodes: NDArray[np.float64], fx: float, fy: float) -> NDArray[np.float64]:

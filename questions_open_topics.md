@@ -217,7 +217,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 ### Q-046 - GPU mosaic viewer scope and the compute sampler
 
 - **Status / priority** Open / P1
-- **Opened / updated** 2026-11-29
+- **Opened / updated** 2026-11-29 / 2026-11-30
 - **Affected workflow** Desktop sky preview; stage R1 (masked-panel GPU item) and the new [R4a GPU mosaic viewer](docs/core_base_update.md#r4a--gpu-mosaic-viewer).
 - **Impact and evidence**
   - The [ADR-0031](docs/adr/0031-gpu-sky-preview-sampling.md) compute shader puts only the four-neighbor weighted sum on the GPU. Mapping, neighbor gathering, blending and toning stay on the CPU.
@@ -227,9 +227,9 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   - The native parity test (`ASTROMOSAIC_TEST_OPENGL=1`) fails on the PA4 photo pair, where tone levels differ at the 5th digit (0.0100474 vs 0.0100479). The cause is that CPU photo previews have used `cv2.remap` since the R1 sampling change, while the shader computes exact float64 bilinear values. M17 still passes.
   - [Viewer design](docs/core_base_update.md#61-gpu-mosaic-viewer)
 - **Current assumption** The PTGui-style viewer (Section 6.1) replaces the sampler in R4a. R4a starts after R1 and runs alongside R2 and R3. Testing covers the owner's NVIDIA RTX 4070, while other GPUs use the CPU fallback whenever a check fails. While the view is settling, the viewer shows a feather blend, then switches to CPU final-blend tiles.
-- **Progress** 2026-11-29. The owner chose to retire the compute sampler now. It was removed together with the `PreviewInterpolator` hook, the TIFF point reads and the one-worker preview restriction. The native parity test that compared the two paths was deleted. [ADR-0038](docs/adr/0038-retire-gpu-preview-compute-sampler.md)
-- **Next action / responsibility** The owner decides:
-  1. Start R4a right after R1, or after R3.
+- **Progress** 2026-11-30. R4a started after R3 (owner decision 5). The offscreen compositor core matches the CPU warp and visual sampling on the RTX 4070 and needs only OpenGL 3.3 ([ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md)). 2026-11-29. The owner chose to retire the compute sampler now. It was removed together with the `PreviewInterpolator` hook, the TIFF point reads and the one-worker preview restriction. The native parity test that compared the two paths was deleted. [ADR-0038](docs/adr/0038-retire-gpu-preview-compute-sampler.md)
+- **Next action / responsibility** The owner decides (item 1 is settled: R4a follows R3):
+  1. ~~Start R4a right after R1, or after R3.~~ After R3.
   2. Which GPU families must be supported.
   3. Whether the settled view must show the final multiband blend.
 - **Closure condition** The owner's remaining choices are recorded in the plan.
