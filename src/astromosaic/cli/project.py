@@ -115,6 +115,11 @@ def add_project_commands(parser: ArgumentParser) -> None:
         help="Saved layer to render (default: sky).",
     )
     export.add_argument("--progress", action="store_true", help="Report tile progress to stderr.")
+    derived = commands.add_parser(
+        "export-wcs", help="Write TAN-SIP WCS files derived from the saved sky alignment."
+    )
+    derived.add_argument("path", type=Path, help="Saved .astromosaic project.")
+    derived.add_argument("-o", "--output", required=True, type=Path, help="A new folder.")
     photo = commands.add_parser("export-photo", help="Render a full-resolution sRGB sky TIFF.")
     photo.add_argument("path", type=Path, help="Saved .astromosaic project.")
     photo.add_argument("-o", "--output", required=True, type=Path, help="A new TIFF path.")
@@ -150,6 +155,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         photo,
         settings,
         fit,
+        derived,
     ):
         command.add_argument("--json", action="store_true", help="Emit a versioned JSON result.")
 
@@ -605,6 +611,42 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     return f"Exported {label} with {mosaic.width} x {mosaic.height} pixels."
 
 
+def _export_wcs(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:
+    """Fit and write a TAN-SIP for every panel of the anchored alignment frames."""
+    from astromosaic.alignment.derived_wcs import derived_solution_wcs, write_derived_sidecar
+    from astromosaic.core.resources import default_working_bytes
+    from astromosaic.storage.project import load_project, open_project_sky_panel
+
+    job.check_cancelled()
+    project = load_project(arguments.path)
+    solution = project.current_alignment()
+    if solution is None:
+        raise ValueError(
+            "The project has no current sky alignment. Run 'astromosaic align --save' first."
+        )
+    derived = derived_solution_wcs(solution, job)
+    if not any(item.accepted for item in derived.values()):
+        reasons = sorted({item.reason or "" for item in derived.values()})
+        raise ValueError("No panel has a derived WCS. " + " ".join(reasons))
+    folder: Path = arguments.output
+    folder.mkdir(parents=True, exist_ok=False)
+    budget = default_working_bytes()
+    panels: list[dict[str, object]] = []
+    for index, item in derived.items():
+        panel = project.panels[index]
+        entry: dict[str, object] = {"panel": index + 1, "source": panel.source.path.name}
+        entry.update(item.report())
+        if item.accepted:
+            name = f"{index + 1:02d}-{panel.source.path.stem}"
+            with open_project_sky_panel(panel, budget, job) as source:
+                sidecar, plain = write_derived_sidecar(folder, name, source, item, job)
+            entry.update(sidecar=sidecar.name, wcs=plain.name)
+        panels.append(entry)
+    written = sum(1 for item in derived.values() if item.accepted)
+    result.update(output=str(folder), written=written, panels=panels)
+    return f"Wrote derived WCS for {written} of {len(derived)} panel(s) to {folder}."
+
+
 def run_project(arguments: Namespace, *, context: JobContext | None = None) -> int:
     from astromosaic.core.job import MosaicCancelled
 
@@ -667,6 +709,8 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                     lambda done, total: _foreground_progress(done, total, arguments.json),
                 )
                 message = fit_project_points(arguments, result, fit_job)
+            elif action == "export-wcs":
+                message = _export_wcs(arguments, result, job)
             elif action == "set-photo":
                 from astromosaic.storage.project import load_project, save_project
 

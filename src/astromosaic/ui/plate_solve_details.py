@@ -25,6 +25,7 @@ _SOLVERS = {
     "astap-hinted": "ASTAP hinted",
     "astap-blind": "ASTAP recovery",
     "gaia-dr3": "Gaia DR3",
+    "camera-model": "Alignment camera model",
 }
 _REJECTION_STAGES = {
     "catalog-resource": "Catalog resource limit",

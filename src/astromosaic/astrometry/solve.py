@@ -54,9 +54,15 @@ from astromosaic.geometry import PanelGeometry, read_panel_geometry
 from astromosaic.io import PanelSource
 from astromosaic.io.atomic import atomic_binary_file
 
-Stage = Literal["existing-wcs", "gaia-dr3", "astap-hinted", "astap-blind"]
+Stage = Literal["existing-wcs", "gaia-dr3", "astap-hinted", "astap-blind", "camera-model"]
 type _AttemptPhase = Literal["prepare", "search", "validate"]
-_STAGES: tuple[Stage, ...] = ("existing-wcs", "astap-hinted", "astap-blind", "gaia-dr3")
+_STAGES: tuple[Stage, ...] = (
+    "existing-wcs",
+    "astap-hinted",
+    "astap-blind",
+    "gaia-dr3",
+    "camera-model",
+)
 _ASTAP_VALIDATION_READ_BYTES = 64 * 1024**2
 _ASTAP_VALIDATION_MAX_STARS = 100_000
 

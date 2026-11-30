@@ -118,6 +118,7 @@ _STAGES = {
     "gaia-dr3": "Gaia DR3",
     "astap-hinted": "ASTAP hinted",
     "astap-blind": "ASTAP recovery",
+    "camera-model": "Alignment camera model",
 }
 _Role = Qt.ItemDataRole
 _Index = QModelIndex | QPersistentModelIndex

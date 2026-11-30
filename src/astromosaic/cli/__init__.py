@@ -173,9 +173,12 @@ def _anchor_alignment(
             continue
         try:
             with open_project_sky_panel(panel, budget, job) as source:
-                sidecars[index], _ = load_solution(panel.wcs_sidecar.path, source)
+                geometry, detail = load_solution(panel.wcs_sidecar.path, source)
         except (OSError, ValueError):
             continue  # a stale or unreadable sidecar is not an anchor
+        if detail.startswith("camera-model"):
+            continue  # derived from an earlier alignment, so not an independent anchor
+        sidecars[index] = geometry
     astap = None
     if arguments.astap is not None and arguments.astap_catalog is not None:
         astap = AstapCrops(
