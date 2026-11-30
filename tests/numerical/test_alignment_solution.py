@@ -100,6 +100,19 @@ def test_stale_alignment_is_ignored_and_not_saved(tmp_path: Path) -> None:
     assert load_project(manifest).alignment is None
 
 
+def test_swapping_identical_looking_panels_makes_alignment_stale(tmp_path: Path) -> None:
+    # Equal sizes and timestamps: only the file names tell the panels apart.
+    paths = [tmp_path / name for name in ("a.tif", "b.tif")]
+    for path in paths:
+        path.write_bytes(b"\x00" * 64)
+        os.utime(path, ns=(1_700_000_000 * 10**9, 1_700_000_000 * 10**9))
+    project = MosaicProject(tuple(ProjectPanel(FileReference.capture(p)) for p in paths))
+    solution = solution_from_adjustment(2, [_component()], project.alignment_sources_key(), "0.1")
+    project = replace(project, alignment=solution)
+    assert project.current_alignment() is solution
+    assert replace(project, panels=project.panels[::-1]).current_alignment() is None
+
+
 def test_alignment_section_is_rejected_before_version_11(tmp_path: Path) -> None:
     project = _project(tmp_path)
     solution = solution_from_adjustment(3, [_component()], project.alignment_sources_key(), "0.1")

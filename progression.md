@@ -1638,6 +1638,12 @@ The table is a status summary, not a replacement for the full exit gates in Sect
   - Full suite (`python -m pytest`): 339 passed, 38 skipped. Ruff passes, and mypy reports only the 10 earlier errors.
 - **Next** R3: whole-field catalog matching from the anchored poses and catalog terms in the bundle adjustment; derived TAN-SIP sidecars; the export targets and a desktop check of the aligned preview. Hinted ASTAP crop solves often fail where blind ones succeed; check the hint radius and field height.
 
+### 2026-11-30 - R3: alignment sources key includes the file names
+
+- **Changed** [`MosaicProject.alignment_sources_key`](src/astromosaic/storage/project.py) now hashes each panel's file name with its size and timestamp (key version 2). Before, swapping two panels of equal size and timestamp kept a stale alignment. The folder stays out of the key, so moving a project with its images keeps the alignment. Alignments saved with key version 1 read as stale; run `align` again.
+- **Checked** New test: two panels with equal size and timestamp, swapped, make the solution stale; it fails with the old key. This also fixes the intermittent failure of `test_stale_alignment_is_ignored_and_not_saved`, whose fixture files could share a size and timestamp. The alignment solution tests passed five runs in a row. Full suite: 340 passed, 38 skipped. Ruff passes, and mypy reports only the 10 earlier errors.
+- **Next** As in the previous entry.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:

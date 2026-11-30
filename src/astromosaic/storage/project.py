@@ -324,11 +324,17 @@ class MosaicProject:
         return None
 
     def alignment_sources_key(self) -> str:
-        """Bind an alignment solution to the ordered panel sources it was computed from."""
-        digest = sha256(b"astromosaic-alignment-sources-v1\n")
+        """Bind an alignment solution to the ordered panel sources it was computed from.
+
+        The file name is part of the key, so swapping two panels of equal size and
+        timestamp still makes the solution stale. The folder is not, so moving the
+        project with its images keeps the solution.
+        """
+        digest = sha256(b"astromosaic-alignment-sources-v2\n")
         for index, panel in enumerate(self.panels):
             fp = panel.source.fingerprint
-            digest.update(f"{index}:{fp.size_bytes}:{fp.modified_ns}\n".encode("ascii"))
+            name = json.dumps(panel.source.path.name)
+            digest.update(f"{index}:{name}:{fp.size_bytes}:{fp.modified_ns}\n".encode())
         return digest.hexdigest()
 
     def current_alignment(self) -> AlignmentSolution | None:
