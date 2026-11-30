@@ -7,7 +7,7 @@ Use this file for concise development history and handoff state. Detailed techni
 - **Last updated:** 2026-11-30
 - **Active baseline:** Architecture plan revision 4.0 reorients the product toward nightscape mosaics with stages R0–R7 ([ADR-0034](docs/adr/0034-nightscape-product-reorientation.md), [reorientation plan](docs/core_base_update.md)). Revision 3.12 added [Phase 7 delivery stages](astro_mosaic_python_first_architecture_en.md#105-phase-7-delivery-stages). [ADR-0023](docs/adr/0023-terrain-control-point-registration.md) records the translation and similarity decision. [ADR-0017](docs/adr/0017-astap-first-validated-solving.md) records the solver policy. See [ADR-0003](docs/adr/0003-windows-first-platform-scope.md) for Windows scope, [ADR-0006](docs/adr/0006-dual-fits-and-tiff-workflow.md) for formats, and [ADR-0007](docs/adr/0007-sky-and-foreground-mosaics.md) for mixed panels.
 - **Current stage** Phase 10 completed for the local Windows beta 31 handoff. The desktop verified dedicated views, workspace restore, panel selection, solve feedback, actual-size preview, detector outlines and export review. Phase 9 completed with history and worker replay in beta 20. Phase 8 closed with the locally verified photo workflow in beta 15. [Phase 10 verification](docs/phase-10.md#10h-local-windows-results) · [Phase 9 acceptance](docs/phase-9.md#9d-windows-acceptance-results) · [Phase 8 closure](docs/phase-8.md#phase-8-closure)
-- **Planned next phase** R1 (fast render core) and R2 (panel graph) are in progress. R3 (placement, bundle adjustment and camera-model rendering) has the relative bundle adjustment, a saved alignment solution (manifest version 11, `align --save`) camera-model rendering of aligned projects, catalog anchors with a consistency check (sky WCS for anchored frames), whole-field catalog matching with catalog terms in the bundle adjustment, and derived TAN-SIP WCS files (`project export-wcs`). Test1 merges with both panels anchored, and full-resolution exports meet the time and memory targets (Test1 6.9 s warm, 12 panels 27.6 s); a desktop check of the aligned preview comes next. The R4a GPU mosaic viewer starts after R3. Since 2026-11-29 a working product comes ahead of scientific gates: star-linked panels are placed without their own catalog solve, and the targets are relaxed ([ADR-0034 decision 9](docs/adr/0034-nightscape-product-reorientation.md)). Phase 11 is superseded. [Reorientation plan](docs/core_base_update.md) · [Earlier Phase 11 plan](docs/phase-11.md)
+- **Planned next phase** R1 (fast render core) and R2 (panel graph) are in progress. R3 (placement, bundle adjustment and camera-model rendering) has the relative bundle adjustment, a saved alignment solution (manifest version 11, `align --save`) camera-model rendering of aligned projects, catalog anchors with a consistency check (sky WCS for anchored frames), whole-field catalog matching with catalog terms in the bundle adjustment, and derived TAN-SIP WCS files (`project export-wcs`). Test1 merges with both panels anchored, and full-resolution exports meet the time and memory targets (Test1 6.9 s warm, 12 panels 27.6 s); the desktop check passed, the desktop has an Align action, blind anchor solves run in parallel (Test1 aligns in 25 s), and an unanchored `panaroma1` run merges all 23 panels; the packaged build is next. R5 is split into R5a (joint tonal solve) and R5b (seams and blending). The R4a GPU mosaic viewer starts after R3. Since 2026-11-29 a working product comes ahead of scientific gates: star-linked panels are placed without their own catalog solve, and the targets are relaxed ([ADR-0034 decision 9](docs/adr/0034-nightscape-product-reorientation.md)). Phase 11 is superseded. [Reorientation plan](docs/core_base_update.md) · [Earlier Phase 11 plan](docs/phase-11.md)
 - **Available artifacts** The verified local desktop and console beta 36 are in `dist/AstroMosaic-0.1.0b36-windows-x64/` and `dist/astromosaic-cli-0.1.0b36-windows-x64/`. Each folder includes its runtime and build record. [Release guide](docs/windows-release.md#verification-status)
 - **8C implementation and verification** Manifest version 10 saves photo profile, exposure and brightness choices. The copied desktop CPU and OpenGL paths and console matched on the mixed ICC control. The full original photo and nine scientific products matched their references. The source suite passed 248 checks with two offscreen OpenGL skips. Native preview, export, Ruff, scoped mypy and Poetry lock validation passed. [8C results](docs/phase-8.md#8c-local-windows-package-results)
 - **Version control** The current development version is `0.1.0b36`. Its local build identifies commit `5e06b51a5ce6c295ca5c4f800ac23b8bac19f088`. Annotated tag `v0.1.0b16` identifies the latest tagged GitHub pre-release. [Beta 16 pre-release](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.1.0b16)
@@ -1693,6 +1693,50 @@ The table is a status summary, not a replacement for the full exit gates in Sect
   - 12-panel `panaroma1` set (no EXIF in the linear TIFFs, so exposure falls back to off): 36.2 s, offsets only, overlap P95 0.028–0.038 nearly unchanged. Its remaining steps come from vignetting and gradients, which R5 fits.
   - Full suite: 346 passed, 38 skipped, 1 failed. `test_real_pa4_cropped_preview_matches_all_panels` counts tile mappings to check footprint culling; the overlap fit added mappings to the first, uncached render. The test now pins photo settings to off and passes, with the photo and stellar gain tests (17 passed, 1 skipped). Ruff passes.
 - **Next** R3 desktop check. In R5, the stellar gain check needs a faster star measurement when it runs.
+
+### 2026-11-30 - Plan: joint tonal solve for R5
+
+- **Changed** On the owner's request, [Section 7.1](docs/core_base_update.md#71-brightness-color-vignetting-and-gradients) of the reorientation plan now specifies one joint photometric solve over all sky overlaps, in the manner of PTGui, instead of the current chain fit. The chain fit matches each panel to a single neighbor with one luminance gain and offset.
+  - **Model.** Shared vignetting per lens group, per-panel and per-channel log-gain and offset, and a relative low-order gradient, all applied in source space.
+  - **Samples.** Star-masked samples on the 8× level with a held-out split, plus star flux pairs from the alignment matches; the flux pairs replace the slow per-pair stellar check.
+  - **Solve.** A robust sparse least-squares solve.
+  - **Degeneracies.** Handled by gauge, priors and an identifiability check.
+  - **Components.** Each connected component is solved separately.
+  - **Output.** A persisted photo solution with a staleness rule, and seam step diagnostics.
+  - **Delivery.** R5 is split into R5a (tonal solve, with its own acceptance: synthetic recovery, seam step ≤ 1% on every seam, stability, outlier overlaps, time) and R5b (seams and multiband blending).
+- **Checked** Content and anchors of the edited plan sections. No application change.
+- **Next** R3 remaining items: a desktop check of the aligned preview, an unanchored `panaroma1` run on real data, avoiding the blind attempt on Test1 Panel 2, and a packaged build.
+
+### 2026-11-30 - R3: desktop check of the aligned preview
+
+- **Checked** The source desktop (OpenGL preview, second monitor) opened the aligned Test1 copy (manifest version 11) with a small driver script that does not touch the recent-projects list. Results:
+  - **Grid.** *Build Preview* renders through the camera-model geometry on the same grid as the CLI export: ICRS TAN, 9,329 × 8,040 px, 25.10″/px.
+  - **Detail.** Fit view and 1:1 native samples work. At 1:1 the stars along the seam are single, and the Lagoon region shows no doubling.
+  - **Photo settings.** The project keeps its saved photo settings (exposure and brightness off), and the seam step is plainly visible. With *Exposure metadata* and *Standard* chosen in Mosaic Settings, the desktop reports the same fit as the CLI: Panel 2 gain 0.875 and offset +0.0484, held-out P95 from 0.093 to 0.044. The step is smaller but still visible along the lower overlap edge; that remainder is for R5a.
+  - **Old project.** The version 4 Test1 manifest opens unchanged (checksum identical after closing). Its preview fails with "Expected an existing celestial WCS … Run Plate Solve", as before.
+- **Findings** These are workflow gaps, not rendering defects:
+  - The desktop has no Align action; alignment runs only through `astromosaic align`.
+  - The panel table shows WCS *Missing* for aligned panels and has no alignment status.
+  - The preview error for an unaligned project points to Plate Solve, not to Align.
+  - The planned Align view and status badges are R6 work. A minimal Align command in the desktop would close the gap earlier.
+  - The window title shows 0.1.0b33 because the venv's installed package metadata is stale (`pyproject.toml` is 0.1.0b36).
+- **Next** R3: an unanchored `panaroma1` run on real data, avoiding the blind attempt on Test1 Panel 2, then the packaged build.
+
+### 2026-11-30 - R3: desktop Align, parallel blind anchors and an unanchored real-data run
+
+- **Changed**
+  - **Parallel blind anchor solves** ([`alignment/anchor_solve.py`](src/astromosaic/alignment/anchor_solve.py)). While a frame has no orientation, up to three central crops are solved blind side by side, and the first candidate stops the others. A crop that failed or was stopped blind is retried once, hinted, after another crop orients the frame.
+  - **Shared alignment flow.** The flow moved into [`pipeline/alignment.py`](src/astromosaic/pipeline/alignment.py) (`AlignOptions`, `align_project`, `AlignResult`); the CLI `align` command uses it with unchanged output.
+  - **Desktop Align action.** An *Align* button in the Panels view and *Tools → Align Sky Panels* run `AlignJob` off the UI thread, with stage messages and cancellation. The job uses ASTAP and its catalog from Plate Solve Settings; without them it aligns unanchored. The solution is committed to the project as an undoable edit, and the status line reports how many panels were placed and anchored.
+  - **Alignment column.** The panel table's Overview shows each panel's alignment status (*Anchored*, *Linked*, *Unanchored*, *Unplaced*, or *Outdated* when the panels changed).
+  - **Preview hint.** The preview error for a panel without a WCS now suggests Align or Plate Solve.
+  - **Installed metadata.** The editable install was refreshed (`poetry install --only-root`), so the source desktop title shows 0.1.0b36.
+- **Checked**
+  - **Test1 alignment** (`align --save` with ASTAP): 25 s, down from 38.6–45 s, within the 30 s warm target. Panel 2's blind crop was stopped after 1.2 s when Panel 1 solved in 1.1 s. Its hinted retry also fails in ASTAP (0.3 s), but Panel 2 is catalog-matched and anchored. The overlap P95 is 0.60 px.
+  - **Unanchored `panaroma1`** (`align --save --no-anchors`, real data): all 23 panels placed in one frame, none anchored, 155 s. A 60″/px render (10,482 × 10,504) merges all panels, carries `AMFRAME = 'UNANCHORED'` and has no celestial WCS. Brightness seams remain, as expected without photo matching (R5).
+  - **Tests.** Two new anchor tests: the retry after a failed blind crop, and a slow blind search stopped by the first solve. A new desktop test runs the Align action with a stubbed flow, checks the saved solution, the status column and *Outdated*, and checks that one sky panel cannot be aligned. The preview hint test was updated.
+  - **Static checks.** Ruff passes; mypy reports only the 13 earlier test-annotation errors.
+- **Next** R3: the packaged beta 37 build with the Align action, then R5a.
 
 ## Entry Template
 

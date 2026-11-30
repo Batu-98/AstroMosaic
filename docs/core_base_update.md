@@ -216,12 +216,66 @@ The renderer keeps output-tile ownership and single-pass sampling and changes ho
 
 ### 7.1 Brightness, color, vignetting and gradients
 
-Nightscape panels differ in exposure, white balance, lens vignetting and sky gradients (light pollution, airglow, Moon). In order:
+Nightscape panels differ in exposure, white balance, lens vignetting and sky gradients (light pollution, airglow, Moon). AstroMosaic fits all of them in **one joint solve over every sky overlap**, as PTGui's photometric optimizer does, instead of matching each panel to one neighbor.
 
-1. **Vignetting per lens group.** Fit a shared radial falloff (polynomial in r², optionally centered on the principal point) from overlap samples on star-masked sky, jointly with step 2. Where the user supplies flats or the panels are already flat-corrected, turn it off.
-2. **Per-panel gain per channel.** Solve jointly over all overlaps with robust statistics, anchored to the reference panel. The existing `photometry/photo_fit.py` and `photo_match.py` serve as a starting point where they fit this model.
-3. **Low-order gradient per panel.** A plane or second-order surface per channel, fitted jointly on overlap differences so that only *relative* gradients are removed. An optional global background flattening step is available separately and is off by default.
-4. Exclude stars, saturated pixels, foreground and mask edges from all samples. Report the step size across each seam before and after correction.
+**Current state (R3).** `pipeline/photo_fit.py` matches panels in a chain: starting from the reference panel, each panel is fitted against one already matched neighbor, with one luminance gain and offset on spatially split overlap samples. A slow stellar flux check must confirm the gain, otherwise only the offset is used; the camera exposure metadata supplies a calibrated gain. This fit has four limits:
+- Errors add up along the chain.
+- A panel's other overlaps are ignored.
+- There is no per-channel color.
+- Vignetting and gradients are not modeled.
+
+The 12-panel `panaroma1` set shows the result: the offsets barely change the overlap residual, and steps remain at the seams.
+
+**Model.** For panel *i* in lens group *L*, channel *c*, and a source pixel at normalized panel coordinates (*u*, *v*) with radius *r* from the principal point, the corrected value is
+
+`I' = g[i,c] · I / V[L](r) + o[i,c] + G[i,c](u, v)`
+
+The terms are:
+- **Vignetting `V[L](r) = 1 + a1·r² + a2·r⁴ + a3·r⁶`.** It is shared by every panel of a lens group. One curve applies to all channels by default; per-channel curves are an option, enabled only when the data constrain them. It is turned off when the panels are already flat-corrected or the user supplies flats.
+- **Per-panel, per-channel gain `g[i,c]`.** This covers exposure and white balance.
+- **Per-panel, per-channel offset `o[i,c]`.** This covers the sky level.
+- **Low-order relative gradient `G[i,c]`.** A plane by default; a second-order surface is used when the overlaps cover enough of the panel.
+
+The correction is applied in source space before warping. The CPU renderer, the GPU viewer (Section 6.1, item 5) and export therefore evaluate the same cheap per-pixel function, and preview and export agree.
+
+**Samples.**
+- Samples are taken in output space, on a reduced pyramid level (8× by default), at block medians of a grid over each overlap. Both panels are read at the same sky point, and the source coordinates of each sample are kept so that vignetting and gradients are evaluated in panel space.
+- Stars, saturated or clipped pixels, foreground, mask edges eroded by the blend width, and invalid pixels are excluded, so stars do not bias the sky terms.
+- Every sample has a training or held-out role, assigned by spatial blocks (as now). The held-out samples measure the result and are never fitted.
+- **Star flux pairs.** Stars matched in the overlap during alignment (R2/R3) give flux ratios that depend only on gain and vignetting, not on offset or gradient. They enter the solve as separate residuals and replace the slow per-pair stellar check. This needs the alignment detections to keep an aperture flux per star.
+
+**Solve.**
+- One robust nonlinear least-squares problem (`scipy.optimize.least_squares` with a soft-L1 or Cauchy loss and a sparse Jacobian) minimizes the differences between corrected values of both panels over all overlap samples and star flux pairs, per channel, with an observation weight for each.
+- Gains are solved as log-gains, so they stay positive and act symmetrically.
+- The size is small. For 40 panels, 3 channels and a second-order gradient there are about 1,000 parameters against roughly 10⁵ samples. The solve must finish in seconds and add little to the export time.
+- Robust loss and iteratively reweighted samples down-weight overlaps with clouds, airplanes, satellite trails or a moving foreground edge. An overlap whose robust residual stays high is reported and can be excluded by the user.
+- **Gauge and priors** remove the model's degeneracies:
+  - The reference panel has gain 1, offset 0 and no gradient. By default it is the panel with the most overlaps; the user can choose another.
+  - Gradients are fitted relative only: the mean gradient over all panels is constrained to zero, so the global sky gradient stays in the image. An optional global background flattening step is separate and off by default.
+  - Gains get a weak prior toward the metadata exposure gain when it is available, and toward 1 otherwise.
+  - Vignetting coefficients get a weak prior toward zero, or toward a lens profile when one exists.
+  - Gradient coefficients get a small ridge penalty.
+  - Channel gain ratios get a weak prior toward the panel's mean ratio, so noisy channels do not shift the white balance.
+- **Identifiability check.** Vignetting is identifiable only because each overlap sits at different radii in the two panels. The covariance or condition number of the vignetting and gradient blocks is checked after the solve. A poorly constrained term falls back to its prior value and is reported. A set with one panel or very thin overlaps therefore gets gains and offsets only.
+- **Components.** Each connected overlap component is solved separately with its own reference panel. A panel without overlap keeps its metadata gain and is reported.
+- **Initial values.** Metadata gains, a zero vignetting curve, sky-level offsets from the 20th percentile and zero gradients. A second pass on the 4× level refines the result when the first pass changes the gains by more than 1%.
+
+**Persistence and cache.**
+- The fitted terms are saved in the project as a photo solution.
+- It is keyed by the alignment sources key, the alignment solution, the masks and the photo settings, and becomes stale when any of them changes, like the alignment solution.
+- The in-process cache (`_cached_fit`) remains for repeated renders.
+- The settings keep their names: *Exposure* (off, manual or metadata) now sets the gain prior; *Brightness* *Standard* becomes the joint solve; *sky-offset* remains as the offsets-only variant; *off* disables the correction.
+- New toggles: *Vignetting* (default on) and *Gradient* (off, plane or quadratic; default plane).
+
+**Diagnostics.** The photo report lists:
+- for every seam, the brightness step before and after correction, per channel and as a percentage of the local sky level, on the held-out samples;
+- each panel's gain, offset and gradient;
+- each lens group's vignetting curve, with the corner falloff in percent;
+- each overlap's robust residual and weight, with excluded overlaps marked;
+- loop-closure consistency for overlap cycles;
+- the solve time and sample counts.
+
+Section 9 reuses these values for the seam badges.
 
 ### 7.2 Seam selection
 
@@ -321,7 +375,7 @@ R1 and R2 can proceed in parallel after R0. R3 follows R2 and brings the camera 
 ### R3 — Multi-anchor placement and bundle adjustment
 
 - **Scope:** Camera model and lens groups; parallel solve attempts on central crops with the anchor correctness check; anchor consistency check; pose propagation; hinted re-solve; catalog projection and matching per panel with the low-altitude cut; sparse robust bundle adjustment with low catalog weights; optional per-panel vertical residual term; *linked* and *unanchored* placement; persisted alignment solution with manifest migration; camera-model warp maps in the R1 renderer for the existing TAN and ZEA output grids, evaluated in NumPy without Astropy WCS (moved from R4b on 2026-11-29); derived per-panel TAN-SIP sidecars for anchored components.
-- **Status (2026-11-29):** Done in source: the relative bundle adjustment ([`alignment/bundle.py`](../src/astromosaic/alignment/bundle.py)) and the persisted solution ([`alignment/solution.py`](../src/astromosaic/alignment/solution.py)). `astromosaic align PROJECT --save` writes manifest version 11 with one frame per linked component (lens, fitted terms, residuals) and each panel's status (*unanchored* or *unplaced*), rotation and residuals. The solution is bound to the ordered panel sources; a reordered, removed or changed panel makes it stale, and a stale solution is ignored and not saved again. Project renders now use the solution through camera-model geometry: an unanchored frame is leveled, framed at the saved scale and exported without a sky WCS (`AMFRAME = 'UNANCHORED'`). The output TAN/ZEA grid still uses wcslib; only the panel side is NumPy. Anchors ([`alignment/anchors.py`](../src/astromosaic/alignment/anchors.py), [`alignment/anchor_solve.py`](../src/astromosaic/alignment/anchor_solve.py)): `align` checks saved WCS sidecars and, with `--astap`, solves central 20° crops (blind until the frame has an orientation, then hinted). A candidate is the frame-to-sky rotation fitted on its crop. It passes the correctness check at ≤ 4 px RMS against the frame's lens, and the consistency check keeps the largest group agreeing within 0.5°; a tie leaves the frame unanchored. Solving stops at three agreeing anchors or the time budget. An anchored frame saves its sky rotation and anchor checks (solution format 2); its accepted panels are *anchored*, the others *linked*, and renders write a sky WCS. Whole-field catalog matching ([`alignment/catalog_match.py`](../src/astromosaic/alignment/catalog_match.py), steps 5–6): `align --astap-catalog` projects bright Gaia stars through each panel of an anchored frame, matches them to the detected stars with shrinking radii and a chance check, and adjusts the frame with catalog terms (weight 0.3, every panel free), in two passes. On `panaroma1` all 23 panels match (453–1,970 each); the catalog residual is P50/P95 0.40/1.35 px and the overlap P95 0.93 px. Verified panels are *anchored* (solution format 3). The altitude cut and the report by altitude need a capture time and location, which projects do not have yet ([Q-049](../questions_open_topics.md#q-049---catalog-residual-by-altitude-needs-time-and-location)); the residual is reported by distance from the principal point. Derived WCS ([`alignment/derived_wcs.py`](../src/astromosaic/alignment/derived_wcs.py)): `astromosaic project export-wcs` fits a TAN-SIP (order 3–6, tangent point at the principal point, inverse terms included) to each panel of an anchored frame and writes a `camera-model` sidecar and a FITS `.wcs` header per panel, not attached to the project; on `panaroma1` all 23 panels fit within 0.05 px. Export targets (2026-11-30): Test1 merges with both panels anchored (overlap P95 0.60 px, catalog P95 2.91 px) and exports at full resolution in 6.9 s warm and 16.1 s cold with a 0.99 GiB peak working set; 12 adjacent `panaroma1` panels in two rows export in 27.6 s at 3.94 GiB. Seams and brightness steps remain for R5. Not yet done: the desktop check and a packaged build.
+- **Status (2026-11-29):** Done in source: the relative bundle adjustment ([`alignment/bundle.py`](../src/astromosaic/alignment/bundle.py)) and the persisted solution ([`alignment/solution.py`](../src/astromosaic/alignment/solution.py)). `astromosaic align PROJECT --save` writes manifest version 11 with one frame per linked component (lens, fitted terms, residuals) and each panel's status (*unanchored* or *unplaced*), rotation and residuals. The solution is bound to the ordered panel sources; a reordered, removed or changed panel makes it stale, and a stale solution is ignored and not saved again. Project renders now use the solution through camera-model geometry: an unanchored frame is leveled, framed at the saved scale and exported without a sky WCS (`AMFRAME = 'UNANCHORED'`). The output TAN/ZEA grid still uses wcslib; only the panel side is NumPy. Anchors ([`alignment/anchors.py`](../src/astromosaic/alignment/anchors.py), [`alignment/anchor_solve.py`](../src/astromosaic/alignment/anchor_solve.py)): `align` checks saved WCS sidecars and, with `--astap`, solves central 20° crops (blind until the frame has an orientation, then hinted). A candidate is the frame-to-sky rotation fitted on its crop. It passes the correctness check at ≤ 4 px RMS against the frame's lens, and the consistency check keeps the largest group agreeing within 0.5°; a tie leaves the frame unanchored. Solving stops at three agreeing anchors or the time budget. An anchored frame saves its sky rotation and anchor checks (solution format 2); its accepted panels are *anchored*, the others *linked*, and renders write a sky WCS. Whole-field catalog matching ([`alignment/catalog_match.py`](../src/astromosaic/alignment/catalog_match.py), steps 5–6): `align --astap-catalog` projects bright Gaia stars through each panel of an anchored frame, matches them to the detected stars with shrinking radii and a chance check, and adjusts the frame with catalog terms (weight 0.3, every panel free), in two passes. On `panaroma1` all 23 panels match (453–1,970 each); the catalog residual is P50/P95 0.40/1.35 px and the overlap P95 0.93 px. Verified panels are *anchored* (solution format 3). The altitude cut and the report by altitude need a capture time and location, which projects do not have yet ([Q-049](../questions_open_topics.md#q-049---catalog-residual-by-altitude-needs-time-and-location)); the residual is reported by distance from the principal point. Derived WCS ([`alignment/derived_wcs.py`](../src/astromosaic/alignment/derived_wcs.py)): `astromosaic project export-wcs` fits a TAN-SIP (order 3–6, tangent point at the principal point, inverse terms included) to each panel of an anchored frame and writes a `camera-model` sidecar and a FITS `.wcs` header per panel, not attached to the project; on `panaroma1` all 23 panels fit within 0.05 px. Export targets (2026-11-30): Test1 merges with both panels anchored (overlap P95 0.60 px, catalog P95 2.91 px) and exports at full resolution in 6.9 s warm and 16.1 s cold with a 0.99 GiB peak working set; 12 adjacent `panaroma1` panels in two rows export in 27.6 s at 3.94 GiB. Seams and brightness steps remain for R5. Desktop check (2026-11-30): the aligned Test1 preview renders through the camera model on the export grid, with single stars on the seam at 1:1, and the photo fit matches the CLI. Since then the desktop has an Align action and an alignment status column. Blind crop solves run in parallel and the first solve stops the others, so Test1 aligns in 25 s. An unanchored `panaroma1` run on real data places all 23 panels and renders without a sky WCS.
 - **Acceptance:**
   - Test1 merges with both panels placed, without a blind search for Panel 2.
   - Every `panaroma1` panel is placed (anchored or *linked*), and the overlap residual targets are met on Test1 and `panaroma1`.
@@ -356,8 +410,30 @@ Technically needs only R1 (decode cache, pyramids, warp node grids), and its nod
 
 ### R5 — Seams, multiband blending and brightness
 
-- **Scope:** Vignetting, gain and gradient fit; optimized seams with star avoidance; tiled multiband blending; Feather mode; per-panel include/exclude painting; seam diagnostics in the report.
-- **Acceptance:** In owner review, no visible seam at 100% or full view on all regression sets. Seam brightness step ≤ 1% of local sky (relaxed from 0.5% on 2026-11-29). No star doubling or cut stars on seams. Tile boundaries are invisible (byte comparison against a single-tile render of a test region within tolerance). Export time stays within 1.5× of the R4b time.
+Delivered in two steps. The tonal solve comes first because it is independent of the seams, and it removes most of the steps already visible on `panaroma1`.
+
+- **R5a scope, joint tonal solve ([Section 7.1](#71-brightness-color-vignetting-and-gradients)):**
+  - Overlap samples on the 8× level, star-masked, with a spatial training and held-out split.
+  - Star flux pairs from the alignment matches, with an aperture flux kept per detection.
+  - The joint robust solve of vignetting per lens group, per-channel log-gain, offset and relative gradient, with gauge, priors and the identifiability check.
+  - Separate solves for connected components.
+  - The persisted photo solution and its staleness rule.
+  - Application in source space in the CPU renderer, the preview and export.
+  - The *Vignetting* and *Gradient* toggles, CLI flags and the seam step report.
+  - The chain fit and the per-pair stellar check are retired, and *Standard* maps to the joint solve.
+- **R5b scope, seams and blending:** Optimized seams with star avoidance; tiled multiband blending; Feather mode; per-panel include/exclude painting; seam diagnostics in the report.
+- **R5a acceptance:**
+  - **Synthetic recovery.** On a synthetic panel set rendered from one sky with known gains (±30%), per-channel white balance differences, a vignetting falloff of 40% at the corner and relative plane gradients, the solve recovers:
+    - gains within 0.5%;
+    - the vignetting curve within 1% of the sky level at every radius;
+    - gradients within 0.2% of the sky level.
+  - **Degenerate input.** With overlaps too thin for vignetting, the solve reports the term as unconstrained and keeps its prior.
+  - **Seam steps.** On Test1, the 12-panel and the full 23-panel `panaroma1` sets, the held-out seam brightness step is at most 1% of the local sky level on every seam, per channel.
+  - **Stability.** No panel's gain changes by more than 1% when any single other panel is removed.
+  - **Outlier overlaps.** An overlap corrupted on purpose (an added cloud or offset patch) is down-weighted and reported, and the other seams still meet the step target.
+  - **Time.** The tonal solve takes at most 10 s on the 23-panel set, and export with the solve stays within 1.25× of the export without it.
+  - **Persistence.** The photo solution survives save and reopen, and becomes stale when a panel, the masks or the alignment change.
+- **R5b acceptance:** In owner review, no visible seam at 100% or full view on all regression sets. Seam brightness step ≤ 1% of local sky (relaxed from 0.5% on 2026-11-29). No star doubling or cut stars on seams. Tile boundaries are invisible (byte comparison against a single-tile render of a test region within tolerance). Export time stays within 1.5× of the R4b time, tonal solve included.
 
 ### R6 — Workflow and manual control points
 
