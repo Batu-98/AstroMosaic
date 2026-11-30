@@ -1,11 +1,19 @@
-"""OpenGL display of an already projected, coverage-aware sky preview."""
+"""OpenGL display of a sky preview.
 
+A frame that carries a GPU scene is composited on the GPU at the view's resolution
+(R4a viewer). Other frames, and any GPU compositor failure, use the projected CPU frame.
+"""
+
+import logging
+from collections import deque
 from collections.abc import Callable
+from time import perf_counter
 from typing import cast
 
 from PySide6.QtCore import QRectF, Signal, Slot
 from PySide6.QtGui import QSurfaceFormat, QVector4D
 from PySide6.QtOpenGL import (
+    QOpenGLFramebufferObject,
     QOpenGLShader,
     QOpenGLShaderProgram,
     QOpenGLTexture,
@@ -15,10 +23,21 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from shiboken6 import VoidPtr
 
 from astromosaic.display import DisplayFrame
+from astromosaic.pipeline.gpu_scene import GpuScene
+from astromosaic.ui.gpu_mosaic import (
+    GpuMosaicCompositor,
+    GpuMosaicUnavailable,
+    accumulation_target,
+)
 
 BACKGROUND_RGB = (15, 20, 27)
 _GL_COLOR_BUFFER_BIT = 0x4000
 _GL_TRIANGLES = 0x0004
+_GL_BLEND = 0x0BE2
+_GL_FRAMEBUFFER = 0x8D40
+_GL_TEXTURE0 = 0x84C0
+_GL_TEXTURE_2D = 0x0DE1
+_FRAME_HISTORY = 240
 _VERTEX = """#version 150
 out vec2 viewUV;
 void main() {
@@ -59,6 +78,56 @@ void main() {
     color = vec4(stretched, 1.0);
 }
 """
+_RESOLVE_VERTEX = _VERTEX.replace("#version 150", "#version 330 core")
+# Same tone as the CPU frame: linked levels, midtones stretch and sRGB for photos.
+_RESOLVE = """#version 330 core
+uniform sampler2D accumulation;
+uniform vec2 levels;
+uniform float midtones;
+uniform int preserve;
+uniform int encodeSRGB;
+out vec4 color;
+void main() {
+    vec4 sum = texelFetch(accumulation, ivec2(gl_FragCoord.xy), 0);
+    if (sum.a <= 0.0) {
+        discard;
+    }
+    vec3 x = sum.rgb / sum.a;
+    if (preserve != 0) {
+        x = clamp(x, 0.0, 1.0);
+    } else {
+        if (levels.x == levels.y) {
+            x = vec3(0.5);
+        } else {
+            x = clamp((x - levels.x) / (levels.y - levels.x), 0.0, 1.0);
+        }
+        x = ((midtones - 1.0) * x) / (((2.0 * midtones - 1.0) * x) - midtones);
+    }
+    if (encodeSRGB != 0) {
+        x = clamp(x, 0.0, 1.0);
+        x = mix(12.92 * x, 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055,
+                greaterThan(x, vec3(0.0031308)));
+    }
+    color = vec4(x, 1.0);
+}
+"""
+
+
+def view_mapping(
+    image: QRectF, raster: tuple[int, int], device: tuple[int, int], ratio: float
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Raster index at framebuffer pixel (0, 0) and per pixel, for a bottom-up framebuffer.
+
+    ``image`` is the output grid's rectangle in logical widget pixels; raster index ``r``
+    covers output pixels ``[r, r + 1) * output / raster``.
+    """
+    sx = raster[0] / image.width()
+    sy = raster[1] / image.height()
+    origin = (
+        (0.5 / ratio - image.x()) * sx - 0.5,
+        ((device[1] - 0.5) / ratio - image.y()) * sy - 0.5,
+    )
+    return origin, (sx / ratio, -sy / ratio)
 
 
 class OpenGLPreview(QOpenGLWidget):
@@ -70,7 +139,7 @@ class OpenGLPreview(QOpenGLWidget):
         super().__init__()
         format = QSurfaceFormat()
         format.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
-        format.setVersion(3, 2)
+        format.setVersion(3, 3)
         format.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
         self.setFormat(format)
         self._image_rect = image_rect
@@ -83,6 +152,30 @@ class OpenGLPreview(QOpenGLWidget):
         self._midtones = 0.5
         self._preserve_tone = False
         self._failed = False
+        self._compositor: GpuMosaicCompositor | None = None
+        self._resolve: QOpenGLShaderProgram | None = None
+        self._accumulation: QOpenGLFramebufferObject | None = None
+        self._scene: GpuScene | None = None
+        self._scene_failed = False
+        self.scene_reason = ""
+        self.scene_upload_seconds = 0.0
+        self.frame_seconds: deque[float] = deque(maxlen=_FRAME_HISTORY)
+        self.measure_frames = False  # finish each frame so the timings include GPU work
+
+    @property
+    def scene_active(self) -> bool:
+        """True while frames come from the GPU scene rather than the CPU frame."""
+        frame = self._frame
+        return (
+            frame is not None
+            and frame.gpu_scene is not None
+            and frame.gpu_scene is self._scene
+            and not self._scene_failed
+        )
+
+    @property
+    def texture_bytes(self) -> int:
+        return self._compositor.texture_bytes if self._compositor is not None else 0
 
     def initializeGL(self) -> None:
         self._failed = False
@@ -106,10 +199,15 @@ class OpenGLPreview(QOpenGLWidget):
         self._frame = frame
         self._midtones = 0.5 if preserve_tone else midtones
         self._preserve_tone = preserve_tone
-        if frame is None and self._texture is not None and self.isValid():
+        if (
+            frame is None
+            and self.isValid()
+            and (self._texture is not None or self._compositor is not None)
+        ):
             self.makeCurrent()
             try:
                 self._drop_texture()
+                self._drop_scene()
             finally:
                 self.doneCurrent()
         self.update()
@@ -154,8 +252,20 @@ class OpenGLPreview(QOpenGLWidget):
         r, g, b = BACKGROUND_RGB
         functions.glClearColor(r / 255, g / 255, b / 255, 1.0)
         functions.glClear(_GL_COLOR_BUFFER_BIT)
+        # QPainter overlays and the compositor leave blending enabled; the image draws opaque.
+        functions.glDisable(_GL_BLEND)
         program, vao = self._program, self._vao
         if self._failed or program is None or vao is None:
+            return
+        started = perf_counter()
+        scene = self._frame.gpu_scene if self._frame is not None else None
+        rect = self._image_rect()
+        if scene is not None and not rect.isEmpty() and self._paint_scene(scene, rect):
+            if self.measure_frames:
+                functions.glFinish()
+                self.frame_seconds.append(perf_counter() - started)
+            if self._paint_overlay is not None:
+                self._paint_overlay()
             return
         if (self._frame, self._preserve_tone) != self._uploaded:
             try:
@@ -192,6 +302,93 @@ class OpenGLPreview(QOpenGLWidget):
         if self._paint_overlay is not None:
             self._paint_overlay()
 
+    def _scene_ready(self, scene: GpuScene) -> GpuMosaicCompositor | None:
+        if self._scene_failed:
+            return None
+        try:
+            if self._compositor is None:
+                self._compositor = GpuMosaicCompositor(self.context())
+                resolve = self._resolve = QOpenGLShaderProgram()
+                shader = QOpenGLShader.ShaderTypeBit
+                if not (
+                    resolve.addShaderFromSourceCode(shader.Vertex, _RESOLVE_VERTEX)
+                    and resolve.addShaderFromSourceCode(shader.Fragment, _RESOLVE)
+                    and resolve.link()
+                ):
+                    raise GpuMosaicUnavailable(f"The resolve shader failed. {resolve.log()}")
+            if scene is not self._scene:
+                started = perf_counter()
+                self._scene = None
+                self._compositor.set_panels(scene.panels)
+                self._scene = scene
+                self.scene_upload_seconds = perf_counter() - started
+        except GpuMosaicUnavailable as error:
+            self._disable_scene(str(error))
+            return None
+        return self._compositor
+
+    def _disable_scene(self, reason: str) -> None:
+        """Keep the CPU frame display after a GPU compositor failure."""
+        self._scene_failed = True
+        self.scene_reason = reason
+        logging.getLogger(__name__).info(
+            "GPU mosaic viewer unavailable; using the CPU preview. %s", reason
+        )
+        self._drop_scene()
+
+    def _drop_scene(self) -> None:
+        if self._compositor is not None:
+            self._compositor.release()
+            self._compositor = None
+        self._resolve = None
+        self._accumulation = None
+        self._scene = None
+
+    def _paint_scene(self, scene: GpuScene, rect: QRectF) -> bool:
+        compositor = self._scene_ready(scene)
+        resolve, vao, frame = self._resolve, self._vao, self._frame
+        if compositor is None or resolve is None or vao is None or frame is None:
+            return False
+        functions = self.context().functions()
+        ratio = self.devicePixelRatioF()
+        device = (max(1, round(self.width() * ratio)), max(1, round(self.height() * ratio)))
+        try:
+            target = self._accumulation
+            if target is None or (target.width(), target.height()) != device:
+                self._accumulation = None
+                target = self._accumulation = accumulation_target(device)
+            if not target.bind():
+                raise GpuMosaicUnavailable("OpenGL could not bind the accumulation target.")
+            functions.glViewport(0, 0, *device)
+            functions.glClearColor(0.0, 0.0, 0.0, 0.0)
+            functions.glClear(_GL_COLOR_BUFFER_BIT)
+            compositor.accumulate(*view_mapping(rect, scene.raster_size, device, ratio))
+        except GpuMosaicUnavailable as error:
+            functions.glBindFramebuffer(_GL_FRAMEBUFFER, self.defaultFramebufferObject())
+            self._disable_scene(str(error))
+            return False
+        functions.glBindFramebuffer(_GL_FRAMEBUFFER, self.defaultFramebufferObject())
+        functions.glViewport(0, 0, *device)
+        if not resolve.bind():
+            self._disable_scene("OpenGL could not bind the resolve shader.")
+            return False
+        levels = frame.tone_levels or (0.0, 1.0)
+        functions.glActiveTexture(_GL_TEXTURE0)
+        functions.glBindTexture(_GL_TEXTURE_2D, target.texture())
+        functions.glUniform1i(resolve.uniformLocation(b"accumulation"), 0)
+        functions.glUniform2f(resolve.uniformLocation(b"levels"), *levels)
+        functions.glUniform1f(resolve.uniformLocation(b"midtones"), self._midtones)
+        functions.glUniform1i(resolve.uniformLocation(b"preserve"), int(self._preserve_tone))
+        functions.glUniform1i(
+            resolve.uniformLocation(b"encodeSRGB"), int(frame.photo_levels is not None)
+        )
+        vao.bind()
+        functions.glDrawArrays(_GL_TRIANGLES, 0, 3)
+        vao.release()
+        functions.glBindTexture(_GL_TEXTURE_2D, 0)
+        resolve.release()
+        return True
+
     def _fail(self, reason: str) -> None:
         self._failed = True
         self.failed.emit(reason)
@@ -206,6 +403,7 @@ class OpenGLPreview(QOpenGLWidget):
                 self._vao.destroy()
                 self._vao = None
             self._drop_texture()
+            self._drop_scene()
             self._program = None
         finally:
             self.doneCurrent()

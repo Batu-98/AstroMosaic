@@ -210,6 +210,15 @@ class SkyViewport(QWidget):
     def backend(self) -> str:
         return "OpenGL" if self.canvas is self._gl else "CPU"
 
+    @property
+    def gpu_scene_enabled(self) -> bool:
+        """Whether previews should prepare panels for the GPU mosaic viewer."""
+        return self._use_gpu and not (self._gl is not None and self._gl.scene_reason)
+
+    @property
+    def gpu_view(self) -> OpenGLPreview | None:
+        return self._gl
+
     def photo_tone(self) -> PhotoTone | None:
         if self._frame is None or self._frame.photo_levels is None:
             raise ValueError("Build a covered sRGB sky preview before exporting a photo.")
@@ -386,6 +395,8 @@ class SkyViewport(QWidget):
             source = "Overview + native samples"
         else:
             source = "Overview"
+        if self.canvas is self._gl and self._gl is not None and frame.gpu_scene is not None:
+            source = source.replace("Overview", "GPU mosaic")
         self._backend.setText(f"{self.backend} · {source}")
 
     @Slot()

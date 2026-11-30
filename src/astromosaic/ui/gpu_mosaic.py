@@ -26,10 +26,13 @@ from PySide6.QtOpenGL import (
     QOpenGLTexture,
     QOpenGLVertexArrayObject,
 )
-from shiboken6 import VoidPtr
+from shiboken6 import VoidPtr, isValid
 
 from astromosaic.geometry.node_grid import MISSING, MISSING_LIMIT, PanelNodeGrid
 from astromosaic.photometry import PanelCorrection
+from astromosaic.pipeline.gpu_scene import GpuPanel
+
+__all__ = ["GpuMosaicCompositor", "GpuMosaicUnavailable", "GpuPanel", "offscreen_compositor"]
 
 _GL_RGBA = 0x1908
 _GL_FLOAT = 0x1406
@@ -166,23 +169,6 @@ class GpuMosaicUnavailable(RuntimeError):
     """The GPU compositor cannot run here; use the CPU preview."""
 
 
-@dataclass(frozen=True, slots=True)
-class GpuPanel:
-    """One panel as the compositor draws it.
-
-    ``pixels`` and ``valid`` are one pyramid level (``factor`` source pixels per level
-    pixel). ``grid`` maps output raster indices to level-0 source pixels.
-    """
-
-    pixels: NDArray[np.float32]  # YX or YXC with three channels
-    valid: NDArray[np.bool_]
-    factor: int
-    source_size: tuple[int, int]  # level-0 width, height
-    grid: PanelNodeGrid
-    weight: float = 1.0
-    correction: PanelCorrection | None = None
-
-
 @dataclass(slots=True)
 class _Resident:
     panel: GpuPanel
@@ -263,13 +249,17 @@ class GpuMosaicCompositor:
     def clear(self) -> None:
         for resident in self._panels:
             for texture in resident.textures:
-                texture.destroy()
+                if isValid(texture):
+                    texture.destroy()
         self._panels.clear()
 
     def release(self) -> None:
         self.clear()
-        self._vao.destroy()
-        self._program.removeAllShaders()
+        # Qt may already have destroyed the objects with their context at shutdown.
+        if isValid(self._vao):
+            self._vao.destroy()
+        if isValid(self._program):
+            self._program.removeAllShaders()
 
     def _texture(
         self,
@@ -336,6 +326,47 @@ class GpuMosaicCompositor:
             raise
         return _Resident(panel, tuple(textures), columns)
 
+    @property
+    def panel_count(self) -> int:
+        return len(self._panels)
+
+    def accumulate(
+        self,
+        view_origin: tuple[float, float],
+        view_step: tuple[float, float] = (1.0, 1.0),
+        *,
+        mode: Literal["color", "coordinates"] = "color",
+        panels: Sequence[int] | None = None,
+    ) -> None:
+        """Draw into the bound RGBA32F framebuffer and viewport, which the caller clears.
+
+        ``view_origin`` is the raster index at the center of framebuffer pixel (0, 0) and
+        ``view_step`` the raster indices per framebuffer pixel (negative to flip an axis).
+        Color mode adds ``weight × value`` in RGB and ``weight`` in alpha. Coordinates mode
+        draws one panel and writes its source x, y and 1 where it maps.
+        """
+        chosen = list(range(len(self._panels))) if panels is None else list(panels)
+        if mode == "coordinates" and len(chosen) != 1:
+            raise ValueError("Coordinates mode draws exactly one panel.")
+        gl, program = self._gl, self._program
+        if mode == "color":
+            gl.glEnable(_GL_BLEND)
+            gl.glBlendFunc(_GL_ONE, _GL_ONE)
+        try:
+            if not program.bind():
+                raise GpuMosaicUnavailable("OpenGL could not bind the mosaic shader.")
+            self._vao.bind()
+            top = max((self._panels[i].panel.weight for i in chosen), default=1.0) or 1.0
+            for index in chosen:
+                self._draw(self._panels[index], view_origin, view_step, mode, top)
+            self._vao.release()
+            program.release()
+        finally:
+            gl.glDisable(_GL_BLEND)
+        error = gl.glGetError()
+        if error:
+            raise GpuMosaicUnavailable(f"OpenGL mosaic render failed (0x{error:04x}).")
+
     def render(
         self,
         size: tuple[int, int],
@@ -345,38 +376,17 @@ class GpuMosaicCompositor:
         mode: Literal["color", "coordinates"] = "color",
         panels: Sequence[int] | None = None,
     ) -> NDArray[np.float32]:
-        """Render a view and read it back as YX4 float32 (row 0 is the first raster row).
-
-        ``view_origin`` is the raster index at the center of view pixel (0, 0). Color mode
-        returns ``Σ weight × value`` in RGB and ``Σ weight`` in alpha. Coordinates mode
-        draws one panel and returns its source x, y and 1 where it maps.
-        """
-        chosen = list(range(len(self._panels))) if panels is None else list(panels)
-        if mode == "coordinates" and len(chosen) != 1:
-            raise ValueError("Coordinates mode draws exactly one panel.")
+        """Render a view offscreen and read it back as YX4 float32 (row 0 = framebuffer row 0)."""
         width, height = size
-        fbo_format = QOpenGLFramebufferObjectFormat()
-        fbo_format.setInternalTextureFormat(_GL_RGBA32F)
-        fbo = QOpenGLFramebufferObject(QSize(width, height), fbo_format)
-        gl, program = self._gl, self._program
-        if not fbo.isValid() or not fbo.bind():
-            raise GpuMosaicUnavailable("OpenGL could not create the mosaic accumulation target.")
+        fbo = accumulation_target(size)
+        gl = self._gl
+        if not fbo.bind():
+            raise GpuMosaicUnavailable("OpenGL could not bind the mosaic accumulation target.")
         try:
             gl.glViewport(0, 0, width, height)
             gl.glClearColor(0.0, 0.0, 0.0, 0.0)
             gl.glClear(_GL_COLOR_BUFFER_BIT)
-            if mode == "color":
-                gl.glEnable(_GL_BLEND)
-                gl.glBlendFunc(_GL_ONE, _GL_ONE)
-            if not program.bind():
-                raise GpuMosaicUnavailable("OpenGL could not bind the mosaic shader.")
-            self._vao.bind()
-            top = max((self._panels[i].panel.weight for i in chosen), default=1.0) or 1.0
-            for index in chosen:
-                self._draw(self._panels[index], view_origin, view_step, mode, top)
-            self._vao.release()
-            program.release()
-            gl.glDisable(_GL_BLEND)
+            self.accumulate(view_origin, view_step, mode=mode, panels=panels)
             pixels = np.empty((height, width, 4), dtype=np.float32)
             gl.glPixelStorei(_GL_PACK_ALIGNMENT, 1)
             gl.glReadPixels(
@@ -390,7 +400,7 @@ class GpuMosaicCompositor:
             )
             error = gl.glGetError()
             if error:
-                raise GpuMosaicUnavailable(f"OpenGL mosaic render failed (0x{error:04x}).")
+                raise GpuMosaicUnavailable(f"OpenGL mosaic readback failed (0x{error:04x}).")
             return pixels
         finally:
             fbo.release()
@@ -428,6 +438,16 @@ class GpuMosaicCompositor:
         gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
         for unit, texture in enumerate(resident.textures):
             texture.release(unit)
+
+
+def accumulation_target(size: tuple[int, int]) -> QOpenGLFramebufferObject:
+    """Create an RGBA32F framebuffer for `GpuMosaicCompositor.accumulate`."""
+    fbo_format = QOpenGLFramebufferObjectFormat()
+    fbo_format.setInternalTextureFormat(_GL_RGBA32F)
+    fbo = QOpenGLFramebufferObject(QSize(*size), fbo_format)
+    if not fbo.isValid():
+        raise GpuMosaicUnavailable("OpenGL could not create the mosaic accumulation target.")
+    return fbo
 
 
 @contextmanager

@@ -621,11 +621,12 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
         resolution_scale: int,
         grid: RenderSpec | None,
         inspect_crop: bool,
+        gpu_scene: bool,
     ) -> PreviewFrame:
         return preview_project(
             project, pause_on_progress(context), on_proxy, band=band, allow_visual=allow_visual,
             adaptive_edge=adaptive_edge, resolution_scale=resolution_scale,
-            grid=grid, inspect_crop=inspect_crop,
+            grid=grid, inspect_crop=inspect_crop, gpu_scene=gpu_scene,
         )
 
     def set_geometry() -> None:

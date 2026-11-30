@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 import pytest
+from mosaic_reference import CENTER, SCALE_ARCSEC
 from numpy.typing import NDArray
-from scipy.ndimage import binary_dilation
+from photo_reference import write_photo_panels
+from scipy.ndimage import binary_dilation, binary_erosion
 from warp_reference import _geometry, _output, _wide_sip_panel
 
 from astromosaic.core import Region, Tile
@@ -17,6 +20,7 @@ from astromosaic.geometry import PanelGeometry, sky_output_wcs
 from astromosaic.geometry.node_grid import PanelNodeGrid
 from astromosaic.geometry.warp import TileWarp
 from astromosaic.photometry import PanelCorrection
+from astromosaic.pipeline.mosaic import RenderSpec, preview_mosaic
 from astromosaic.resampling import sample_visual, source_window
 
 pytest.importorskip("PySide6")
@@ -28,6 +32,7 @@ if os.environ.get("ASTROMOSAIC_TEST_OPENGL") != "1":
     )
 
 from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from astromosaic.ui.gpu_mosaic import (  # noqa: E402
     GpuMosaicCompositor,
@@ -42,7 +47,7 @@ COORDINATE_TOLERANCE = 0.05  # source pixels (R4a acceptance)
 @pytest.fixture(scope="module")
 def compositor() -> Iterator[GpuMosaicCompositor]:
     if QGuiApplication.instance() is None:
-        QGuiApplication([])
+        QApplication([])
     if QGuiApplication.platformName() in {"minimal", "offscreen"}:
         pytest.skip("The Qt platform has no OpenGL.")
     try:
@@ -247,3 +252,122 @@ def test_gpu_blend_matches_cpu_visual_path(
         values, reference = values[:, :1], reference[:, :1]
     # sample_visual rounds positions to 1/32 px; the data change by < 0.011 per px.
     assert float(np.abs(values - reference).max()) < 5e-4
+
+
+def test_gpu_scene_matches_the_cpu_photo_preview(
+    compositor: GpuMosaicCompositor, tmp_path: Path
+) -> None:
+    spec = RenderSpec(CENTER, (1500, 900), SCALE_ARCSEC)
+    preview = preview_mosaic(
+        write_photo_panels(tmp_path, spec), spec, allow_visual=True, gpu_scene=True
+    )
+    scene = preview.gpu_scene
+    assert scene is not None
+    compositor.set_panels(scene.panels)
+    drawn = compositor.render(scene.raster_size, (0.0, 0.0))
+    covered = drawn[..., 3] > 0
+    tile = preview.tile
+    edges = binary_dilation(tile.valid) ^ binary_erosion(tile.valid)
+    assert not ((covered != tile.valid) & ~edges).any()
+    inside = covered & binary_erosion(tile.valid, iterations=3)
+    values = drawn[..., :3][inside] / drawn[..., 3][inside, None]
+    # Seams are excluded above; elsewhere the same level and correction are sampled.
+    error = np.abs(values - tile.pixels[inside])
+    assert float(np.percentile(error, 99)) < 2e-3
+
+
+def test_desktop_viewport_composites_the_scene_and_falls_back(
+    compositor: GpuMosaicCompositor, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QPointF
+
+    from astromosaic.display import normalize_preview, stretch_rgba
+    from astromosaic.ui import preview_gl
+    from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    if not isinstance(QGuiApplication.instance(), QApplication):
+        pytest.skip("Widgets need a QApplication.")
+    spec = RenderSpec(CENTER, (1500, 900), SCALE_ARCSEC)
+    preview = preview_mosaic(
+        write_photo_panels(tmp_path, spec), spec, allow_visual=True, gpu_scene=True
+    )
+    frame = normalize_preview(preview)
+    assert frame.gpu_scene is not None
+    viewport = SkyViewport(use_gpu=True)
+    viewport.resize(900, 640)
+    screens = QGuiApplication.screens()
+    if len(screens) > 1:
+        viewport.move(screens[1].availableGeometry().topLeft())
+
+    def check_against_cpu(view: OpenGLPreview) -> int:
+        for _ in range(5):
+            QApplication.processEvents()
+        image = view.grabFramebuffer()
+        rect = viewport.image_rect()
+        expected = stretch_rgba(frame, viewport.midtones.value() / 100, preserve_tone=True)
+        ratio = image.width() / view.width()
+        width, height = frame.size
+        checked = 0
+        inside = binary_erosion(frame.rgba[..., 3] > 0, iterations=2)
+        for row in range(4, height - 4, 23):
+            for col in range(4, width - 4, 29):
+                if not inside[row, col]:
+                    continue
+                x = (rect.x() + rect.width() * (col + 0.5) / width) * ratio
+                y = (rect.y() + rect.height() * (row + 0.5) / height) * ratio
+                if not (0 <= x < image.width() and 0 <= y < image.height()):
+                    continue
+                color = image.pixelColor(int(x), int(y))
+                actual = (color.red(), color.green(), color.blue())
+                assert actual != BACKGROUND_RGB
+                # The GPU samples the panels at the screen pixel, not the frame's center.
+                np.testing.assert_allclose(actual, expected[row, col, :3], atol=6, rtol=0)
+                checked += 1
+        return checked
+
+    try:
+        viewport.show()
+        # The plain OpenGL display of the CPU frame is the reference.
+        viewport.set_frame(replace(frame, gpu_scene=None))
+        viewport.tone_box.setCurrentIndex(1)
+        plain_view = viewport.gpu_view
+        assert plain_view is not None and check_against_cpu(plain_view) > 100
+        assert not plain_view.scene_active
+        viewport.set_frame(frame)
+        viewport.tone_box.setCurrentIndex(1)
+        view = viewport.gpu_view
+        assert view is not None
+        assert check_against_cpu(view) > 100
+        assert view.scene_active and view.texture_bytes > 0
+        assert "GPU mosaic" in viewport._backend.text()
+
+        # Zoom and pan only change uniforms; time repaints including GPU work.
+        view.measure_frames = True
+        center = QPointF(view.width() / 2, view.height() / 2)
+        for step in range(60):
+            viewport._zoom_at(0.25 if step < 30 else -0.25, center)
+            view.update()
+            QApplication.processEvents()
+        times = np.array(view.frame_seconds)
+        assert times.size >= 50
+        assert float(np.percentile(times, 95)) < 0.033, times
+        viewport.fit()
+        assert check_against_cpu(view) > 100
+
+        viewport.set_frame(None)
+        assert view.texture_bytes == 0
+
+        # A compositor failure keeps the CPU frame on OpenGL.
+        def unavailable(*args: object) -> None:
+            raise GpuMosaicUnavailable("forced failure")
+
+        monkeypatch.setattr(preview_gl, "GpuMosaicCompositor", unavailable)
+        viewport.set_frame(frame)
+        assert check_against_cpu(view) > 100
+        assert not view.scene_active and view.scene_reason == "forced failure"
+        assert viewport.backend == "OpenGL" and not viewport.gpu_scene_enabled
+    finally:
+        viewport.close()
+        viewport.release_opengl()
+        viewport.deleteLater()

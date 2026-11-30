@@ -1974,7 +1974,8 @@ class ProjectWindow(QMainWindow):
             return
         request = self._preview_state.start_adaptive(overview)
         job = PreviewJob(
-            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale()
+            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale(),
+            gpu_scene=self.viewport.gpu_scene_enabled,
         )
         self._launch_job(job, "Updating the preview for this window size…")
 
@@ -2082,7 +2083,8 @@ class ProjectWindow(QMainWindow):
         layer = selection.layer
         self._live_ready = self._live_ready or layer == "sky"
         job = PreviewJob(
-            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale()
+            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale(),
+            gpu_scene=self.viewport.gpu_scene_enabled,
         )
         job.proxy_ready.connect(self._show_proxy)
         self._launch_job(job, f"Preparing {layer} preview…")
@@ -2101,6 +2103,7 @@ class ProjectWindow(QMainWindow):
         job = PreviewJob(
             request, self, adaptive_edge=self.viewport.overview_edge(),
             resolution_scale=self.viewport.resolution_scale(),
+            gpu_scene=self.viewport.gpu_scene_enabled,
         )
         job.proxy_ready.connect(self._show_proxy)
         self._launch_job(job, "Preparing the full sky grid for crop editing…")

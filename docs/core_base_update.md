@@ -402,7 +402,7 @@ Technically needs only R1 (decode cache, pyramids, warp node grids), and its nod
   - A forced shader, allocation or context failure, a software renderer and the setting turned off each produce the CPU preview with the same image.
   - Native tests run behind `ASTROMOSAIC_TEST_OPENGL=1`, and the packaged build is verified.
 - **Impact:** Changes the desktop viewport (`ui/sky_viewport.py`, `ui/preview_gl.py`) but not the pipeline or CLI. Closes the masked-panel GPU item from R1. Q-035 tracks the preview timings.
-- **Progress (2026-11-30):** The compositor core (`geometry/node_grid.py`, `ui/gpu_mosaic.py`) renders node-grid geometry, full-support four-tap sampling, corrections and weighted accumulation on an offscreen context, and matches the CPU warp and visual path on the owner GPU. It needs only OpenGL 3.3 core. [ADR-0039](adr/0039-gpu-mosaic-viewer.md)
+- **Progress (2026-11-30):** The compositor core (`geometry/node_grid.py`, `ui/gpu_mosaic.py`) renders node-grid geometry, full-support four-tap sampling, corrections and weighted accumulation on an offscreen context, and matches the CPU warp and visual path on the owner GPU. It needs only OpenGL 3.3 core. [ADR-0039](adr/0039-gpu-mosaic-viewer.md) The desktop viewport now composites sky photo previews from a `GpuScene` at screen resolution, with the CPU frame display as the fallback. On Test1 pan and zoom take 1.0–1.1 ms per frame at P95. Linear (scientific) TIFF previews such as the `panaroma1` derivatives do not prepare a scene yet.
 
 ### R4b — Projections and renderer integration
 

@@ -755,6 +755,7 @@ def preview_project(
     grid: RenderSpec | None = None,
     window: Region | None = None,
     inspect_crop: bool = False,
+    gpu_scene: bool = False,
 ) -> PreviewFrame:
     return preview_mosaic(
         spec=grid if grid is not None else project.render,
@@ -768,6 +769,7 @@ def preview_project(
         window=window,
         inspect_crop=inspect_crop,
         include_outlines=allow_visual,
+        gpu_scene=gpu_scene,
         **_verified_inputs(project, context, band, use_photo=allow_visual),
     )
 

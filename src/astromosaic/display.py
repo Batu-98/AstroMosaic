@@ -22,6 +22,7 @@ from astromosaic.photometry.photo import (
     stretch_midtones,
     validate_midtones,
 )
+from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.mosaic import PreviewFrame
 
 _OVERLAP_RGB = (0.0, 0.7, 0.85)
@@ -37,6 +38,7 @@ class DisplayFrame:
     photo_levels: tuple[float, float] | None = None
     preserved_rgba: NDArray[np.float32] | None = None
     tone_levels: tuple[float, float] | None = None
+    gpu_scene: GpuScene | None = None  # panels the GPU viewer can draw this frame from
 
     @property
     def size(self) -> tuple[int, int]:
@@ -53,6 +55,7 @@ def normalize_preview(
         ),
         common_coverage=frame.common_coverage,
         seam_width=frame.seam_width,
+        gpu_scene=frame.gpu_scene,
     )
 
 

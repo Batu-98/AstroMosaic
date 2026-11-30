@@ -332,11 +332,13 @@ class PreviewJob(_ProjectJob[PreviewResult]):
         *,
         adaptive_edge: int | None = None,
         resolution_scale: int = 100,
+        gpu_scene: bool = False,
     ) -> None:
         super().__init__(request.selection.project, parent)
         self.request = request
         self.adaptive_edge = adaptive_edge
         self.resolution_scale = resolution_scale
+        self.gpu_scene = gpu_scene
 
     def _publish_proxy(self, preview: PreviewFrame) -> None:
         self.proxy_ready.emit(normalize_preview(preview), preview.visual_only)
@@ -353,6 +355,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
                 adaptive_edge=self.adaptive_edge, resolution_scale=self.resolution_scale,
                 grid=adaptive.grid if adaptive is not None else crop_grid,
                 inspect_crop=crop_grid is not None,
+                gpu_scene=self.gpu_scene,
             )
         else:
             preview = preview_project_layer(
