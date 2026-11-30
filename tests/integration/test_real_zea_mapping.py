@@ -15,6 +15,7 @@ from astromosaic.core import Region
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import PanelGeometry, TileSky
 from astromosaic.geometry.footprint import zea_footprint
+from astromosaic.photometry.photo_settings import PhotoSettings
 from astromosaic.pipeline import mosaic
 from astromosaic.storage.project import (
     MosaicProject,
@@ -128,7 +129,12 @@ def test_real_pa4_zea_bounds_keep_supported_samples_and_fall_back_near_rim(
 def test_real_pa4_cropped_preview_matches_all_panels(
     pa4_project: MosaicProject, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    project = replace(pa4_project, render=replace(pa4_project.render, crop=Region(0, 0, 384, 384)))
+    # Count only render mappings; the photo overlap fit maps tiles too and caches its result.
+    project = replace(
+        pa4_project,
+        render=replace(pa4_project.render, crop=Region(0, 0, 384, 384)),
+        photo_settings=PhotoSettings(exposure="off", brightness="off"),
+    )
     destination = tmp_path / "encoded.tiff"
     with pytest.raises(ValueError, match="uses sRGB-encoded samples"):
         render_project(project, destination, JobContext())

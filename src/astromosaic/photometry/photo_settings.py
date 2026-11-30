@@ -94,8 +94,8 @@ def validate_photo_ev(ev: float) -> None:
 @dataclass(frozen=True, slots=True)
 class PhotoSettings:
     profile: PhotoProfile = PhotoProfile()
-    exposure: ExposureMode = "off"
-    brightness: BrightnessMode = "off"
+    exposure: ExposureMode = "metadata"
+    brightness: BrightnessMode = "standard"
 
     def __post_init__(self) -> None:
         if self.exposure not in EXPOSURE_LABELS or self.brightness not in BRIGHTNESS_LABELS:
