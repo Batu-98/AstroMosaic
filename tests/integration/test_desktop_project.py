@@ -842,7 +842,8 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
     def until(condition: Callable[[], bool]) -> None:
         deadline = monotonic() + 8
         while not condition() and monotonic() < deadline:
-            QTest.qWait(12)
+            QTest.qWait(1)
+            sleep(0.012)  # qWait holds the GIL; job threads run meanwhile
         assert condition(), window.status.text()
 
     def set_tag(index: int) -> None:

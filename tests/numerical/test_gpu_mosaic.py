@@ -6,6 +6,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -20,6 +21,7 @@ from astromosaic.geometry import PanelGeometry, sky_output_wcs
 from astromosaic.geometry.node_grid import PanelNodeGrid
 from astromosaic.geometry.warp import TileWarp
 from astromosaic.photometry import PanelCorrection
+from astromosaic.pipeline.gpu_scene import GpuLevel
 from astromosaic.pipeline.mosaic import RenderSpec, preview_mosaic
 from astromosaic.resampling import sample_visual, source_window
 
@@ -371,3 +373,106 @@ def test_desktop_viewport_composites_the_scene_and_falls_back(
         viewport.close()
         viewport.release_opengl()
         viewport.deleteLater()
+
+
+def _paged_scene(
+    factor: int,
+) -> tuple[PanelGeometry, Region, list[_Panel], list[GpuPanel], list[GpuPanel]]:
+    """The two-panel blend as (base at ``factor`` with level 0 paged) and (level 0 only)."""
+    size = (420, 300)
+    region = Region(0, 0, *size)
+    target = _geometry(sky_output_wcs((150.0, 20.0), size, 31.0, 0.0, region, projection="TAN"))
+    panels = [
+        _panel((149.96, 20.01), 7.0, (256, 200), 3, 1.0, None, hole=True),
+        _panel(
+            (150.05, 19.99),
+            -4.0,
+            (240, 210),
+            3,
+            2.0,
+            PanelCorrection(gain=1.1, background=(0.01, 0.02, -0.015)),
+            hole=False,
+        ),
+    ]
+    paged, direct = [], []
+    for panel in panels:
+        grid = PanelNodeGrid.build(target, panel.geometry, region)
+        height, width = panel.valid.shape
+        coarse, coarse_valid = _level(panel, factor)
+        common = ((width, height), grid, panel.weight, panel.correction, 1.0)
+        finer = (GpuLevel(1, panel.pixels, panel.valid),)
+        paged.append(GpuPanel(coarse, coarse_valid, factor, *common, finer))
+        direct.append(GpuPanel(panel.pixels, panel.valid, 1, *common))
+    return target, region, panels, paged, direct
+
+
+def test_paged_level_draws_exactly_like_one_texture(
+    compositor: GpuMosaicCompositor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.ui import gpu_mosaic
+
+    _, region, _, paged, direct = _paged_scene(4)
+    size = (region.width, region.height)
+    compositor.make_current()
+    context = compositor.context
+    small = GpuMosaicCompositor(context, page_size=64)
+    try:
+        small.set_panels(direct)
+        reference = small.render(size, (0.0, 0.0))
+        # One page per draw: the view refines from the base level over several frames.
+        monkeypatch.setattr(gpu_mosaic, "UPLOAD_SECONDS", 0.0)
+        small.set_panels(paged)
+        first = small.render(size, (0.0, 0.0))
+        assert not small.complete and small.drawn_factors == (4, 4)
+        # Pages are read on the loader thread and uploaded one per draw.
+        deadline = monotonic() + 30
+        while not small.complete:
+            drawn = small.render(size, (0.0, 0.0))
+            assert monotonic() < deadline
+            sleep(0.001)
+        assert small.drawn_factors == (1, 1) and small.page_count > 2
+        # Page ownership adds every sample once: the paged level equals one texture.
+        np.testing.assert_array_equal(drawn, reference)
+        assert not np.array_equal(first, reference)
+
+        # Zoomed out to the base level, no pages are needed and the base draws again.
+        overview = small.render((105, 75), (1.5, 1.5), (4.0, 4.0))
+        assert small.complete and small.drawn_factors == (4, 4)
+        assert np.isfinite(overview).all()
+    finally:
+        small.release()
+
+
+def test_texture_budget_keeps_the_base_level_and_releases_pages(
+    compositor: GpuMosaicCompositor,
+) -> None:
+    _, region, _, paged, _ = _paged_scene(4)
+    size = (region.width, region.height)
+    compositor.make_current()
+    context = compositor.context
+    probe = GpuMosaicCompositor(context, page_size=64)
+    probe.set_panels(paged)
+    resident = probe.texture_bytes
+    probe.release()
+    # Room for the base levels and grids plus one page: the view stays on the base level
+    # without asking for another frame.
+    tight = GpuMosaicCompositor(context, page_size=64, texture_budget=resident + 64 * 64 * 13)
+    try:
+        tight.set_panels(paged)
+        tight.render(size, (0.0, 0.0), refine=True)
+        assert tight.complete and 4 in tight.drawn_factors
+        assert tight.texture_bytes <= tight.texture_budget
+        # Switching scenes releases every page.
+        for _ in range(20):
+            tight.set_panels(paged)
+            tight.render(size, (0.0, 0.0), refine=True)
+        tight.set_panels(paged)
+        assert tight.page_count == 0 and tight.texture_bytes == resident
+    finally:
+        tight.release()
+
+
+def test_default_budget_follows_dedicated_video_memory(compositor: GpuMosaicCompositor) -> None:
+    from astromosaic.ui.gpu_mosaic import DEFAULT_TEXTURE_BUDGET, MAX_TEXTURE_BUDGET
+
+    assert compositor.texture_budget in range(DEFAULT_TEXTURE_BUDGET // 2, MAX_TEXTURE_BUDGET + 1)

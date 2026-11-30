@@ -13,11 +13,22 @@ DEFAULT_SCENE_BYTES = 1024**3
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class GpuLevel:
+    """A finer pyramid level the viewer pages in for close views (memory-mapped)."""
+
+    factor: int
+    pixels: NDArray[np.float32]
+    valid: NDArray[np.bool_]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class GpuPanel:
     """One panel as the GPU compositor draws it.
 
     ``pixels`` and ``valid`` are one pyramid level (``factor`` source pixels per level
-    pixel). ``grid`` maps raster indices of the scene to level-0 source pixels.
+    pixel), always resident. ``grid`` maps raster indices of the scene to level-0 source
+    pixels, about ``source_spacing`` source pixels apart. ``finer`` lists the levels below
+    ``factor``, finest first, which the viewer pages in when one screen pixel covers less.
     """
 
     pixels: NDArray[np.float32]  # YX or YXC with three channels
@@ -27,9 +38,12 @@ class GpuPanel:
     grid: PanelNodeGrid
     weight: float = 1.0
     correction: PanelCorrection | None = None
+    source_spacing: float = 0.0
+    finer: tuple[GpuLevel, ...] = ()
 
     @property
     def nbytes(self) -> int:
+        """Bytes held in memory; the finer levels stay in the decode cache files."""
         grid = self.grid
         return (
             self.pixels.nbytes

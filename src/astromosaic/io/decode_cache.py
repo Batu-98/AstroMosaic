@@ -263,6 +263,13 @@ def _read_entry(folder: Path) -> dict[str, Any] | None:
     return entry
 
 
+def _memmap_path(folder: Path, name: str) -> str:
+    """A plain string path: `numpy.memmap` resolves `Path` objects through
+    `Path.resolve()`, several system calls per file that a busy GUI thread can stretch
+    to 0.1-0.5 s each through GIL hand-offs."""
+    return str(folder / name)
+
+
 def _load_levels(folder: Path) -> tuple[CacheLevel, ...]:
     entry = _read_entry(folder)
     if entry is None:
@@ -270,8 +277,8 @@ def _load_levels(folder: Path) -> tuple[CacheLevel, ...]:
     levels = []
     for item in entry["levels"]:
         factor = int(item["factor"])
-        pixels = np.load(folder / f"level{factor}.pixels.npy", mmap_mode="r")
-        valid = np.load(folder / f"level{factor}.valid.npy", mmap_mode="r")
+        pixels = np.load(_memmap_path(folder, f"level{factor}.pixels.npy"), mmap_mode="r")
+        valid = np.load(_memmap_path(folder, f"level{factor}.valid.npy"), mmap_mode="r")
         if valid.shape != tuple(item["shape"]) or pixels.shape[:2] != valid.shape:
             raise ValueError("The decode cache entry does not match its index.")
         levels.append(CacheLevel(factor, pixels, valid))
@@ -293,10 +300,13 @@ def _write_levels(
     width, height = descriptor.width, descriptor.height
     channels = (3,) if descriptor.channel_layout == "rgb" else ()
     pixels = np.lib.format.open_memmap(
-        folder / "level1.pixels.npy", mode="w+", dtype=np.float32, shape=(height, width, *channels)
+        _memmap_path(folder, "level1.pixels.npy"),
+        mode="w+",
+        dtype=np.float32,
+        shape=(height, width, *channels),
     )
     valid = np.lib.format.open_memmap(
-        folder / "level1.valid.npy", mode="w+", dtype=np.bool_, shape=(height, width)
+        _memmap_path(folder, "level1.valid.npy"), mode="w+", dtype=np.bool_, shape=(height, width)
     )
     rows = _strip_rows(source, width, height, build_bytes)
     for top in range(0, height, rows):
@@ -341,13 +351,13 @@ def _reduce(
     out_height, out_width = (height + 1) // 2, (width + 1) // 2
     extra = pixels.shape[2:]
     out_pixels = np.lib.format.open_memmap(
-        folder / f"level{factor}.pixels.npy",
+        _memmap_path(folder, f"level{factor}.pixels.npy"),
         mode="w+",
         dtype=np.float32,
         shape=(out_height, out_width, *extra),
     )
     out_valid = np.lib.format.open_memmap(
-        folder / f"level{factor}.valid.npy",
+        _memmap_path(folder, f"level{factor}.valid.npy"),
         mode="w+",
         dtype=np.bool_,
         shape=(out_height, out_width),

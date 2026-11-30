@@ -362,7 +362,9 @@ class OpenGLPreview(QOpenGLWidget):
             functions.glViewport(0, 0, *device)
             functions.glClearColor(0.0, 0.0, 0.0, 0.0)
             functions.glClear(_GL_COLOR_BUFFER_BIT)
-            compositor.accumulate(*view_mapping(rect, scene.raster_size, device, ratio))
+            compositor.accumulate(device, *view_mapping(rect, scene.raster_size, device, ratio))
+            if not compositor.complete:
+                self.update()  # finer pages are still loading; refine on the next frame
         except GpuMosaicUnavailable as error:
             functions.glBindFramebuffer(_GL_FRAMEBUFFER, self.defaultFramebufferObject())
             self._disable_scene(str(error))

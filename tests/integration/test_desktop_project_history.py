@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from shutil import copy2
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -59,7 +59,8 @@ def test_panel_history_save_relink_and_session_lifetime(
         deadline = monotonic() + 10
         while window.job is not None or window._inspection_job is not None:
             assert monotonic() < deadline, window.status.text()
-            QTest.qWait(10)
+            QTest.qWait(1)
+            sleep(0.01)  # qWait holds the GIL; job threads run meanwhile
 
     def run(command: str) -> str:
         terminal = window.command_panel
@@ -280,7 +281,8 @@ def test_mask_draft_history_and_external_wcs_restoration(
         deadline = monotonic() + 8
         while window.job is not None or window._inspection_job is not None:
             assert monotonic() < deadline, window.status.text()
-            QTest.qWait(10)
+            QTest.qWait(1)
+            sleep(0.01)  # qWait holds the GIL; job threads run meanwhile
 
     def edit_mask(edit: Callable[[MaskEditor], None]) -> None:
         timer = QTimer()
@@ -473,7 +475,8 @@ def test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint
         deadline = monotonic() + 10
         while not check():
             assert monotonic() < deadline, window.status.text()
-            QTest.qWait(10)
+            QTest.qWait(1)
+            sleep(0.01)  # qWait holds the GIL; job threads run meanwhile
 
     try:
         window.show()

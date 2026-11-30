@@ -5,7 +5,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -139,7 +139,8 @@ def test_command_panel_runs_saved_projects_and_cleans_cancelled_exports(
         deadline = monotonic() + 20
         while not condition():
             assert monotonic() < deadline, panel.output.toPlainText()
-            QTest.qWait(10)
+            QTest.qWait(1)
+            sleep(0.01)  # qWait holds the GIL; job threads run meanwhile
 
     def cli(*arguments: str) -> dict[str, object]:
         result = subprocess.run(
@@ -285,7 +286,8 @@ def test_session_commands_use_the_live_project_without_modal_dialogs(
         deadline = monotonic() + 15
         while not condition():
             assert monotonic() < deadline, panel.output.toPlainText()
-            QTest.qWait(10)
+            QTest.qWait(1)
+            sleep(0.01)  # qWait holds the GIL; job threads run meanwhile
 
     def idle() -> bool:
         return window.job is None and window._inspection_job is None

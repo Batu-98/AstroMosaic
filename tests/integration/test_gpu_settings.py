@@ -78,6 +78,8 @@ def test_gpu_preference_switches_preview_and_falls_back(
     from PySide6.QtCore import QEvent, QSettings
     from PySide6.QtGui import QOpenGLContext
 
+    from astromosaic.ui import preview_gl
+    from astromosaic.ui.gpu_mosaic import GpuMosaicUnavailable
     from astromosaic.ui.mosaic_job import PreviewJob
     from astromosaic.ui.preview_gl import OpenGLPreview
     from astromosaic.ui.project_window import ProjectWindow
@@ -127,6 +129,11 @@ def test_gpu_preference_switches_preview_and_falls_back(
 
             monkeypatch.setattr(QOpenGLContext, "create", lambda _context: False)
             monkeypatch.setattr(OpenGLPreview, "_upload", fail_upload)
+            def fail_compositor(*_args: object) -> None:
+                raise GpuMosaicUnavailable("Test unavailable GPU mosaic.")
+
+            # Scientific previews also carry a GPU scene; its compositor fails the same way.
+            monkeypatch.setattr(preview_gl, "GpuMosaicCompositor", fail_compositor)
         _choose(window, monkeypatch, before=False, after=True)
         build(gpu=False)
         assert window.viewport.backend == "CPU"

@@ -279,6 +279,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility** Agent: read the capture time from EXIF and add a project location field, then apply the cut and report by altitude. Owner: say whether star doubling appears near the horizon in the aligned export.
 - **Closure condition** The report gives the catalog residual by altitude, or the owner accepts the export without it.
 
+### Q-050 - Native GPU settings test crashes during garbage collection
+
+- **Status / priority** Open / P2
+- **Opened / updated** 2026-11-30
+- **Affected workflow** The native desktop tests (`ASTROMOSAIC_TEST_OPENGL=1`), in particular `test_gpu_preference_switches_preview_and_falls_back`, and possibly closing preview windows in the desktop.
+- **Impact and evidence** The process stops with a Windows access violation in `wait_idle`. At that point the main thread is collecting garbage, while an inspection job reads panel file status on a worker thread. The crash happened in 2 of 15 runs of `test_sky_viewport.py` and `test_gpu_settings.py` at commit `352ec1f` without the R4a paging change, and in 1 of 20 runs with it. Another native run once failed the keyboard focus check in `test_sky_viewport.py`.
+- **Current assumption** A Qt OpenGL or widget wrapper is freed by the cyclic collector after its context or parent was destroyed. The R4a compositor destroys its textures explicitly, so it is not the first suspect.
+- **Next action / responsibility** Agent: run the test with `faulthandler` and Qt debug output, and find which object the collector frees, then release it explicitly with its context current.
+- **Closure condition** 30 consecutive native runs pass without a crash.
+
 ## Resolved Topics
 
 ### Q-043 - Automatic sky masks on complex terrain

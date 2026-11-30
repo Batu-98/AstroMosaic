@@ -33,18 +33,28 @@ def test_photo_preview_prepares_panels_on_the_overview_raster(tmp_path: Path) ->
     assert preview_mosaic(paths, SPEC, allow_visual=True).gpu_scene is None
 
 
-def test_scene_needs_a_photo_preview_with_a_pyramid(
+def test_linear_previews_read_cached_levels_and_get_a_scene(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     science = write_reference_panels(tmp_path)
+    spec = RenderSpec(CENTER, (12, 10), SCALE_ARCSEC)
     preview = preview_mosaic(
-        science, SPEC, assume_surface_brightness=True, allow_visual=True, gpu_scene=True
+        science, spec, assume_surface_brightness=True, allow_visual=True, gpu_scene=True
     )
-    assert not preview.visual_only and preview.gpu_scene is None
+    scene = preview.gpu_scene
+    assert not preview.visual_only and scene is not None
+    assert {panel.pixels.ndim for panel in scene.panels} == {2}
+    # Level 0 of a linear panel keeps the FITS samples and the bad-pixel mask.
+    first = scene.panels[0]
+    assert first.factor == 1 and not first.valid.all()
+    assert np.isnan(first.pixels[~first.valid]).all()
+    # The scientific CLI preview and previews without the cache keep the CPU display.
+    assert preview_mosaic(
+        science, spec, assume_surface_brightness=True, gpu_scene=True
+    ).gpu_scene is None
     monkeypatch.setenv(CACHE_ENV, "off")
     photo = write_photo_panels(tmp_path, SPEC)
     assert preview_mosaic(photo, SPEC, allow_visual=True, gpu_scene=True).gpu_scene is None
-    assert np.isfinite(preview.tile.pixels[preview.tile.valid]).all()
 
 
 def test_scene_reaches_the_first_proxy(tmp_path: Path) -> None:

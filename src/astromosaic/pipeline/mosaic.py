@@ -37,14 +37,14 @@ from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry
 from astromosaic.geometry.footprint import PixelBounds, raster_bounds, tan_footprint, zea_footprint
 from astromosaic.geometry.node_grid import MISSING_LIMIT, PanelNodeGrid
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
-from astromosaic.geometry.warp import WARP_NODE_SPACING, TileWarp
+from astromosaic.geometry.warp import TileWarp
 from astromosaic.io import TIFF_SUFFIXES, XISF_SUFFIX, PanelSource, SkyMask, open_panel
 from astromosaic.io.decode_cache import CachedPanelSource, CacheLevel, default_decode_cache
 from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock, fit_preview_grid
-from astromosaic.pipeline.gpu_scene import DEFAULT_SCENE_BYTES, GpuPanel, GpuScene
+from astromosaic.pipeline.gpu_scene import DEFAULT_SCENE_BYTES, GpuLevel, GpuPanel, GpuScene
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport
 from astromosaic.pipeline.photo_preparation import PhotoInputs as PhotoInputs
 from astromosaic.pipeline.photo_preparation import PhotoPreparation, SkyRenderIntent
@@ -544,6 +544,19 @@ def _try_tile[P: _RasterPanel](
     )
 
 
+def _decode_settings(source: PanelSource) -> str | None:
+    """Cache settings: the photo decode, or the linear samples with their sky mask."""
+    settings = getattr(source, "decode_settings", None)
+    if isinstance(settings, str):
+        return settings
+    if isinstance(source, CachedPanelSource):
+        return None
+    descriptor = source.descriptor
+    return "|".join(
+        ("linear-v1", str(source.sky_mask_fingerprint), ",".join(descriptor.mask_provenance))
+    )
+
+
 def _decoded_panels(
     panels: list[_Panel],
     paths: Sequence[Path],
@@ -553,7 +566,7 @@ def _decoded_panels(
     *,
     pyramid: bool,
 ) -> list[_Panel]:
-    """Read decoded photo panels through the per-user decode cache when it is enabled."""
+    """Read decoded panels through the per-user decode cache when it is enabled."""
     cache = default_decode_cache()
     if cache is None:
         return panels
@@ -561,10 +574,8 @@ def _decoded_panels(
     keys = set()
     for path, panel in zip(paths, panels, strict=True):
         source = panel.source
-        settings = getattr(source, "decode_settings", None)
-        if not isinstance(settings, str) or (
-            "project-foreground-mask" in source.descriptor.mask_provenance
-        ):
+        settings = _decode_settings(source)
+        if settings is None or "project-foreground-mask" in source.descriptor.mask_provenance:
             result.append(panel)
             continue
         context.check_cancelled()
@@ -1246,7 +1257,9 @@ def _prepare_mosaic(
                 header.add_history(f"Automatic stellar match radius {radius:.6g} output pixels.")
         if unanchored:
             _remove_sky_wcs(header, target)
-        if photo_panels:
+        if photo_panels or intent == "preview":
+            # Previews read linear panels through the cache too, so overview levels come from
+            # the pyramid as for photos; exports keep sampling the original files.
             panels = _decoded_panels(
                 panels, paths, sky.inputs, spec, context, pyramid=intent == "preview"
             )
@@ -1591,13 +1604,19 @@ def _preview_detail(raster: _RasterPlan, window: Region, context: JobContext) ->
 
 
 
+# Overview rasters are strongly reduced, so 16 px cells often miss the 0.02 px check and
+# fall back to exact per-pixel overrides; 8 px cells pass (panaroma1: 10,672 -> 4,010 exact
+# cells, scene 2.4 -> 0.4 s).
+SCENE_NODE_SPACING = 8
+
+
 def _scene_region(
     footprint: PixelBounds | None, scale: _Scale, raster: tuple[int, int]
 ) -> Region | None:
     """Raster indices that can reach a panel footprint, padded by one node cell."""
     if footprint is None:
         return Region(0, 0, *raster)
-    pad = WARP_NODE_SPACING
+    pad = 2 * SCENE_NODE_SPACING
     left = max(0, int(np.floor((footprint.left + 0.5) / scale[0] - 0.5)) - pad)
     top = max(0, int(np.floor((footprint.top + 0.5) / scale[1] - 0.5)) - pad)
     right = min(raster[0], int(np.ceil((footprint.right + 0.5) / scale[0] - 0.5)) + pad + 1)
@@ -1646,12 +1665,12 @@ def _gpu_scene(
     mosaic: _PreparedMosaic, raster: tuple[int, int], context: JobContext,
     byte_limit: int = DEFAULT_SCENE_BYTES,
 ) -> GpuScene | None:
-    """Build the GPU viewer scene for sky photo previews, or None to keep the CPU display.
+    """Build the GPU viewer scene for a sky preview, or None to keep the CPU display.
 
     Every panel needs a decode cache pyramid, so the viewer reads the level that the CPU
     preview of the same raster would read.
     """
-    if not (mosaic.visual_only and mosaic.preview) or mosaic.channels not in (1, 3):
+    if not mosaic.preview or mosaic.channels not in (1, 3):
         return None
     scale = (mosaic.size[0] / raster[0], mosaic.size[1] / raster[1])
     panels: list[GpuPanel] = []
@@ -1665,13 +1684,20 @@ def _gpu_scene(
         if region is None:
             continue
         shift = panel.correction.shift if panel.correction else (0.0, 0.0)
-        grid = PanelNodeGrid.build(mosaic.target, panel.geometry, region, scale, shift=shift)
+        grid = PanelNodeGrid.build(
+            mosaic.target, panel.geometry, region, scale, shift=shift, spacing=SCENE_NODE_SPACING
+        )
         if not (grid.cells >= 0).any():
             continue
         spacing = _source_spacing(grid)
         if spacing is None:
             continue
         level = source.level_for(spacing)
+        finer = tuple(
+            GpuLevel(item.factor, item.pixels, item.valid)
+            for item in source.levels
+            if item.factor < level.factor
+        )
         descriptor = source.descriptor
         total += level.pixels.nbytes + level.valid.nbytes + grid.nodes.nbytes
         total += grid.overrides.nbytes
@@ -1686,6 +1712,8 @@ def _gpu_scene(
                 grid,
                 panel.weight,
                 panel.correction,
+                spacing,
+                finer,
             )
         )
     return GpuScene(raster, mosaic.size, tuple(panels)) if panels else None
