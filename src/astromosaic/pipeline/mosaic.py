@@ -35,7 +35,7 @@ from astromosaic.geometry import (
 )
 from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry
 from astromosaic.geometry.footprint import PixelBounds, raster_bounds, tan_footprint, zea_footprint
-from astromosaic.geometry.node_grid import PanelNodeGrid
+from astromosaic.geometry.node_grid import MISSING_LIMIT, PanelNodeGrid
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
 from astromosaic.geometry.warp import WARP_NODE_SPACING, TileWarp
 from astromosaic.io import TIFF_SUFFIXES, XISF_SUFFIX, PanelSource, SkyMask, open_panel
@@ -1508,6 +1508,7 @@ def _preview_raster(
     visual_only: bool = False,
     adaptive_edge: int | None = None,
     resolution_scale: int = 100,
+    scene: GpuScene | None = None,
 ) -> PreviewFrame:
     if not 1 <= resolution_scale <= 100:
         raise ValueError("The preview resolution scale must be between 1 and 100 percent.")
@@ -1532,7 +1533,9 @@ def _preview_raster(
     if on_proxy is not None and completed:
         proxy = _preview_frame(mosaic, coarse, context, 0, total)
         if proxy.tile.valid.any():
-            on_proxy(replace(proxy, fitted_grid=fitted_grid, visual_only=visual_only))
+            on_proxy(
+                replace(proxy, fitted_grid=fitted_grid, visual_only=visual_only, gpu_scene=scene)
+            )
         del proxy
     levels = None
     if separate_reference:
@@ -1544,7 +1547,8 @@ def _preview_raster(
                 resolution_scale == 100 or max(reference) <= max(size)
             ):
                 on_proxy(replace(
-                    baseline, fitted_grid=fitted_grid, visual_only=visual_only, tone_levels=levels
+                    baseline, fitted_grid=fitted_grid, visual_only=visual_only, tone_levels=levels,
+                    gpu_scene=scene,
                 ))
         del baseline, tile
         completed += reference[0] * reference[1]
@@ -1553,6 +1557,7 @@ def _preview_raster(
         fitted_grid=fitted_grid,
         visual_only=visual_only,
         tone_levels=levels,
+        gpu_scene=scene,
     )
 
 
@@ -1602,11 +1607,31 @@ def _scene_region(
     return Region(left, top, right - left, bottom - top)
 
 
+def _scene_raster(size: tuple[int, int], adaptive_edge: int | None) -> tuple[int, int]:
+    """Node-grid raster of a scene: the overview size the viewport asked for."""
+    edge = _PREVIEW_EDGE if adaptive_edge is None else min(adaptive_edge, MAX_OVERVIEW_EDGE)
+    return _bounded_size(size, max(_PREVIEW_EDGE, edge))
+
+
 def _source_spacing(grid: PanelNodeGrid) -> float | None:
-    """Median level-0 source pixels per raster pixel over a sparse sample of the grid."""
+    """Median level-0 source pixels per raster pixel between neighboring mapped nodes."""
+    nodes = grid.nodes.astype(np.float64)
+    mapped = nodes[..., 0] > MISSING_LIMIT
+    steps = []
+    for axis in (0, 1):
+        both = np.logical_and(
+            np.take(mapped, np.arange(1, mapped.shape[axis]), axis=axis),
+            np.take(mapped, np.arange(mapped.shape[axis] - 1), axis=axis),
+        )
+        delta = np.diff(nodes, axis=axis)[both]
+        steps.append(np.hypot(delta[:, 0], delta[:, 1]))
+    distances = np.concatenate(steps)
+    if distances.size:
+        return float(np.median(distances)) / grid.spacing
+    # Only exact cells: sample a few neighboring raster pixels.
     region = grid.region
     rows, columns = np.mgrid[
-        region.y : region.y + region.height - 1 : 4, region.x : region.x + region.width - 1 : 4
+        region.y : region.y + region.height - 1 : 16, region.x : region.x + region.width - 1 : 16
     ]
     rows, columns = rows.ravel().astype(np.int64), columns.ravel().astype(np.int64)
     x0, y0, ok0 = grid.evaluate(columns, rows)
@@ -1717,6 +1742,13 @@ def preview_mosaic(
         raster = mosaic.raster()
         if window is not None:
             return replace(_preview_detail(raster, window, context), visual_only=mosaic.visual_only)
+        # The scene comes first, so the GPU viewer can show the first proxy at screen
+        # resolution while the CPU frames are still rendering.
+        scene = (
+            _gpu_scene(mosaic, _scene_raster(mosaic.size, adaptive_edge), context)
+            if gpu_scene
+            else None
+        )
         frame = _preview_raster(
             raster,
             context,
@@ -1725,15 +1757,11 @@ def preview_mosaic(
             visual_only=mosaic.visual_only,
             adaptive_edge=adaptive_edge,
             resolution_scale=resolution_scale,
+            scene=scene,
         )
         frame = replace(
             frame, suggested_crop=mosaic.suggested_crop, suggested_rotation=mosaic.suggested_rotation
         )
-        if gpu_scene:
-            tile = frame.tile
-            frame = replace(
-                frame, gpu_scene=_gpu_scene(mosaic, (tile.region.width, tile.region.height), context)
-            )
         if not include_outlines:
             return frame
 

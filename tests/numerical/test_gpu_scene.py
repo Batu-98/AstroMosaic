@@ -10,7 +10,7 @@ from mosaic_reference import CENTER, SCALE_ARCSEC, write_reference_panels
 from photo_reference import write_photo_panels
 
 from astromosaic.io.decode_cache import CACHE_ENV
-from astromosaic.pipeline.mosaic import RenderSpec, preview_mosaic
+from astromosaic.pipeline.mosaic import PreviewFrame, RenderSpec, preview_mosaic
 
 SPEC = RenderSpec(CENTER, (1500, 900), SCALE_ARCSEC)
 
@@ -45,3 +45,21 @@ def test_scene_needs_a_photo_preview_with_a_pyramid(
     photo = write_photo_panels(tmp_path, SPEC)
     assert preview_mosaic(photo, SPEC, allow_visual=True, gpu_scene=True).gpu_scene is None
     assert np.isfinite(preview.tile.pixels[preview.tile.valid]).all()
+
+
+def test_scene_reaches_the_first_proxy(tmp_path: Path) -> None:
+    paths = write_photo_panels(tmp_path, SPEC)
+    proxies: list[PreviewFrame] = []
+    preview = preview_mosaic(
+        paths,
+        SPEC,
+        allow_visual=True,
+        gpu_scene=True,
+        on_proxy=proxies.append,
+        adaptive_edge=1024,
+    )
+    assert proxies and preview.gpu_scene is not None
+    # Every proxy shares the final frame's scene, built once before the CPU frames.
+    assert all(proxy.gpu_scene is preview.gpu_scene for proxy in proxies)
+    assert max(preview.gpu_scene.raster_size) == 1024
+    assert max(proxies[0].tile.region.width, proxies[0].tile.region.height) < 1024
