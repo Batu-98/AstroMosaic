@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
     from astromosaic.alignment.features import StarList
+    from astromosaic.alignment.links import PairLink
     from astromosaic.alignment.solution import AlignmentSolution
     from astromosaic.core.job import JobContext
     from astromosaic.io import PanelSource
@@ -194,6 +195,37 @@ def _anchor_alignment(
     return solution, anchor_report(solution, run)
 
 
+def _catalog_alignment(
+    solution: AlignmentSolution,
+    links: Sequence[PairLink],
+    stars: Mapping[int, StarList],
+    arguments: argparse.Namespace,
+    job: JobContext,
+) -> tuple[AlignmentSolution, dict[str, object]]:
+    """Match the catalog over every panel of each anchored frame and adjust with it."""
+    from astromosaic.alignment.catalog_match import (
+        astap_catalog_query,
+        catalog_adjust_frame,
+        catalog_report,
+    )
+
+    anchored = [n for n, frame in enumerate(solution.frames) if frame.status == "anchored"]
+    if not anchored:
+        return solution, {"status": "skipped", "reason": "No frame is anchored."}
+    if arguments.astap_catalog is None:
+        return solution, {"status": "skipped", "reason": "No --astap-catalog was given."}
+    query = astap_catalog_query(arguments.astap_catalog, arguments.astap_database, job)
+    frames = []
+    for number in anchored:
+        before = solution.frames[number]
+        result = catalog_adjust_frame(solution, number, links, stars, query, context=job)
+        if result is not None:
+            verified = [item.panel for item in result.matches if item.accepted]
+            solution = solution.with_catalog_adjustment(number, result.component, verified)
+        frames.append(catalog_report(number, before, solution.frames[number], result))
+    return solution, {"status": "done", "frames": frames}
+
+
 def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str, object], int]:
     from astromosaic.alignment.graph import build_panel_graph, graph_report
     from astromosaic.core.resources import default_working_bytes
@@ -234,6 +266,10 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
             solution, report["anchoring"] = _anchor_alignment(
                 project, solution, stars, arguments, job
             )
+            if not arguments.no_catalog_match:
+                solution, report["catalog"] = _catalog_alignment(
+                    solution, graph.links, stars, arguments, job
+                )
         if arguments.save:
             from astromosaic.storage.project import save_project
 
@@ -343,6 +379,11 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
         default=120,
         metavar="SECONDS",
         help="Time limit for all ASTAP crop solves (120).",
+    )
+    align.add_argument(
+        "--no-catalog-match",
+        action="store_true",
+        help="Keep anchored frames at their anchor orientation; skip whole-field catalog matching.",
     )
     add_project_commands(
         commands.add_parser(

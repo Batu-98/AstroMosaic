@@ -27,7 +27,8 @@ if TYPE_CHECKING:
     # The bundle adjustment imports SciPy's optimizer, which loading a project does not need.
     from astromosaic.alignment.bundle import AdjustedComponent, LensTerm
 
-SOLUTION_FORMAT = 2  # 2 adds the frame's sky rotation and anchor checks
+# 2 adds the frame's sky rotation and anchor checks; 3 adds catalog match summaries.
+SOLUTION_FORMAT = 3
 type FrameStatus = Literal["anchored", "unanchored"]
 type PanelStatus = Literal["anchored", "linked", "unanchored", "unplaced"]
 _FRAME_STATUSES = ("anchored", "unanchored")
@@ -54,10 +55,21 @@ class SolvedFrame:
     # Rotation from the frame to ICRS; present exactly when the frame is anchored.
     sky_rotation: tuple[float, float, float] | None = None
     anchors: tuple[AnchorCheck, ...] = ()
+    # Catalog matches of the adjustment: all, kept, and residuals of the kept ones.
+    catalog_matches: int = 0
+    catalog_kept: int = 0
+    catalog_p50_px: float | None = None
+    catalog_p95_px: float | None = None
 
     def __post_init__(self) -> None:
         if self.status not in _FRAME_STATUSES or self.reference < 0:
             raise ValueError("Invalid alignment frame.")
+        if not (0 <= self.catalog_kept <= self.catalog_matches) or not (
+            _finite(self.catalog_p50_px) and _finite(self.catalog_p95_px)
+        ):
+            raise ValueError("Invalid catalog match summary.")
+        if self.catalog_matches and self.status != "anchored":
+            raise ValueError("Only an anchored frame has catalog matches.")
         vector = self.sky_rotation
         if (self.status == "anchored") != (vector is not None) or (
             vector is not None and (len(vector) != 3 or not all(isfinite(v) for v in vector))
@@ -82,10 +94,16 @@ class PanelPlacement:
     rotation_vector: tuple[float, float, float] | None = None
     p50_px: float | None = None
     p95_px: float | None = None
+    catalog_kept: int = 0  # kept catalog matches of the panel
+    catalog_p95_px: float | None = None
 
     def __post_init__(self) -> None:
         if self.status not in _PANEL_STATUSES:
             raise ValueError("Unknown panel placement status.")
+        if self.catalog_kept < 0 or not _finite(self.catalog_p95_px):
+            raise ValueError("Invalid panel catalog summary.")
+        if self.catalog_kept and self.status not in ("anchored", "linked"):
+            raise ValueError("Only a panel of an anchored frame has catalog matches.")
         placed = self.status != "unplaced"
         if placed != (self.frame is not None) or placed != (self.rotation_vector is not None):
             raise ValueError("A placed panel needs a frame and a rotation; others neither.")
@@ -134,6 +152,10 @@ class AlignmentSolution:
             status="unanchored" if vector is None else "anchored",
             sky_rotation=vector,
             anchors=anchoring.checks,
+            catalog_matches=0,
+            catalog_kept=0,
+            catalog_p50_px=None,
+            catalog_p95_px=None,
         )
         accepted = set(anchoring.accepted)
         panels = list(self.panels)
@@ -141,7 +163,65 @@ class AlignmentSolution:
             status: PanelStatus = (
                 "unanchored" if vector is None else "anchored" if index in accepted else "linked"
             )
-            panels[index] = replace(panels[index], status=status)
+            panels[index] = replace(
+                panels[index], status=status, catalog_kept=0, catalog_p95_px=None
+            )
+        return AlignmentSolution(
+            self.sources_key, tuple(frames), tuple(panels), self.application_version
+        )
+
+    def with_catalog_adjustment(
+        self, frame: int, component: AdjustedComponent, verified: Sequence[int]
+    ) -> AlignmentSolution:
+        """The solution with one anchored frame replaced by its catalog-term adjustment.
+
+        ``verified`` are the panels whose catalog matches passed the chance check;
+        they become *anchored* like panels with an accepted plate solve.
+        """
+        record = self.frames[frame]
+        catalog = component.catalog
+        if record.status != "anchored" or component.sky_rotation is None or catalog is None:
+            raise ValueError("A catalog adjustment needs an anchored frame and catalog terms.")
+        if set(component.panels) != set(self.frame_panels(frame)):
+            raise ValueError("The adjustment covers other panels than the frame.")
+
+        def finite(value: float) -> float | None:
+            return float(value) if np.isfinite(value) else None
+
+        matches, kept, p50, p95 = catalog.summary()
+        sky = Rotation.from_matrix(component.sky_rotation).as_rotvec()
+        frames = list(self.frames)
+        frames[frame] = replace(
+            record,
+            reference=component.reference,
+            lens=component.lens,
+            fitted_terms=component.lens_terms,
+            matches=component.matches,
+            kept=component.kept,
+            p50_px=finite(component.p50_px),
+            p95_px=finite(component.p95_px),
+            sky_rotation=(float(sky[0]), float(sky[1]), float(sky[2])),
+            catalog_matches=matches,
+            catalog_kept=kept,
+            catalog_p50_px=finite(p50),
+            catalog_p95_px=finite(p95),
+        )
+        anchored = {check.panel for check in record.anchors if check.accepted} | set(verified)
+        residuals = component.panel_residuals()
+        panels = list(self.panels)
+        for index in component.panels:
+            vector = Rotation.from_matrix(component.poses[index]).as_rotvec()
+            panel_p50, panel_p95 = residuals.get(index, (float("nan"), float("nan")))
+            _, panel_kept, _, catalog_p95 = catalog.summary(index)
+            panels[index] = PanelPlacement(
+                "anchored" if index in anchored else "linked",
+                frame,
+                (float(vector[0]), float(vector[1]), float(vector[2])),
+                finite(panel_p50),
+                finite(panel_p95),
+                panel_kept,
+                finite(catalog_p95) if panel_kept else None,
+            )
         return AlignmentSolution(
             self.sources_key, tuple(frames), tuple(panels), self.application_version
         )
@@ -232,6 +312,12 @@ class AlignmentSolution:
                         }
                         for check in frame.anchors
                     ],
+                    "catalog": {
+                        "matches": frame.catalog_matches,
+                        "kept": frame.catalog_kept,
+                        "p50_px": number(frame.catalog_p50_px),
+                        "p95_px": number(frame.catalog_p95_px),
+                    },
                 }
                 for frame in self.frames
             ],
@@ -244,6 +330,8 @@ class AlignmentSolution:
                     ),
                     "p50_px": number(panel.p50_px),
                     "p95_px": number(panel.p95_px),
+                    "catalog_kept": panel.catalog_kept,
+                    "catalog_p95_px": number(panel.catalog_p95_px),
                 }
                 for panel in self.panels
             ],
@@ -252,7 +340,7 @@ class AlignmentSolution:
     @classmethod
     def from_json(cls, value: object, panel_count: int) -> AlignmentSolution:
         data = _object(value)
-        if data["format"] not in (1, SOLUTION_FORMAT):
+        if data["format"] not in (1, 2, SOLUTION_FORMAT):
             raise ValueError("Unsupported alignment solution format.")
         version = data["application_version"]
         if not isinstance(version, str) or not version:
@@ -332,6 +420,7 @@ def _decode_frame(value: object) -> SolvedFrame:
     anchors = data.get("anchors", [])
     if not isinstance(anchors, list):
         raise ValueError("Expected a list of anchor checks.")
+    catalog = _object(data.get("catalog", {}))
     lens = _object(data["lens"])
     projection = lens["projection"]
     if projection not in LENS_PROJECTIONS:
@@ -361,6 +450,10 @@ def _decode_frame(value: object) -> SolvedFrame:
         _optional_real(data["p95_px"]),
         _vector(data.get("sky_rotation_vector")),
         tuple(_decode_anchor(item) for item in anchors),
+        _integer(catalog.get("matches", 0)),
+        _integer(catalog.get("kept", 0)),
+        _optional_real(catalog.get("p50_px")),
+        _optional_real(catalog.get("p95_px")),
     )
 
 
@@ -373,6 +466,8 @@ def _decode_placement(value: object) -> PanelPlacement:
         _vector(data["rotation_vector"]),
         _optional_real(data["p50_px"]),
         _optional_real(data["p95_px"]),
+        _integer(data.get("catalog_kept", 0)),
+        _optional_real(data.get("catalog_p95_px")),
     )
 
 

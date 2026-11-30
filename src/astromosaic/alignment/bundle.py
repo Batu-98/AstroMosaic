@@ -13,6 +13,10 @@ connected component to all linked star pairs at once:
 
 Without catalog anchors the result is a relative frame fixed to the reference panel
 ([reorientation plan, Section 5.4](../../../docs/core_base_update.md#54-global-bundle-adjustment)).
+For an anchored frame, catalog matches add a second kind of residual: the
+difference between a detected star's ray on the sky and its catalog direction,
+with a weight well below the inter-panel terms. Every panel is then free, and the
+catalog terms fix the absolute orientation.
 """
 
 from __future__ import annotations
@@ -53,6 +57,8 @@ _LOSS_SCALE_PX = 1.0
 _REJECT_FLOOR_PX = 3.0
 _REJECT_SIGMA = 5.0
 _REJECT_ROUNDS = 3
+# Catalog residuals count this much against inter-panel residuals of the same size.
+CATALOG_WEIGHT = 0.3
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +97,10 @@ class AdjustedComponent:
     extended_tested: bool
     evaluations: int
     seconds: float
+    # Rotation from the frame (the reference panel's camera frame) to ICRS, when the
+    # adjustment included catalog terms.
+    sky_rotation: FloatArray | None = None
+    catalog: CatalogResiduals | None = None
 
     def panel_residuals(self) -> dict[int, tuple[float, float]]:
         """Inlier-weighted P50 and P95 of the edges at each panel (approximate)."""
@@ -107,6 +117,53 @@ class AdjustedComponent:
                 float(np.max(p95[weights > 0])),
             )
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogMatches:
+    """Detected stars matched to catalog directions, in project panel numbers."""
+
+    panel: IndexArray
+    x: FloatArray
+    y: FloatArray
+    sky: FloatArray  # (N, 3) ICRS unit vectors at the catalog epoch
+
+    def __post_init__(self) -> None:
+        count = self.panel.size
+        if not (self.x.size == self.y.size == count and self.sky.shape == (count, 3)):
+            raise ValueError("Catalog match arrays must have one row per match.")
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogResiduals:
+    """Catalog residuals of an adjustment, in pixels at the nominal focal length."""
+
+    panel: IndexArray
+    x: FloatArray
+    y: FloatArray
+    norms: FloatArray  # residual length of every match, kept or not
+    keep: NDArray[np.bool_]
+    weight: float
+
+    def summary(self, panel: int | None = None) -> tuple[int, int, float, float]:
+        """Matches, kept matches, and the P50 and P95 of the kept matches."""
+        rows = np.ones(self.panel.size, dtype=bool) if panel is None else self.panel == panel
+        p50, p95 = _percentiles(self.norms[rows & self.keep])
+        return int(np.count_nonzero(rows)), int(np.count_nonzero(rows & self.keep)), p50, p95
+
+
+@dataclass(frozen=True, slots=True)
+class _Catalog:
+    slot: IndexArray
+    x: FloatArray
+    y: FloatArray
+    sky: FloatArray
+
+    def subset(self, keep: NDArray[np.bool_]) -> _Catalog:
+        return _Catalog(self.slot[keep], self.x[keep], self.y[keep], self.sky[keep])
+
+
+_NO_CATALOG = _Catalog(np.zeros(0, dtype=np.intp), np.zeros(0), np.zeros(0), np.zeros((0, 3)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,13 +289,15 @@ class _Problem:
         self,
         lens: LensIntrinsics,
         count: int,
-        reference_slot: int,
+        reference_slot: int | None,
         lens_terms: Sequence[LensTerm],
+        catalog_weight: float = CATALOG_WEIGHT,
     ) -> None:
         self.lens = lens
         self.count = count
-        self.reference_slot = reference_slot
+        self.reference_slot = reference_slot  # None: every panel is free (catalog gauge)
         self.terms = tuple(lens_terms)
+        self.catalog_weight = catalog_weight
         free = [slot for slot in range(count) if slot != reference_slot]
         self.column = {slot: 3 * n for n, slot in enumerate(free)}
         self.lens_start = 3 * len(free)
@@ -247,6 +306,9 @@ class _Problem:
         self._cache: (
             tuple[_Matches, tuple[float, ...], tuple[FloatArray, FloatArray, NDArray[np.bool_]]]
             | None
+        ) = None
+        self._catalog_cache: (
+            tuple[_Catalog, tuple[float, ...], tuple[FloatArray, NDArray[np.bool_]]] | None
         ) = None
 
     def pack(self, matrices: Sequence[FloatArray], lens: LensIntrinsics) -> FloatArray:
@@ -304,35 +366,67 @@ class _Problem:
         result: FloatArray = np.nan_to_num(diff, nan=1e3)
         return result
 
-    def residuals(self, params: FloatArray, matches: _Matches) -> FloatArray:
+    def catalog_vectors(self, params: FloatArray, catalog: _Catalog) -> FloatArray:
+        """Unweighted catalog residuals in pixels at the nominal focal length."""
+        if catalog.slot.size == 0:
+            return np.zeros((0, 3))
+        key = tuple(params[self.lens_start :].tolist())
+        cache = self._catalog_cache
+        if cache is None or cache[0] is not catalog or cache[1] != key:
+            cache = (catalog, key, self.model(params).pixels_to_rays(catalog.x, catalog.y))
+            self._catalog_cache = cache
+        rays, valid = cache[2]
+        world = np.einsum("nij,nj->ni", self.matrices(params)[catalog.slot], rays)
+        diff = (world - catalog.sky) * self.lens.focal_px
+        diff[~valid] = 1e3
+        result: FloatArray = np.nan_to_num(diff, nan=1e3)
+        return result
+
+    def residuals(
+        self, params: FloatArray, matches: _Matches, catalog: _Catalog = _NO_CATALOG
+    ) -> FloatArray:
         flat: FloatArray = self.vectors(params, matches).ravel()
+        if catalog.slot.size:
+            weighted = self.catalog_weight * self.catalog_vectors(params, catalog).ravel()
+            flat = np.concatenate((flat, weighted))
         return flat
 
-    def sparsity(self, matches: _Matches) -> coo_matrix:
+    def _block(
+        self, base: IndexArray, slots: IndexArray, rows: list[IndexArray], columns: list[IndexArray]
+    ) -> None:
+        """Pattern of the residual rows ``base + 0..2`` that depend on the panels ``slots``."""
+        offsets = np.arange(3, dtype=np.intp)
+        start = np.array([self.column.get(slot, -1) for slot in range(self.count)], dtype=np.intp)
+        first = start[slots]
+        free = first >= 0
+        # Each of the three rows of a match depends on the three rotation columns.
+        r = (base[free][:, None, None] + offsets[None, :, None]).repeat(3, axis=2)
+        c = (first[free][:, None, None] + offsets[None, None, :]).repeat(3, axis=1)
+        rows.append(r.ravel())
+        columns.append(c.ravel())
+
+    def sparsity(self, matches: _Matches, catalog: _Catalog = _NO_CATALOG) -> coo_matrix:
         count = matches.left.size
+        stars = catalog.slot.size
         rows: list[IndexArray] = []
         columns: list[IndexArray] = []
         base = 3 * np.arange(count, dtype=np.intp)
-        offsets = np.arange(3, dtype=np.intp)
-        for slots in (matches.left, matches.right):
-            start = np.array([self.column.get(int(slot), -1) for slot in range(self.count)])
-            first = start[slots]
-            free = first >= 0
-            # Each of the three rows of a match depends on the three rotation columns.
-            r = (base[free][:, None, None] + offsets[None, :, None]).repeat(3, axis=2)
-            c = (first[free][:, None, None] + offsets[None, None, :]).repeat(3, axis=1)
-            rows.append(r.ravel())
-            columns.append(c.ravel())
+        self._block(base, matches.left, rows, columns)
+        self._block(base, matches.right, rows, columns)
+        self._block(3 * (count + np.arange(stars, dtype=np.intp)), catalog.slot, rows, columns)
         if self.terms:
+            offsets = np.arange(3, dtype=np.intp)
+            every = 3 * np.arange(count + stars, dtype=np.intp)
             width = len(self.terms)
-            r = (base[:, None, None] + offsets[None, :, None]).repeat(width, axis=2)
+            r = (every[:, None, None] + offsets[None, :, None]).repeat(width, axis=2)
             c = np.broadcast_to(self.lens_start + np.arange(width), r.shape)
             rows.append(r.ravel())
             columns.append(np.ascontiguousarray(c).ravel())
         row = np.concatenate(rows)
         column = np.concatenate(columns)
         pattern = coo_matrix(
-            (np.ones(row.size, dtype=np.int8), (row, column)), shape=(3 * count, self.size)
+            (np.ones(row.size, dtype=np.int8), (row, column)),
+            shape=(3 * (count + stars), self.size),
         )
         pattern.sum_duplicates()
         pattern.data[:] = 1
@@ -367,35 +461,50 @@ class _Fit:
     keep: NDArray[np.bool_]
     norms: FloatArray  # residual length of every match, kept or not
     evaluations: int
+    catalog_keep: NDArray[np.bool_]
+    catalog_norms: FloatArray
 
 
-def _solve(problem: _Problem, all_matches: _Matches, x0: FloatArray) -> _Fit:
-    """Robust fit with rounds of outlier rejection."""
+def _inliers(norms: FloatArray, keep: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    if not keep.any():
+        return keep
+    sigma = 1.4826 * float(np.median(norms[keep]))
+    result: NDArray[np.bool_] = norms <= max(_REJECT_FLOOR_PX, _REJECT_SIGMA * sigma)
+    return result
+
+
+def _solve(
+    problem: _Problem, all_matches: _Matches, x0: FloatArray, all_catalog: _Catalog = _NO_CATALOG
+) -> _Fit:
+    """Robust fit with rounds of outlier rejection, separately for each residual kind."""
     lower, upper = problem.bounds()
     params = np.clip(x0, lower + 1e-12, upper - 1e-12)
     keep = np.ones(all_matches.left.size, dtype=bool)
+    catalog_keep = np.ones(all_catalog.slot.size, dtype=bool)
     evaluations = 0
     for _ in range(_REJECT_ROUNDS + 1):
         matches = all_matches.subset(keep)
+        catalog = all_catalog.subset(catalog_keep)
         result = least_squares(
             problem.residuals,
             params,
-            jac_sparsity=problem.sparsity(matches),
+            jac_sparsity=problem.sparsity(matches, catalog),
             bounds=(lower, upper),
             loss="soft_l1",
             f_scale=_LOSS_SCALE_PX,
             x_scale=1.0,  # the parameters are encoded on similar scales
-            args=(matches,),
+            args=(matches, catalog),
         )
         params = result.x
         evaluations += int(result.nfev)
         norms = np.linalg.norm(problem.vectors(params, all_matches), axis=1)
-        sigma = 1.4826 * float(np.median(norms[keep]))
-        updated = norms <= max(_REJECT_FLOOR_PX, _REJECT_SIGMA * sigma)
-        if np.array_equal(updated, keep):
+        catalog_norms = np.linalg.norm(problem.catalog_vectors(params, all_catalog), axis=1)
+        updated = _inliers(norms, keep)
+        catalog_updated = _inliers(catalog_norms, catalog_keep)
+        if np.array_equal(updated, keep) and np.array_equal(catalog_updated, catalog_keep):
             break
-        keep = updated
-    return _Fit(params, keep, norms, evaluations)
+        keep, catalog_keep = updated, catalog_updated
+    return _Fit(params, keep, norms, evaluations, catalog_keep, catalog_norms)
 
 
 def adjust_component(
@@ -406,6 +515,10 @@ def adjust_component(
     *,
     lens_terms: Sequence[LensTerm] = DEFAULT_LENS_TERMS,
     extended_terms: Sequence[LensTerm] = EXTENDED_LENS_TERMS,
+    initial: Mapping[int, FloatArray] | None = None,
+    sky_rotation: FloatArray | None = None,
+    catalog: CatalogMatches | None = None,
+    catalog_weight: float = CATALOG_WEIGHT,
 ) -> AdjustedComponent:
     """Adjust the rotations (and shared lens) of one connected component.
 
@@ -414,6 +527,11 @@ def adjust_component(
     ``lens_terms`` are fitted with enough matches; with many matches the
     ``extended_terms`` are tried as well and kept when they lower the P95 residual
     by a clear margin.
+
+    ``initial`` gives starting camera-to-frame rotations; ``lens`` is then used as
+    it is. With ``catalog`` matches and the frame's ``sky_rotation``, the fit runs
+    on the sky with every panel free, and the result reports the new rotation from
+    the reference panel's camera frame to the sky.
     """
     started = perf_counter()
     members = sorted(panels)
@@ -428,28 +546,47 @@ def adjust_component(
     tree_poses, tree = spanning_tree_poses(used)
     if set(tree_poses) != inside:
         raise ValueError("The links do not connect every panel of the component.")
-    anchor = tree_poses[reference].T
-    start = [anchor @ tree_poses[panel] for panel in members]
+    if initial is None:
+        anchor = tree_poses[reference].T
+        start = [anchor @ tree_poses[panel] for panel in members]
+        lens = _link_lens(lens, used)
+    else:
+        start = [np.asarray(initial[panel], dtype=np.float64) for panel in members]
+    if (catalog is None) != (sky_rotation is None):
+        raise ValueError("Catalog terms need the frame's sky rotation, and only they do.")
+    gauge: int | None = slot[reference]
+    all_catalog = _NO_CATALOG
+    if catalog is not None and sky_rotation is not None:
+        if any(int(panel) not in inside for panel in catalog.panel):
+            raise ValueError("A catalog match refers to a panel outside the component.")
+        gauge = None
+        start = [sky_rotation @ matrix for matrix in start]
+        all_catalog = _Catalog(
+            np.array([slot[int(panel)] for panel in catalog.panel], dtype=np.intp),
+            catalog.x,
+            catalog.y,
+            catalog.sky,
+        )
 
     all_matches = _gather(used, slot, stars)
-    lens = _link_lens(lens, used)
-    if all_matches.left.size < LENS_FIT_MATCHES:
+    if all_matches.left.size + all_catalog.slot.size < LENS_FIT_MATCHES:
         lens_terms = ()
-    problem = _Problem(lens, len(members), slot[reference], lens_terms)
+    problem = _Problem(lens, len(members), gauge, lens_terms, catalog_weight)
     x0 = problem.pack(start, lens)
     tree_norms = np.linalg.norm(problem.vectors(x0, all_matches), axis=1)
-    fit = _solve(problem, all_matches, x0)
+    fit = _solve(problem, all_matches, x0, all_catalog)
     base_p95 = _percentiles(fit.norms[fit.keep])[1]
     tested = False
     extra = [term for term in extended_terms if term not in problem.terms]
     if problem.terms and extra and all_matches.left.size >= EXTENDED_LENS_MATCHES:
         # Decentering and k2 are kept only when they clearly lower the residuals.
         tested = True
-        wider = _Problem(lens, len(members), slot[reference], (*problem.terms, *extra))
+        wider = _Problem(lens, len(members), gauge, (*problem.terms, *extra), catalog_weight)
         trial = _solve(
             wider,
             all_matches,
             wider.pack(list(problem.matrices(fit.params)), problem.model(fit.params)),
+            all_catalog,
         )
         evaluations = fit.evaluations + trial.evaluations
         if _percentiles(trial.norms[trial.keep])[1] <= _EXTENDED_GAIN * base_p95:
@@ -476,6 +613,15 @@ def adjust_component(
             )
         )
     final = problem.matrices(params)
+    frame_sky = None
+    residuals = None
+    if catalog is not None:
+        # Express the sky poses in the reference panel's camera frame again.
+        frame_sky = final[slot[reference]].copy()
+        final = np.einsum("ji,njk->nik", frame_sky, final)
+        residuals = CatalogResiduals(
+            catalog.panel, catalog.x, catalog.y, fit.catalog_norms, fit.catalog_keep, catalog_weight
+        )
     p50, p95 = _percentiles(norms[keep])
     tree_p50, tree_p95 = _percentiles(tree_norms)
     return AdjustedComponent(
@@ -495,6 +641,8 @@ def adjust_component(
         tested,
         fit.evaluations,
         perf_counter() - started,
+        frame_sky,
+        residuals,
     )
 
 

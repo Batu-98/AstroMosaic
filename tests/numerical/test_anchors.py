@@ -120,7 +120,7 @@ def test_collected_sidecar_anchors_persist_through_the_manifest_json() -> None:
     run = collect_anchors(solution, {0: _solve(0), 2: _solve(2)}, context=DEFAULT_JOB_CONTEXT)
     anchored = anchor_solution(solution, run)
     data = anchored.to_json()
-    assert data["format"] == 2
+    assert data["format"] == 3
     restored = AlignmentSolution.from_json(data, len(anchored.panels))
     assert restored == anchored
     sky = restored.frames[0].sky_rotation
@@ -131,7 +131,9 @@ def test_collected_sidecar_anchors_persist_through_the_manifest_json() -> None:
     old = solution.to_json()
     old["format"] = 1
     for frame in old["frames"]:  # type: ignore[attr-defined]
-        del frame["sky_rotation_vector"], frame["anchors"]
+        del frame["sky_rotation_vector"], frame["anchors"], frame["catalog"]
+    for panel in old["panels"]:  # type: ignore[attr-defined]
+        del panel["catalog_kept"], panel["catalog_p95_px"]
     assert AlignmentSolution.from_json(old, len(solution.panels)) == solution
 
 

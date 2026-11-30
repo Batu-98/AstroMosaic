@@ -264,9 +264,20 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   - The adjustment fits the focal length and k1, then tries k2 and the principal point with at least 400 matches. It keeps them when the P95 residual drops by at least 10%.
   - Test1 has one link (439 matches). The extended terms lower P50/P95 from 1.07/2.99 to 0.19/0.52 px, but give k1 +0.12, k2 −0.29 and a principal point of (+26, +16) px. These values are fitted only on the overlap and may bend the parts of the frame outside it.
   - `panaroma1` (72 links, 20,075 matches) gives k1 −0.080, k2 +0.022 and (+30, −36) px, spread over whole frames.
-- **Current assumption** The overlap residual is the product target, and the 10% gain rule keeps the extra terms out when they do not help. Catalog matches over the whole frame (R3 step 5) will constrain the lens outside the overlap.
+  - Catalog matches, 2026-11-30: on `panaroma1`, 36,981 catalog matches over whole frames keep the lens near the relative fit (focal 6,020 px, k1 −0.080); the extended terms did not pass the 10% rule again and keep their relative-fit values. The catalog residual P95 is 1.60, 1.13 and 1.47 px from the center out, so the edges do not bend.
+- **Current assumption** The overlap residual is the product target, and the 10% gain rule keeps the extra terms out when they do not help. Catalog matches over the whole frame (R3 step 5) constrain the lens outside the overlap for anchored frames.
 - **Next action / responsibility** Agent: once camera-model rendering exists, render Test1 and compare frame edges with the default-term lens. Add a held-back match test or a minimum spread over the frame if the extended lens bends the edges. Owner: review the Test1 render.
 - **Closure condition** The extended lens is kept only when held-back matches or catalog matches confirm it, or the owner accepts the Test1 render.
+
+### Q-049 - Catalog residual by altitude needs time and location
+
+- **Status / priority** Open / P3
+- **Opened / updated** 2026-11-30
+- **Affected workflow** R3 catalog matching (`astromosaic align --astap-catalog`) and the refraction handling of [Section 5.1](docs/core_base_update.md#51-camera-model).
+- **Impact and evidence** The plan leaves catalog matches below 15° altitude out of the fit and reports the catalog residual by altitude. Both need the capture time and the site location, which projects do not record yet. On `panaroma1` the catalog residual is P95 1.35 px overall without the cut, and no band from the center out exceeds 1.6 px.
+- **Current assumption** As the plan allows without time and location, the robust loss and the 0.3 catalog weight limit the pull of low stars. The report gives the residual by distance from the principal point instead.
+- **Next action / responsibility** Agent: read the capture time from EXIF and add a project location field, then apply the cut and report by altitude. Owner: say whether star doubling appears near the horizon in the aligned export.
+- **Closure condition** The report gives the catalog residual by altitude, or the owner accepts the export without it.
 
 ## Resolved Topics
 
