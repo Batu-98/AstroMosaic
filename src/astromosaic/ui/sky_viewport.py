@@ -44,6 +44,7 @@ from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE
 from astromosaic.ui.appearance import ResponsiveRow
+from astromosaic.ui.gpu_mosaic import GpuResources
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
 from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
 
@@ -55,6 +56,28 @@ _ARROW_DIRECTIONS: dict[int, tuple[int, int]] = {
     Qt.Key.Key_Up: (0, -1),
     Qt.Key.Key_Down: (0, 1),
 }
+
+
+def format_bytes(count: int) -> str:
+    """Bytes as MiB below one GiB and as GiB with one decimal above."""
+    if count < 1024**3:
+        return f"{count / 1024**2:.0f} MiB"
+    return f"{count / 1024**3:.1f} GiB"
+
+
+def resources_text(resources: GpuResources) -> str:
+    """Tooltip lines for the GPU mosaic's video memory."""
+    lines = [
+        resources.renderer or "OpenGL renderer",
+        f"Textures: {format_bytes(resources.texture_bytes)} of a "
+        f"{format_bytes(resources.budget)} budget",
+        f"Base levels: {format_bytes(resources.base_bytes)} for {resources.panels} panels",
+        f"Finer pages: {format_bytes(resources.page_bytes)} in {resources.pages} pages",
+        f"Node grids: {format_bytes(resources.geometry_bytes)}",
+    ]
+    if resources.detail_bytes:
+        lines.append(f"Detail grids: {format_bytes(resources.detail_bytes)}")
+    return "\n".join(lines)
 
 
 class _RasterPreview(QWidget):
@@ -189,6 +212,8 @@ class SkyViewport(QWidget):
         controls.addWidget(self.tone_box)
         controls.addStretch()
         self._backend = QLabel()
+        self._backend.setAccessibleName("Preview renderer")
+        self._backend_reason = ""  # why the CPU preview replaced OpenGL, if it did
         controls.addWidget(self._backend)
         self._zoom_readout = QLabel()
         self._zoom_readout.setAccessibleName("Actual preview zoom")
@@ -404,7 +429,7 @@ class SkyViewport(QWidget):
         self._use_gpu = enabled and QApplication.platformName() not in {"minimal", "offscreen"}
         if not self._use_gpu:
             self.release_opengl()
-        self._backend.setToolTip("")
+        self._backend_reason = ""
         self._select_canvas()
 
     def _select_canvas(self) -> None:
@@ -412,6 +437,9 @@ class SkyViewport(QWidget):
         if frame is not None and self._use_gpu and self._gl is None:
             gl = self._gl = OpenGLPreview(self.image_rect, self._paint_gl_overlay)
             gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
+            gl.resources_changed.connect(
+                self._update_readout, Qt.ConnectionType.QueuedConnection
+            )
             self._configure_canvas(gl)
         if frame is None:
             if self._gl is not None:
@@ -440,9 +468,18 @@ class SkyViewport(QWidget):
             source = "Overview + native samples"
         else:
             source = "Overview"
+        resources = None
         if self.canvas is self._gl and self._gl is not None and frame.gpu_scene is not None:
             source = source.replace("Overview", "GPU mosaic")
-        self._backend.setText(f"{self.backend} · {source}")
+            resources = self._gl.gpu_resources
+        if resources is None:
+            self._backend.setText(f"{self.backend} · {source}")
+            scene_reason = self._gl.scene_reason if self._gl is not None else ""
+            self._backend.setToolTip(self._backend_reason or scene_reason)
+            return
+        used, budget = format_bytes(resources.texture_bytes), format_bytes(resources.budget)
+        self._backend.setText(f"{self.backend} · {source} · {used} / {budget}")
+        self._backend.setToolTip(resources_text(resources))
 
     @Slot()
     def actual_size(self) -> None:
@@ -486,7 +523,8 @@ class SkyViewport(QWidget):
         if self._gl is None or self.sender() is not self._gl:
             return
         self.set_gpu_enabled(False)
-        self._backend.setToolTip(reason)
+        self._backend_reason = reason
+        self._update_readout()
 
     @Slot()
     def _update_display(self) -> None:

@@ -27,6 +27,7 @@ from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
 from astromosaic.ui.gpu_mosaic import (
     GpuMosaicCompositor,
     GpuMosaicUnavailable,
+    GpuResources,
     accumulation_target,
 )
 
@@ -132,6 +133,7 @@ def view_mapping(
 
 class OpenGLPreview(QOpenGLWidget):
     failed = Signal(str)
+    resources_changed = Signal()  # the GPU scene's resident textures changed
 
     def __init__(
         self, image_rect: Callable[[], QRectF], paint_overlay: Callable[[], None] | None = None
@@ -162,6 +164,7 @@ class OpenGLPreview(QOpenGLWidget):
         self.scene_upload_seconds = 0.0
         self.frame_seconds: deque[float] = deque(maxlen=_FRAME_HISTORY)
         self.measure_frames = False  # finish each frame so the timings include GPU work
+        self._resources: GpuResources | None = None
 
     @property
     def scene_active(self) -> bool:
@@ -191,6 +194,17 @@ class OpenGLPreview(QOpenGLWidget):
     @property
     def texture_bytes(self) -> int:
         return self._compositor.texture_bytes if self._compositor is not None else 0
+
+    @property
+    def gpu_resources(self) -> GpuResources | None:
+        """Video memory of the displayed GPU scene after the last paint, or None."""
+        return self._resources if self.scene_active else None
+
+    def _note_resources(self, compositor: GpuMosaicCompositor) -> None:
+        resources = compositor.resources()
+        if resources != self._resources:
+            self._resources = resources
+            self.resources_changed.emit()
 
     def initializeGL(self) -> None:
         self._failed = False
@@ -279,6 +293,8 @@ class OpenGLPreview(QOpenGLWidget):
             if self.measure_frames:
                 functions.glFinish()
                 self.frame_seconds.append(perf_counter() - started)
+            if self._compositor is not None:
+                self._note_resources(self._compositor)
             if self._paint_overlay is not None:
                 self._paint_overlay()
             return
@@ -358,6 +374,7 @@ class OpenGLPreview(QOpenGLWidget):
         self._resolve = None
         self._accumulation = None
         self._scene = None
+        self._resources = None
 
     def _paint_scene(self, scene: GpuScene, rect: QRectF) -> bool:
         compositor = self._scene_ready(scene)

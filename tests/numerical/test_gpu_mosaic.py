@@ -349,7 +349,13 @@ def test_desktop_viewport_composites_the_scene_and_falls_back(
         assert view is not None
         assert check_against_cpu(view) > 100
         assert view.scene_active and view.texture_bytes > 0
-        assert "GPU mosaic" in viewport._backend.text()
+        QApplication.processEvents()  # the readout follows the paint through a queued signal
+        resources = view.gpu_resources
+        assert resources is not None and resources.texture_bytes == view.texture_bytes
+        assert resources.panels == len(frame.gpu_scene.panels) and resources.base_bytes > 0
+        readout = viewport._backend.text()
+        assert "GPU mosaic" in readout and "MiB /" in readout
+        assert resources.renderer and resources.renderer in viewport._backend.toolTip()
 
         # Zoom and pan only change uniforms; time repaints including GPU work.
         view.measure_frames = True
@@ -365,7 +371,7 @@ def test_desktop_viewport_composites_the_scene_and_falls_back(
         assert check_against_cpu(view) > 100
 
         viewport.set_frame(None)
-        assert view.texture_bytes == 0
+        assert view.texture_bytes == 0 and view.gpu_resources is None
 
         # A compositor failure keeps the CPU frame on OpenGL.
         def unavailable(*args: object) -> None:
@@ -469,6 +475,10 @@ def test_texture_budget_keeps_the_base_level_and_releases_pages(
         tight.render(size, (0.0, 0.0), refine=True)
         assert tight.complete and 4 in tight.drawn_factors
         assert tight.texture_bytes <= tight.texture_budget
+        resources = tight.resources()
+        assert resources.texture_bytes == tight.texture_bytes
+        assert resources.budget == tight.texture_budget and resources.pages == tight.page_count
+        assert resources.base_bytes + resources.geometry_bytes == resident
         # Switching scenes releases every page.
         for _ in range(20):
             tight.set_panels(paged)
@@ -516,6 +526,7 @@ def test_detail_grids_make_close_views_exact(compositor: GpuMosaicCompositor) ->
     before = compositor.texture_bytes
     compositor.set_detail(detail)
     assert compositor.detail is detail and compositor.texture_bytes > before
+    assert compositor.resources().detail_bytes == compositor.texture_bytes - before
     fine = view(visible, "coordinates")
     mapped = fine[:, 2] == 1.0
     np.testing.assert_array_equal(mapped, usable)
@@ -542,3 +553,4 @@ def test_detail_grids_make_close_views_exact(compositor: GpuMosaicCompositor) ->
 
     compositor.set_panels(scene.panels)
     assert compositor.detail is None and compositor.texture_bytes == before
+    assert compositor.resources().detail_bytes == 0

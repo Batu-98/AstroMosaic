@@ -250,6 +250,24 @@ class _Page:
 
 
 @dataclass(frozen=True, slots=True)
+class GpuResources:
+    """Video memory the compositor holds, for the viewer's status readout."""
+
+    renderer: str
+    budget: int  # texture budget in bytes
+    panels: int
+    base_bytes: int  # always-resident base levels with their validity textures
+    page_bytes: int  # finer-level pages paged in for close views
+    pages: int
+    geometry_bytes: int  # overview node grids
+    detail_bytes: int  # detail node grids of a settled close view
+
+    @property
+    def texture_bytes(self) -> int:
+        return self.base_bytes + self.page_bytes + self.geometry_bytes + self.detail_bytes
+
+
+@dataclass(frozen=True, slots=True)
 class _Geometry:
     """A node grid on the GPU: node, cell-state and override atlas textures."""
 
@@ -388,7 +406,8 @@ class GpuMosaicCompositor:
             raise GpuMosaicUnavailable("The GPU mosaic viewer needs OpenGL 3.3.")
         self._context = context
         self._gl: QOpenGLFunctions = context.functions()
-        renderer = str(self._gl.glGetString(_GL_RENDERER) or "").lower()
+        self.renderer = str(self._gl.glGetString(_GL_RENDERER) or "").strip()
+        renderer = self.renderer.lower()
         if any(name in renderer for name in _SOFTWARE_RENDERERS):
             raise GpuMosaicUnavailable(f"Software OpenGL renderer: {renderer}.")
         self.max_texture_size = int(cast(int, self._gl.glGetIntegerv(_GL_MAX_TEXTURE_SIZE)))
@@ -443,6 +462,20 @@ class GpuMosaicCompositor:
     @property
     def texture_bytes(self) -> int:
         return sum(resident.nbytes for resident in self._panels)
+
+    def resources(self) -> GpuResources:
+        """The textures held now, by kind; the total is what the budget bounds."""
+        panels = self._panels
+        return GpuResources(
+            self.renderer,
+            self.texture_budget,
+            len(panels),
+            sum(resident.base.nbytes for resident in panels),
+            sum(page.nbytes for resident in panels for page in resident.pages.values()),
+            sum(len(resident.pages) for resident in panels),
+            sum(resident.geometry.nbytes for resident in panels),
+            sum(resident.detail.nbytes for resident in panels if resident.detail is not None),
+        )
 
     @property
     def page_count(self) -> int:

@@ -295,3 +295,17 @@ def test_overlap_toggle_recolors_the_displayed_detail(
         window.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.setQuitOnLastWindowClosed(quit_on_close)
+
+
+def test_gpu_memory_readout_text() -> None:
+    pytest.importorskip("PySide6")
+    from astromosaic.ui.gpu_mosaic import GpuResources
+    from astromosaic.ui.sky_viewport import format_bytes, resources_text
+
+    assert format_bytes(412 * 1024**2) == "412 MiB"
+    assert format_bytes(6 * 1024**3) == "6.0 GiB"
+    resources = GpuResources("GPU", 6 * 1024**3, 23, 30 * 1024**2, 200 * 1024**2, 9, 1024**2, 0)
+    text = resources_text(resources)
+    assert text.splitlines()[1] == "Textures: 231 MiB of a 6.0 GiB budget"
+    assert "23 panels" in text and "9 pages" in text and "Detail grids" not in text
+    assert "Detail grids: 2 MiB" in resources_text(replace(resources, detail_bytes=2 * 1024**2))
