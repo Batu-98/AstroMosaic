@@ -21,7 +21,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QPalette
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
 from scipy.ndimage import gaussian_filter
 
 from astromosaic.astrometry import astap_probe
@@ -47,6 +47,8 @@ from astromosaic.ui.plate_solve_settings import PlateSolveSettings
 from astromosaic.ui.preview_gl import OpenGLPreview
 from astromosaic.ui.project_settings import CompositionSettings, ProjectSettings
 from astromosaic.ui.project_window import ProjectWindow
+
+GPU_MOSAIC: dict[str, object] = {}
 
 
 def make_project(directory: Path) -> tuple[Path, Path]:
@@ -116,25 +118,65 @@ def wait_for(
         raise TimeoutError(f"Desktop check timed out. Last status: {window.status.text()}")
 
 
-def export(window: ProjectWindow, destination: Path) -> None:
+def click_when_ready(window: ProjectWindow, button: QPushButton) -> None:
+    """Press a job button once panel inspection and earlier jobs have finished."""
+    wait_for(window, lambda: window.job is None and window._inspection_job is None)
+    assert button.isEnabled(), (button.text(), window.grid_summary.text())
+    button.click()
+
+
+def export(window: ProjectWindow, destination: Path, *, wait: bool = True) -> None:
     from astromosaic.ui.export_review import FITS, TIFF, XISF
 
-    output = next(item for item in (FITS, TIFF, XISF) if destination.suffix.lower() in item.suffixes)
+    output = next(
+        item for item in (FITS, TIFF, XISF) if destination.suffix.lower() in item.suffixes
+    )
     with (
         patch.object(QFileDialog, "getSaveFileName", return_value=(str(destination), "")),
         patch.object(window, "_confirm_export_review", return_value=output),
     ):
-        window.start_button.click()
-        wait_for(window, lambda: window.job is None)
+        click_when_ready(window, window.start_button)
+        if wait:
+            wait_for(window, lambda: window.job is None)
+        else:  # the export review job runs first; keep its dialog patched until rendering
+            wait_for(window, lambda: window.status.text().startswith("Rendering "))
+
+
+def check_gpu_mosaic(window: ProjectWindow) -> dict[str, object]:
+    """Report the R4a GPU mosaic viewer state after an OpenGL sky preview."""
+    viewport = window.viewport
+    view = viewport.gpu_view
+    frame = viewport.frame
+    assert view is not None and frame is not None
+    scene = frame.gpu_scene
+    if scene is not None:
+        assert not view.grabFramebuffer().isNull()
+        wait_for(window, lambda: view.scene_active or bool(view.scene_reason))
+        QCoreApplication.processEvents()  # the readout follows the paint through a queued signal
+    resources = view.gpu_resources
+    return {
+        "scene": scene is not None,
+        "scene_active": view.scene_active,
+        "reason": view.scene_reason,
+        "renderer": None if resources is None else resources.renderer,
+        "texture_bytes": None if resources is None else resources.texture_bytes,
+        "budget": None if resources is None else resources.budget,
+        "readout": viewport._backend.text(),
+    }
 
 
 def check_layer(window: ProjectWindow, directory: Path, layer: Layer, backend: str) -> int:
     window.layer_box.setCurrentText(layer.capitalize())
-    window.preview_button.click()
+    # The fixture fits at full preview resolution once the scale is 100% (default 50%).
+    resolution = window.viewport.resolution_box
+    resolution.setCurrentIndex(resolution.findData(100))
+    click_when_ready(window, window.preview_button)
     wait_for(window, lambda: window.job is None)
     frame = window.viewport.frame
     assert frame is not None and frame.has_coverage, window.status.text()
     assert window.viewport.backend == backend
+    if backend == "OpenGL" and layer == "sky":
+        GPU_MOSAIC.update(check_gpu_mosaic(window))
     canvas = window.viewport.canvas
     if isinstance(canvas, OpenGLPreview):
         assert canvas.isValid() and not canvas.grabFramebuffer().isNull()
@@ -152,7 +194,11 @@ def check_layer(window: ProjectWindow, directory: Path, layer: Layer, backend: s
     wait_for(window, lambda: window.job is None)
     assert window.status.text().startswith(f"Saved {path.name}"), window.status.text()
     reference = preview_project_layer(window.project, layer, JobContext())
-    assert reference.output_size == frame.size  # This fixture fits at full preview resolution.
+    assert reference.output_size == frame.size, (
+        reference.output_size,
+        frame.size,
+        frame.output_size,
+    )
     with open_panel(path) as reopened:
         tile = reopened.read_tile(Region(0, 0, *reference.output_size))
         np.testing.assert_array_equal(tile.pixels, reference.tile.pixels)
@@ -237,12 +283,12 @@ def check_project(window: ProjectWindow, directory: Path, backend: str) -> dict[
     covered = {layer: check_layer(window, directory, layer, backend) for layer in layers}
 
     slow = directory / "Cancel.astromosaic"
-    large = replace(window.project.render, size=(1536, 1024), tile_size=16)
+    large = replace(window.project.render, size=(4096, 3072), tile_size=16)
     save_project(slow, replace(window.project, render=large))
     window.layer_box.setCurrentText("Sky")
     open_project(slow)
     destination = directory / "cancelled.fits"
-    export(window, destination)
+    export(window, destination, wait=False)
     wait_for(window, lambda: window.status.text().startswith("Rendering "))
     assert list(directory.glob("*.part")) and not destination.exists()
     assert window.cancel_button.isEnabled() and window.job is not None
@@ -282,7 +328,7 @@ def check_zea(window: ProjectWindow, directory: Path, backend: str) -> int:
     assert window.status.text() == f"Opened {manifest.name}.", window.status.text()
     assert window.project.render.projection == "ZEA"
 
-    window.preview_button.click()
+    click_when_ready(window, window.preview_button)
     wait_for(window, lambda: window.job is None)
     frame = window.viewport.frame
     assert frame is not None and frame.has_coverage, window.status.text()
@@ -308,11 +354,12 @@ def check_xisf(window: ProjectWindow, directory: Path, backend: str) -> int:
     reference = preview_project_layer(project, "sky", JobContext())
     destination = directory / "Interchange sky.xisf"
     with (
-        patch.object(QFileDialog, "getSaveFileName",
-                     return_value=(str(destination.with_suffix("")), "")) as dialog,
+        patch.object(
+            QFileDialog, "getSaveFileName", return_value=(str(destination.with_suffix("")), "")
+        ) as dialog,
         patch.object(window, "_confirm_export_review", return_value=XISF),
     ):
-        window.start_button.click()
+        click_when_ready(window, window.start_button)
         wait_for(window, lambda: window.job is None)
         assert "*.xisf" in dialog.call_args.args[-1]
     wait_for(window, lambda: window.job is None)
@@ -328,7 +375,7 @@ def check_xisf(window: ProjectWindow, directory: Path, backend: str) -> int:
     assert window.panels.cell(0, "WCS").data() == "Embedded"
     panel = replace(window.project.panels[0], foreground_override="sky-only")
     window._set_project(replace(window.project, panels=(panel,)), None)
-    window.preview_button.click()
+    click_when_ready(window, window.preview_button)
     wait_for(window, lambda: window.job is None)
     frame = window.viewport.frame
     assert frame is not None and frame.has_coverage, window.status.text()
@@ -371,7 +418,7 @@ def check_bands(window: ProjectWindow, directory: Path, backend: str) -> int:
     assert not window.start_button.isEnabled()
     window.band_box.setCurrentIndex(window.band_box.findData("O III"))
     assert window.start_button.isEnabled() and "O III" in window.grid_summary.text()
-    window.preview_button.click()
+    click_when_ready(window, window.preview_button)
     wait_for(window, lambda: window.job is None)
     frame = window.viewport.frame
     assert frame is not None and frame.has_coverage, window.status.text()
@@ -636,7 +683,7 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
     reopened = load_project(manifest)
     assert reopened == window.project
     window._set_project(reopened, manifest)
-    window.preview_button.click()
+    click_when_ready(window, window.preview_button)
     wait_for(window, lambda: window.job is None)
     assert window.viewport.frame is not None, window.status.text()
     exported = directory / "solved-mosaic.fits"
@@ -693,6 +740,7 @@ def frozen_check(backend: str, solve_fixtures: Path | None) -> None:
                     "xisf_covered_pixels": xisf,
                     "zea_covered_pixels": zea,
                     "band_covered_pixels": band,
+                    "gpu_mosaic": GPU_MOSAIC or None,
                 }
             )
         )
@@ -749,6 +797,12 @@ def check_bundle(bundle: Path, probe: Path, backend: str, solve_fixtures: Path |
         assert report["xisf_covered_pixels"] == report["covered_pixels"]["sky"]
         assert report["zea_covered_pixels"] > 0
         assert report["band_covered_pixels"] == 191
+        if backend == "OpenGL":
+            gpu = report["gpu_mosaic"]
+            assert gpu["scene"] and gpu["scene_active"], gpu
+            # The small fixture fits zoomed in, so the readout may name native samples.
+            assert gpu["texture_bytes"] > 0 and gpu["renderer"], gpu
+            assert gpu["readout"].startswith("OpenGL · ") and " / " in gpu["readout"], gpu
         if solve_fixtures is not None:
             assert report["plate_solve"]["fallback"] == "gaia-dr3"
         print(result.stdout.strip())
