@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.wcs.utils import wcs_to_celestial_frame
 
 from astromosaic.core import Region
 from astromosaic.geometry import PanelGeometry, SkyProjection, sky_output_wcs
+from astromosaic.geometry.node_grid import PanelNodeGrid
+from astromosaic.pipeline.gpu_scene import GpuPanel, GpuScene, PanelWarp
 
 WIDTH, HEIGHT = 6000, 4000
 
@@ -58,3 +61,40 @@ def _output(
         projection=projection,
     )
     return _geometry(wcs)
+
+
+def detail_scene(levels: bool = False) -> tuple[GpuScene, PanelGeometry]:
+    """The wide SIP panel on a 24x reduced ZEA overview, with exact (override) cells.
+
+    ``levels`` gives the panel a level-16 image of ones for color renders.
+    """
+    panel = _wide_sip_panel()
+    size, raster = (9600, 6400), (400, 267)
+    target = _output(panel, "ZEA", size)
+    scale = (size[0] / raster[0], size[1] / raster[1])
+    grid = PanelNodeGrid.build(target, panel, Region(0, 0, *raster), scale, spacing=8)
+    shape = (-(-HEIGHT // 16), -(-WIDTH // 16))
+    pixels = np.ones((*shape, 3), np.float32) if levels else np.zeros((1, 1, 3), np.float32)
+    valid = np.ones(pixels.shape[:2], np.bool_)
+    gpu_panel = GpuPanel(pixels, valid, 16, (WIDTH, HEIGHT), grid, warp=PanelWarp(panel))
+    return GpuScene(raster, size, (gpu_panel,), target), panel
+
+
+def exact_cell_center(scene: GpuScene) -> tuple[int, int]:
+    """Output pixel at the center of an exact cell that lies well inside the detector."""
+    grid = scene.panels[0].grid
+    cells = np.argwhere(grid.cells > 0)
+    half = grid.spacing // 2
+    raster_x = (cells[:, 1] + grid.first_cell[0]) * grid.spacing - grid.phase[0] + half
+    raster_y = (cells[:, 0] + grid.first_cell[1]) * grid.spacing - grid.phase[1] + half
+    x, y, usable = grid.evaluate(raster_x.astype(np.int64), raster_y.astype(np.int64))
+    inside = np.flatnonzero(
+        usable & (x > 400) & (x < WIDTH - 400) & (y > 400) & (y < HEIGHT - 400)
+    )
+    assert inside.size, "The reduced overview has no exact cells on the detector."
+    chosen = inside[inside.size // 2]
+    scale = scene.raster_scale
+    return (
+        round((raster_x[chosen] + 0.5) * scale[0] - 0.5),
+        round((raster_y[chosen] + 0.5) * scale[1] - 0.5),
+    )

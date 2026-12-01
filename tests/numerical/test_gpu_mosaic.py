@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic, sleep
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -14,14 +15,20 @@ from mosaic_reference import CENTER, SCALE_ARCSEC
 from numpy.typing import NDArray
 from photo_reference import write_photo_panels
 from scipy.ndimage import binary_dilation, binary_erosion
-from warp_reference import _geometry, _output, _wide_sip_panel
+from warp_reference import (
+    _geometry,
+    _output,
+    _wide_sip_panel,
+    detail_scene,
+    exact_cell_center,
+)
 
 from astromosaic.core import Region, Tile
 from astromosaic.geometry import PanelGeometry, sky_output_wcs
 from astromosaic.geometry.node_grid import PanelNodeGrid
 from astromosaic.geometry.warp import TileWarp
 from astromosaic.photometry import PanelCorrection
-from astromosaic.pipeline.gpu_scene import GpuLevel
+from astromosaic.pipeline.gpu_scene import GpuLevel, build_detail, detail_request
 from astromosaic.pipeline.mosaic import RenderSpec, preview_mosaic
 from astromosaic.resampling import sample_visual, source_window
 
@@ -476,3 +483,62 @@ def test_default_budget_follows_dedicated_video_memory(compositor: GpuMosaicComp
     from astromosaic.ui.gpu_mosaic import DEFAULT_TEXTURE_BUDGET, MAX_TEXTURE_BUDGET
 
     assert compositor.texture_budget in range(DEFAULT_TEXTURE_BUDGET // 2, MAX_TEXTURE_BUDGET + 1)
+
+
+def test_detail_grids_make_close_views_exact(compositor: GpuMosaicCompositor) -> None:
+    scene, panel = detail_scene(levels=True)
+    assert scene.target is not None
+    x, y = exact_cell_center(scene)
+    visible = Region(x - 160, y - 100, 320, 200)
+    sx, sy = scene.raster_scale
+
+    def view(region: Region, mode: Literal["color", "coordinates"]) -> NDArray[np.float32]:
+        # Framebuffer pixel (i, j) shows output pixel (region.x + i, region.y + j).
+        origin = ((region.x + 0.5) / sx - 0.5, (region.y + 0.5) / sy - 0.5)
+        size = (region.width, region.height)
+        return compositor.render(size, origin, (1 / sx, 1 / sy), mode=mode).reshape(-1, 4)
+
+    def exact(region: Region) -> tuple[NDArray[np.float64], ...]:
+        warp = TileWarp.from_region(scene.target, region, always=True)  # type: ignore[arg-type]
+        assert warp is not None
+        return warp.in_panel(panel)
+
+    compositor.set_panels(scene.panels)
+    ex, ey, usable = exact(visible)
+    # The overview grid holds one source position per raster pixel in exact cells.
+    coarse = view(visible, "coordinates")
+    mapped = (coarse[:, 2] == 1.0) & usable
+    assert np.hypot(coarse[mapped, 0] - ex[mapped], coarse[mapped, 1] - ey[mapped]).max() > 1.0
+
+    request = detail_request(scene, visible, 1.0)
+    assert request is not None
+    detail = build_detail(scene, *request)
+    before = compositor.texture_bytes
+    compositor.set_detail(detail)
+    assert compositor.detail is detail and compositor.texture_bytes > before
+    fine = view(visible, "coordinates")
+    mapped = fine[:, 2] == 1.0
+    np.testing.assert_array_equal(mapped, usable)
+    error = np.hypot(fine[mapped, 0] - ex[mapped], fine[mapped, 1] - ey[mapped])
+    assert float(error.max()) <= COORDINATE_TOLERANCE
+
+    # A wider view crosses the detail window: each pixel is drawn once, without gaps.
+    wide = Region(x - 1200, y - 700, 2400, 1400)
+    alpha = view(wide, "color")[:, 3].reshape(wide.height, wide.width)
+    assert set(np.unique(alpha).tolist()) <= {0.0, 1.0}
+    wx, wy, mapped = exact(wide)
+    width, height = scene.panels[0].source_size
+    covered = mapped & (wx > 0) & (wx < width - 1) & (wy > 0) & (wy < height - 1)
+    # Away from the level-16 support band at the detector edge.
+    interior = binary_erosion(covered.reshape(wide.height, wide.width), iterations=40)
+    rows, columns = np.indices(interior.shape)
+    window = detail.window  # detail raster indices are output pixels at step 1
+    inside = (
+        (columns + wide.x >= window.x) & (columns + wide.x < window.x + window.width)
+        & (rows + wide.y >= window.y) & (rows + wide.y < window.y + window.height)
+    )
+    assert (interior & inside).sum() > 50_000 and (interior & ~inside).sum() > 50_000
+    assert (alpha[interior] == 1.0).all()
+
+    compositor.set_panels(scene.panels)
+    assert compositor.detail is None and compositor.texture_bytes == before

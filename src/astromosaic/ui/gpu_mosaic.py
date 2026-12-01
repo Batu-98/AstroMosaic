@@ -32,7 +32,7 @@ from shiboken6 import VoidPtr, isValid
 
 from astromosaic.geometry.node_grid import MISSING, MISSING_LIMIT, PanelNodeGrid
 from astromosaic.photometry import PanelCorrection
-from astromosaic.pipeline.gpu_scene import GpuLevel, GpuPanel
+from astromosaic.pipeline.gpu_scene import GpuDetail, GpuLevel, GpuPanel
 
 __all__ = ["GpuMosaicCompositor", "GpuMosaicUnavailable", "GpuPanel", "offscreen_compositor"]
 
@@ -79,6 +79,12 @@ uniform float gain;
 uniform vec3 background;
 uniform int mono;
 uniform int mode;
+// Detail window: both passes compute the same detail raster position, so the overview
+// pass (clipMode -1) and the detail pass (clipMode 1) draw complementary fragments.
+uniform vec2 clipOrigin;
+uniform vec2 clipStep;
+uniform vec4 clipWindow;
+uniform int clipMode;
 out vec4 result;
 
 const float MISSING_LIMIT = {MISSING_LIMIT:.1e};
@@ -127,6 +133,13 @@ float normalized(float value, float length) {{
 }}
 
 void main() {{
+    if (clipMode != 0) {{
+        vec2 q = clipOrigin + (gl_FragCoord.xy - 0.5) * clipStep;
+        bool inside = all(greaterThanEqual(q, clipWindow.xy)) && all(lessThan(q, clipWindow.zw));
+        if (inside != (clipMode > 0)) {{
+            discard;
+        }}
+    }}
     vec2 raster = viewOrigin + (gl_FragCoord.xy - 0.5) * viewStep;
     vec2 source;
     if (!sourcePixel(raster, source)) {{
@@ -236,24 +249,46 @@ class _Page:
                 texture.destroy()
 
 
-@dataclass(slots=True)
-class _Resident:
-    panel: GpuPanel
-    geometry: tuple[QOpenGLTexture, QOpenGLTexture, QOpenGLTexture]  # nodes, cells, atlas
-    base: _Page
+@dataclass(frozen=True, slots=True)
+class _Geometry:
+    """A node grid on the GPU: node, cell-state and override atlas textures."""
+
+    grid: PanelNodeGrid
+    textures: tuple[QOpenGLTexture, QOpenGLTexture, QOpenGLTexture]
     atlas_columns: int
-    pages: dict[tuple[int, int, int], _Page] = field(default_factory=dict)  # level, col, row
-    pending: dict[tuple[int, int, int], Future[_Prepared]] = field(default_factory=dict)
 
     @property
     def nbytes(self) -> int:
-        geometry = sum(_texture_bytes(texture) for texture in self.geometry)
-        return geometry + self.base.nbytes + sum(page.nbytes for page in self.pages.values())
+        return sum(_texture_bytes(texture) for texture in self.textures)
 
     def destroy(self) -> None:
-        for texture in self.geometry:
+        for texture in self.textures:
             if isValid(texture):
                 texture.destroy()
+
+
+@dataclass(slots=True)
+class _Resident:
+    panel: GpuPanel
+    geometry: _Geometry
+    base: _Page
+    pages: dict[tuple[int, int, int], _Page] = field(default_factory=dict)  # level, col, row
+    pending: dict[tuple[int, int, int], Future[_Prepared]] = field(default_factory=dict)
+    detail: _Geometry | None = None  # finer grid inside the compositor's detail window
+
+    @property
+    def nbytes(self) -> int:
+        geometry = self.geometry.nbytes + (self.detail.nbytes if self.detail else 0)
+        return geometry + self.base.nbytes + sum(page.nbytes for page in self.pages.values())
+
+    def drop_detail(self) -> None:
+        if self.detail is not None:
+            self.detail.destroy()
+            self.detail = None
+
+    def destroy(self) -> None:
+        self.geometry.destroy()
+        self.drop_detail()
         self.base.destroy()
         for page in self.pages.values():
             page.destroy()
@@ -299,6 +334,14 @@ def _scissor(
     if x1 <= x0 or y1 <= y0:
         return None
     return x0, y0, x1 - x0, y1 - y0
+
+
+def _intersect(
+    a: tuple[int, int, int, int], b: tuple[int, int, int, int]
+) -> tuple[int, int, int, int] | None:
+    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
+    x1, y1 = min(a[0] + a[2], b[0] + b[2]), min(a[1] + a[3], b[1] + b[3])
+    return None if x1 <= x0 or y1 <= y0 else (x0, y0, x1 - x0, y1 - y0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +408,7 @@ class GpuMosaicCompositor:
         if not self._vao.create():
             raise GpuMosaicUnavailable("OpenGL could not create the mosaic vertex array.")
         self._panels: list[_Resident] = []
+        self._detail: GpuDetail | None = None
         self._frames = 0
         self.complete = True  # the last color accumulate drew every wanted page
         self.drawn_factors: tuple[int, ...] = ()  # level factor per drawn panel, last call
@@ -421,6 +465,7 @@ class GpuMosaicCompositor:
         for resident in self._panels:
             resident.destroy()
         self._panels.clear()
+        self._detail = None
 
     def release(self) -> None:
         self.clear()
@@ -487,11 +532,10 @@ class GpuMosaicCompositor:
             color, alpha, owned[:2], owned, factor, prepared.level_size, nbytes, self._frames
         )
 
-    def _upload(self, panel: GpuPanel) -> _Resident:
+    def _geometry(self, grid: PanelNodeGrid) -> _Geometry:
         kind = QOpenGLTexture.TextureFormat
         pixel = QOpenGLTexture.PixelFormat
         number = QOpenGLTexture.PixelType
-        grid = panel.grid
         atlas, columns = _atlas(grid)
         textures: list[QOpenGLTexture] = []
         try:
@@ -501,16 +545,50 @@ class GpuMosaicCompositor:
                 (atlas, (kind.RG32F, pixel.RG, number.Float32)),
             ):
                 textures.append(self._texture(data, *layout))
-            height, width = panel.valid.shape
-            base = self._page(
-                _prepare_page(panel.pixels, panel.valid, (0, 0, width, height)), panel.factor
-            )
         except GpuMosaicUnavailable:
             for texture in textures:
                 texture.destroy()
             raise
         nodes, cells, overrides = textures
-        return _Resident(panel, (nodes, cells, overrides), base, columns)
+        return _Geometry(grid, (nodes, cells, overrides), columns)
+
+    def _upload(self, panel: GpuPanel) -> _Resident:
+        geometry = self._geometry(panel.grid)
+        try:
+            height, width = panel.valid.shape
+            base = self._page(
+                _prepare_page(panel.pixels, panel.valid, (0, 0, width, height)), panel.factor
+            )
+        except GpuMosaicUnavailable:
+            geometry.destroy()
+            raise
+        return _Resident(panel, geometry, base)
+
+    @property
+    def detail(self) -> GpuDetail | None:
+        return self._detail
+
+    def set_detail(self, detail: GpuDetail | None) -> None:
+        """Use finer node grids inside the detail window; None keeps the overview grids.
+
+        ``detail.grids`` follows the panels of the last `set_panels` call.
+        """
+        for resident in self._panels:
+            resident.drop_detail()
+        self._detail = None
+        if detail is None:
+            return
+        if len(detail.grids) != len(self._panels):
+            raise ValueError("The detail grids do not match the resident panels.")
+        try:
+            for resident, grid in zip(self._panels, detail.grids, strict=True):
+                if grid is not None:
+                    resident.detail = self._geometry(grid)
+        except GpuMosaicUnavailable:
+            for resident in self._panels:
+                resident.drop_detail()
+            raise
+        self._detail = detail
 
     def accumulate(
         self,
@@ -545,6 +623,7 @@ class GpuMosaicCompositor:
                 raise GpuMosaicUnavailable("OpenGL could not bind the mosaic shader.")
             self._vao.bind()
             top = max((self._panels[i].panel.weight for i in chosen), default=1.0) or 1.0
+            clip = self._detail_clip(size, view_origin, view_step)
             for index in chosen:
                 resident = self._panels[index]
                 # The grid region bounds the panel on the raster, so this cheap test skips
@@ -564,9 +643,25 @@ class GpuMosaicCompositor:
                     if pages is not None:
                         draws = pages
                 for page, scissor in draws:
-                    if scissor is not None:
-                        gl.glScissor(*scissor)
-                        self._draw(resident, page, view_origin, view_step, mode, top)
+                    if scissor is None:
+                        continue
+                    gl.glScissor(*scissor)
+                    if clip is None or resident.detail is None:
+                        self._draw(
+                            resident, resident.geometry, page, view_origin, view_step, mode, top, 0
+                        )
+                        continue
+                    detail_origin, detail_step, inside = clip
+                    self._draw(
+                        resident, resident.geometry, page, view_origin, view_step, mode, top, -1
+                    )
+                    both = _intersect(scissor, inside)
+                    if both is not None:
+                        gl.glScissor(*both)
+                        self._draw(
+                            resident, resident.detail, page, detail_origin, detail_step, mode,
+                            top, 1,
+                        )
                 if draws:  # no pages means the detector itself is off screen
                     factors.append(draws[0][0].factor)
             self._vao.release()
@@ -581,6 +676,37 @@ class GpuMosaicCompositor:
         error = gl.glGetError()
         if error:
             raise GpuMosaicUnavailable(f"OpenGL mosaic render failed (0x{error:04x}).")
+
+    def _detail_clip(
+        self, size: tuple[int, int], origin: tuple[float, float], step: tuple[float, float]
+    ) -> tuple[tuple[float, float], tuple[float, float], tuple[int, int, int, int]] | None:
+        """Detail view mapping and the framebuffer rectangle of the detail window.
+
+        Sets the clip uniforms both passes share. None when no detail window is visible.
+        """
+        detail = self._detail
+        if detail is None:
+            return None
+        kx, ky = detail.raster_scale
+        detail_origin = ((origin[0] + 0.5) * kx - 0.5, (origin[1] + 0.5) * ky - 0.5)
+        detail_step = (step[0] * kx, step[1] * ky)
+        window = detail.window
+        xs = (np.array([window.x, window.x + window.width]) - detail_origin[0]) / detail_step[0]
+        ys = (np.array([window.y, window.y + window.height]) - detail_origin[1]) / detail_step[1]
+        inside = _scissor(xs, ys, size, margin=1.0)
+        if inside is None:
+            return None
+        gl, location = self._gl, self._program.uniformLocation
+        gl.glUniform2f(location(b"clipOrigin"), *detail_origin)
+        gl.glUniform2f(location(b"clipStep"), *detail_step)
+        gl.glUniform4f(
+            location(b"clipWindow"),
+            float(window.x),
+            float(window.y),
+            float(window.x + window.width),
+            float(window.y + window.height),
+        )
+        return detail_origin, detail_step, inside
 
     def _wanted_level(
         self, panel: GpuPanel, view_step: tuple[float, float]
@@ -814,15 +940,17 @@ class GpuMosaicCompositor:
     def _draw(
         self,
         resident: _Resident,
+        geometry: _Geometry,
         page: _Page,
         view_origin: tuple[float, float],
         view_step: tuple[float, float],
         mode: str,
         top_weight: float,
+        clip_mode: int,
     ) -> None:
         gl, program, panel = self._gl, self._program, resident.panel
-        grid = panel.grid
-        textures = (*resident.geometry, page.image, page.validity)
+        grid = geometry.grid
+        textures = (*geometry.textures, page.image, page.validity)
         names = (b"nodes", b"cells", b"overrides", b"image", b"validity")
         for unit, (name, texture) in enumerate(zip(names, textures, strict=True)):
             texture.bind(unit)
@@ -832,7 +960,8 @@ class GpuMosaicCompositor:
         gl.glUniform1i(location(b"spacing"), grid.spacing)
         gl.glUniform2i(location(b"phase"), *grid.phase)
         gl.glUniform2i(location(b"firstCell"), *grid.first_cell)
-        gl.glUniform1i(location(b"atlasColumns"), resident.atlas_columns)
+        gl.glUniform1i(location(b"atlasColumns"), geometry.atlas_columns)
+        gl.glUniform1i(location(b"clipMode"), clip_mode)
         gl.glUniform2f(location(b"viewOrigin"), *view_origin)
         gl.glUniform2f(location(b"viewStep"), *view_step)
         gl.glUniform1f(location(b"factor"), float(page.factor))

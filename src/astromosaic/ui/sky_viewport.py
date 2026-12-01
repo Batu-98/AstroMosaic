@@ -41,6 +41,7 @@ from astromosaic.display import (
 )
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.photometry.photo import PhotoTone
+from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE
 from astromosaic.ui.appearance import ResponsiveRow
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
@@ -331,6 +332,50 @@ class SkyViewport(QWidget):
             bounded_width,
             bounded_height,
         )
+
+    def _visible_output(self) -> Region | None:
+        """Output pixels under the visible part of the canvas."""
+        frame = self._frame
+        if frame is None:
+            return None
+        image = self.image_rect()
+        visible = image.intersected(QRectF(self.canvas.rect()))
+        if visible.isEmpty():
+            return None
+        size = frame.output_size
+        start = output_point(visible.topLeft(), image, size)
+        end = output_point(visible.bottomRight(), image, size)
+        left, top = max(0, floor(start.x())), max(0, floor(start.y()))
+        right, bottom = min(size[0], ceil(end.x())), min(size[1], ceil(end.y()))
+        if right <= left or bottom <= top:
+            return None
+        return Region(left, top, right - left, bottom - top)
+
+    def scene_detail_request(self) -> tuple[GpuScene, Region, int] | None:
+        """Scene, output window and step of the GPU detail grids this view still needs."""
+        gl, frame = self._gl, self._frame
+        if gl is None or self.canvas is not gl or frame is None or not gl.scene_active:
+            return None
+        scene = frame.gpu_scene
+        visible = self._visible_output()
+        image = self.image_rect()
+        if scene is None or visible is None or image.isEmpty():
+            return None
+        output_per_pixel = frame.output_size[0] / (
+            image.width() * self.canvas.devicePixelRatioF()
+        )
+        request = detail_request(scene, visible, output_per_pixel)
+        if request is None:
+            return None
+        window, step = request
+        current = gl.scene_detail
+        if current is not None and current.covers(visible, step):
+            return None
+        return scene, window, step
+
+    def set_scene_detail(self, detail: GpuDetail) -> None:
+        if self._gl is not None:
+            self._gl.set_scene_detail(detail)
 
     def _configure_canvas(self, canvas: QWidget) -> None:
         self._pages.addWidget(canvas)

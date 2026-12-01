@@ -23,7 +23,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from shiboken6 import VoidPtr
 
 from astromosaic.display import DisplayFrame
-from astromosaic.pipeline.gpu_scene import GpuScene
+from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
 from astromosaic.ui.gpu_mosaic import (
     GpuMosaicCompositor,
     GpuMosaicUnavailable,
@@ -156,6 +156,7 @@ class OpenGLPreview(QOpenGLWidget):
         self._resolve: QOpenGLShaderProgram | None = None
         self._accumulation: QOpenGLFramebufferObject | None = None
         self._scene: GpuScene | None = None
+        self._detail: GpuDetail | None = None  # wanted detail grids of the current scene
         self._scene_failed = False
         self.scene_reason = ""
         self.scene_upload_seconds = 0.0
@@ -172,6 +173,20 @@ class OpenGLPreview(QOpenGLWidget):
             and frame.gpu_scene is self._scene
             and not self._scene_failed
         )
+
+    @property
+    def scene_detail(self) -> GpuDetail | None:
+        """The detail grids set for the displayed scene, drawn from the next paint."""
+        detail = self._detail
+        frame = self._frame
+        if detail is None or frame is None or detail.scene is not frame.gpu_scene:
+            return None
+        return detail
+
+    def set_scene_detail(self, detail: GpuDetail | None) -> None:
+        """Use finer node grids of the displayed scene inside their window."""
+        self._detail = detail
+        self.update()
 
     @property
     def texture_bytes(self) -> int:
@@ -357,6 +372,9 @@ class OpenGLPreview(QOpenGLWidget):
             if target is None or (target.width(), target.height()) != device:
                 self._accumulation = None
                 target = self._accumulation = accumulation_target(device)
+            detail = self.scene_detail
+            if compositor.detail is not detail:
+                compositor.set_detail(detail)
             if not target.bind():
                 raise GpuMosaicUnavailable("OpenGL could not bind the accumulation target.")
             functions.glViewport(0, 0, *device)

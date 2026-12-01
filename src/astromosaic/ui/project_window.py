@@ -1,6 +1,7 @@
 """Desktop project and background render workflow."""
 
 import json
+import logging
 import re
 from argparse import Namespace
 from dataclasses import asdict, replace
@@ -91,6 +92,7 @@ from astromosaic.ui.mosaic_job import (
     PlateSolveJob,
     PreviewDetailJob,
     PreviewJob,
+    SceneDetailJob,
 )
 from astromosaic.ui.panel_links import PanelLinksDialog
 from astromosaic.ui.panel_table import VIEWS, PanelTable, panel_row
@@ -192,6 +194,7 @@ class ProjectWindow(QMainWindow):
         self._preview_needs_panels = True
         self._selected_sky_band: str | None = None
         self._detail_job: PreviewDetailJob | None = None
+        self._scene_detail_job: SceneDetailJob | None = None
         self._live_ready = False
         self._live_pending = False
         self._preview_timer = QTimer(self)
@@ -1979,10 +1982,36 @@ class ProjectWindow(QMainWindow):
         )
         self._launch_job(job, "Updating the preview for this window size…")
 
+    def _request_scene_detail(self) -> None:
+        """Build finer GPU node grids once a close view settles."""
+        if self._close_after_job or self._scene_detail_job is not None:
+            return
+        request = self.viewport.scene_detail_request()
+        if request is None:
+            return
+        job = self._scene_detail_job = SceneDetailJob(*request, self)
+        job.finished.connect(self._finish_scene_detail)
+        job.start()
+
+    @Slot()
+    def _finish_scene_detail(self) -> None:
+        job, self._scene_detail_job = self._scene_detail_job, None
+        assert job is not None
+        if job.result is not None and not job.cancellation_requested:
+            self.viewport.set_scene_detail(job.result)
+        elif job.error is not None:
+            logging.getLogger(__name__).info("GPU detail grids failed. %s", job.error)
+        job.deleteLater()
+        if self._close_after_job:
+            self._finish_close_if_ready()
+        elif job.error is None and self.pages.currentIndex() == _PREVIEW:
+            self._request_scene_detail()  # the view may have moved meanwhile
+
     @Slot()
     def _request_detail(self) -> None:
         if self.pages.currentIndex() != _PREVIEW:
             return
+        self._request_scene_detail()
         window = self.viewport.visible_detail()
         if window is None:
             self.viewport.clear_detail()
@@ -2807,12 +2836,16 @@ class ProjectWindow(QMainWindow):
         if (
             self._close_after_job and not self._is_running()
             and self._inspection_job is None and self._detail_job is None
+            and self._scene_detail_job is None
         ):
             self._close_after_job = False
             QTimer.singleShot(0, self.close)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._is_running() or self._inspection_job is not None or self._detail_job is not None:
+        if (
+            self._is_running() or self._inspection_job is not None
+            or self._detail_job is not None or self._scene_detail_job is not None
+        ):
             self._close_after_job = True
             self._preview_timer.stop()
             self._adaptive_timer.stop()
@@ -2822,6 +2855,8 @@ class ProjectWindow(QMainWindow):
                 self._inspection_job.cancel()
             if self._detail_job is not None:
                 self._detail_job.cancel()
+            if self._scene_detail_job is not None:
+                self._scene_detail_job.cancel()
             event.ignore()
         elif self._confirm_discard():
             self._save_workspace()

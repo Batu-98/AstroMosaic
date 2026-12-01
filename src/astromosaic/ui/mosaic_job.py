@@ -27,6 +27,7 @@ from astromosaic.pipeline.foreground import (
     ForegroundGraphResiduals,
     ForegroundPairDiagnostic,
 )
+from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, build_detail
 from astromosaic.pipeline.masking import (
     DETECTION_EDGE,
     propose_mask,
@@ -396,6 +397,21 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
         display = normalize_preview(frame, levels=levels)
         context.check_cancelled()
         return display
+
+
+class SceneDetailJob(BackgroundJob[GpuDetail]):
+    """Build the GPU viewer's detail node grids for a close view (R4a)."""
+
+    label = "GPU detail grids"
+
+    def __init__(self, scene: GpuScene, window: Region, step: int, parent: QObject) -> None:
+        super().__init__(parent)
+        self.scene = scene
+        self.window = window
+        self.step = step
+
+    def perform(self, context: JobContext) -> GpuDetail:
+        return build_detail(self.scene, self.window, self.step, context)
 
 
 @dataclass(frozen=True, slots=True)

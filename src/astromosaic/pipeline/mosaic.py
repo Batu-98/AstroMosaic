@@ -44,7 +44,13 @@ from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_su
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock, fit_preview_grid
-from astromosaic.pipeline.gpu_scene import DEFAULT_SCENE_BYTES, GpuLevel, GpuPanel, GpuScene
+from astromosaic.pipeline.gpu_scene import (
+    DEFAULT_SCENE_BYTES,
+    GpuLevel,
+    GpuPanel,
+    GpuScene,
+    PanelWarp,
+)
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport
 from astromosaic.pipeline.photo_preparation import PhotoInputs as PhotoInputs
 from astromosaic.pipeline.photo_preparation import PhotoPreparation, SkyRenderIntent
@@ -1714,9 +1720,10 @@ def _gpu_scene(
                 panel.correction,
                 spacing,
                 finer,
+                PanelWarp(panel.geometry, shift, panel.footprint),
             )
         )
-    return GpuScene(raster, mosaic.size, tuple(panels)) if panels else None
+    return GpuScene(raster, mosaic.size, tuple(panels), mosaic.target) if panels else None
 
 
 def preview_mosaic(
