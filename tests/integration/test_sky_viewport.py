@@ -303,6 +303,8 @@ def test_gpu_memory_readout_text() -> None:
     from astromosaic.ui.sky_viewport import format_bytes, resources_text
 
     assert format_bytes(412 * 1024**2) == "412 MiB"
+    assert format_bytes(36944) == "37 KiB"
+    assert format_bytes(0) == "0 KiB"
     assert format_bytes(6 * 1024**3) == "6.0 GiB"
     resources = GpuResources("GPU", 6 * 1024**3, 23, 30 * 1024**2, 200 * 1024**2, 9, 1024**2, 0)
     text = resources_text(resources)

@@ -59,7 +59,9 @@ _ARROW_DIRECTIONS: dict[int, tuple[int, int]] = {
 
 
 def format_bytes(count: int) -> str:
-    """Bytes as MiB below one GiB and as GiB with one decimal above."""
+    """Bytes as KiB below one MiB, MiB below one GiB and GiB with one decimal above."""
+    if count < 1024**2:
+        return f"{-(-count // 1024)} KiB"  # round up, so a small resident scene never shows 0
     if count < 1024**3:
         return f"{count / 1024**2:.0f} MiB"
     return f"{count / 1024**3:.1f} GiB"
