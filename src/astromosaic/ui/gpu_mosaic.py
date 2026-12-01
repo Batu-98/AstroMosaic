@@ -34,7 +34,13 @@ from astromosaic.geometry.node_grid import MISSING, MISSING_LIMIT, PanelNodeGrid
 from astromosaic.photometry import PanelCorrection
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuLevel, GpuPanel
 
-__all__ = ["GpuMosaicCompositor", "GpuMosaicUnavailable", "GpuPanel", "offscreen_compositor"]
+__all__ = [
+    "GpuMosaicCompositor",
+    "GpuMosaicUnavailable",
+    "GpuPanel",
+    "offscreen_compositor",
+    "software_renderer",
+]
 
 _GL_RGBA = 0x1908
 _GL_FLOAT = 0x1406
@@ -187,6 +193,12 @@ void main() {{
     result = vec4(weight * value, weight);
 }}
 """
+
+
+def software_renderer(renderer: str) -> bool:
+    """True for a CPU OpenGL implementation, which the CPU preview outpaces."""
+    name = renderer.lower()
+    return any(software in name for software in _SOFTWARE_RENDERERS)
 
 
 class GpuMosaicUnavailable(RuntimeError):
@@ -407,9 +419,8 @@ class GpuMosaicCompositor:
         self._context = context
         self._gl: QOpenGLFunctions = context.functions()
         self.renderer = str(self._gl.glGetString(_GL_RENDERER) or "").strip()
-        renderer = self.renderer.lower()
-        if any(name in renderer for name in _SOFTWARE_RENDERERS):
-            raise GpuMosaicUnavailable(f"Software OpenGL renderer: {renderer}.")
+        if software_renderer(self.renderer):
+            raise GpuMosaicUnavailable(f"Software OpenGL renderer: {self.renderer}.")
         self.max_texture_size = int(cast(int, self._gl.glGetIntegerv(_GL_MAX_TEXTURE_SIZE)))
         self.page_size = min(page_size, self.max_texture_size - 1)
         self.texture_budget = (
@@ -692,8 +703,14 @@ class GpuMosaicCompositor:
                     if both is not None:
                         gl.glScissor(*both)
                         self._draw(
-                            resident, resident.detail, page, detail_origin, detail_step, mode,
-                            top, 1,
+                            resident,
+                            resident.detail,
+                            page,
+                            detail_origin,
+                            detail_step,
+                            mode,
+                            top,
+                            1,
                         )
                 if draws:  # no pages means the detector itself is off screen
                     factors.append(draws[0][0].factor)

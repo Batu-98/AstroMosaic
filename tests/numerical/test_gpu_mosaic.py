@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pytest
@@ -49,6 +49,11 @@ from astromosaic.ui.gpu_mosaic import (  # noqa: E402
     GpuPanel,
     offscreen_compositor,
 )
+
+if TYPE_CHECKING:
+    from astromosaic.display import DisplayFrame
+    from astromosaic.ui.preview_gl import OpenGLPreview
+    from astromosaic.ui.sky_viewport import SkyViewport
 
 COORDINATE_TOLERANCE = 0.05  # source pixels (R4a acceptance)
 
@@ -285,14 +290,44 @@ def test_gpu_scene_matches_the_cpu_photo_preview(
     assert float(np.percentile(error, 99)) < 2e-3
 
 
+def _matches_cpu(viewport: SkyViewport, view: OpenGLPreview, frame: DisplayFrame) -> int:
+    """Compare interior screen pixels with the CPU stretch of the frame; count the checks."""
+    from astromosaic.display import stretch_rgba
+    from astromosaic.ui.preview_gl import BACKGROUND_RGB
+
+    for _ in range(5):
+        QApplication.processEvents()
+    image = view.grabFramebuffer()
+    rect = viewport.image_rect()
+    expected = stretch_rgba(frame, viewport.midtones.value() / 100, preserve_tone=True)
+    ratio = image.width() / view.width()
+    width, height = frame.size
+    checked = 0
+    inside = binary_erosion(frame.rgba[..., 3] > 0, iterations=2)
+    for row in range(4, height - 4, 23):
+        for col in range(4, width - 4, 29):
+            if not inside[row, col]:
+                continue
+            x = (rect.x() + rect.width() * (col + 0.5) / width) * ratio
+            y = (rect.y() + rect.height() * (row + 0.5) / height) * ratio
+            if not (0 <= x < image.width() and 0 <= y < image.height()):
+                continue
+            color = image.pixelColor(int(x), int(y))
+            actual = (color.red(), color.green(), color.blue())
+            assert actual != BACKGROUND_RGB
+            # The GPU samples the panels at the screen pixel, not the frame's center.
+            np.testing.assert_allclose(actual, expected[row, col, :3], atol=6, rtol=0)
+            checked += 1
+    return checked
+
+
 def test_desktop_viewport_composites_the_scene_and_falls_back(
     compositor: GpuMosaicCompositor, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from PySide6.QtCore import QPointF
 
-    from astromosaic.display import normalize_preview, stretch_rgba
+    from astromosaic.display import normalize_preview
     from astromosaic.ui import preview_gl
-    from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
     from astromosaic.ui.sky_viewport import SkyViewport
 
     if not isinstance(QGuiApplication.instance(), QApplication):
@@ -310,30 +345,7 @@ def test_desktop_viewport_composites_the_scene_and_falls_back(
         viewport.move(screens[1].availableGeometry().topLeft())
 
     def check_against_cpu(view: OpenGLPreview) -> int:
-        for _ in range(5):
-            QApplication.processEvents()
-        image = view.grabFramebuffer()
-        rect = viewport.image_rect()
-        expected = stretch_rgba(frame, viewport.midtones.value() / 100, preserve_tone=True)
-        ratio = image.width() / view.width()
-        width, height = frame.size
-        checked = 0
-        inside = binary_erosion(frame.rgba[..., 3] > 0, iterations=2)
-        for row in range(4, height - 4, 23):
-            for col in range(4, width - 4, 29):
-                if not inside[row, col]:
-                    continue
-                x = (rect.x() + rect.width() * (col + 0.5) / width) * ratio
-                y = (rect.y() + rect.height() * (row + 0.5) / height) * ratio
-                if not (0 <= x < image.width() and 0 <= y < image.height()):
-                    continue
-                color = image.pixelColor(int(x), int(y))
-                actual = (color.red(), color.green(), color.blue())
-                assert actual != BACKGROUND_RGB
-                # The GPU samples the panels at the screen pixel, not the frame's center.
-                np.testing.assert_allclose(actual, expected[row, col, :3], atol=6, rtol=0)
-                checked += 1
-        return checked
+        return _matches_cpu(viewport, view, frame)
 
     try:
         viewport.show()
@@ -386,6 +398,79 @@ def test_desktop_viewport_composites_the_scene_and_falls_back(
         viewport.close()
         viewport.release_opengl()
         viewport.deleteLater()
+
+
+@pytest.mark.parametrize("failure", ["allocation", "render"])
+def test_desktop_viewport_falls_back_on_gpu_failures(
+    compositor: GpuMosaicCompositor,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Literal["allocation", "render"],
+) -> None:
+    """A texture allocation or render failure shows the CPU frame and frees GPU memory."""
+    from astromosaic.display import normalize_preview
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    if not isinstance(QGuiApplication.instance(), QApplication):
+        pytest.skip("Widgets need a QApplication.")
+    spec = RenderSpec(CENTER, (1500, 900), SCALE_ARCSEC)
+    preview = preview_mosaic(
+        write_photo_panels(tmp_path, spec), spec, allow_visual=True, gpu_scene=True
+    )
+    frame = normalize_preview(preview)
+    assert frame.gpu_scene is not None
+    calls = {"count": 0}
+    if failure == "allocation":
+        texture = GpuMosaicCompositor._texture
+
+        def fail_late(self: GpuMosaicCompositor, *args: object) -> object:
+            calls["count"] += 1
+            if calls["count"] > 4:  # after the first panel's geometry and base level
+                raise GpuMosaicUnavailable("OpenGL could not allocate a mosaic texture.")
+            return texture(self, *args)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(GpuMosaicCompositor, "_texture", fail_late)
+    else:
+
+        def fail_render(self: GpuMosaicCompositor, *args: object) -> None:
+            calls["count"] += 1
+            raise GpuMosaicUnavailable("OpenGL mosaic render failed (0x0505).")
+
+        monkeypatch.setattr(GpuMosaicCompositor, "accumulate", fail_render)
+    viewport = SkyViewport(use_gpu=True)
+    viewport.resize(900, 640)
+    screens = QGuiApplication.screens()
+    if len(screens) > 1:
+        viewport.move(screens[1].availableGeometry().topLeft())
+    try:
+        viewport.show()
+        viewport.set_frame(frame)
+        viewport.tone_box.setCurrentIndex(1)
+        view = viewport.gpu_view
+        assert view is not None
+        assert _matches_cpu(viewport, view, frame) > 100
+        assert calls["count"] > 0
+        assert not view.scene_active and view.texture_bytes == 0
+        assert view.gpu_resources is None and view.scene_reason
+        assert viewport.backend == "OpenGL" and not viewport.gpu_scene_enabled
+        # Later frames keep the CPU display without retrying the failed compositor.
+        before = calls["count"]
+        viewport.set_frame(replace(frame))
+        assert _matches_cpu(viewport, view, frame) > 100
+        assert calls["count"] == before and not view.scene_active
+    finally:
+        viewport.close()
+        viewport.release_opengl()
+        viewport.deleteLater()
+
+
+def test_software_renderers_are_rejected() -> None:
+    from astromosaic.ui.gpu_mosaic import software_renderer
+
+    for name in ("llvmpipe (LLVM 15.0.7, 256 bits)", "GDI Generic", "Google SwiftShader"):
+        assert software_renderer(name)
+    for name in ("NVIDIA GeForce RTX 4070/PCIe/SSE2", "AMD Radeon RX 7800 XT", "Intel(R) Arc(TM)"):
+        assert not software_renderer(name)
 
 
 def _paged_scene(
@@ -545,8 +630,10 @@ def test_detail_grids_make_close_views_exact(compositor: GpuMosaicCompositor) ->
     rows, columns = np.indices(interior.shape)
     window = detail.window  # detail raster indices are output pixels at step 1
     inside = (
-        (columns + wide.x >= window.x) & (columns + wide.x < window.x + window.width)
-        & (rows + wide.y >= window.y) & (rows + wide.y < window.y + window.height)
+        (columns + wide.x >= window.x)
+        & (columns + wide.x < window.x + window.width)
+        & (rows + wide.y >= window.y)
+        & (rows + wide.y < window.y + window.height)
     )
     assert (interior & inside).sum() > 50_000 and (interior & ~inside).sum() > 50_000
     assert (alpha[interior] == 1.0).all()
