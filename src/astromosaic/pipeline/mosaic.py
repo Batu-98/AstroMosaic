@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from functools import partial
 from importlib.metadata import version
 from math import ceil, isfinite, isqrt
 from pathlib import Path
@@ -1527,7 +1528,7 @@ def _preview_raster(
     visual_only: bool = False,
     adaptive_edge: int | None = None,
     resolution_scale: int = 100,
-    scene: GpuScene | None = None,
+    make_scene: Callable[[], GpuScene | None] | None = None,
 ) -> PreviewFrame:
     if not 1 <= resolution_scale <= 100:
         raise ValueError("The preview resolution scale must be between 1 and 100 percent.")
@@ -1549,13 +1550,20 @@ def _preview_raster(
     total = completed + size[0] * size[1] * samples**2
     if separate_reference:
         total += reference[0] * reference[1]
+    proxy = None
     if on_proxy is not None and completed:
         proxy = _preview_frame(mosaic, coarse, context, 0, total)
         if proxy.tile.valid.any():
-            on_proxy(
-                replace(proxy, fitted_grid=fitted_grid, visual_only=visual_only, gpu_scene=scene)
-            )
-        del proxy
+            proxy = replace(proxy, fitted_grid=fitted_grid, visual_only=visual_only)
+            on_proxy(proxy)
+        else:
+            proxy = None
+    # The scene's node grids take longer than the coarse proxy on large or distorted
+    # fields, so the proxy shows first and is sent again with the scene once it is ready.
+    scene = make_scene() if make_scene is not None else None
+    if on_proxy is not None and proxy is not None and scene is not None:
+        on_proxy(replace(proxy, gpu_scene=scene))
+    del proxy
     levels = None
     if separate_reference:
         baseline = _preview_frame(mosaic, reference, context, completed, total)
@@ -1777,13 +1785,6 @@ def preview_mosaic(
         raster = mosaic.raster()
         if window is not None:
             return replace(_preview_detail(raster, window, context), visual_only=mosaic.visual_only)
-        # The scene comes first, so the GPU viewer can show the first proxy at screen
-        # resolution while the CPU frames are still rendering.
-        scene = (
-            _gpu_scene(mosaic, _scene_raster(mosaic.size, adaptive_edge), context)
-            if gpu_scene
-            else None
-        )
         frame = _preview_raster(
             raster,
             context,
@@ -1792,7 +1793,11 @@ def preview_mosaic(
             visual_only=mosaic.visual_only,
             adaptive_edge=adaptive_edge,
             resolution_scale=resolution_scale,
-            scene=scene,
+            make_scene=(
+                partial(_gpu_scene, mosaic, _scene_raster(mosaic.size, adaptive_edge), context)
+                if gpu_scene
+                else None
+            ),
         )
         frame = replace(
             frame, suggested_crop=mosaic.suggested_crop, suggested_rotation=mosaic.suggested_rotation

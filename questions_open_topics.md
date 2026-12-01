@@ -179,6 +179,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Progress** 2026-11-29. Photo panels sample with `cv2.remap` and float32 accumulation. Warm `dsfsf` preview 0.93 s → 0.63 s at a 512 edge; `t2` 1.62 s → 1.34 s at 1024, with identical coverage.
 - **Progress** 2026-11-29. Parallel tiles with an ordered writer and scaled budgets: warm 4096² photo exports 12.7 s → 1.7 s against the previous commit; `t2` preview at a 1024 edge 1.40 s → 0.42 s.
 - **Progress** 2026-11-29. Warp interpolation through BLAS weight matrices halves the one-worker map stage; eight-worker 4096² photo exports 1.76 s → 1.41 s (`t2`) with identical pixels.
+- **Progress** 2026-12-01. R4a acceptance from source: warm `t2` desktop previews show the first frame after 0.19–0.23 s and the GPU view after 0.35–0.39 s, and complete in 0.56–0.61 s; the coarse proxy now comes before the GPU scene. [R4a acceptance](progression.md#2026-12-01---r4a-t2-acceptance-run-and-the-coarse-proxy-before-the-scene)
 - **Next action / responsibility** Close with the R1 preview and export targets. Measure first-frame latency with cold files on representative local and external storage. Track foreground import scanning separately from sky preview. The first original TIFF preview took 14.45 s while the repeat took 2.35 s on this workstation.
 - **Closure condition** Verify improvement on representative real projects with cold and warm measurements, documented peak memory, responsive cancellation, and unchanged reference WCS, coverage, and export results.
 

@@ -68,8 +68,11 @@ def test_scene_reaches_the_first_proxy(tmp_path: Path) -> None:
         on_proxy=proxies.append,
         adaptive_edge=1024,
     )
-    assert proxies and preview.gpu_scene is not None
-    # Every proxy shares the final frame's scene, built once before the CPU frames.
-    assert all(proxy.gpu_scene is preview.gpu_scene for proxy in proxies)
+    assert len(proxies) >= 2 and preview.gpu_scene is not None
+    # The coarse proxy shows first, then returns with the scene once its grids are built;
+    # every later frame shares that scene.
+    assert proxies[0].gpu_scene is None
+    assert proxies[1].tile is proxies[0].tile
+    assert all(proxy.gpu_scene is preview.gpu_scene for proxy in proxies[1:])
     assert max(preview.gpu_scene.raster_size) == 1024
     assert max(proxies[0].tile.region.width, proxies[0].tile.region.height) < 1024
