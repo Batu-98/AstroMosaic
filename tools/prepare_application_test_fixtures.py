@@ -30,6 +30,7 @@ from astromosaic.core.masks import (
     SourceMask,
     bounded_grid,
 )
+from astromosaic.geometry import sky_output_wcs
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import (
     FileReference,
@@ -118,16 +119,15 @@ def render_spec(center: tuple[float, float], size: Size, scale: float) -> Render
 
 
 def fixture_grid(spec: RenderSpec) -> WCS:
-    grid = WCS(naxis=2)
-    grid.wcs.ctype = [f"RA---{spec.projection}", f"DEC--{spec.projection}"]
-    grid.wcs.radesys = "ICRS"
-    grid.wcs.crval = spec.center
-    origin = (0, 0) if spec.crop is None else (spec.crop.x, spec.crop.y)
-    grid.wcs.crpix = [(axis + 1) / 2 - start for axis, start in zip(spec.size, origin, strict=True)]
-    grid.wcs.cdelt = [-spec.scale_arcsec / 3600, spec.scale_arcsec / 3600]
-    angle = np.deg2rad(spec.rotation_deg)
-    grid.wcs.pc = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
-    return grid
+    # The application's output grid, so a display WCS keeps its top-down rows.
+    return sky_output_wcs(
+        spec.center,
+        spec.size,
+        spec.scale_arcsec,
+        spec.rotation_deg,
+        spec.output_region(),
+        projection=spec.projection,
+    )
 
 
 def panel_grid(parent: WCS, offset: tuple[float, float], transform: Matrix | None = None) -> WCS:

@@ -449,7 +449,7 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
         cropped = tmp_path / "cropped.astromosaic"
         save_project(cropped, window.project)
         assert load_project(cropped) == window.project
-        assert json.loads(cropped.read_bytes())["version"] == 9
+        assert json.loads(cropped.read_bytes())["version"] == 13
         cropped_project = window.project
         assert window.undo_action.text() == "&Undo Apply Crop"
         window.undo_action.trigger()

@@ -31,6 +31,29 @@ def _image_header(header: fits.Header, width: int, height: int, bitpix: int) -> 
     return encoded.encode("ascii")
 
 
+def flip_rows_header(header: fits.Header, height: int) -> fits.Header:
+    """A copy of ``header`` whose WCS describes the same raster with its rows reversed.
+
+    Output grids are stored top-down (row 0 north, ``CDELT2 < 0``); FITS readers show row 0
+    at the bottom, so FITS exports store the rows bottom-up with this header.
+    """
+    flipped = header.copy()
+    if "CRPIX2" in flipped:
+        flipped["CRPIX2"] = height + 1 - float(flipped["CRPIX2"])
+    if "CD1_1" in flipped or "CD2_2" in flipped:
+        # The linear matrix times diag(1, -1): the second column changes sign.
+        for key in ("CD1_2", "CD2_2"):
+            if key in flipped:
+                flipped[key] = -float(flipped[key])
+    elif "CRPIX2" in flipped:
+        # diag(CDELT) PC diag(1, -1) = diag(CDELT1, -CDELT2) F PC F with F = diag(1, -1).
+        flipped["CDELT2"] = -float(flipped.get("CDELT2", 1.0))
+        for key in ("PC1_2", "PC2_1"):
+            if key in flipped:
+                flipped[key] = -float(flipped[key])
+    return flipped
+
+
 @contextmanager
 def open_fits_mosaic(
     path: Path,
@@ -46,7 +69,7 @@ def open_fits_mosaic(
     path = path.absolute()
     validate_fits_output_suffix(path)
 
-    primary = fits.PrimaryHDU(header=header).header
+    primary = fits.PrimaryHDU(header=flip_rows_header(header, height)).header
     primary.set("EXTEND", True, after="NAXIS")
     if layers:
         primary["LAYERS"] = (True, "Layer contribution raster present")
@@ -83,5 +106,11 @@ def open_fits_mosaic(
             stream.seek(layers_offset + pixel_count)
             stream.write(bytes(_padded_size(pixel_count) - pixel_count))
         yield RasterMosaicWriter(
-            stream, width, len(pixels_header), coverage_offset, ">f4", layers_offset
+            stream,
+            width,
+            len(pixels_header),
+            coverage_offset,
+            ">f4",
+            layers_offset,
+            bottom_up_height=height,
         )

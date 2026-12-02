@@ -100,7 +100,10 @@ def test_three_panel_refinement_preserves_stars_emission_and_sky_mask(tmp_path: 
         assert alignment is not None and alignment.count >= 4 and alignment.p95_px < 0.5
         assert refined.held_out_gain_error is not None and refined.held_out_gain_error < 0.01
         np.testing.assert_allclose(
-            [item.shift for item in refined.corrections], -np.array(SHIFTS), atol=0.05
+            # The panels' rows run north and the grid's run south, so dy changes sign.
+            [item.shift for item in refined.corrections],
+            -np.array(SHIFTS) * (1, -1),
+            atol=0.05,
         )
         np.testing.assert_allclose([item.gain for item in refined.corrections], GAINS, rtol=0.01)
         np.testing.assert_allclose(
@@ -125,8 +128,9 @@ def test_three_panel_refinement_preserves_stars_emission_and_sky_mask(tmp_path: 
                 sky_masks={1: fixture.mask},
                 refinement=refinement,
             )
-            np.testing.assert_array_equal(preview.tile.pixels, pixels)
-            np.testing.assert_array_equal(preview.tile.valid, coverage)
+            # FITS stores the rows bottom-up.
+            np.testing.assert_array_equal(preview.tile.pixels, pixels[::-1])
+            np.testing.assert_array_equal(preview.tile.valid, coverage[::-1])
         assert {path: path.read_bytes() for path in originals} == originals
 
     y, x = np.indices(products[0].shape, dtype=np.float64)

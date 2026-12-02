@@ -96,10 +96,10 @@ class ViewFrame:
 
 
 def _unrolled_axes(center: NDArray[np.float64]) -> tuple[NDArray[np.float64], ...]:
-    """Directions of the output x and y axes at ``center`` for a roll of zero.
+    """The output x axis at ``center`` for a roll of zero, and north.
 
-    Columns grow toward the west (east to the left) and rows toward the north, as the
-    output WCS defines them with a negative ``CDELT1`` and a positive ``CDELT2``.
+    Columns grow toward the west (east to the left), as the output WCS defines them with a
+    negative ``CDELT1``; a positive roll turns the x axis toward north.
     """
     ra = atan2(float(center[1]), float(center[0]))
     east = np.array([-np.sin(ra), np.cos(ra), 0.0])

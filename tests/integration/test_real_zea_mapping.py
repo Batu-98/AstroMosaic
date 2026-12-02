@@ -28,7 +28,8 @@ from astromosaic.storage.project import (
 _PA4 = (
     Path(__file__).resolve().parents[2] / "data/application-tests/owner01-pa4/project.astromosaic"
 )
-_WARNING_TILE = Region(0, 0, 128, 128)
+# Corner regions of the 2097 x 2071 grid, given in its top-down rows (south-west corner).
+_WARNING_TILE = Region(0, 2071 - 128, 128, 128)
 
 
 @pytest.fixture
@@ -101,7 +102,8 @@ def test_real_pa4_zea_bounds_keep_supported_samples_and_fall_back_near_rim(
     pa4_project: MosaicProject, pa4_10_geometry: PanelGeometry
 ) -> None:
     source = pa4_10_geometry
-    render = replace(pa4_project.render, crop=Region(350, 40, 1560, 1320), rotation_deg=31.0)
+    crop = Region(350, 2071 - 40 - 1320, 1560, 1320)
+    render = replace(pa4_project.render, crop=crop, rotation_deg=31.0)
     target = PanelGeometry(render.output_wcs(), ICRS())
     crop = render.output_region()
     shift = (18.25, -13.75)
@@ -132,7 +134,7 @@ def test_real_pa4_cropped_preview_matches_all_panels(
     # Count only render mappings; the photo overlap fit maps tiles too and caches its result.
     project = replace(
         pa4_project,
-        render=replace(pa4_project.render, crop=Region(0, 0, 384, 384)),
+        render=replace(pa4_project.render, crop=Region(0, 2071 - 384, 384, 384)),
         photo_settings=PhotoSettings(exposure="off", brightness="off"),
     )
     destination = tmp_path / "encoded.tiff"

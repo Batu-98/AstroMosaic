@@ -159,15 +159,17 @@ def test_layer_exports_and_composition_roundtrip(tmp_path: Path, rgb: bool) -> N
             coverage, layers = pages[0].asarray(), pages[1].asarray()
     else:
         with fitsio.FITS(path) as hdus:
-            np.testing.assert_array_equal(frame.tile.pixels, hdus[0].read())
-            coverage, layers = hdus["COVERAGE"].read(), hdus["LAYERS"].read()
+            # FITS stores the rows bottom-up.
+            np.testing.assert_array_equal(frame.tile.pixels, hdus[0].read()[::-1])
+            coverage, layers = hdus["COVERAGE"].read()[::-1], hdus["LAYERS"].read()[::-1]
     assert set(np.unique(layers)) == {0, 1, 2, 3}
     assert np.all(frame.common_coverage[layers == 3])
     np.testing.assert_array_equal(layers > 0, coverage)
     np.testing.assert_array_equal(frame.tile.valid, coverage)
     with open_panel(path) as source:
         assert source.descriptor.wcs_provenance is None
-        np.testing.assert_array_equal(source.read_tile(frame.tile.region).valid, coverage)
+        stored = coverage if rgb else coverage[::-1]
+        np.testing.assert_array_equal(source.read_tile(frame.tile.region).valid, stored)
     xisf_path = path.with_suffix(".xisf")
     xisf_summary = render_project_layer(reopened, "composition", xisf_path, context)
     (xisf_pixels, xisf_coverage, xisf_layers), _ = read_xisf_attachments(xisf_path)

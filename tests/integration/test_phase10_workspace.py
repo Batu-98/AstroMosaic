@@ -172,7 +172,9 @@ def test_tight_preview_budget_keeps_raster_when_outlines_cannot_fit() -> None:
     if not manifest.is_file():
         pytest.skip("Prepare the real M17 reference.")
     project = load_project(manifest)
-    spec = replace(project.render, crop=Region(7, 9, 68, 56), tile_size=8, max_working_bytes=110_000)
+    # Rows run top-down: the same sky as the bottom-up crop (7, 9, 68, 56).
+    crop = Region(7, project.render.size[1] - 9 - 56, 68, 56)
+    spec = replace(project.render, crop=crop, tile_size=8, max_working_bytes=110_000)
     frame = preview_project(
         replace(project, render=spec, auto_frame_preview=False), JobContext(), allow_visual=True
     )
@@ -209,7 +211,7 @@ def test_review_keeps_output_and_history_untouched_until_confirmed(
     if not manifest.is_file():
         pytest.skip("Prepare the real M17 reference.")
     project = load_project(manifest)
-    crop = Region(7, 9, 68, 56)
+    crop = Region(7, project.render.size[1] - 9 - 56, 68, 56)
     window._set_project(replace(project, render=replace(project.render, crop=crop)), None)
     _settle(app, window)
     revision = window._revision
@@ -228,7 +230,7 @@ def test_review_keeps_output_and_history_untouched_until_confirmed(
     _settle(app, window)
     assert window.status.text() == "Export review cancelled."
     assert dict(capture[0].fields)["Dimensions"] == "68 × 56 px"
-    assert dict(capture[0].fields)["Crop"] == "7, 9 · 68 × 56 px"
+    assert dict(capture[0].fields)["Crop"] == f"7, {crop.y} · 68 × 56 px"
     monkeypatch.setattr(window, "_confirm_export_review", lambda _description: FITS)
     window.scientific_export.trigger()
     _settle(app, window)
@@ -240,7 +242,9 @@ def test_review_keeps_output_and_history_untouched_until_confirmed(
     with fits.open(destination.with_suffix(".fits")) as result:
         assert result[0].data.shape == (56, 68) and result["COVERAGE"].data.shape == (56, 68)
         pixels = np.array(((0, 0), (33, 27), (67, 55)))
-        np.testing.assert_allclose(WCS(result[0].header).all_pix2world(pixels, 0),
+        # FITS stores the rows bottom-up.
+        stored = pixels * (1, -1) + (0, 55)
+        np.testing.assert_allclose(WCS(result[0].header).all_pix2world(stored, 0),
                                    window.project.render.output_wcs().all_pix2world(pixels, 0),
                                    rtol=0, atol=1e-9)
     assert window._revision == revision

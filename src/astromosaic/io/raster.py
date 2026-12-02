@@ -17,9 +17,13 @@ class RasterMosaicWriter:
         coverage: int | None,
         pixel_dtype: str,
         layers: int | None = None,
+        *,
+        bottom_up_height: int | None = None,
     ) -> None:
+        """``bottom_up_height`` stores the rows of a raster that tall in reverse order."""
         self._stream = stream
         self._width = width
+        self._bottom_up_height = bottom_up_height
         self._pixels_offset = pixels
         self._coverage_offset = coverage
         self._pixel_dtype = pixel_dtype
@@ -27,6 +31,18 @@ class RasterMosaicWriter:
 
     def _write_rectangle(self, offset: int, region: Region, raw: memoryview, stride: int) -> None:
         pixel_bytes = stride // region.width
+        if self._bottom_up_height is not None:
+            line = self._width * pixel_bytes
+            last = offset + (self._bottom_up_height - 1 - region.y) * line + region.x * pixel_bytes
+            if region.width == self._width:
+                rows = np.frombuffer(raw, np.uint8).reshape(region.height, stride)
+                self._stream.seek(last - (region.height - 1) * line)
+                self._stream.write(memoryview(np.ascontiguousarray(rows[::-1])).cast("B"))
+                return
+            for row in range(region.height):
+                self._stream.seek(last - row * line)
+                self._stream.write(raw[row * stride : (row + 1) * stride])
+            return
         start = offset + (region.y * self._width + region.x) * pixel_bytes
         if region.width == self._width:
             self._stream.seek(start)

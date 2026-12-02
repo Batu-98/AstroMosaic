@@ -272,7 +272,8 @@ def validate_models(
     anchor = float(anchor_sky.ra.deg), float(anchor_sky.dec.deg)
     projection = tan_output_wcs(anchor, (1, 1), 3600, 0, Region(0, 0, 1, 1))
     tangent = projection.wcs_world2pix(pairs.sky.ra.deg, pairs.sky.dec.deg, 0)
-    target = np.column_stack(tangent) * (-1, 1)
+    # Output grids run west and south, so standard coordinates (xi east, eta north) flip both.
+    target = np.column_stack(tangent) * (-1, -1)
     parity = int(np.sign(np.linalg.det(seed.wcs.pixel_scale_matrix)))
 
     def measure(candidate: PanelGeometry, order: int) -> ModelCheck:

@@ -162,7 +162,10 @@ def test_rotated_cropped_tan_export_from_sip_inputs(tmp_path: Path) -> None:
     fits.writeto(source, field, header=header)
     destination = tmp_path / "cropped.fits"
     summary = render_mosaic(
-        [source], destination, RenderSpec(CENTER, size, 3.6, rotation, crop, tile_size=3)
+        [source],
+        destination,
+        # The FITS rows of the bottom-up crop (2, 3, 8, 6), in the grid's top-down rows.
+        RenderSpec(CENTER, size, 3.6, rotation, replace(crop, y=size[1] - 3 - 6), tile_size=3),
     )
     assert summary.rejected_coordinates == 0
 

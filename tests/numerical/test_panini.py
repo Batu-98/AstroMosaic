@@ -65,7 +65,7 @@ def _panini_directions(spec: RenderSpec) -> NDArray[np.float64]:
     y, x = np.indices((height, width), dtype=np.float64)
     step = np.radians(spec.scale_arcsec / 3600)
     lon, lat, valid = PaniniPlane(spec.panini_distance).inverse(
-        -(x - (width - 1) / 2) * step, (y - (height - 1) / 2) * step
+        -(x - (width - 1) / 2) * step, -(y - (height - 1) / 2) * step
     )
     assert valid.all()
     return _cylindrical_directions(
@@ -121,7 +121,7 @@ def test_panini_render_matches_the_model_and_exports_without_wcs(tmp_path: Path)
     report = render_mosaic(paths, output, spec)
     assert report.covered_pixels == int(coverage.sum())
     with fits.open(output) as hdus:
-        np.testing.assert_array_equal(hdus[0].data, frame.tile.pixels)
+        np.testing.assert_array_equal(hdus[0].data[::-1], frame.tile.pixels)
         header = hdus[0].header
     assert header["AMPROJ"] == "PANINI"
     assert "CTYPE1" not in header and "CRVAL1" not in header

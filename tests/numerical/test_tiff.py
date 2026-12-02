@@ -180,7 +180,8 @@ def test_tiff_cli_round_trip_preserves_samples_coverage_and_wcs(
     )
     assert json.loads(capsys.readouterr().out)["covered_pixels"] == 65
 
-    mono = reference_pixels()
+    # The reference rows are in FITS order; TIFF stores them top-down.
+    mono = reference_pixels()[::-1]
     expected = _color(mono) if rgb else mono
     valid = np.isfinite(mono)
     science = imagecodecs.tiff_decode(output.read_bytes())
@@ -202,7 +203,7 @@ def test_tiff_cli_round_trip_preserves_samples_coverage_and_wcs(
         assert source.descriptor.filter_name == "L"
         wcs = WCS(source.header)
         for x, y in ((0, 0), (7, 4), (1, 6), (14, 8)):
-            truth = tan_world(-0.002 * (x - 7), 0.002 * (y - 4))
+            truth = tan_world(-0.002 * (x - 7), -0.002 * (y - 4))
             np.testing.assert_allclose(wcs.pixel_to_world_values(x, y), truth, rtol=0, atol=1e-9)
     assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in sources] == original
 
@@ -229,9 +230,9 @@ def test_rgb_bilinear_resampling_and_rotated_crop(tmp_path: Path) -> None:
     tifffile.imwrite(
         source, field, photometric="rgb", description=_description(header), metadata=None
     )
-    crop = Region(2, 3, 8, 6)
+    crop = Region(2, 3, 8, 6)  # in FITS rows; the grid's top-down rows mirror it
     rotation = 23.0
-    spec = RenderSpec(CENTER, (13, 11), 3.6, rotation, crop, tile_size=3)
+    spec = RenderSpec(CENTER, (13, 11), 3.6, rotation, replace(crop, y=11 - 3 - 6), tile_size=3)
     output = tmp_path / "cropped.tif"
     result = render_mosaic([source], output, spec)
     assert result.covered_pixels == crop.width * crop.height
@@ -244,12 +245,12 @@ def test_rgb_bilinear_resampling_and_rotated_crop(tmp_path: Path) -> None:
     with open_tiff_panel(output) as reopened:
         tile = reopened.read_tile(Region(0, 0, crop.width, crop.height))
         assert tile.valid.all()
-        np.testing.assert_allclose(tile.pixels, truth, rtol=0, atol=2e-6)
+        np.testing.assert_allclose(tile.pixels, truth[::-1], rtol=0, atol=2e-6)
         wcs = WCS(reopened.header)
         for ix, iy in ((0, 0), (4, 2), (7, 5)):
             expected = tan_world(-0.002 * u[iy, ix], 0.002 * v[iy, ix])
             np.testing.assert_allclose(
-                wcs.pixel_to_world_values(ix, iy), expected, rtol=0, atol=1e-9
+                wcs.pixel_to_world_values(ix, crop.height - 1 - iy), expected, rtol=0, atol=1e-9
             )
 
 

@@ -94,7 +94,7 @@ def test_bands_preserve_independent_values_and_wcs(tmp_path: Path) -> None:
     manifest = tmp_path / "Saved field.astromosaic"
     save_project(manifest, project)
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    assert data["version"] == 6 and data["panels"][1]["band_override"] == "O III"
+    assert data["version"] == 13 and data["panels"][1]["band_override"] == "O III"
     reopened = load_project(manifest)
     assert reopened == project
     context = JobContext()
@@ -121,7 +121,8 @@ def test_bands_preserve_independent_values_and_wcs(tmp_path: Path) -> None:
         assert summary.panels == (2 if band == "H-alpha" else 1)
         if suffix == ".fits":
             with fitsio.FITS(output) as hdus:
-                pixels, coverage = hdus[0].read(), hdus["COVERAGE"].read()
+                # FITS stores the rows bottom-up.
+                pixels, coverage = hdus[0].read()[::-1], hdus["COVERAGE"].read()[::-1]
         elif suffix == ".tiff":
             with tifffile.TiffFile(output) as tiff:
                 page = tiff.pages[0]
@@ -136,8 +137,10 @@ def test_bands_preserve_independent_values_and_wcs(tmp_path: Path) -> None:
             header = source.header
         assert header["FILTER"] == band and header["BUNIT"] == unit
         assert header["CTYPE1"] == "RA---ZEA"
+        x, y = points
+        stored_y = [8 - row for row in y] if suffix == ".fits" else y
         np.testing.assert_allclose(
-            WCS(header).pixel_to_world_values(*points), target, atol=1e-9, rtol=0
+            WCS(header).pixel_to_world_values(x, stored_y), target, atol=1e-9, rtol=0
         )
         if band == "O III":
             assert any("FILTER (missing) assigned as O III" in line for line in header["HISTORY"])
@@ -148,6 +151,7 @@ def test_bands_preserve_independent_values_and_wcs(tmp_path: Path) -> None:
     assert all(path.read_bytes() == data for path, data in originals.items())
 
     data["version"] = 5
+    data.pop("photo", None)  # saved at version 13 because of the crop
     manifest.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="require project manifest version 6"):
         load_project(manifest)

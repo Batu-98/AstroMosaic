@@ -145,7 +145,8 @@ def _rotation_extents(
     for index, delta in enumerate(_ROTATION_STEPS):
         theta = np.deg2rad(delta)
         cos, sin = np.cos(theta), np.sin(theta)
-        rotated = points @ np.array([[cos, -sin], [sin, cos]])
+        # Rows run south, so a roll by delta turns pixel positions by -delta in (x, -y).
+        rotated = points @ np.array([[cos, sin], [-sin, cos]])
         lower[index] = np.minimum(lower[index], rotated.min(axis=0))
         upper[index] = np.maximum(upper[index], rotated.max(axis=0))
 

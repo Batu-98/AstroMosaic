@@ -88,7 +88,7 @@ def test_cylindrical_grid_matches_the_rolled_sphere(
     y, x = np.mgrid[0 : size[1] : 17, 0 : size[0] : 9].astype(np.float64)
     # Plane coordinates in degrees, east to the left as in the zenithal grids.
     plane_x = -(x - (size[0] - 1) / 2) * step
-    plane_y = (y - (size[1] - 1) / 2) * step
+    plane_y = -(y - (size[1] - 1) / 2) * step  # rows run toward native south
     observed_ra, observed_dec = wcs.all_pix2world(x, y, 0)
     expected = _cylindrical_directions(projection, (ra, dec), roll, plane_x, plane_y)
     usable = (np.abs(plane_y) < {"CAR": 89, "CEA": 57, "MER": 150}[projection]) & (
@@ -238,7 +238,7 @@ def test_cylindrical_render_matches_the_model_in_preview_and_fits(tmp_path: Path
         spec.center,
         spec.rotation_deg,
         -(x - (width - 1) / 2) * 2.0,
-        (y - (height - 1) / 2) * 2.0,
+        -(y - (height - 1) / 2) * 2.0,
     )
     size, step = (43, 35), 1.25
     paths, numerator, denominator = [], np.zeros((height, width)), np.zeros((height, width))
@@ -261,10 +261,12 @@ def test_cylindrical_render_matches_the_model_in_preview_and_fits(tmp_path: Path
     report = render_mosaic(paths, output, spec)
     assert report.covered_pixels == int(coverage.sum())
     with fits.open(output) as hdus:
-        np.testing.assert_array_equal(hdus[0].data, frame.tile.pixels)
+        # FITS stores the rows bottom-up, with a header for that order.
+        np.testing.assert_array_equal(hdus[0].data[::-1], frame.tile.pixels)
         header = hdus[0].header
         assert header["CTYPE1"] == "RA---CAR" and header["PV1_2"] == 90.0
-        ra, dec = WCS(header).all_pix2world(x, y, 0)
+        assert header["CDELT2"] > 0
+        ra, dec = WCS(header).all_pix2world(x, height - 1 - y, 0)
     np.testing.assert_array_less(_angle_arcsec(_unit(ra, dec), directions), 1e-6)
 
 

@@ -58,6 +58,11 @@ def sky_output_wcs(
 
     Zenithal grids (TAN, ZEA, STG) roll the projection plane. Cylindrical grids roll the
     sphere about the center by the same angle, so both agree near the center.
+
+    Rows are stored top-down like photos: columns grow toward the west and rows toward the
+    south (``CDELT2 < 0``), so row 0 is the north (or native north) edge, and a viewer or
+    TIFF reader that shows row 0 at the top shows the sky as the camera saw it. FITS
+    exports reverse the rows to the bottom-up FITS order (`flip_rows_header`).
     """
     if projection not in SKY_PROJECTIONS:
         raise ValueError(f"Expected one of {', '.join(SKY_PROJECTIONS)} for the sky projection.")
@@ -75,7 +80,7 @@ def sky_output_wcs(
     wcs.wcs.ctype = [f"RA---{fits_projection}", f"DEC--{fits_projection}"]
     wcs.wcs.radesys = "ICRS"
     wcs.wcs.crpix = [(width + 1) / 2 - crop.x, (height + 1) / 2 - crop.y]
-    wcs.wcs.cdelt = [-scale, scale]
+    wcs.wcs.cdelt = [-scale, -scale]
     if projection in CYLINDRICAL_PROJECTIONS:
         pole, lonpole = _cylindrical_pole(ra, dec, angle)
         wcs.wcs.crval = list(pole)
@@ -83,7 +88,9 @@ def sky_output_wcs(
         wcs.wcs.lonpole = lonpole
     else:
         wcs.wcs.crval = [ra % 360, dec]
-        wcs.wcs.pc = [[cos(angle), -sin(angle)], [sin(angle), cos(angle)]]
+        # The roll with the row axis reversed on both sides, F R(angle) F for F = diag(1, -1),
+        # so a positive roll still turns the x axis from west toward north.
+        wcs.wcs.pc = [[cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
     wcs.wcs.set()
     return wcs
 

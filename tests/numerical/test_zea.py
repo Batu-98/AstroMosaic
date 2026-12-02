@@ -38,8 +38,9 @@ def _lambert_directions(spec: RenderSpec) -> NDArray[np.float64]:
     y += crop.y - (spec.size[1] - 1) / 2
     rotation = radians(spec.rotation_deg)
     step = radians(spec.scale_arcsec / 3600)
-    east = step * (-cos(rotation) * x + sin(rotation) * y)
-    north = step * (sin(rotation) * x + cos(rotation) * y)
+    # Rows run toward the south, so the plane's north is -y.
+    east = step * (-cos(rotation) * x - sin(rotation) * y)
+    north = step * (sin(rotation) * x - cos(rotation) * y)
     radius_squared = east**2 + north**2
     factor = np.sqrt(1 - radius_squared / 4)
     return np.stack((1 - radius_squared / 2, east * factor, north * factor), axis=-1) @ _basis(
@@ -138,7 +139,8 @@ def test_zea_wide_crop_preserves_same_samples_across_preview_and_formats(tmp_pat
         assert report.covered_pixels == int(coverage.sum())
         if suffix == ".fits":
             with fitsio.FITS(output) as hdus:
-                pixels, mask = hdus[0].read(), hdus["COVERAGE"].read()
+                # FITS stores the rows bottom-up.
+                pixels, mask = hdus[0].read()[::-1], hdus["COVERAGE"].read()[::-1]
         elif suffix == ".tiff":
             with tifffile.TiffFile(output) as tiff:
                 page = tiff.pages[0]
@@ -152,15 +154,15 @@ def test_zea_wide_crop_preserves_same_samples_across_preview_and_formats(tmp_pat
         with open_panel(output) as panel:
             assert panel.header["CTYPE1"] == "RA---ZEA" and panel.header["CTYPE2"] == "DEC--ZEA"
             assert panel.descriptor.unit == "MJy/sr" and panel.descriptor.filter_name == "L"
-            _check_wcs(WCS(panel.header), directions)
+            _check_wcs(WCS(panel.header), directions[::-1] if suffix == ".fits" else directions)
 
     limited = replace(_WIDE, max_working_bytes=256 * 1024)
     tight = tmp_path / "limited.fits"
     report = render_mosaic(paths, tight, limited, weights=weights)
     assert report.tiles > 1 and report.peak_reserved_bytes <= limited.working_bytes
     with fitsio.FITS(tight) as reopened:
-        np.testing.assert_array_equal(reopened[0].read(), frame.tile.pixels)
-        np.testing.assert_array_equal(reopened["COVERAGE"].read(), coverage)
+        np.testing.assert_array_equal(reopened[0].read()[::-1], frame.tile.pixels)
+        np.testing.assert_array_equal(reopened["COVERAGE"].read()[::-1], coverage)
 
 
 def test_zea_antipodal_rim_is_uncovered_and_valid_crops_reopen(tmp_path: Path) -> None:
@@ -170,7 +172,9 @@ def test_zea_antipodal_rim_is_uncovered_and_valid_crops_reopen(tmp_path: Path) -
     valid = (x - 6) ** 2 + (y - 5) ** 2 < 16
     expected = np.where(valid, field, np.nan)
     source = tmp_path / "polar.fits"
-    fits.writeto(source, field, _fixture_header(spec.center, spec.size, degrees(0.5), "ZEA"))
+    header = _fixture_header(spec.center, spec.size, degrees(0.5), "ZEA")
+    header["CDELT2"] = -header["CDELT2"]  # the output grid's top-down rows
+    fits.writeto(source, field, header)
     with open_panel(source) as panel:
         geometry = read_panel_geometry(panel.header, *spec.size)
         # The serialized FITS WCS can put these rim points barely inside the disk.
@@ -191,8 +195,8 @@ def test_zea_antipodal_rim_is_uncovered_and_valid_crops_reopen(tmp_path: Path) -
     result = render_mosaic([source], output, cropped)
     assert result.covered_pixels == int(valid[:, 8:].sum())
     with fitsio.FITS(output) as reopened:
-        np.testing.assert_array_equal(reopened[0].read(), expected[:, 8:])
-        np.testing.assert_array_equal(reopened["COVERAGE"].read(), valid[:, 8:])
+        np.testing.assert_array_equal(reopened[0].read()[::-1], expected[:, 8:])
+        np.testing.assert_array_equal(reopened["COVERAGE"].read()[::-1], valid[:, 8:])
     roundtrip = preview_mosaic([output], cropped)
     np.testing.assert_array_equal(roundtrip.tile.pixels, expected[:, 8:])
     np.testing.assert_array_equal(roundtrip.tile.valid, valid[:, 8:])

@@ -41,15 +41,16 @@ def test_fits_preview_uses_rotated_cropped_export_grid(tmp_path: Path) -> None:
     assert not preview.tile.pixels.flags.writeable
     assert not preview.tile.valid.flags.writeable
     with fitsio.FITS(destination) as output:
-        np.testing.assert_array_equal(preview.tile.pixels, output[0].read())
-        np.testing.assert_array_equal(preview.tile.valid, output["COVERAGE"].read())
+        # FITS stores the rows bottom-up.
+        np.testing.assert_array_equal(preview.tile.pixels, output[0].read()[::-1])
+        np.testing.assert_array_equal(preview.tile.valid, output["COVERAGE"].read()[::-1])
     with open_panel(destination) as output_panel:
         reopened = WCS(output_panel.header)
     y, x = np.indices((crop.height, crop.width))
     assert preview.output_wcs is not None
     np.testing.assert_allclose(
         preview.output_wcs.pixel_to_world_values(x, y),
-        reopened.pixel_to_world_values(x, y),
+        reopened.pixel_to_world_values(x, crop.height - 1 - y),
         atol=1e-9,
         rtol=0,
     )
@@ -137,8 +138,9 @@ def test_auto_frame_encloses_both_panels_across_the_ra_wrap(tmp_path: Path) -> N
     destination = tmp_path / "adopted.fits"
     render_mosaic(paths, destination, fitted)
     with fitsio.FITS(destination) as output:
-        np.testing.assert_array_equal(preview.tile.pixels, output[0].read())
-        np.testing.assert_array_equal(preview.tile.valid, output["COVERAGE"].read())
+        # FITS stores the rows bottom-up.
+        np.testing.assert_array_equal(preview.tile.pixels, output[0].read()[::-1])
+        np.testing.assert_array_equal(preview.tile.valid, output["COVERAGE"].read()[::-1])
 
 
 def test_auto_frame_switches_to_zea_for_opposite_footprints(tmp_path: Path) -> None:
@@ -307,8 +309,8 @@ def test_adaptive_preview_averages_valid_subsamples_and_reuses_tone(tmp_path: Pa
     cropped = replace(spec, crop=window)
     render_mosaic([source], export, cropped)
     with fitsio.FITS(export) as reopened:
-        np.testing.assert_array_equal(detail.tile.pixels, reopened[0].read())
-        np.testing.assert_array_equal(detail.tile.valid, reopened["COVERAGE"].read())
+        np.testing.assert_array_equal(detail.tile.pixels, reopened[0].read()[::-1])
+        np.testing.assert_array_equal(detail.tile.valid, reopened["COVERAGE"].read()[::-1])
     assert detail.tile.region == window and detail.output_size == spec.size
 
 

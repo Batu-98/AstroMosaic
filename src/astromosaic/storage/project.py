@@ -114,6 +114,8 @@ _ADAPTIVE_SCHEMA_VERSION = 9
 _PHOTO_SCHEMA_VERSION = 10
 _ALIGNMENT_SCHEMA_VERSION = 11
 _WIDE_PROJECTION_SCHEMA_VERSION = 12
+# Output rows run top-down (north first); earlier crops counted rows from the south edge.
+_TOP_DOWN_SCHEMA_VERSION = 13
 _MAX_MANIFEST_BYTES = 4 * 1024**2
 type Layer = Literal["sky", "foreground", "composition"]
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
@@ -1174,6 +1176,8 @@ def save_project(
         schema_version = _ALIGNMENT_SCHEMA_VERSION
     if project.render.projection not in ("TAN", "ZEA"):
         schema_version = _WIDE_PROJECTION_SCHEMA_VERSION
+    if project.render.crop is not None:
+        schema_version = _TOP_DOWN_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1316,6 +1320,9 @@ def _decode_render(value: object, schema_version: int) -> RenderSpec:
     crop = None
     if render["crop"] is not None:
         crop = _decode_region(render["crop"])
+        if schema_version < _TOP_DOWN_SCHEMA_VERSION:
+            # Keep the same sky in the crop now that row 0 is the north edge.
+            crop = replace(crop, y=_integer(height) - crop.y - crop.height)
     # The former defaults (128 px, 64 MiB) mean automatic tile size and working memory.
     tile_size: int | None = _integer(render["tile_size"])
     working_bytes: int | None = _integer(render["max_working_bytes"])
@@ -1546,7 +1553,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _WIDE_PROJECTION_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _TOP_DOWN_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")

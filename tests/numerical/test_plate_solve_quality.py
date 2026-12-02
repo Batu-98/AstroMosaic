@@ -102,7 +102,8 @@ def test_frozen_sip_truth_and_skew_at_ra_wrap(
     assert np.max(np.linalg.norm(truth.inverse(model.forward(*grid.T)) - grid, axis=1)) < 1
     diagnostics = report["field_geometry"]
     assert isinstance(diagnostics, dict) and len(diagnostics["model_grid"]) == 81
-    assert diagnostics["parity"] == (1 if mirrored else -1)
+    # The output grid's top-down rows have the parity of a photo.
+    assert diagnostics["parity"] == (-1 if mirrored else 1)
     assert diagnostics["linear_skew_deg"] == pytest.approx(skew, abs=0.03)
     assert diagnostics["maximum_model_displacement_source_px"] == pytest.approx(amount, abs=0.12)
 
@@ -167,8 +168,9 @@ def test_saved_sip_drives_the_same_original_samples_in_preview_and_export(tmp_pa
     render_mosaic([source], export, spec, wcs_sidecars={0: sidecar})
     with fitsio.FITS(export) as output:
         samples, mask = output[0].read(), output["COVERAGE"].read() != 0
-        np.testing.assert_array_equal(preview.tile.pixels, samples)
-        np.testing.assert_array_equal(preview.tile.valid, mask)
+        # FITS stores the rows bottom-up.
+        np.testing.assert_array_equal(preview.tile.pixels, samples[::-1])
+        np.testing.assert_array_equal(preview.tile.valid, mask[::-1])
     sky = WCS(fits.getheader(export)).all_pix2world(x[mask], y[mask], 0)
     sx, sy = wcs.all_world2pix(*sky, 0, tolerance=1e-9, maxiter=100)
     expected = 0.75 * sx + 1.5 * sy - 40

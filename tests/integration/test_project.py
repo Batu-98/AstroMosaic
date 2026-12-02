@@ -44,8 +44,9 @@ def test_project_manifest_reopens_with_settings_and_relocates_with_its_files(
     save_project(path, project)
     assert load_project(path) == project
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["version"] == 4
-    assert "projection" not in data["render"]
+    # A crop needs the top-down row order of manifest version 13.
+    assert data["version"] == 13
+    assert data["render"]["projection"] == "TAN"
     assert data["panels"][0]["source"]["path"] == source.name
     relocated = original.rename(tmp_path / "relocated")
     reopened = load_project(relocated / path.name)
@@ -55,10 +56,18 @@ def test_project_manifest_reopens_with_settings_and_relocates_with_its_files(
         for _, ref in reopened.panels[0].references()
     )
     legacy = relocated / "legacy.astromosaic"
+    # Earlier manifests count crop rows from the south edge; loading keeps the same sky.
+    save_project(legacy, replace(reopened, render=replace(spec, crop=None)))
+    data = json.loads(legacy.read_text(encoding="utf-8"))
+    data["render"]["crop"] = {"x": 1, "y": 2, "width": 8, "height": 6}
     data["version"] = 3
     del data["panels"][0]["optics"]
     legacy.write_text(json.dumps(data), encoding="utf-8")
-    old_project = replace(reopened, panels=(replace(reopened.panels[0], optics=PanelOptics()),))
+    old_project = replace(
+        reopened,
+        panels=(replace(reopened.panels[0], optics=PanelOptics()),),
+        render=replace(spec, crop=Region(1, 11 - 2 - 6, 8, 6)),
+    )
     assert load_project(legacy) == old_project
     data["version"] = 1
     for key in ("foreground_suggestion", "foreground_override", "source_mask", "include_sky"):
