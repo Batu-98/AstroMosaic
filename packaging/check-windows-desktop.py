@@ -13,6 +13,7 @@ from multiprocessing import freeze_support
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -26,7 +27,7 @@ from scipy.ndimage import gaussian_filter
 
 from astromosaic.astrometry import astap_probe
 from astromosaic.astrometry.solve import SolveOptions, SolverAttempt, SolveResult, write_solution
-from astromosaic.core import Region
+from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import FOREGROUND, SKY, UNCLASSIFIED, SourceMask
 from astromosaic.display import normalize_tile
@@ -165,6 +166,16 @@ def check_gpu_mosaic(window: ProjectWindow) -> dict[str, object]:
     }
 
 
+def read_grid_tile(reopened: Any, region: Region, fits_rows: bool) -> Tile:
+    """Read an exported tile in sky-grid row order; FITS stores rows bottom-up (Q-052)."""
+    if not fits_rows:
+        return reopened.read_tile(region)
+    height = reopened.descriptor.height
+    stored = Region(region.x, height - region.y - region.height, region.width, region.height)
+    tile = reopened.read_tile(stored)
+    return Tile(region, tile.pixels[::-1], tile.valid[::-1])
+
+
 def check_layer(window: ProjectWindow, directory: Path, layer: Layer, backend: str) -> int:
     window.layer_box.setCurrentText(layer.capitalize())
     # The fixture fits at full preview resolution once the scale is 100% (default 50%).
@@ -200,14 +211,18 @@ def check_layer(window: ProjectWindow, directory: Path, layer: Layer, backend: s
         frame.output_size,
     )
     with open_panel(path) as reopened:
-        tile = reopened.read_tile(Region(0, 0, *reference.output_size))
+        fits_rows = path.suffix == ".fits"
+        tile = read_grid_tile(reopened, Region(0, 0, *reference.output_size), fits_rows)
         np.testing.assert_array_equal(tile.pixels, reference.tile.pixels)
         np.testing.assert_array_equal(tile.valid, reference.tile.valid)
         np.testing.assert_array_equal(normalize_tile(tile, frame.size).rgba, frame.rgba)
         assert (reopened.descriptor.wcs_provenance is not None) == (layer == "sky")
         if reference.output_wcs is not None:
+            height = reference.output_size[1]
+            rows = np.array([0, 36, 71])
+            stored_rows = height - 1 - rows if fits_rows else rows
             np.testing.assert_allclose(
-                WCS(reopened.header).pixel_to_world_values([0, 48, 95], [0, 36, 71]),
+                WCS(reopened.header).pixel_to_world_values([0, 48, 95], stored_rows),
                 reference.output_wcs.pixel_to_world_values([0, 48, 95], [0, 36, 71]),
                 rtol=0,
                 atol=1e-9,
@@ -339,7 +354,7 @@ def check_zea(window: ProjectWindow, directory: Path, backend: str) -> int:
     reference = preview_project_layer(window.project, "sky", JobContext())
     with open_panel(destination) as reopened:
         assert reopened.header["CTYPE1"] == "RA---ZEA"
-        tile = reopened.read_tile(reference.tile.region)
+        tile = read_grid_tile(reopened, reference.tile.region, True)
         np.testing.assert_array_equal(tile.pixels, reference.tile.pixels)
         np.testing.assert_array_equal(tile.valid, reference.tile.valid)
         np.testing.assert_array_equal(normalize_tile(tile, frame.size).rgba, frame.rgba)
@@ -427,7 +442,7 @@ def check_bands(window: ProjectWindow, directory: Path, backend: str) -> int:
     export(window, destination)
     wait_for(window, lambda: window.job is None)
     with open_panel(destination) as reopened:
-        tile = reopened.read_tile(Region(0, 0, *spec.size))
+        tile = read_grid_tile(reopened, Region(0, 0, *spec.size), True)
         assert reopened.descriptor.filter_name == "O III" and reopened.descriptor.unit == "Jy/sr"
         assert reopened.header["CTYPE1"] == "RA---ZEA"
         np.testing.assert_array_equal(tile.pixels, expected)
