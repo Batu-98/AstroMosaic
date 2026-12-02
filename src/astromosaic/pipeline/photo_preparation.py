@@ -122,7 +122,7 @@ class PhotoPreparation:
     ) -> tuple[list[PanelCorrection | None], PhotoReport]:
         settings = self._inputs.settings
         if spec.crop is not None and settings.brightness != "off":
-            target = PanelGeometry(replace(spec, crop=None).output_wcs(), target.frame)
+            target = replace(spec, crop=None).output_geometry()
         return prepare_photo_fit(
             panels, settings, target, spec.size, self._max_working_bytes - self._profile_bytes, context
         )

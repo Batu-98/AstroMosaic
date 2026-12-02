@@ -15,7 +15,6 @@ from typing import Literal, Protocol
 
 import numpy as np
 from astropy import units as u
-from astropy.coordinates import ICRS
 from astropy.io import fits
 from astropy.wcs import WCS
 from numpy.typing import NDArray
@@ -32,6 +31,7 @@ from astromosaic.geometry import (
     TileSky,
     raster_pixels,
     read_panel_geometry,
+    sky_output_geometry,
     sky_output_wcs,
 )
 from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry
@@ -115,6 +115,9 @@ class RenderSpec:
     max_working_bytes: int | None = None
     max_output_bytes: int = DEFAULT_OUTPUT_BYTES
     projection: SkyProjection = "TAN"
+    # Panini eye distance: 0 is rectilinear, 1 the classic Panini; other values are the
+    # variable-distance (vedutismo) family.
+    panini_distance: float = 1.0
 
     @property
     def working_bytes(self) -> int:
@@ -134,6 +137,17 @@ class RenderSpec:
         if min(self.tile_size or 1, self.working_bytes, self.max_output_bytes) < 1:
             raise ValueError("Tile size and resource budgets must be positive.")
         return crop
+
+    def output_geometry(self) -> PanelGeometry:
+        return sky_output_geometry(
+            self.center,
+            self.size,
+            self.scale_arcsec,
+            self.rotation_deg,
+            self.output_region(),
+            projection=self.projection,
+            panini_distance=self.panini_distance,
+        )
 
     def output_wcs(self) -> WCS:
         return sky_output_wcs(
@@ -319,12 +333,22 @@ def _set_calibration(
         header.add_history(f"Used {band} for panels with missing filter metadata.")
 
 
-def _remove_sky_wcs(header: fits.Header, target: PanelGeometry) -> None:
-    """Drop the celestial WCS of an unanchored export, whose axes are not sky axes."""
+def _remove_sky_wcs(
+    header: fits.Header, target: PanelGeometry, *, reason: str = "unanchored"
+) -> None:
+    """Drop a celestial WCS that does not describe the export grid.
+
+    An unanchored export has relative axes. A Panini export has sky axes, but FITS has no
+    Panini projection.
+    """
     for key in target.wcs.to_header():
         header.remove(key, ignore_missing=True, remove_all=True)
-    header["AMFRAME"] = ("UNANCHORED", "Relative star-aligned frame; no sky WCS")
-    header.add_history("Unanchored alignment: positions are relative, not celestial.")
+    if reason == "unanchored":
+        header["AMFRAME"] = ("UNANCHORED", "Relative star-aligned frame; no sky WCS")
+        header.add_history("Unanchored alignment: positions are relative, not celestial.")
+    else:
+        header["AMPROJ"] = ("PANINI", "Panini sky projection; no FITS WCS")
+        header.add_history("Panini projection: FITS cannot describe the grid, so no WCS.")
 
 
 def _export_header(
@@ -948,7 +972,7 @@ class _PreparedMosaic:
             self.header,
             self.size,
             self.spec,
-            self.target.wcs,
+            self.target.wcs if self.target.has_fits_wcs else None,
             self.refinement,
             footprint_bytes=self.footprint_bytes,
             profile_bytes=self.profile_bytes,
@@ -1218,7 +1242,7 @@ def _prepare_mosaic(
             if auto_frame:
                 spec = framing.grid
             crop = spec.output_region()
-        target = PanelGeometry(spec.output_wcs(), ICRS())
+        target = spec.output_geometry()
 
         if photo and crop.width * crop.height * 8 > spec.max_output_bytes:
             raise ValueError("The photo TIFF exceeds the configured output byte limit.")
@@ -1270,6 +1294,8 @@ def _prepare_mosaic(
                 header.add_history(f"Automatic stellar match radius {radius:.6g} output pixels.")
         if unanchored:
             _remove_sky_wcs(header, target)
+        elif not target.has_fits_wcs:
+            _remove_sky_wcs(header, target, reason="projection")
         if photo_panels or intent == "preview":
             # Previews read linear panels through the cache too, so overview levels come from
             # the pyramid as for photos; exports keep sampling the original files.

@@ -89,11 +89,21 @@ def add_render_options(parser: ArgumentParser) -> None:
     parser.add_argument(
         "--projection",
         type=str.upper,
-        choices=("TAN", "ZEA", "STG", "CAR", "CEA", "MER"),
+        choices=("TAN", "ZEA", "STG", "CAR", "CEA", "MER", "PANINI"),
         default="TAN",
         help=(
             "Sky projection: TAN gnomonic, ZEA zenithal equal area, STG stereographic, "
-            "CAR equirectangular, CEA cylindrical equal area or MER Mercator (default: TAN)."
+            "CAR equirectangular, CEA cylindrical equal area, MER Mercator or PANINI, "
+            "which has no FITS WCS (default: TAN)."
+        ),
+    )
+    parser.add_argument(
+        "--panini-distance",
+        type=float,
+        default=1.0,
+        help=(
+            "Panini eye distance from 0 (rectilinear) to 4; 1 is the classic Panini and other "
+            "values give the vedutismo family (default: 1)."
         ),
     )
     parser.add_argument(
@@ -194,6 +204,7 @@ def render_options(arguments: Namespace) -> tuple[RenderSpec, RefinementSpec | N
         scale_arcsec=arguments.scale,
         rotation_deg=arguments.rotation,
         projection=arguments.projection,
+        panini_distance=arguments.panini_distance,
         crop=Region(*arguments.crop) if arguments.crop else None,
         tile_size=arguments.tile_size,
         max_working_bytes=None if arguments.memory_mib is None else arguments.memory_mib * MIB,

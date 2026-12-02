@@ -4,24 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from math import atan2, degrees, hypot, isqrt
+from math import atan2, cos, degrees, hypot, isqrt, sin
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
-from astropy.coordinates import ICRS, SkyCoord
+from astropy.coordinates import SkyCoord
 from numpy.typing import NDArray
 
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import (
     CYLINDRICAL_PROJECTIONS,
-    PanelGeometry,
     SkyProjection,
-    sky_output_wcs,
+    sky_output_geometry,
 )
 from astromosaic.geometry.camera_sky import SkyGeometry, pixel_scale_arcsec
 from astromosaic.geometry.footprint import MAX_FOOTPRINT_COORDINATE
+from astromosaic.geometry.panini import PaniniPlane
 
 if TYPE_CHECKING:
     from astromosaic.pipeline.mosaic import RenderSpec
@@ -32,6 +32,13 @@ FRAME_LOCKS: frozenset[FrameLock] = frozenset(("center", "projection", "size", "
 _ROTATION_STEPS = tuple(range(-45, 46, 3))
 # The stereographic scale grows as sec^2 of half the distance; 160 degrees is about 33 times.
 _MAX_STG_DISTANCE_DEG = 160.0
+# A common pan axis needs detector axes spread by several degrees and close to one plane.
+_MIN_AXIS_SPREAD = 0.02
+_MAX_AXIS_FLATNESS = 0.2
+_SEAM_WINDOW_DEG = 15
+# A Panini grid shows at most 150 degrees to each side and 75 degrees up or down.
+_PANINI_MAX_LON_DEG = 150.0
+_PANINI_MAX_LAT_DEG = 75.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +54,89 @@ def _footprint(geometry: SkyGeometry, region: Region, edge: int) -> SkyCoord:
     grid_x, grid_y = np.meshgrid(x, y)
     sky = geometry.forward(grid_x.ravel(), grid_y.ravel()).icrs
     return sky[np.isfinite(sky.ra.deg) & np.isfinite(sky.dec.deg)]
+
+
+def _detector_axes(
+    geometry: SkyGeometry, region: Region
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None:
+    """Unit view direction and the sky directions of the detector x and y axes at the center."""
+    cx, cy = region.x + (region.width - 1) / 2, region.y + (region.height - 1) / 2
+    step = max(1.0, 0.01 * min(region.width, region.height))
+    sky = geometry.forward(np.array([cx, cx + step, cx]), np.array([cy, cy, cy + step])).icrs
+    vectors = np.asarray(sky.cartesian.xyz.value, dtype=np.float64).T
+    if not np.isfinite(vectors).all():
+        return None
+    view = vectors[0]
+    axes = []
+    for point in vectors[1:]:
+        tangent = point - view - np.dot(point - view, view) * view
+        norm = np.linalg.norm(tangent)
+        if norm <= 0:
+            return None
+        axes.append(tangent / norm)
+    return view, axes[0], axes[1]
+
+
+def _pan_axis(
+    views: NDArray[np.float64], x_axes: NDArray[np.float64], y_axes: NDArray[np.float64]
+) -> NDArray[np.float64] | None:
+    """The axis the panels were panned about, pointing toward the mean view, if determined.
+
+    On a level panoramic head the detector rows of every panel stay perpendicular to the pan
+    axis, or the columns do in portrait orientation. On an equatorial mount the axis is the
+    celestial pole. The axis is undetermined when the panels do not spread around it.
+    """
+    best: tuple[float, NDArray[np.float64]] | None = None
+    for axes in (x_axes, y_axes):
+        values, vectors = np.linalg.eigh(axes.T @ axes)
+        if values[1] < _MIN_AXIS_SPREAD * len(axes):
+            continue
+        flatness = float(values[0] / values[1])
+        if flatness <= _MAX_AXIS_FLATNESS and (best is None or flatness < best[0]):
+            best = (flatness, vectors[:, 0])
+    if best is None:
+        return None
+    axis = best[1] / np.linalg.norm(best[1])
+    return -axis if np.dot(axis, views.sum(axis=0)) < 0 else axis
+
+
+def _cylinder_frame(
+    axis: NDArray[np.float64], points: NDArray[np.float64]
+) -> tuple[tuple[float, float], float]:
+    """Center and roll that put the pole on the axis and the seam in the widest coverage gap."""
+    helper = np.eye(3)[int(np.argmin(np.abs(axis)))]
+    u = np.cross(axis, helper)
+    u /= np.linalg.norm(u)
+    v = np.cross(axis, u)
+    # Weight by the circle of latitude so the parts near the poles barely count.
+    heights = np.clip(points @ axis, -1.0, 1.0)
+    azimuths = np.arctan2(points @ v, points @ u)
+    bins = np.floor(np.degrees(azimuths) % 360).astype(np.int64) % 360
+    density = np.bincount(bins, weights=np.sqrt(1 - heights**2), minlength=360)
+    half = _SEAM_WINDOW_DEG // 2
+    wrapped = np.concatenate((density[-half:], density, density[:half]))
+    density = np.convolve(wrapped, np.ones(2 * half + 1), mode="valid")
+    quiet = density <= density.min() + 1e-9 * density.max()
+    # The seam goes in the middle of the longest quiet run, counted around the circle.
+    doubled = np.concatenate((quiet, quiet))
+    best_start, best_length, run_start = 0, 0, None
+    for index, flag in enumerate(doubled):
+        if flag and run_start is None:
+            run_start = index
+        if run_start is not None and (not flag or index == len(doubled) - 1):
+            length = index - run_start + (1 if flag else 0)
+            if length > best_length:
+                best_start, best_length = run_start, min(length, 360)
+            run_start = None
+    middle = np.radians(best_start + best_length / 2) + np.pi
+    center = np.cos(middle) * u + np.sin(middle) * v
+    ra = atan2(float(center[1]), float(center[0]))
+    dec = atan2(float(center[2]), hypot(float(center[0]), float(center[1])))
+    east = np.array([-sin(ra), cos(ra), 0.0])
+    north = np.array([-sin(dec) * cos(ra), -sin(dec) * sin(ra), cos(dec)])
+    native_y = np.cross(axis, center)
+    roll = degrees(atan2(-float(native_y @ north), float(native_y @ east)))
+    return (degrees(ra) % 360, degrees(dec)), roll
 
 
 def _rotation_extents(
@@ -87,6 +177,8 @@ def fit_preview_grid(
     direction = np.zeros(3, dtype=np.float64)
     fallback = direction.copy()
     scales: list[float] = []
+    detector_axes: list[tuple[NDArray[np.float64], ...]] = []
+    samples: list[NDArray[np.float64]] = []
     for path, geometry, region in panels:
         context.check_cancelled()
         sky = _footprint(geometry, region, edge)
@@ -97,6 +189,9 @@ def fit_preview_grid(
             )
         unit_vectors = sky.cartesian.xyz.value
         direction += unit_vectors.mean(axis=1)
+        samples.append(np.asarray(unit_vectors, dtype=np.float64).T)
+        if (axes := _detector_axes(geometry, region)) is not None:
+            detector_axes.append(axes)
         if not scales:
             fallback = unit_vectors[:, sky.size // 2]
         scales.extend(scale)
@@ -110,21 +205,36 @@ def fit_preview_grid(
     )
     scale_arcsec = spec.scale_arcsec if "scale" in locks else float(np.median(scales))
     projection: SkyProjection = spec.projection
+    roll = spec.rotation_deg
+    if (
+        projection in CYLINDRICAL_PROJECTIONS
+        and "center" not in locks
+        and len(detector_axes) == len(panels)
+    ):
+        # Default to the horizon axis: the pole on the pan axis, the horizon on the equator.
+        views, x_axes, y_axes = (np.array(column) for column in zip(*detector_axes, strict=True))
+        if (axis := _pan_axis(views, x_axes, y_axes)) is not None:
+            center, roll = _cylinder_frame(axis, np.concatenate(samples))
     pointing = SkyCoord(*center, unit="deg", frame="icrs")
+
+    # The Panini plane diverges toward the seam and the poles, so keep its usual field.
+    panini = PaniniPlane(spec.panini_distance)
+    max_lon = min(np.radians(_PANINI_MAX_LON_DEG), 0.99 * panini.max_longitude)
+    edge_x, _, _ = panini.forward(np.array([max_lon]), np.zeros(1))
+    _, edge_y, _ = panini.forward(np.zeros(1), np.radians([_PANINI_MAX_LAT_DEG]))
+    panini_limit = np.floor(np.degrees([edge_x[0], edge_y[0]]) * 3600 / scale_arcsec)
 
     while True:
         retry_with_zea = False
         full_disk = False
-        target = PanelGeometry(
-            sky_output_wcs(
-                center,
-                (1, 1),
-                scale_arcsec,
-                spec.rotation_deg,
-                Region(0, 0, 1, 1),
-                projection=projection,
-            ),
-            ICRS(),
+        target = sky_output_geometry(
+            center,
+            (1, 1),
+            scale_arcsec,
+            roll,
+            Region(0, 0, 1, 1),
+            projection=projection,
+            panini_distance=spec.panini_distance,
         )
         lower = np.full(2, np.inf)
         upper = -lower.copy()
@@ -161,6 +271,8 @@ def fit_preview_grid(
                 break
             pixels = target.inverse(sky)
             pixels = pixels[np.isfinite(pixels).all(axis=1)]
+            if projection == "PANINI":
+                pixels = pixels[np.abs(pixels[:, 0]) <= panini_limit[0]]
             if not pixels.size:
                 continue
             _rotation_extents(pixels, rotation_lower, rotation_upper)
@@ -180,10 +292,16 @@ def fit_preview_grid(
         areas = np.prod(rotation_upper - rotation_lower, axis=1)
         best = int(np.argmin(areas))
         if areas[best] < 0.98 * areas[_ROTATION_STEPS.index(0)]:
-            rotation = float((spec.rotation_deg + _ROTATION_STEPS[best] + 180) % 360 - 180)
+            rotation = float((roll + _ROTATION_STEPS[best] + 180) % 360 - 180)
     padding = 2 + 0.02 * (upper - lower)
     lower = np.floor(lower - padding)
     upper = np.ceil(upper + padding)
+    if projection == "PANINI":
+        lower, upper = np.maximum(lower, -panini_limit), np.minimum(upper, panini_limit)
+    elif projection in CYLINDRICAL_PROJECTIONS:
+        # Longitudes past the seam would show the same sky twice.
+        half_turn = np.floor(180 * 3600 / scale_arcsec - 0.5)
+        lower[0], upper[0] = max(lower[0], -half_turn), min(upper[0], half_turn)
     if "size" in locks or ("crop" in locks and spec.crop is not None):
         size = spec.size
     else:
@@ -199,6 +317,7 @@ def fit_preview_grid(
     grid = replace(
         spec,
         center=center,
+        rotation_deg=roll,
         size=size,
         scale_arcsec=scale_arcsec,
         projection=projection,

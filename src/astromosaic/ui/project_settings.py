@@ -179,14 +179,21 @@ class ProjectSettings(_SettingsDialog):
             ("CAR (Equirectangular)", "CAR"),
             ("CEA (Cylindrical equal area)", "CEA"),
             ("MER (Mercator)", "MER"),
+            ("Panini (no FITS WCS)", "PANINI"),
         ):
             self.projection.addItem(label, code)
         self.projection.setToolTip(
             "Rotation turns the image plane for TAN, ZEA and STG and turns the sky about "
-            "the center for the cylindrical CAR, CEA and MER grids."
+            "the center for the cylindrical CAR, CEA and MER grids and for Panini. "
+            "Panini exports carry no celestial WCS."
         )
         self.projection.setCurrentIndex(self.projection.findData(spec.projection))
         self.form.addRow("Sky projection", self.projection)
+        self.panini_distance = self.field("Panini distance", spec.panini_distance)
+        self.panini_distance.setToolTip(
+            "0 is rectilinear and 1 the classic Panini; other values from 0 to 4 give the "
+            "vedutismo family. Used by Panini grids only."
+        )
         self.output_width = self.field("Width (px)", spec.size[0])
         self.output_height = self.field("Height (px)", spec.size[1])
         self.scale = self.field("Pixel scale (arcsec/px)", spec.scale_arcsec)
@@ -289,6 +296,7 @@ class ProjectSettings(_SettingsDialog):
             rotation_deg=self.decimal(self.rotation),
             crop=crop,
             projection=projection,
+            panini_distance=self.decimal(self.panini_distance),
         )
         auto_frame = self.auto_frame.isChecked()
         locks: set[FrameLock] = {field for field, box in self.locks.items() if box.isChecked()}
@@ -309,6 +317,7 @@ class ProjectSettings(_SettingsDialog):
                 scale_arcsec=entered.scale_arcsec if "scale" in locks else previous.scale_arcsec,
                 crop=entered.crop if "crop" in locks else previous.crop,
                 rotation_deg=entered.rotation_deg,
+                panini_distance=entered.panini_distance,
             )
             if (
                 "crop" not in locks and spec.crop is not None

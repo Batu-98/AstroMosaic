@@ -258,7 +258,7 @@ class MosaicProject:
     def validate(self) -> None:
         spec = self.render
         region = spec.output_region()
-        spec.output_wcs()
+        spec.output_geometry()
         if not self.frame_locks <= FRAME_LOCKS:
             raise ValueError("Unknown automatic framing lock.")
         if any(not isfinite(panel.weight) or panel.weight <= 0 for panel in self.panels):
@@ -1174,6 +1174,8 @@ def save_project(
         schema_version = _ALIGNMENT_SCHEMA_VERSION
     if project.render.projection not in ("TAN", "ZEA"):
         schema_version = _WIDE_PROJECTION_SCHEMA_VERSION
+    if project.render.projection != "PANINI":
+        del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
         del render["projection"]
     data = {
@@ -1329,6 +1331,7 @@ def _decode_render(value: object, schema_version: int) -> RenderSpec:
         working_bytes,
         _integer(render["max_output_bytes"]),
         projection=projection,
+        panini_distance=_number(render.get("panini_distance", 1.0)),
     )
 
 

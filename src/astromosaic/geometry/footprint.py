@@ -348,6 +348,8 @@ def wide_footprint(
     image of the detector edge encloses the panel. A panel across the longitude seam spans
     the whole grid width. A panel holding a singular direction keeps the full path.
     """
+    if target.panini is not None:
+        return None  # the plane diverges toward the seam
     singular = _singular_directions(target)
     if not isinstance(source, CameraGeometry) or singular is None:
         return None

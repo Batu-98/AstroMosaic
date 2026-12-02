@@ -6,13 +6,14 @@ from threading import RLock
 from typing import TYPE_CHECKING, Literal, Self, cast
 
 import numpy as np
-from astropy.coordinates import BaseCoordinateFrame, SkyCoord
+from astropy.coordinates import ICRS, BaseCoordinateFrame, SkyCoord
 from astropy.io import fits
 from astropy.wcs import WCS, NoConvergence
 from astropy.wcs.utils import wcs_to_celestial_frame
 from numpy.typing import NDArray
 
 from astromosaic.core import Region
+from astromosaic.geometry.panini import PaniniPlane
 
 if TYPE_CHECKING:
     from astromosaic.geometry.camera_sky import SkyGeometry
@@ -21,11 +22,14 @@ ROUND_TRIP_TOLERANCE = 1e-4  # pixels
 _INVERSE_TOLERANCE = 1e-8  # pixels
 # FITS header rounding can move a nominal rim point slightly inside the ZEA disk.
 _ZEA_MIN_NATIVE_LATITUDE = -90.0 + 1e-4  # degrees
-SkyProjection = Literal["TAN", "ZEA", "STG", "CAR", "CEA", "MER"]
-SKY_PROJECTIONS: tuple[SkyProjection, ...] = ("TAN", "ZEA", "STG", "CAR", "CEA", "MER")
-# Equirectangular, Lambert cylindrical equal-area and Mercator. Their roll turns the sphere
-# about the grid center, so the native pole is the FITS reference point (PV1_2 = 90).
-CYLINDRICAL_PROJECTIONS = frozenset({"CAR", "CEA", "MER"})
+SkyProjection = Literal["TAN", "ZEA", "STG", "CAR", "CEA", "MER", "PANINI"]
+SKY_PROJECTIONS: tuple[SkyProjection, ...] = ("TAN", "ZEA", "STG", "CAR", "CEA", "MER", "PANINI")
+# Equirectangular, Lambert cylindrical equal-area and Mercator, and Panini, which views the
+# same native cylinder. Their roll turns the sphere about the grid center, so the native pole
+# is the FITS reference point (PV1_2 = 90).
+CYLINDRICAL_PROJECTIONS = frozenset({"CAR", "CEA", "MER", "PANINI"})
+# Projections without a FITS WCS. Their plane maps to a CAR native frame in NumPy.
+NON_FITS_PROJECTIONS = frozenset({"PANINI"})
 # Render workers share WCS objects, which astropy does not guarantee to be thread-safe.
 WCS_LOCK = RLock()
 
@@ -67,7 +71,8 @@ def sky_output_wcs(
     width, height = size
     angle = radians(rotation_deg % 360)
     wcs = WCS(naxis=2)
-    wcs.wcs.ctype = [f"RA---{projection}", f"DEC--{projection}"]
+    fits_projection = "CAR" if projection in NON_FITS_PROJECTIONS else projection
+    wcs.wcs.ctype = [f"RA---{fits_projection}", f"DEC--{fits_projection}"]
     wcs.wcs.radesys = "ICRS"
     wcs.wcs.crpix = [(width + 1) / 2 - crop.x, (height + 1) / 2 - crop.y]
     wcs.wcs.cdelt = [-scale, scale]
@@ -81,6 +86,22 @@ def sky_output_wcs(
         wcs.wcs.pc = [[cos(angle), -sin(angle)], [sin(angle), cos(angle)]]
     wcs.wcs.set()
     return wcs
+
+
+def sky_output_geometry(
+    center: tuple[float, float],
+    size: tuple[int, int],
+    scale_arcsec: float,
+    rotation_deg: float,
+    crop: Region,
+    *,
+    projection: SkyProjection,
+    panini_distance: float = 1.0,
+) -> "PanelGeometry":
+    """The output grid as a geometry, including projections that FITS cannot describe."""
+    wcs = sky_output_wcs(center, size, scale_arcsec, rotation_deg, crop, projection=projection)
+    panini = PaniniPlane(panini_distance) if projection == "PANINI" else None
+    return PanelGeometry(wcs, ICRS(), panini)
 
 
 def _cylindrical_pole(
@@ -121,8 +142,32 @@ def tan_output_wcs(
 
 @dataclass(frozen=True, slots=True)
 class PanelGeometry:
+    """Pixel and sky positions of a panel or output grid.
+
+    With a Panini plane, the WCS is the CAR grid of the same native frame, and the plane
+    positions are mapped to and from its native longitude and latitude in NumPy.
+    """
+
     wcs: WCS
     frame: BaseCoordinateFrame
+    panini: PaniniPlane | None = None
+
+    @property
+    def has_fits_wcs(self) -> bool:
+        """Whether the WCS describes the pixel grid itself, as a FITS header can."""
+        return self.panini is None
+
+    def _panini_to_car(
+        self, x: NDArray[np.float64], y: NDArray[np.float64], *, inverse: bool = False
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Move pixel positions between the Panini plane and the CAR grid of the frame."""
+        assert self.panini is not None
+        origin = self.wcs.wcs.crpix - 1
+        step = np.radians(self.wcs.wcs.cdelt)
+        u = (np.asarray(x, np.float64) - origin[0]) * step[0]
+        v = (np.asarray(y, np.float64) - origin[1]) * step[1]
+        u, v, _ = self.panini.forward(u, v) if inverse else self.panini.inverse(u, v)
+        return u / step[0] + origin[0], v / step[1] + origin[1]
 
     @property
     def _plain_zea(self) -> bool:
@@ -140,6 +185,8 @@ class PanelGeometry:
             return self._forward(x, y)
 
     def _forward(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> SkyCoord:
+        if self.panini is not None:
+            x, y = self._panini_to_car(x, y)
         if self._plain_zea:
             xy = np.stack(np.broadcast_arrays(x, y), axis=-1)
             result = self.wcs.wcs.p2s(xy.reshape(-1, 2), 0)
@@ -158,6 +205,13 @@ class PanelGeometry:
             return self._inverse(sky)
 
     def _inverse(self, sky: SkyCoord) -> NDArray[np.float64]:
+        pixels = self._inverse_wcs(sky)
+        if self.panini is None:
+            return pixels
+        x, y = self._panini_to_car(pixels[:, 0], pixels[:, 1], inverse=True)
+        return np.stack((x, y), axis=-1)
+
+    def _inverse_wcs(self, sky: SkyCoord) -> NDArray[np.float64]:
         sphere = sky.transform_to(self.frame).spherical
         world = np.empty((sky.size, 2), dtype=np.float64)
         world[:, self.wcs.wcs.lng] = sphere.lon.deg

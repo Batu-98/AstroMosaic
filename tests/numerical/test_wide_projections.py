@@ -212,7 +212,7 @@ def test_wide_footprint_encloses_a_camera_panel_and_skips_singular_directions() 
     assert wide_footprint(target, target, (800, 600), size, (0.0, 0.0)) is None
 
 
-@pytest.mark.parametrize("projection", ("STG", *_CYLINDRICAL))
+@pytest.mark.parametrize("projection", ("STG", *_CYLINDRICAL, "PANINI"))
 def test_wide_projection_needs_manifest_version_12(tmp_path: Path, projection: str) -> None:
     project = MosaicProject(
         render=RenderSpec((10.0, 0.0), (300, 200), 90.0, 90.0, projection=projection)
@@ -266,3 +266,54 @@ def test_cylindrical_render_matches_the_model_in_preview_and_fits(tmp_path: Path
         assert header["CTYPE1"] == "RA---CAR" and header["PV1_2"] == 90.0
         ra, dec = WCS(header).all_pix2world(x, y, 0)
     np.testing.assert_array_less(_angle_arcsec(_unit(ra, dec), directions), 1e-6)
+
+
+def _pan_head_camera(
+    axis: NDArray[np.float64], azimuth: float, altitude: float, *, portrait: bool = False
+) -> CameraGeometry:
+    u = np.cross(axis, (1.0, 0.0, 0.0))
+    u /= np.linalg.norm(u)
+    v = np.cross(axis, u)
+    az, alt = radians(azimuth), radians(altitude)
+    forward = cos(alt) * (cos(az) * u + sin(az) * v) + sin(alt) * axis
+    right = np.cross(forward, axis)
+    right /= np.linalg.norm(right)
+    down = np.cross(forward, right)
+    if portrait:
+        right, down = down, -right
+    matrix = np.column_stack((right, down, forward))
+    rotation = tuple(float(value) for value in Rotation.from_matrix(matrix).as_rotvec())
+    intrinsics = LensIntrinsics(800, 600, 500.0)
+    return CameraGeometry(PanelCamera(intrinsics, rotation), anchored=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("portrait", [False, True])
+def test_cylindrical_auto_frame_puts_the_pole_on_the_pan_axis(portrait: bool) -> None:
+    from astromosaic.core.job import DEFAULT_JOB_CONTEXT
+    from astromosaic.geometry import _cylindrical_pole
+    from astromosaic.pipeline.framing import fit_preview_grid
+
+    zenith = _unit(np.array([75.0]), np.array([40.0]))[0]
+    # Two rows on a level panoramic head with an empty sector around azimuth 180 degrees.
+    panels = [
+        (
+            Path(f"{row}-{azimuth}.fits"),
+            _pan_head_camera(zenith, azimuth, altitude, portrait=portrait),
+        )
+        for row, altitude in enumerate((15.0, 50.0))
+        for azimuth in range(-120, 121, 30)
+    ]
+    regions = [(path, camera, Region(0, 0, 800, 600)) for path, camera in panels]
+    start = RenderSpec((0.0, 0.0), (64, 64), 600.0, 25.0, projection="CAR")
+    grid = fit_preview_grid(start, regions, DEFAULT_JOB_CONTEXT).grid
+    (pole_ra, pole_dec), _ = _cylindrical_pole(*grid.center, radians(grid.rotation_deg))
+    pole = _unit(np.array([pole_ra]), np.array([pole_dec]))[0]
+    assert np.degrees(np.arccos(min(1.0, float(pole @ zenith)))) < 0.01
+    # The grid center faces azimuth 0, so the seam falls in the empty sector.
+    facing = _pan_head_camera(zenith, 0.0, 0.0).camera.pixels_to_vectors(
+        np.array([399.5]), np.array([299.5])
+    )[0][0]
+    center = _unit(np.array([grid.center[0]]), np.array([grid.center[1]]))[0]
+    assert np.degrees(np.arccos(min(1.0, float(center @ facing)))) < 3.0
+    # Near the pole the coverage closes, but the grid never repeats a longitude.
+    assert grid.size[0] * grid.scale_arcsec / 3600 <= 360
