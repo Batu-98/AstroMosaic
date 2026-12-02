@@ -30,9 +30,12 @@ from PySide6.QtOpenGL import (
 )
 from shiboken6 import VoidPtr, isValid
 
+from astromosaic.geometry.analytic_warp import ViewFrame
+from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.geometry.node_grid import MISSING, MISSING_LIMIT, PanelNodeGrid
 from astromosaic.photometry import PanelCorrection
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuLevel, GpuPanel
+from astromosaic.ui.analytic_glsl import ANALYTIC_GLSL, set_analytic_uniforms
 
 __all__ = [
     "GpuMosaicCompositor",
@@ -91,7 +94,12 @@ uniform vec2 clipOrigin;
 uniform vec2 clipStep;
 uniform vec4 clipWindow;
 uniform int clipMode;
+// Analytic mode (R4b): while the view is dragged, the camera model replaces the node grid.
+uniform int analytic;
+uniform vec2 rasterScale;
+uniform vec2 outputShift;
 out vec4 result;
+{ANALYTIC_GLSL}
 
 const float MISSING_LIMIT = {MISSING_LIMIT:.1e};
 
@@ -148,7 +156,14 @@ void main() {{
     }}
     vec2 raster = viewOrigin + (gl_FragCoord.xy - 0.5) * viewStep;
     vec2 source;
-    if (!sourcePixel(raster, source)) {{
+    bool found;
+    if (analytic != 0) {{
+        vec2 outputPixel = (raster + 0.5) * rasterScale - 0.5 - outputShift;
+        found = analyticSource(outputPixel, source);
+    }} else {{
+        found = sourcePixel(raster, source);
+    }}
+    if (!found) {{
         discard;
     }}
     if (mode == 1) {{
@@ -439,6 +454,8 @@ class GpuMosaicCompositor:
             raise GpuMosaicUnavailable("OpenGL could not create the mosaic vertex array.")
         self._panels: list[_Resident] = []
         self._detail: GpuDetail | None = None
+        # View frame and output pixels per raster index while the view is dragged.
+        self._analytic: tuple[ViewFrame, tuple[float, float]] | None = None
         self._frames = 0
         self.complete = True  # the last color accumulate drew every wanted page
         self.drawn_factors: tuple[int, ...] = ()  # level factor per drawn panel, last call
@@ -609,6 +626,20 @@ class GpuMosaicCompositor:
         return _Resident(panel, geometry, base)
 
     @property
+    def analytic_view(self) -> ViewFrame | None:
+        return self._analytic[0] if self._analytic is not None else None
+
+    def set_analytic_view(
+        self, frame: ViewFrame | None, raster_scale: tuple[float, float] = (1.0, 1.0)
+    ) -> None:
+        """Draw camera-model panels through the analytic chain for ``frame``, or stop.
+
+        While set, only panels with a camera model are drawn, from their base level over
+        the whole framebuffer, because their node grids describe another view.
+        """
+        self._analytic = None if frame is None else (frame, raster_scale)
+
+    @property
     def detail(self) -> GpuDetail | None:
         return self._detail
 
@@ -667,18 +698,28 @@ class GpuMosaicCompositor:
                 raise GpuMosaicUnavailable("OpenGL could not bind the mosaic shader.")
             self._vao.bind()
             top = max((self._panels[i].panel.weight for i in chosen), default=1.0) or 1.0
-            clip = self._detail_clip(size, view_origin, view_step)
+            analytic = self._analytic is not None
+            clip = None if analytic else self._detail_clip(size, view_origin, view_step)
             for index in chosen:
                 resident = self._panels[index]
-                # The grid region bounds the panel on the raster, so this cheap test skips
-                # panels outside the view; the sample lattice is needed only for paging.
-                scissor = self._panel_scissor(resident.panel, size, view_origin, view_step)
+                if analytic:
+                    if _panel_camera(resident.panel) is None:
+                        continue
+                    scissor: tuple[int, int, int, int] | None = (0, 0, *size)
+                else:
+                    # The grid region bounds the panel on the raster, so this cheap test
+                    # skips panels outside the view; the sample lattice serves paging only.
+                    scissor = self._panel_scissor(resident.panel, size, view_origin, view_step)
                 if scissor is None:
                     continue
                 draws: list[tuple[_Page, tuple[int, int, int, int] | None]] = [
                     (resident.base, scissor)
                 ]
-                wanted = self._wanted_level(resident.panel, view_step) if mode == "color" else None
+                wanted = (
+                    self._wanted_level(resident.panel, view_step)
+                    if mode == "color" and not analytic
+                    else None
+                )
                 if wanted is not None:
                     visible = self._visible(resident.panel, size, view_origin, view_step)
                     if visible is None:
@@ -1024,9 +1065,24 @@ class GpuMosaicCompositor:
         gl.glUniform3f(location(b"background"), *correction.background)
         gl.glUniform1i(location(b"mono"), int(panel.pixels.ndim == 2))
         gl.glUniform1i(location(b"mode"), int(mode == "coordinates"))
+        camera = _panel_camera(panel)
+        if self._analytic is not None and camera is not None:
+            frame, raster_scale = self._analytic
+            assert panel.warp is not None
+            gl.glUniform1i(location(b"analytic"), 1)
+            gl.glUniform2f(location(b"rasterScale"), *raster_scale)
+            gl.glUniform2f(location(b"outputShift"), *panel.warp.shift)
+            set_analytic_uniforms(gl, program, frame, camera.camera)
+        else:
+            gl.glUniform1i(location(b"analytic"), 0)
         gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
         for unit, texture in enumerate(textures):
             texture.release(unit)
+
+
+def _panel_camera(panel: GpuPanel) -> CameraGeometry | None:
+    geometry = panel.warp.geometry if panel.warp is not None else None
+    return geometry if isinstance(geometry, CameraGeometry) else None
 
 
 def accumulation_target(size: tuple[int, int]) -> QOpenGLFramebufferObject:

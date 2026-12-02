@@ -1953,6 +1953,19 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Not checked** The desktop window on Panini grids (the scene was built from a script), and the packaged build.
 - **Next** R4b: analytic shaders for live center, roll and projection changes; interactive crop.
 
+### 2026-12-02 - R4b: analytic camera-model warp in float32, GLSL and the compositor
+
+- **Changed**
+  - [`geometry/analytic_warp.py`](src/astromosaic/geometry/analytic_warp.py): the viewer's analytic chain as a float32 NumPy model. Output pixel → plane position relative to the grid center → direction in a view frame local to the center (one inverse per projection, including Panini) → camera ray through one 3×3 matrix per panel → lens projection and radial distortion → source pixel. The view frame is read from the float64 output geometry, so dragging the center or roll will change only that frame.
+  - [`ui/analytic_glsl.py`](src/astromosaic/ui/analytic_glsl.py): the same chain in GLSL, line for line; [`ui/analytic_shader.py`](src/astromosaic/ui/analytic_shader.py) renders its source coordinates into an RGBA32F target for the parity check.
+  - [`ui/gpu_mosaic.py`](src/astromosaic/ui/gpu_mosaic.py): `set_analytic_view(frame, raster_scale)` makes the compositor draw camera-model panels through the analytic chain, from their base level over the whole viewport, with their fitted sample shift; `set_analytic_view(None)` returns to the node grids. The viewport does not call it yet.
+- **Checked**
+  - New tests: the float32 model against the float64 renderer for all seven grids with a distorted rectilinear and an equisolid lens and three panel poses (under 0.05 px, identical coverage away from the detector edge); the GLSL renderer against the float64 renderer with `ASTROMOSAIC_TEST_OPENGL=1` on the RTX 4070: at most 0.0010 px, and within 0.0010 px of the float32 model; the compositor's analytic draw against its node-grid draw (under 0.05 px) and, after a 12° roll with no new grids, against the float64 renderer of the rolled grid (under 0.05 px, identical coverage) in STG, CAR and Panini.
+  - `panaroma1` (23 aligned panels, Auto Frame per grid): the float32 model is within 0.0024 px of the exact warp in ZEA, STG, CAR, CEA and MER and 0.0070 px in Panini; the GLSL renderer is within 0.0087 px in every grid. Coverage agrees in both. Full suite with `ASTROMOSAIC_TEST_OPENGL=1`: 451 passed, 66 skipped, 3 failed. The three failures (`test_sky_viewport` OpenGL cases and `test_close_real_preview_releases_opengl`) fall back to the CPU preview and fail the same way with this change stashed, so they are not caused by it; without the variable they are skipped as before.
+  - Drag timing on `panaroma1` (offscreen on the RTX 4070, all 23 panels in a 1600 × 900 view of the whole grid, center and roll changed every frame, view frame computed per frame): P95 8.2 ms in CAR, 17.3 ms in STG and 18.1 ms in Panini, within the 33 ms target.
+- **Not checked** Mouse dragging in the desktop viewport, which does not drive the analytic view yet, and the packaged build.
+- **Next** R4b: connect viewport drags of the center and roll (and projection switching) to `set_analytic_view`, rebuild node grids when the drag ends, and check the frame time in the desktop; interactive crop; then a packaged beta for the owner.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:
