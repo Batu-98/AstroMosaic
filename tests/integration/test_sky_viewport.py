@@ -29,6 +29,10 @@ def test_sky_viewport_pixels_pan_zoom_and_stretch(
     if not use_gpu and "QT_QPA_PLATFORM" not in os.environ:
         monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = cast(QApplication | None, QApplication.instance()) or QApplication([])
+    if use_gpu and QApplication.platformName() in {"minimal", "offscreen"}:
+        pytest.skip(
+            "An earlier test started Qt without OpenGL. Run the OpenGL cases alone (-k opengl)."
+        )
     app.setQuitOnLastWindowClosed(False)
     viewport = SkyViewport(use_gpu=use_gpu)
     viewport.resize(400, 320)
@@ -222,6 +226,10 @@ def test_overlap_toggle_recolors_the_displayed_detail(
     if not use_gpu and "QT_QPA_PLATFORM" not in os.environ:
         monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = cast(QApplication | None, QApplication.instance()) or QApplication([])
+    if use_gpu and QApplication.platformName() in {"minimal", "offscreen"}:
+        pytest.skip(
+            "An earlier test started Qt without OpenGL. Run the OpenGL cases alone (-k opengl)."
+        )
     quit_on_close = app.quitOnLastWindowClosed()
     app.setQuitOnLastWindowClosed(False)
     window = ProjectWindow(

@@ -34,6 +34,10 @@ def test_close_real_preview_releases_opengl(
 
     instance = QApplication.instance()
     app = instance if isinstance(instance, QApplication) else QApplication([])
+    if QApplication.platformName() in {"minimal", "offscreen"}:
+        pytest.skip(
+            "An earlier test started Qt without OpenGL. Run the OpenGL cases alone (-k opengl)."
+        )
     quit_on_close = app.quitOnLastWindowClosed()
     app.setQuitOnLastWindowClosed(False)
     window = ProjectWindow(
