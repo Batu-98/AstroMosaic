@@ -55,7 +55,7 @@ from astromosaic.core import Region
 from astromosaic.core.masks import FOREGROUND
 from astromosaic.display import DisplayFrame
 from astromosaic.pipeline.alignment import AlignOptions
-from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, SkyCalibrationRequirement
+from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
 from astromosaic.storage.project import (
     FileReference,
     Layer,
@@ -210,6 +210,7 @@ class ProjectWindow(QMainWindow):
         self._adaptive_timer.setInterval(350)
         self._adaptive_timer.timeout.connect(self._refresh_adaptive_preview)
         self._close_after_job = False
+        self._pending_grid: RenderSpec | None = None  # a sky drag waiting for a preview to stop
         self.resize(1140, 780)
         self.setMinimumWidth(630)
         self.setAcceptDrops(True)
@@ -324,6 +325,7 @@ class ProjectWindow(QMainWindow):
         self.viewport.crop_changed.connect(self._show_crop_bounds)
         self.viewport.crop_cancelled.connect(self._restore_crop_preview)
         self.viewport.outline_selected.connect(self._select_preview_panel)
+        self.viewport.grid_dragged.connect(self._apply_dragged_grid)
         self._editor = QWidget(body)
         controls = QVBoxLayout(self._editor)
         controls.setContentsMargins(0, 0, 0, 2)
@@ -2086,6 +2088,38 @@ class ProjectWindow(QMainWindow):
             text += " Set the composition placement for the new sky grid."
         self._report_operation(text)
 
+    @Slot(object)
+    def _apply_dragged_grid(self, grid: RenderSpec) -> None:
+        """Save the center and roll of a sky drag in the viewer and rebuild the preview."""
+        if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
+            # A preview of the old grid is outdated; apply the drag once it stops.
+            self._pending_grid = grid
+            self._cancel()
+            return
+        if self._is_running() or self._preview_state.crop is not None:
+            self.viewport.cancel_sky_drag()
+            self._report_operation("Wait for the running task to finish before moving the sky.")
+            return
+        previous = self.project
+        composition = previous.composition if grid == previous.render else None
+        self._commit_project(
+            replace(
+                previous,
+                render=grid,
+                auto_frame_preview=False,
+                frame_locks=previous.frame_locks | {"center"},
+                composition=composition,
+            ),
+            "Move Sky Grid",
+        )
+        self._refresh(self.panels.currentIndex().row())
+        self._preview()
+        ra, dec = grid.center
+        text = f"Moved the sky grid to RA {ra:.5g}°, Dec {dec:.5g}°, roll {grid.rotation_deg:.4g}°."
+        if previous.composition is not None and composition is None:
+            text += " Set the composition placement for the new sky grid."
+        self._report_operation(text)
+
     @Slot()
     def _resolution_changed(self) -> None:
         if (
@@ -2207,10 +2241,14 @@ class ProjectWindow(QMainWindow):
         overview = self._preview_state.current(self._preview_selection())
         self.viewport.set_outlines(overview.outlines if overview is not None else ())
         self._update_outlines()
+        sky_grid = None
         if self._layer() == "sky":
             draft = self._preview_state.crop
             crop = Region(0, 0, *frame.output_size) if draft is None else draft.grid.output_region()
             self.viewport.set_crop(crop, editing=draft is not None and self.job is None)
+            if draft is None and overview is not None:
+                sky_grid = overview.fitted_grid or self.project.render
+        self.viewport.set_sky_grid(sky_grid)
 
     @Slot()
     def _paint_display(self) -> None:
@@ -2530,6 +2568,10 @@ class ProjectWindow(QMainWindow):
         job, self.job = self.job, None
         assert job is not None
         self._set_running()
+        if self._pending_grid is not None and isinstance(job, PreviewJob) and not self._close_after_job:
+            grid, self._pending_grid = self._pending_grid, None
+            self._apply_dragged_grid(grid)
+            return
         if self._job_revision != self._revision:
             if isinstance(job, PlateSolveJob):
                 self._solve_timer.stop()

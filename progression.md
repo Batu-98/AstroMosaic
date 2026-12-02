@@ -1966,6 +1966,20 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Not checked** Mouse dragging in the desktop viewport, which does not drive the analytic view yet, and the packaged build.
 - **Next** R4b: connect viewport drags of the center and roll (and projection switching) to `set_analytic_view`, rebuild node grids when the drag ends, and check the frame time in the desktop; interactive crop; then a packaged beta for the owner.
 
+### 2026-12-02 - R4b: viewer drags of the sky center and roll
+
+- **Changed**
+  - [`pipeline/sky_drag.py`](src/astromosaic/pipeline/sky_drag.py): a drag keeps the grid's size, scale, projection and crop and turns the sky. Moving keeps the grabbed sky point under the pointer with a pitch about the view's x axis and a yaw about its y axis, so a drag along a row of a cylindrical grid turns the sky about its pole and keeps the horizon level. Rolling turns the sky about the grid center by the angle the pointer sweeps. `ViewFrame.pose` turns the dragged view frame back into the grid's center and roll.
+  - [`ui/sky_viewport.py`](src/astromosaic/ui/sky_viewport.py) and [`ui/preview_gl.py`](src/astromosaic/ui/preview_gl.py): Shift+drag moves and Shift+right-drag rolls the sky grid when the GPU scene is shown and every panel has a camera model; Esc cancels. The GPU view draws the drag through the analytic warp and keeps it until the rebuilt preview arrives. Outlines and the detail window are hidden during a drag.
+  - [`ui/project_window.py`](src/astromosaic/ui/project_window.py): releasing saves the grid as one undoable step ("Move Sky Grid"), locks the center, turns automatic framing off and rebuilds the preview. A running preview is cancelled and the drag is applied when it stops.
+  - Unanchored projects frame themselves at every preview; they now keep a locked center and its roll, which refer to the saved alignment's frame, and previews report the grid they used. Auto Frame with a locked center frames STG fields beyond 160° by leaving out the far part instead of failing.
+- **Checked**
+  - New tests: pose round trips for five grids; a move keeps the grabbed point under the pointer (under 0.001″) and its view frame equals the frame of the saved grid; a row drag on CAR keeps the native pole; a roll turns the sky with the pointer; drags need a sky position; an unanchored preview keeps a locked center and roll.
+  - Desktop (scripted on the second monitor, `panaroma1` copy, RTX 4070, window about 0.9 of the screen): Shift+drag and Shift+right-drag in CAR, Panini and STG. Drag frame times P95 12.4–14.3 ms for moves and 6.3–7.4 ms for rolls (target 33 ms). Each release was saved and the rebuilt preview (2–8 s) shows the same view as the drag. A row drag in CAR keeps the horizon level. Full suite with `ASTROMOSAIC_TEST_OPENGL=1`: 465 passed, 69 skipped; Ruff and mypy (`src`) pass.
+- **Not checked** A hand drag by the owner and the packaged build.
+- **Found** The preview and TIFF exports are a vertical mirror of the photos (Q-052). In Panini a row of the plane is not a circle of latitude, so exact point tracking adds pitch to a horizontal drag.
+- **Next** Owner decision on Q-052; a packaged beta 40 with the R4b changes; interactive crop on the dragged grid.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:

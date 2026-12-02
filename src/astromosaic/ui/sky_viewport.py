@@ -39,16 +39,21 @@ from astromosaic.display import (
     highlight_overlap,
     stretch_rgba,
 )
+from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
-from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE
+from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE, RenderSpec
+from astromosaic.pipeline.sky_drag import DragMode, SkyDrag
 from astromosaic.ui.appearance import ResponsiveRow
 from astromosaic.ui.gpu_mosaic import GpuResources
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
 from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
 
 _PREVIEW_KEYS = "Arrow keys pan. Plus or minus zoom. Home fits the view."
+_SKY_DRAG_KEYS = (
+    " Shift+drag moves the sky grid center; Shift+right-drag rolls it. Esc cancels a drag."
+)
 _CROP_KEYS = "Arrow keys move the crop. Shift+arrows resize it. Ctrl+arrows pan. Esc cancels."
 _ARROW_DIRECTIONS: dict[int, tuple[int, int]] = {
     Qt.Key.Key_Left: (-1, 0),
@@ -140,6 +145,7 @@ class SkyViewport(QWidget):
     crop_changed = Signal(object)
     crop_cancelled = Signal()
     outline_selected = Signal(object)
+    grid_dragged = Signal(object)  # the sky grid with a new center and roll
 
     def __init__(self, *, use_gpu: bool = True) -> None:
         super().__init__()
@@ -159,6 +165,10 @@ class SkyViewport(QWidget):
         self._outline_paths: dict[Path, QPainterPath] = {}
         self._selected_outline: Path | None = None
         self._outlines_visible = False
+        # The shown sky grid, a drag of its center or roll, and the dragged view frame.
+        self._sky_grid: RenderSpec | None = None
+        self._sky_drag: tuple[SkyDrag, Qt.MouseButton] | None = None
+        self._sky_view: ViewFrame | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -300,8 +310,89 @@ class SkyViewport(QWidget):
     def focus_crop(self) -> None:
         self._surface.setFocus(Qt.FocusReason.OtherFocusReason)
 
+    def set_sky_grid(self, spec: RenderSpec | None) -> None:
+        """The sky grid of the shown preview, which Shift+drags can move and roll."""
+        self._sky_grid = spec
+        self._update_keyboard_help()
+
+    @property
+    def can_drag_sky(self) -> bool:
+        spec, frame, gl = self._sky_grid, self._frame, self._gl
+        if spec is None or frame is None or gl is None or self.canvas is not gl:
+            return False
+        region = spec.output_region()
+        return (
+            not self._editing_crop
+            and (region.width, region.height) == frame.output_size
+            and gl.analytic_ready()
+        )
+
+    @property
+    def sky_dragging(self) -> bool:
+        return self._sky_drag is not None
+
+    def _output_pixel(self, point: QPointF) -> tuple[float, float]:
+        assert self._frame is not None
+        mapped = output_point(point, self.image_rect(), self._frame.output_size)
+        return mapped.x() - 0.5, mapped.y() - 0.5
+
+    def _sky_drag_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
+        if self._sky_drag is not None:
+            drag, button = self._sky_drag
+            if kind == QEvent.Type.MouseMove:
+                self._show_sky_view(drag.update(self._output_pixel(event.position())))
+                return True
+            if kind == QEvent.Type.MouseButtonRelease and event.button() == button:
+                self._sky_drag = None
+                self.canvas.unsetCursor()
+                view = drag.update(self._output_pixel(event.position()))
+                self._show_sky_view(view)
+                spec = drag.finish(view)
+                if spec != drag.spec:
+                    self.grid_dragged.emit(spec)
+                else:
+                    self.cancel_sky_drag()
+                return True
+            return True  # other buttons wait for the drag to end
+        shift = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        button = event.button()
+        if (
+            kind == QEvent.Type.MouseButtonPress
+            and shift
+            and button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton)
+            and self.can_drag_sky
+        ):
+            assert self._sky_grid is not None
+            mode: DragMode = "move" if button == Qt.MouseButton.LeftButton else "roll"
+            started = SkyDrag.begin(self._sky_grid, mode, self._output_pixel(event.position()))
+            if started is None:
+                return False
+            self._sky_drag = started, button
+            self.clear_detail()
+            self.canvas.setCursor(
+                Qt.CursorShape.SizeAllCursor if mode == "move" else Qt.CursorShape.CrossCursor
+            )
+            return True
+        return False
+
+    def _show_sky_view(self, view: ViewFrame) -> None:
+        self._sky_view = view
+        if self._gl is not None:
+            self._gl.set_analytic_view(view)
+
+    def cancel_sky_drag(self) -> None:
+        """Drop a drag and its view, returning to the shown preview grid."""
+        self._sky_drag = None
+        self._sky_view = None
+        self.canvas.unsetCursor()
+        if self._gl is not None:
+            self._gl.set_analytic_view(None)
+        self.canvas.update()
+
     def _update_keyboard_help(self) -> None:
         help_text = _CROP_KEYS if self._editing_crop else _PREVIEW_KEYS
+        if not self._editing_crop and self._sky_grid is not None:
+            help_text += _SKY_DRAG_KEYS
         self._surface.setAccessibleDescription(help_text)
         self._surface.setToolTip(help_text if self._frame is not None else "")
 
@@ -413,6 +504,10 @@ class SkyViewport(QWidget):
 
     def set_frame(self, frame: DisplayFrame | None, *, highlight_common: bool = False) -> None:
         previous = self._frame
+        if frame is None or previous is None or frame.gpu_scene is not previous.gpu_scene:
+            # A new scene shows its own grid; the preview window passes it again.
+            self._sky_drag = None
+            self._sky_view = None
         self._frame = highlight_overlap(frame) if frame is not None and highlight_common else frame
         self._highlight_common = highlight_common
         if frame is None or previous is None or frame.output_size != previous.output_size:
@@ -600,6 +695,9 @@ class SkyViewport(QWidget):
         key = event.key()
         modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
         direction = _ARROW_DIRECTIONS.get(key)
+        if self._sky_drag is not None and key == Qt.Key.Key_Escape:
+            self.cancel_sky_drag()
+            return True
         if self._editing_crop:
             if key == Qt.Key.Key_Escape and modifiers == Qt.KeyboardModifier.NoModifier:
                 self.crop_cancelled.emit()
@@ -661,6 +759,8 @@ class SkyViewport(QWidget):
 
     def _mouse_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
         if self._editing_crop and self._crop is not None and self._edit_crop(kind, event):
+            return True
+        if self._sky_drag_event(kind, event):
             return True
         if kind == QEvent.Type.MouseMove and self._drag is not None:
             self._pan += event.position() - self._drag
@@ -737,7 +837,11 @@ class SkyViewport(QWidget):
             rect = screen_rect(self._detail[0], image, size)
             painter.fillRect(rect, QColor(*BACKGROUND_RGB))
             painter.drawImage(rect, self._detail_image)
-        if self._outlines_visible and self._outline_paths and not image.isEmpty():
+        # Detector outlines belong to the preview grid, not to a dragged view.
+        if (
+            self._outlines_visible and self._outline_paths and not image.isEmpty()
+            and self._sky_view is None
+        ):
             painter.save()
             painter.setClipRect(image)
             transform = QTransform().translate(image.x(), image.y()).scale(

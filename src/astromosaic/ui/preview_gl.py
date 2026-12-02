@@ -23,6 +23,8 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from shiboken6 import VoidPtr
 
 from astromosaic.display import DisplayFrame
+from astromosaic.geometry.analytic_warp import ViewFrame
+from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
 from astromosaic.ui.gpu_mosaic import (
     GpuMosaicCompositor,
@@ -158,6 +160,8 @@ class OpenGLPreview(QOpenGLWidget):
         self._resolve: QOpenGLShaderProgram | None = None
         self._accumulation: QOpenGLFramebufferObject | None = None
         self._scene: GpuScene | None = None
+        # The view frame of a sky drag and the scene it applies to.
+        self._analytic: tuple[GpuScene, ViewFrame] | None = None
         self._detail: GpuDetail | None = None  # wanted detail grids of the current scene
         self._scene_failed = False
         self.scene_reason = ""
@@ -185,6 +189,30 @@ class OpenGLPreview(QOpenGLWidget):
         if detail is None or frame is None or detail.scene is not frame.gpu_scene:
             return None
         return detail
+
+    def analytic_ready(self) -> bool:
+        """Whether the shown scene can follow a sky drag: every panel has a camera model."""
+        frame = self._frame
+        scene = frame.gpu_scene if frame is not None else None
+        return (
+            self.scene_active
+            and scene is not None
+            and all(
+                panel.warp is not None and isinstance(panel.warp.geometry, CameraGeometry)
+                for panel in scene.panels
+            )
+        )
+
+    def set_analytic_view(self, view: ViewFrame | None) -> None:
+        """Draw the shown scene through the analytic warp for ``view``, or stop.
+
+        The view lasts until another scene is shown, so a finished drag stays in place
+        while the preview rebuilds its node grids.
+        """
+        frame = self._frame
+        scene = frame.gpu_scene if frame is not None else None
+        self._analytic = None if view is None or scene is None else (scene, view)
+        self.update()
 
     def set_scene_detail(self, detail: GpuDetail | None) -> None:
         """Use finer node grids of the displayed scene inside their window."""
@@ -389,7 +417,18 @@ class OpenGLPreview(QOpenGLWidget):
             if target is None or (target.width(), target.height()) != device:
                 self._accumulation = None
                 target = self._accumulation = accumulation_target(device)
-            detail = self.scene_detail
+            analytic = self._analytic
+            if analytic is not None and analytic[0] is not scene:
+                analytic = self._analytic = None
+            if analytic is None:
+                compositor.set_analytic_view(None)
+            else:
+                scale = (
+                    scene.output_size[0] / scene.raster_size[0],
+                    scene.output_size[1] / scene.raster_size[1],
+                )
+                compositor.set_analytic_view(analytic[1], scale)
+            detail = self.scene_detail if analytic is None else None
             if compositor.detail is not detail:
                 compositor.set_detail(detail)
             if not target.bind():

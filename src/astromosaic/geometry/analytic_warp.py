@@ -14,7 +14,8 @@ the grid center: ``x`` along increasing output columns, ``y`` along increasing r
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from math import atan2, degrees, hypot
 
 import numpy as np
 from numpy.typing import NDArray
@@ -69,12 +70,55 @@ class ViewFrame:
             distance,
         )
 
+    def rotated(self, rotation: NDArray[np.float64]) -> ViewFrame:
+        """The same grid with the sky turned by ``rotation`` (an ICRS rotation matrix)."""
+        return replace(self, matrix=rotation @ self.matrix)
+
+    def pose(self) -> tuple[tuple[float, float], float]:
+        """ICRS center and roll angle in degrees whose output grid has this view frame.
+
+        The roll is measured like `RenderSpec.rotation_deg`: the angle of the frame's x
+        axis from the x axis of the unrolled grid at the same center.
+        """
+        x_axis, y_axis, center = self.matrix.T
+        ra = degrees(atan2(float(center[1]), float(center[0]))) % 360
+        dec = degrees(atan2(float(center[2]), hypot(float(center[0]), float(center[1]))))
+        unrolled = _unrolled_axes(center)
+        angle = degrees(atan2(float(x_axis @ unrolled[1]), float(x_axis @ unrolled[0])))
+        return (ra, dec), angle
+
     def panel_matrix(self, camera: PanelCamera) -> NDArray[np.float32]:
         """The one matrix the shader needs per panel: view-frame direction to camera ray."""
         matrix = camera.matrix.T @ self.matrix
         if camera.mirrored:
             matrix = np.diag([1.0, -1.0, 1.0]) @ matrix
         return matrix.astype(np.float32)
+
+
+def _unrolled_axes(center: NDArray[np.float64]) -> tuple[NDArray[np.float64], ...]:
+    """Directions of the output x and y axes at ``center`` for a roll of zero.
+
+    Columns grow toward the west (east to the left) and rows toward the north, as the
+    output WCS defines them with a negative ``CDELT1`` and a positive ``CDELT2``.
+    """
+    ra = atan2(float(center[1]), float(center[0]))
+    east = np.array([-np.sin(ra), np.cos(ra), 0.0])
+    north = np.cross(center, east)
+    return -east, north
+
+
+def rotation_between(
+    start: NDArray[np.float64], end: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """The smallest rotation taking unit vector ``start`` to unit vector ``end``."""
+    axis = np.cross(start, end)
+    sine, cosine = float(np.linalg.norm(axis)), float(start @ end)
+    if sine < 1e-15:
+        return np.eye(3)
+    axis /= sine
+    cross = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    rotation = np.eye(3) + sine * cross + (1 - cosine) * cross @ cross
+    return np.asarray(rotation, dtype=np.float64)
 
 
 def view_directions(

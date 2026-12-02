@@ -1219,8 +1219,11 @@ def _prepare_mosaic(
         unanchored = any(not camera.anchored for camera in (cameras or {}).values())
         if unanchored:
             # A saved sky grid has no meaning in a relative frame; fit one at the saved scale.
+            # A locked center (a sky drag in the viewer) keeps its center and roll, which
+            # refer to the saved alignment's frame.
             auto_frame = True
-            frame_locks = frozenset({"scale"})
+            kept: frozenset[FrameLock] = frozenset({"center"})
+            frame_locks = frozenset[FrameLock]({"scale"}) | (frame_locks & kept)
         if auto_frame or inspect_crop:
             regions = []
             for index, (path, panel) in enumerate(zip(paths, panels, strict=True)):
@@ -1823,7 +1826,8 @@ def preview_mosaic(
             raster,
             context,
             on_proxy,
-            fitted_grid=mosaic.spec if auto_frame else None,
+            # Unanchored projects frame themselves even without `auto_frame`.
+            fitted_grid=mosaic.spec if auto_frame or mosaic.spec is not spec else None,
             visual_only=mosaic.visual_only,
             adaptive_edge=adaptive_edge,
             resolution_scale=resolution_scale,

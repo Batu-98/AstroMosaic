@@ -291,6 +291,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility** Agent: run the test with `faulthandler` and Qt debug output, and find which object the collector frees, then release it explicitly with its context current.
 - **Closure condition** 30 consecutive native runs pass without a crash.
 
+### Q-052 - Sky grid rows are shown and saved top-down
+
+- **Status / priority** Open / P1
+- **Opened / updated** 2026-12-02
+- **Affected workflow** The desktop preview, photo and TIFF exports of every sky grid; FITS exports are not affected.
+- **Impact and evidence** Sky grids follow FITS: rows grow toward native north (`CDELT2 > 0`) and columns toward the west. FITS readers show row 0 at the bottom, but the desktop viewer and TIFF files show row 0 at the top. Against the source photos the preview is therefore a vertical mirror: on `panaroma1` every panel maps with a negative determinant (photo right → grid right, photo down → grid up), and the axis-framed CAR band shows the trees above the sky. The behavior predates R4b. [R4b drag entry](progression.md#2026-12-02---r4b-viewer-drags-of-the-sky-center-and-roll)
+- **Current assumption** Show and save sky grids north-up: flip rows in the viewer (GPU view mapping, CPU raster, overlays, crop and outline coordinates) and in TIFF writing, or give sky grids a negative `CDELT2` so row 0 is the top. FITS exports must keep a correct WCS either way.
+- **Next action / responsibility** Owner: confirm that the preview and photo exports should match the photos (north and the zenith up). Agent: then choose between the display flip and the grid convention, with tests for the preview, TIFF and FITS orientation.
+- **Closure condition** The preview and TIFF exports of `panaroma1` show the trees below the sky, and FITS exports keep their WCS.
+
 ## Resolved Topics
 
 ### Q-051 - Cylindrical framing of all-around panoramas

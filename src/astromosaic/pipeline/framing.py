@@ -255,7 +255,8 @@ def fit_preview_grid(
                 if not sky.size:
                     continue
             if projection == "STG" and farthest >= _MAX_STG_DISTANCE_DEG:
-                if "size" not in locks:
+                # A chosen center (a sky drag) frames the part within reach instead.
+                if not locks & {"size", "center"}:
                     raise ValueError(
                         "The field is too wide for a stereographic grid. "
                         "Choose ZEA or a cylindrical projection."

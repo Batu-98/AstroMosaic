@@ -123,3 +123,31 @@ def test_unanchored_cameras_fit_a_relative_grid_without_sky_wcs(tmp_path: Path) 
     # The grid is fitted to the panels at the saved scale instead of the saved center.
     assert (result.width, result.height) != spec.size
     assert coverage.mean() > 0.4
+
+
+def test_unanchored_preview_keeps_a_chosen_center_and_roll(tmp_path: Path) -> None:
+    from astromosaic.pipeline.mosaic import preview_mosaic
+
+    paths = (
+        _write_panel(tmp_path / "a.fits", _camera(FIRST)),
+        _write_panel(tmp_path / "b.fits", _camera(SECOND)),
+    )
+    cameras = {0: CameraGeometry(_camera(FIRST)), 1: CameraGeometry(_camera(SECOND))}
+    fitted = preview_mosaic(
+        paths,
+        RenderSpec((123.0, 45.0), (16, 16), 900.0),
+        assume_surface_brightness=True,
+        cameras=cameras,
+    ).fitted_grid
+    # The relative frame frames itself and reports the grid it used.
+    assert fitted is not None and fitted.center != (123.0, 45.0)
+    chosen = RenderSpec((fitted.center[0] + 2.0, fitted.center[1] - 1.0), (16, 16), 900.0, 12.0)
+    kept = preview_mosaic(
+        paths,
+        chosen,
+        assume_surface_brightness=True,
+        cameras=cameras,
+        frame_locks=frozenset({"center"}),
+    ).fitted_grid
+    assert kept is not None
+    assert kept.center == chosen.center and kept.rotation_deg == chosen.rotation_deg
