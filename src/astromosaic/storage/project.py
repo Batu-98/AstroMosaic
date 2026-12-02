@@ -113,6 +113,7 @@ _POINT_REVIEW_SCHEMA_VERSION = 8
 _ADAPTIVE_SCHEMA_VERSION = 9
 _PHOTO_SCHEMA_VERSION = 10
 _ALIGNMENT_SCHEMA_VERSION = 11
+_WIDE_PROJECTION_SCHEMA_VERSION = 12
 _MAX_MANIFEST_BYTES = 4 * 1024**2
 type Layer = Literal["sky", "foreground", "composition"]
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
@@ -1171,6 +1172,8 @@ def save_project(
     alignment = project.current_alignment()
     if alignment is not None:
         schema_version = _ALIGNMENT_SCHEMA_VERSION
+    if project.render.projection not in ("TAN", "ZEA"):
+        schema_version = _WIDE_PROJECTION_SCHEMA_VERSION
     if schema_version == _TAN_SCHEMA_VERSION:
         del render["projection"]
     data = {
@@ -1304,6 +1307,8 @@ def _decode_render(value: object, schema_version: int) -> RenderSpec:
         projection = render["projection"]
     elif projection != "TAN":
         raise ValueError("A non-TAN grid requires project manifest version 5.")
+    if projection not in ("TAN", "ZEA") and schema_version < _WIDE_PROJECTION_SCHEMA_VERSION:
+        raise ValueError(f"A {projection} grid requires project manifest version 12.")
     ra, dec = _pair(render["center"])
     width, height = _pair(render["size"])
     crop = None
@@ -1538,7 +1543,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _ALIGNMENT_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _WIDE_PROJECTION_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")

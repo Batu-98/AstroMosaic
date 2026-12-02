@@ -291,6 +291,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility** Agent: run the test with `faulthandler` and Qt debug output, and find which object the collector frees, then release it explicitly with its context current.
 - **Closure condition** 30 consecutive native runs pass without a crash.
 
+### Q-051 - Cylindrical framing of all-around panoramas
+
+- **Status / priority** Open / P2
+- **Opened / updated** 2026-12-02
+- **Affected workflow** Auto Frame with the CAR, CEA and MER sky grids.
+- **Impact and evidence** Auto Frame centers every grid on the mean panel direction. On `panaroma1`, a dome whose mean direction is near the zenith, the cylindrical grids therefore put a native pole on the horizon, which stretches the trees across the top band. The render has no wrap or domain errors. [R4b first slice](progression.md#2026-12-02---r4b-stereographic-and-cylindrical-sky-grids)
+- **Current assumption** For a field that reaches 90 degrees from its mean direction, a cylindrical grid should put its native pole on the mean direction and its longitude seam in the largest coverage gap, so the horizon runs along the grid equator.
+- **Next action / responsibility** Agent: add that framing rule with a test. Owner: say whether the horizon or the Milky Way arch should set the default axis.
+- **Closure condition** `panaroma1` frames as a horizontal 360-degree band in CAR without a manual center or roll.
+
 ## Resolved Topics
 
 ### Q-043 - Automatic sky masks on complex terrain

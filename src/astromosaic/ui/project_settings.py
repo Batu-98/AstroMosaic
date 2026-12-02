@@ -172,8 +172,19 @@ class ProjectSettings(_SettingsDialog):
         self.ra = self.field("Right ascension (°)", spec.center[0])
         self.dec = self.field("Declination (°)", spec.center[1])
         self.projection = QComboBox()
-        self.projection.addItem("TAN (Gnomonic)", "TAN")
-        self.projection.addItem("ZEA (Zenithal equal area)", "ZEA")
+        for label, code in (
+            ("TAN (Gnomonic)", "TAN"),
+            ("ZEA (Zenithal equal area)", "ZEA"),
+            ("STG (Stereographic)", "STG"),
+            ("CAR (Equirectangular)", "CAR"),
+            ("CEA (Cylindrical equal area)", "CEA"),
+            ("MER (Mercator)", "MER"),
+        ):
+            self.projection.addItem(label, code)
+        self.projection.setToolTip(
+            "Rotation turns the image plane for TAN, ZEA and STG and turns the sky about "
+            "the center for the cylindrical CAR, CEA and MER grids."
+        )
         self.projection.setCurrentIndex(self.projection.findData(spec.projection))
         self.form.addRow("Sky projection", self.projection)
         self.output_width = self.field("Width (px)", spec.size[0])

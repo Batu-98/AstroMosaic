@@ -81,7 +81,7 @@ def test_zea_manifest_requires_a_versioned_projection_record(tmp_path: Path) -> 
     data["version"] = 5
     data["render"]["projection"] = "CAR"
     path.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ValueError, match="Expected TAN or ZEA"):
+    with pytest.raises(ValueError, match="requires project manifest version 12"):
         load_project(path)
     del data["render"]["projection"]
     path.write_text(json.dumps(data), encoding="utf-8")

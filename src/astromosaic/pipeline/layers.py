@@ -324,6 +324,9 @@ def composition_raster(
         "PC1_2",
         "PC2_1",
         "PC2_2",
+        "PV1_1",
+        "PV1_2",
+        "LONPOLE",
     ):
         if key in sky.header:
             header.add_history(f"Sky {sky.spec.projection} grid {key}={sky.header[key]}.")

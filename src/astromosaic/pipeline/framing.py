@@ -14,7 +14,12 @@ from numpy.typing import NDArray
 
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext
-from astromosaic.geometry import PanelGeometry, SkyProjection, sky_output_wcs
+from astromosaic.geometry import (
+    CYLINDRICAL_PROJECTIONS,
+    PanelGeometry,
+    SkyProjection,
+    sky_output_wcs,
+)
 from astromosaic.geometry.camera_sky import SkyGeometry, pixel_scale_arcsec
 from astromosaic.geometry.footprint import MAX_FOOTPRINT_COORDINATE
 
@@ -25,6 +30,8 @@ if TYPE_CHECKING:
 type FrameLock = Literal["center", "projection", "size", "scale", "crop"]
 FRAME_LOCKS: frozenset[FrameLock] = frozenset(("center", "projection", "size", "scale", "crop"))
 _ROTATION_STEPS = tuple(range(-45, 46, 3))
+# The stereographic scale grows as sec^2 of half the distance; 160 degrees is about 33 times.
+_MAX_STG_DISTANCE_DEG = 160.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +144,15 @@ def fit_preview_grid(
                 sky = sky[separation < 90]
                 if not sky.size:
                     continue
+            if projection == "STG" and farthest >= _MAX_STG_DISTANCE_DEG:
+                if "size" not in locks:
+                    raise ValueError(
+                        "The field is too wide for a stereographic grid. "
+                        "Choose ZEA or a cylindrical projection."
+                    )
+                sky = sky[separation < _MAX_STG_DISTANCE_DEG]
+                if not sky.size:
+                    continue
             if projection == "ZEA" and farthest >= 170:
                 # The azimuth at the antipode is indeterminate. Enclose the whole disk.
                 radius = 2 * degrees(1) * 3600 / scale_arcsec
@@ -159,7 +175,8 @@ def fit_preview_grid(
             return FramingFit(spec, spec.output_region(), None)
         raise ValueError("The selected projection has no usable sky footprint.")
     rotation = None
-    if not full_disk:
+    # A cylindrical roll turns the sphere, not the plane, so a plane rotation does not apply.
+    if not full_disk and projection not in CYLINDRICAL_PROJECTIONS:
         areas = np.prod(rotation_upper - rotation_lower, axis=1)
         best = int(np.argmin(areas))
         if areas[best] < 0.98 * areas[_ROTATION_STEPS.index(0)]:

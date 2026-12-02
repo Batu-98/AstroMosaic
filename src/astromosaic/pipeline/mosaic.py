@@ -35,7 +35,13 @@ from astromosaic.geometry import (
     sky_output_wcs,
 )
 from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry
-from astromosaic.geometry.footprint import PixelBounds, raster_bounds, tan_footprint, zea_footprint
+from astromosaic.geometry.footprint import (
+    PixelBounds,
+    raster_bounds,
+    tan_footprint,
+    wide_footprint,
+    zea_footprint,
+)
 from astromosaic.geometry.node_grid import MISSING_LIMIT, PanelNodeGrid
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
 from astromosaic.geometry.warp import TileWarp
@@ -1273,7 +1279,9 @@ def _prepare_mosaic(
         size = crop.width, crop.height
         footprint_bytes = 0
         if _footprint_reservation(len(panels), spec.working_bytes):
-            panel_footprint = tan_footprint if spec.projection == "TAN" else zea_footprint
+            panel_footprint = {"TAN": tan_footprint, "ZEA": zea_footprint}.get(
+                spec.projection, wide_footprint
+            )
             for index, panel in enumerate(panels):
                 context.check_cancelled()
                 descriptor = panel.source.descriptor

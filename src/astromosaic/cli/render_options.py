@@ -89,9 +89,12 @@ def add_render_options(parser: ArgumentParser) -> None:
     parser.add_argument(
         "--projection",
         type=str.upper,
-        choices=("TAN", "ZEA"),
+        choices=("TAN", "ZEA", "STG", "CAR", "CEA", "MER"),
         default="TAN",
-        help="Sky projection, gnomonic or zenithal equal area (default: TAN).",
+        help=(
+            "Sky projection: TAN gnomonic, ZEA zenithal equal area, STG stereographic, "
+            "CAR equirectangular, CEA cylindrical equal area or MER Mercator (default: TAN)."
+        ),
     )
     parser.add_argument(
         "--scale",

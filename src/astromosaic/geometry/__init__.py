@@ -1,7 +1,7 @@
 """Celestial geometry for the CPU FITS reference renderer."""
 
 from dataclasses import dataclass
-from math import cos, isfinite, radians, sin
+from math import asin, atan2, cos, degrees, isfinite, radians, sin
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, Self, cast
 
@@ -21,7 +21,11 @@ ROUND_TRIP_TOLERANCE = 1e-4  # pixels
 _INVERSE_TOLERANCE = 1e-8  # pixels
 # FITS header rounding can move a nominal rim point slightly inside the ZEA disk.
 _ZEA_MIN_NATIVE_LATITUDE = -90.0 + 1e-4  # degrees
-SkyProjection = Literal["TAN", "ZEA"]
+SkyProjection = Literal["TAN", "ZEA", "STG", "CAR", "CEA", "MER"]
+SKY_PROJECTIONS: tuple[SkyProjection, ...] = ("TAN", "ZEA", "STG", "CAR", "CEA", "MER")
+# Equirectangular, Lambert cylindrical equal-area and Mercator. Their roll turns the sphere
+# about the grid center, so the native pole is the FITS reference point (PV1_2 = 90).
+CYLINDRICAL_PROJECTIONS = frozenset({"CAR", "CEA", "MER"})
 # Render workers share WCS objects, which astropy does not guarantee to be thread-safe.
 WCS_LOCK = RLock()
 
@@ -46,8 +50,13 @@ def sky_output_wcs(
     *,
     projection: SkyProjection,
 ) -> WCS:
-    if projection not in ("TAN", "ZEA"):
-        raise ValueError("Expected TAN or ZEA for the sky projection.")
+    """The output grid: center, pixel scale and roll, with the grid center at the crop center.
+
+    Zenithal grids (TAN, ZEA, STG) roll the projection plane. Cylindrical grids roll the
+    sphere about the center by the same angle, so both agree near the center.
+    """
+    if projection not in SKY_PROJECTIONS:
+        raise ValueError(f"Expected one of {', '.join(SKY_PROJECTIONS)} for the sky projection.")
     ra, dec = center
     scale = scale_arcsec / 3600
     if not (isfinite(ra) and -90 <= dec <= 90 and isfinite(scale) and scale > 0):
@@ -60,12 +69,44 @@ def sky_output_wcs(
     wcs = WCS(naxis=2)
     wcs.wcs.ctype = [f"RA---{projection}", f"DEC--{projection}"]
     wcs.wcs.radesys = "ICRS"
-    wcs.wcs.crval = [ra % 360, dec]
     wcs.wcs.crpix = [(width + 1) / 2 - crop.x, (height + 1) / 2 - crop.y]
     wcs.wcs.cdelt = [-scale, scale]
-    wcs.wcs.pc = [[cos(angle), -sin(angle)], [sin(angle), cos(angle)]]
+    if projection in CYLINDRICAL_PROJECTIONS:
+        pole, lonpole = _cylindrical_pole(ra, dec, angle)
+        wcs.wcs.crval = list(pole)
+        wcs.wcs.set_pv([(1, 1, 0.0), (1, 2, 90.0)])
+        wcs.wcs.lonpole = lonpole
+    else:
+        wcs.wcs.crval = [ra % 360, dec]
+        wcs.wcs.pc = [[cos(angle), -sin(angle)], [sin(angle), cos(angle)]]
     wcs.wcs.set()
     return wcs
+
+
+def _cylindrical_pole(
+    ra_deg: float, dec_deg: float, roll: float
+) -> tuple[tuple[float, float], float]:
+    """Celestial position of the native pole and native longitude of the celestial pole.
+
+    The native frame has the grid center at native (0, 0). With no roll, native north at the
+    center points to celestial north. Placing the reference point at the native pole keeps the
+    rotation well defined for every center and roll; with the reference point at the center,
+    LONPOLE has no solution near the equator at a roll of 90 degrees.
+    """
+    ra, dec = radians(ra_deg), radians(dec_deg)
+    center = np.array([cos(dec) * cos(ra), cos(dec) * sin(ra), sin(dec)])
+    east = np.array([-sin(ra), cos(ra), 0.0])
+    north = np.cross(center, east)
+    native_y = cos(roll) * east - sin(roll) * north
+    native_pole = np.cross(center, native_y)
+    pole_dec = degrees(asin(min(1.0, max(-1.0, float(native_pole[2])))))
+    if abs(float(native_pole[2])) > 1 - 1e-15:
+        # The native and celestial poles coincide, so only their difference in longitude counts.
+        lonpole = 180.0 - ra_deg if native_pole[2] > 0 else ra_deg
+        return (0.0, 90.0 if native_pole[2] > 0 else -90.0), lonpole % 360
+    pole_ra = degrees(atan2(float(native_pole[1]), float(native_pole[0]))) % 360
+    lonpole = degrees(atan2(float(native_y[2]), float(center[2])))
+    return (pole_ra, pole_dec), lonpole
 
 
 def tan_output_wcs(
@@ -88,6 +129,11 @@ class PanelGeometry:
         return bool(
             self.wcs.wcs.ctype[self.wcs.wcs.lng][5:] == "ZEA" and not self.wcs.has_distortion
         )
+
+    @property
+    def _unbounded_plane(self) -> bool:
+        """Whether every plane position maps to the sky (TAN), as for panel WCS."""
+        return bool(self.wcs.wcs.ctype[self.wcs.wcs.lng][5:] not in SKY_PROJECTIONS[1:])
 
     def forward(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> SkyCoord:
         with WCS_LOCK:
@@ -206,7 +252,7 @@ class TileSky:
             & (np.abs(check_x + dx - self.x) <= ROUND_TRIP_TOLERANCE)
             & (np.abs(check_y + dy - self.y) <= ROUND_TRIP_TOLERANCE)
         )
-        if shift != (0.0, 0.0) and self.geometry._plain_zea:
+        if shift != (0.0, 0.0) and not self.geometry._unbounded_plane:
             # A fitted sample shift must not fill invalid output coordinates.
             usable &= np.isfinite(self.sky.spherical.lat.deg)
         return source_x, source_y, usable

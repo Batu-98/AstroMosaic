@@ -8,7 +8,7 @@ from astropy.coordinates import ICRS, SkyCoord
 from numpy.typing import NDArray
 
 from astromosaic.core import Region
-from astromosaic.geometry import ROUND_TRIP_TOLERANCE, PanelGeometry
+from astromosaic.geometry import CYLINDRICAL_PROJECTIONS, ROUND_TRIP_TOLERANCE, PanelGeometry
 from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry
 
 # Restrict corner projection to a well-conditioned part of the TAN hemisphere.
@@ -317,3 +317,46 @@ def zea_footprint(
     except (ValueError, ArithmeticError, np.linalg.LinAlgError):
         return None
     return enclosing_bounds(np.vstack((points - spread[:, None], points + spread[:, None])))
+
+
+def _singular_directions(target: PanelGeometry) -> NDArray[np.float64] | None:
+    """Unit vectors where a stereographic or cylindrical output grid is unbounded."""
+    wcs = target.wcs
+    projection = wcs.wcs.ctype[wcs.wcs.lng][5:]
+    if not isinstance(target.frame, ICRS) or wcs.has_distortion:
+        return None
+    ra, dec = np.radians(wcs.wcs.crval)
+    reference = np.array([np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)])
+    if projection == "STG":
+        return -reference[None]  # the antipode of the grid center
+    if projection in CYLINDRICAL_PROJECTIONS:
+        return np.stack((reference, -reference))  # the reference point is the native pole
+    return None
+
+
+def wide_footprint(
+    source: SkyGeometry,
+    target: PanelGeometry,
+    source_size: tuple[int, int],
+    target_size: tuple[int, int],
+    shift: tuple[float, float],
+) -> PixelBounds | None:
+    """Bound a camera-model panel in a stereographic or cylindrical output.
+
+    Away from the singular directions both projections map the sphere continuously, and
+    neither latitude nor longitude has an extremum inside a region without a pole, so the
+    image of the detector edge encloses the panel. A panel across the longitude seam spans
+    the whole grid width. A panel holding a singular direction keeps the full path.
+    """
+    singular = _singular_directions(target)
+    if not isinstance(source, CameraGeometry) or singular is None:
+        return None
+    px, py, valid = source.camera.vectors_to_pixels(singular)
+    width, height = source_size
+    margin = 2.0
+    inside = (
+        valid & (px > -margin) & (px < width + margin) & (py > -margin) & (py < height + margin)
+    )
+    if np.any(inside):
+        return None
+    return camera_footprint(source, target, source_size, target_size, shift)

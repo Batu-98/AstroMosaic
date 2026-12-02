@@ -153,6 +153,26 @@ def test_auto_frame_switches_to_zea_for_opposite_footprints(tmp_path: Path) -> N
     np.testing.assert_array_equal(preview.tile.valid, near | far)
 
 
+
+def test_auto_frame_keeps_wide_projections_and_their_limits(tmp_path: Path) -> None:
+    paths = [tmp_path / "near.fits", tmp_path / "far.fits"]
+    for path, center in zip(paths, ((0, 0), (170, 0)), strict=True):
+        _write_sky_panel(path, RenderSpec(center, (48, 40), 3600))
+    for projection in ("CAR", "CEA", "MER"):
+        start = RenderSpec((0, 0), (32, 32), 2, 20.0, projection=projection)
+        preview = preview_mosaic(paths, start, auto_frame=True)
+        fitted = preview.fitted_grid
+        assert fitted is not None and fitted.projection == projection
+        # A plane rotation is not a cylindrical roll, so no rotation is suggested.
+        assert preview.suggested_rotation is None
+        near, far = (preview_mosaic([path], fitted).tile.valid for path in paths)
+        assert near.any() and far.any() and not (near & far).any()
+    # Opposite panels put one of them near the antipode of the fitted center.
+    paths[1] = tmp_path / "opposite.fits"
+    _write_sky_panel(paths[1], RenderSpec((180, 0), (48, 40), 3600))
+    with pytest.raises(ValueError, match="too wide for a stereographic grid"):
+        preview_mosaic(paths, RenderSpec((0, 0), (32, 32), 2, projection="STG"), auto_frame=True)
+
 def _matrix_icc(*, srgb: bool) -> bytes:
     def fixed(values: tuple[float, ...]) -> bytes:
         return pack(f">{len(values)}i", *(round(value * 65536) for value in values))
