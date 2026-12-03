@@ -8,13 +8,13 @@ It needs a current OpenGL 3.3 core context; failures raise `GpuMosaicUnavailable
 so callers can use the CPU preview.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from math import ceil, floor
 from time import perf_counter
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -33,7 +33,7 @@ from shiboken6 import VoidPtr, isValid
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.geometry.node_grid import MISSING, MISSING_LIMIT, PanelNodeGrid
-from astromosaic.photometry import PanelCorrection
+from astromosaic.photometry import PanelCorrection, TonalTerms
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuLevel, GpuPanel
 from astromosaic.ui.analytic_glsl import ANALYTIC_GLSL, set_analytic_uniforms
 
@@ -86,6 +86,14 @@ uniform vec2 sourceSize;
 uniform float weight;
 uniform float gain;
 uniform vec3 background;
+// R5a tonal terms (photometry.TonalTerms): g * I / V(r) + o + G(u, v).
+uniform int tonal;
+uniform vec3 tonalGain;
+uniform vec3 tonalOffset;
+uniform vec3 tonalGradient[5];
+uniform vec3 vignetting;
+uniform vec2 opticalCenter;
+uniform float vignettingRadius;
 uniform int mono;
 uniform int mode;
 // Detail window: both passes compute the same detail raster position, so the overview
@@ -202,12 +210,41 @@ void main() {{
     if (support < 1.0 - 1e-5) {{
         discard;
     }}
-    value = value / support * gain + background.x
-          + background.y * normalized(source.x, sourceSize.x)
-          + background.z * normalized(source.y, sourceSize.y);
+    float u = normalized(source.x, sourceSize.x);
+    float v = normalized(source.y, sourceSize.y);
+    value = value / support * gain + background.x + background.y * u + background.z * v;
+    if (tonal != 0) {{
+        vec2 offset = (source - opticalCenter) / vignettingRadius;
+        float r2 = dot(offset, offset);
+        float curve = 1.0 + r2 * (vignetting.x + r2 * (vignetting.y + r2 * vignetting.z));
+        value = tonalGain * value / max(curve, 0.05) + tonalOffset
+              + tonalGradient[0] * u + tonalGradient[1] * v
+              + tonalGradient[2] * (u * u) + tonalGradient[3] * (u * v)
+              + tonalGradient[4] * (v * v);
+    }}
     result = vec4(weight * value, weight);
 }}
 """
+
+
+def _set_tonal_uniforms(
+    gl: Any, location: Callable[[bytes], int], terms: TonalTerms | None, *, mono: bool
+) -> None:
+    """Upload the R5a tonal terms; a mono panel repeats its first channel."""
+    gl.glUniform1i(location(b"tonal"), int(terms is not None))
+    if terms is None:
+        return
+
+    def triple(values: tuple[float, float, float]) -> tuple[float, float, float]:
+        return (values[0],) * 3 if mono else values
+
+    gl.glUniform3f(location(b"tonalGain"), *triple(terms.gain))
+    gl.glUniform3f(location(b"tonalOffset"), *triple(terms.offset))
+    for index, term in enumerate(terms.gradient):
+        gl.glUniform3f(location(f"tonalGradient[{index}]".encode()), *triple(term))
+    gl.glUniform3f(location(b"vignetting"), *terms.vignetting)
+    gl.glUniform2f(location(b"opticalCenter"), *terms.center)
+    gl.glUniform1f(location(b"vignettingRadius"), terms.radius)
 
 
 def software_renderer(renderer: str) -> bool:
@@ -1063,6 +1100,7 @@ class GpuMosaicCompositor:
         gl.glUniform1f(location(b"weight"), panel.weight / top_weight)
         gl.glUniform1f(location(b"gain"), correction.gain)
         gl.glUniform3f(location(b"background"), *correction.background)
+        _set_tonal_uniforms(gl, location, correction.tonal, mono=panel.pixels.ndim == 2)
         gl.glUniform1i(location(b"mono"), int(panel.pixels.ndim == 2))
         gl.glUniform1i(location(b"mode"), int(mode == "coordinates"))
         camera = _panel_camera(panel)

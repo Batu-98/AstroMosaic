@@ -27,7 +27,6 @@ from time import perf_counter
 import numpy as np
 from numpy.typing import NDArray
 from scipy import sparse
-from scipy.optimize import least_squares
 
 type FloatArray = NDArray[np.float64]
 type IntArray = NDArray[np.int64]
@@ -37,7 +36,7 @@ GRADIENT_TERMS = {0: 0, 1: 2, 2: 5}
 VIGNETTING_TERMS = 3
 # Vignetting needs the two sides of an overlap at different radii. Below this spread of
 # r^2 differences (P95 - P5) the curve is reported as unconstrained without a fit.
-_MIN_RADIAL_LEVERAGE = 0.15
+_MIN_RADIAL_LEVERAGE = 0.3
 # Posterior standard deviation limits, in sky units at the panel corner.
 _MAX_VIGNETTING_STD = 0.01
 _MAX_GRADIENT_STD = 0.005
@@ -47,7 +46,13 @@ _OUTLIER_WEIGHT = 0.01
 _MIN_NOISE = 1e-5
 _MIN_STAR_SIGMA = 0.003  # log flux; aperture photometry rarely beats this
 _OFFSET_SIGMA = 10.0  # sky units; only keeps an offset defined when samples cannot
-_DENSE_JACOBIAN_BYTES = 256 * 1024**2
+_MAX_ITERATIONS = 100
+# A physical vignetting curve stays within these bounds on the detector; beyond them a
+# steep penalty applies, so a curve cannot absorb gains or the sky level.
+_CURVE_RADII = np.linspace(0.0, 1.0, 11)
+_CURVE_LOW, _CURVE_HIGH, _CURVE_SIGMA = 0.3, 1.05, 0.002
+_MIN_GAIN_STARS = 10  # star pairs a panel needs before its gain is fitted
+_MAX_OUTLIER_ROUNDS = 3
 
 
 def gradient_basis(uv: FloatArray, order: int) -> FloatArray:
@@ -383,6 +388,7 @@ class _Model:
                 / self.star_sigma
             )
         parts.append(self._prior_residuals(vector))
+        parts.append(self._curve_penalty(vector)[0])
         return np.concatenate(parts)
 
     def _prior_sigmas(self) -> FloatArray:
@@ -393,6 +399,22 @@ class _Model:
         sigma[layout.gradient.ravel()] = problem.gradient_sigma
         sigma[layout.vignetting.ravel()] = problem.vignetting_sigma
         return sigma[self.columns]
+
+    def _curve_penalty(self, vector: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Hinge residuals that keep each free vignetting curve physical, and d/da."""
+        groups = self.layout.vignetting.shape[0]
+        if not groups:
+            return np.zeros(0), np.zeros((0, 0, VIGNETTING_TERMS))
+        powers = _powers(_CURVE_RADII)  # (radii, 3)
+        curves = 1 + vector[self.layout.vignetting] @ powers.T  # (groups, radii)
+        low = np.maximum(_CURVE_LOW - curves, 0.0)
+        high = np.maximum(curves - _CURVE_HIGH, 0.0)
+        residual = np.concatenate((low, high), axis=1) / _CURVE_SIGMA
+        sign = np.concatenate(
+            (-(low > 0).astype(np.float64), (high > 0).astype(np.float64)), axis=1
+        )
+        derivative = sign[:, :, None] * np.tile(powers, (2, 1))[None] / _CURVE_SIGMA
+        return residual.ravel(), derivative
 
     def _prior_residuals(self, vector: FloatArray) -> FloatArray:
         return (vector[self.columns] - self.prior[self.columns]) / self._prior_sigmas()
@@ -474,7 +496,18 @@ class _Model:
         rows_list.append(offset + np.arange(prior_count))
         cols_list.append(np.arange(prior_count))
         vals_list.append(1 / self._prior_sigmas())
-        shape = (offset + prior_count, self.columns.size)
+        offset += prior_count
+        penalty, derivative = self._curve_penalty(vector)
+        per_group = derivative.shape[1] if derivative.size else 0
+        for lens in range(derivative.shape[0]):
+            for m in range(VIGNETTING_TERMS):
+                column = int(self.lookup[layout.vignetting[lens, m]])
+                if column < 0:
+                    continue
+                rows_list.append(offset + lens * per_group + np.arange(per_group))
+                cols_list.append(np.full(per_group, column))
+                vals_list.append(derivative[lens, :, m])
+        shape = (offset + penalty.size, self.columns.size)
         return sparse.csr_matrix(
             (np.concatenate(vals_list), (np.concatenate(rows_list), np.concatenate(cols_list))),
             shape=shape,
@@ -572,15 +605,29 @@ def solve_tonal(
         star_rows = np.flatnonzero(valid & same & in_component[stars.first])
 
     # Free parameters: every term of a linked, non-reference panel; vignetting by group.
+    # Smooth night skies cannot separate a gain from an offset and a plane, so a gain
+    # is fitted only where star flux pairs measure it; elsewhere it keeps its prior.
+    star_count = np.zeros(n, dtype=np.int64)
+    if stars is not None and star_rows.size:
+        np.add.at(star_count, stars.first[star_rows], 1)
+        np.add.at(star_count, stars.second[star_rows], 1)
     gradient_free = np.zeros(n, dtype=np.bool_)
+    unmeasured = []
     for panel in map(int, np.flatnonzero(in_component)):
         if panel in references:
             continue
-        layout.free[layout.log_gain[panel]] = True
+        if star_count[panel] >= _MIN_GAIN_STARS:
+            layout.free[layout.log_gain[panel]] = True
+        else:
+            unmeasured.append(panel + 1)
         layout.free[layout.offset[panel]] = True
         if layout.terms:
             layout.free[layout.gradient[panel].ravel()] = True
             gradient_free[panel] = True
+    if unmeasured:
+        notes.append(
+            f"{len(unmeasured)} panel gains keep their exposure prior: too few star flux pairs."
+        )
     vignetting_constrained = np.zeros(group_count, dtype=np.bool_)
     if problem.vignetting:
         for group in range(group_count):
@@ -616,24 +663,7 @@ def solve_tonal(
         normalized_prior = prior.copy()
 
         def run(model: _Model, start: FloatArray) -> FloatArray:
-            x0 = start[model.columns]
-            dense = model.first.size * channels * model.columns.size * 8 < _DENSE_JACOBIAN_BYTES
-
-            def jac(x: FloatArray) -> object:
-                matrix = model.jacobian(x, start)
-                return matrix.toarray() if dense else matrix
-
-            result = least_squares(
-                lambda x: model.residuals(x, start),
-                x0,
-                jac=jac,
-                loss="soft_l1",
-                f_scale=_ROBUST_SCALE,
-                x_scale="jac",
-                tr_solver="exact" if dense else "lsmr",
-                max_nfev=200,
-            )
-            return model.full(result.x, start)
+            return model.full(_robust_solve(model, start), start)
 
         def build() -> _Model:
             return _Model(
@@ -661,17 +691,28 @@ def solve_tonal(
         sample_pairs = pair_ids[rows]
         keys = np.unique(sample_pairs)
         down: list[int] = []
-        while keys.size > 2 and len(down) < max(1, keys.size // 4):
+        for _ in range(_MAX_OUTLIER_ROUNDS if keys.size > 2 else 0):
             difference = np.abs(model.corrected(vector, 0) - model.corrected(vector, 1)).mean(1)
             medians = np.array([np.median(difference[sample_pairs == key]) for key in keys])
             kept = ~np.isin(keys, down)
             typical = float(np.median(medians[kept]))
             limit = max(_OUTLIER_FACTOR * typical, 5 * noise)
-            candidates = np.where(kept & (medians > limit), medians, -np.inf)
-            worst_pair = int(np.argmax(candidates))
-            if not np.isfinite(candidates[worst_pair]):
+            # Worst first; an overlap that shares a panel with one just flagged waits for
+            # the refit, since the corrupted overlap may only have pulled that panel.
+            flagged: list[int] = []
+            touched: set[int] = set()
+            for position in np.argsort(-medians):
+                if not kept[position] or medians[position] <= limit:
+                    continue
+                key = int(keys[position])
+                a, b = key // n, key % n
+                if a in touched or b in touched:
+                    continue
+                flagged.append(key)
+                touched.update((a, b))
+            if not flagged or len(down) + len(flagged) > max(1, keys.size // 4):
                 break
-            down.append(int(keys[worst_pair]))
+            down.extend(flagged)
             model.pair_weight = np.where(np.isin(sample_pairs, down), _OUTLIER_WEIGHT, 1.0)
             vector = run(model, vector)
         pair_down = np.asarray(down, dtype=np.int64)
@@ -769,6 +810,58 @@ def _noise(model: _Model, vector: FloatArray) -> float:
     mad = np.median(np.abs(difference - np.median(difference)))
     # The difference of two samples carries the noise of both.
     return max(float(1.4826 * mad / np.sqrt(2)), _MIN_NOISE)
+
+
+def _robust_solve(model: _Model, start: FloatArray) -> FloatArray:
+    """Damped Gauss-Newton with soft-L1 reweighting over the free parameters.
+
+    The normal equations have one row and column per free parameter (a few hundred),
+    so each iteration costs little more than evaluating the residuals.
+    """
+    x = start[model.columns].copy()
+    rows = model.first.size * model.channels + model.star_first.size
+
+    def weights(residual: FloatArray) -> FloatArray:
+        weight = np.ones(residual.size)
+        scaled = residual[:rows] / _ROBUST_SCALE
+        weight[:rows] = 1 / np.sqrt(1 + scaled * scaled)
+        return weight
+
+    def cost(residual: FloatArray) -> float:
+        scaled = residual[:rows] / _ROBUST_SCALE
+        robust = 2 * _ROBUST_SCALE**2 * float(np.sum(np.sqrt(1 + scaled * scaled) - 1))
+        return robust + float(np.sum(np.square(residual[rows:])))
+
+    residual = model.residuals(x, start)
+    current = cost(residual)
+    damping = 1e-3
+    for _ in range(_MAX_ITERATIONS):
+        matrix = model.jacobian(x, start)
+        weight = weights(residual)
+        weighted = sparse.diags(weight) @ matrix
+        normal = (matrix.T @ weighted).toarray()
+        gradient = weighted.T @ residual
+        diagonal = np.maximum(np.diag(normal), 1e-12)
+        improved = False
+        while damping < 1e12:
+            try:
+                step = np.linalg.solve(normal + damping * np.diag(diagonal), -gradient)
+            except np.linalg.LinAlgError:
+                damping *= 10
+                continue
+            trial = x + step
+            trial_residual = model.residuals(trial, start)
+            trial_cost = cost(trial_residual)
+            if np.isfinite(trial_cost) and trial_cost <= current:
+                improved = True
+                change = current - trial_cost
+                x, residual, current = trial, trial_residual, trial_cost
+                damping = max(damping / 3, 1e-9)
+                break
+            damping *= 5
+        if not improved or change <= 1e-10 * max(current, 1.0) or np.max(np.abs(step)) < 1e-10:
+            break
+    return x
 
 
 def _star_scatter(model: _Model, vector: FloatArray, fallback: float) -> float:

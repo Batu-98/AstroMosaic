@@ -104,6 +104,7 @@ from astromosaic.pipeline.mosaic import (
 )
 from astromosaic.pipeline.mosaic import SkyPreflight as SkyPreflight
 from astromosaic.pipeline.refinement import RefinementSpec
+from astromosaic.pipeline.tonal_fit import TonalSettings
 
 _TAN_SCHEMA_VERSION = 4
 _PROJECTION_SCHEMA_VERSION = 5
@@ -386,6 +387,7 @@ class _PanelInputs(TypedDict):
     refinement: RefinementSpec | None
     photo_inputs: NotRequired[PhotoInputs]
     cameras: NotRequired[dict[int, CameraGeometry]]
+    tonal: NotRequired[TonalSettings]
 
 
 def _check_reference(role: str, reference: FileReference, context: JobContext) -> None:
@@ -684,6 +686,9 @@ def _verified_inputs(
         # The bundle adjustment already registered the stars, so refinement is not repeated.
         inputs["cameras"] = cameras
         inputs["wcs_sidecars"] = {}
+        if project.photo_settings.brightness == "standard":
+            # R5a: the joint tonal solve applies to aligned nightscape projects.
+            inputs["tonal"] = TonalSettings()
     if use_photo:
         inputs["photo_inputs"] = PhotoInputs(
             project.photo_settings,

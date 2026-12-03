@@ -27,7 +27,7 @@ from astromosaic.core import Region, Tile
 from astromosaic.geometry import PanelGeometry, sky_output_wcs
 from astromosaic.geometry.node_grid import PanelNodeGrid
 from astromosaic.geometry.warp import TileWarp
-from astromosaic.photometry import PanelCorrection
+from astromosaic.photometry import PanelCorrection, TonalTerms
 from astromosaic.pipeline.gpu_scene import GpuLevel, build_detail, detail_request
 from astromosaic.pipeline.mosaic import RenderSpec, preview_mosaic
 from astromosaic.resampling import sample_visual, source_window
@@ -219,10 +219,29 @@ def _cpu(
     return numerator.reshape(*shape, 3), covered.reshape(shape), edges
 
 
+_TONAL = PanelCorrection(
+    tonal=TonalTerms(
+        gain=(1.1, 0.9, 1.05),
+        offset=(0.01, -0.02, 0.005),
+        gradient=(
+            (0.02, 0.01, -0.01),
+            (-0.01, 0.02, 0.0),
+            (0.005, 0.0, 0.0),
+            (0.0, 0.004, 0.0),
+            (0.0, 0.0, -0.006),
+        ),
+        vignetting=(-0.3, -0.1, 0.02),
+        center=(121.0, 101.0),
+        radius=float(np.hypot(240, 210) / 2),
+    )
+)
+
+
+@pytest.mark.parametrize("tonal", [False, True])
 @pytest.mark.parametrize("factor", [1, 2])
 @pytest.mark.parametrize("channels", [3, 1])
 def test_gpu_blend_matches_cpu_visual_path(
-    compositor: GpuMosaicCompositor, factor: int, channels: int
+    compositor: GpuMosaicCompositor, factor: int, channels: int, tonal: bool
 ) -> None:
     size = (420, 300)
     region = Region(0, 0, *size)
@@ -235,7 +254,7 @@ def test_gpu_blend_matches_cpu_visual_path(
             (240, 210),
             channels,
             2.0,
-            PanelCorrection(gain=1.1, background=(0.01, 0.02, -0.015)),
+            _TONAL if tonal else PanelCorrection(gain=1.1, background=(0.01, 0.02, -0.015)),
             hole=False,
         ),
     ]

@@ -416,6 +416,7 @@ Technically needs only R1 (decode cache, pyramids, warp node grids), and its nod
 
 Delivered in two steps. The tonal solve comes first because it is independent of the seams, and it removes most of the steps already visible on `panaroma1`.
 
+- **R5a status (2026-12-03):** In progress. The solver ([`photometry/tonal.py`](../src/astromosaic/photometry/tonal.py)) and its synthetic acceptance tests are done. Overlap samples are taken in panel space on the 8× cache level ([`pipeline/tonal_fit.py`](../src/astromosaic/pipeline/tonal_fit.py)), so a view drag or projection change reuses the solution. The terms are applied in source space by the CPU renderer and the GPU viewer for aligned (camera-model) projects with *Standard* brightness, in preview and export. Two findings change the design: a smooth night sky cannot separate a gain from an offset and a plane, so a gain is fitted only where star flux pairs measure it and otherwise keeps its exposure prior; and the vignetting curve needs bounds (0.3–1.05 on the detector) and a radial leverage of at least 0.3. Remaining: star flux pairs, persistence, toggles and CLI flags, the report, photo panels (the chain fit), and the seam step target on real data.
 - **R5a scope, joint tonal solve ([Section 7.1](#71-brightness-color-vignetting-and-gradients)):**
   - Overlap samples on the 8× level, star-masked, with a spatial training and held-out split.
   - Star flux pairs from the alignment matches, with an aperture flux kept per detection.

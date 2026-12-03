@@ -50,6 +50,7 @@ from astromosaic.io.decode_cache import CachedPanelSource, CacheLevel, default_d
 from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
+from astromosaic.photometry.tonal import TonalSolution
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock, fit_preview_grid
 from astromosaic.pipeline.gpu_scene import (
     DEFAULT_SCENE_BYTES,
@@ -66,6 +67,13 @@ from astromosaic.pipeline.refinement import (
     RefinementSpec,
     refine_panels,
     validate_refinement_inputs,
+)
+from astromosaic.pipeline.tonal_fit import (
+    DEFAULT_LEVEL,
+    TonalPanel,
+    TonalSettings,
+    fit_tonal,
+    solution_lines,
 )
 from astromosaic.resampling import (
     SamplingWindow,
@@ -641,6 +649,59 @@ def _decoded_panels(
     return result
 
 
+def _apply_tonal(
+    panels: list[_Panel],
+    paths: Sequence[Path],
+    inputs: ExitStack,
+    spec: RenderSpec,
+    settings: TonalSettings,
+    context: JobContext,
+) -> tuple[list[_Panel], TonalSolution | None]:
+    """Fit the R5a joint tonal model on reduced cache levels and attach its terms.
+
+    Exports keep sampling the original files; only the overlap samples come from the
+    decode cache. Without the cache the panels stay uncorrected.
+    """
+    cache = default_decode_cache()
+    if cache is None:
+        return panels, None
+    tonal_panels = []
+    for path, panel in zip(paths, panels, strict=True):
+        context.check_cancelled()
+        source = panel.source
+        if not isinstance(source, CachedPanelSource):
+            settings_text = _decode_settings(source)
+            if settings_text is None or (
+                "project-foreground-mask" in source.descriptor.mask_provenance
+            ):
+                return panels, None
+            try:
+                source = inputs.enter_context(
+                    cache.open(
+                        source, path, settings_text,
+                        build_bytes=max(1, spec.working_bytes // 2), context=context,
+                    )
+                )
+            except (OSError, ValueError):
+                return panels, None
+        descriptor = source.descriptor
+        tonal_panels.append(
+            TonalPanel(
+                source.key, source.level_for(DEFAULT_LEVEL), panel.geometry,
+                descriptor.width, descriptor.height,
+                0 if isinstance(panel.geometry, CameraGeometry) else -1,
+            )
+        )
+    terms, solution = fit_tonal(tonal_panels, settings, context)
+    result = []
+    for panel, term in zip(panels, terms, strict=True):
+        if term is not None:
+            base = panel.correction if panel.correction is not None else PanelCorrection()
+            panel = replace(panel, correction=replace(base, tonal=term))
+        result.append(panel)
+    return result, solution
+
+
 def _pyramid_level(
     source: PanelSource,
     window: SamplingWindow,
@@ -902,6 +963,7 @@ class _PreparedMosaic:
     profile_bytes: int = 0
     photo: PhotoReport | None = None
     preview: bool = False
+    tonal: TonalSolution | None = None
 
     def try_tile(
         self,
@@ -1136,6 +1198,7 @@ def preflight_sky_mosaic(
     photo_inputs: PhotoInputs | None = None,
     intent: SkyRenderIntent = "scientific",
     cameras: Mapping[int, CameraGeometry] | None = None,
+    tonal: TonalSettings | None = None,
 ) -> SkyPreflight:
     """Check scientific sky metadata and refinement eligibility without preparing tiles."""
     with _open_sky_mosaic(
@@ -1187,6 +1250,7 @@ def _prepare_mosaic(
     inspect_crop: bool = False,
     photo_inputs: PhotoInputs | None = None,
     cameras: Mapping[int, CameraGeometry] | None = None,
+    tonal: TonalSettings | None = None,
 ) -> Iterator[_PreparedMosaic]:
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -1305,6 +1369,15 @@ def _prepare_mosaic(
             panels = _decoded_panels(
                 panels, paths, sky.inputs, spec, context, pyramid=intent == "preview"
             )
+        tonal_solution = None
+        if tonal is not None and cameras and not photo_panels and len(panels) > 1:
+            panels, tonal_solution = _apply_tonal(
+                panels, paths, sky.inputs, spec, tonal, context
+            )
+            if tonal_solution is not None:
+                names = [path.name for path in paths]
+                for line in solution_lines(tonal_solution, names)[:2]:
+                    header.add_history(line)
         size = crop.width, crop.height
         footprint_bytes = 0
         if _footprint_reservation(len(panels), spec.working_bytes):
@@ -1326,6 +1399,7 @@ def _prepare_mosaic(
             framing.suggested_crop if framing is not None else None,
             framing.suggested_rotation if framing is not None else None,
             photo_preparation.profile_bytes, photo_report, preview=intent == "preview",
+            tonal=tonal_solution,
         )
 
 
@@ -1345,6 +1419,7 @@ def render_mosaic(
     photo: PhotoExport | None = None,
     photo_inputs: PhotoInputs | None = None,
     cameras: Mapping[int, CameraGeometry] | None = None,
+    tonal: TonalSettings | None = None,
 ) -> MosaicResult:
     """Reproject original samples and publish the finished mosaic on success."""
     with _prepare_mosaic(
@@ -1364,6 +1439,7 @@ def render_mosaic(
         frame_locks=photo.frame_locks if photo is not None else frozenset(),
         photo_inputs=photo_inputs,
         cameras=cameras,
+        tonal=tonal,
     ) as mosaic:
         raster = mosaic.raster()
         if photo is not None:
@@ -1794,6 +1870,7 @@ def preview_mosaic(
     photo_inputs: PhotoInputs | None = None,
     include_outlines: bool = False,
     cameras: Mapping[int, CameraGeometry] | None = None,
+    tonal: TonalSettings | None = None,
     gpu_scene: bool = False,
 ) -> PreviewFrame:
     """Sample the saved or fitted sky grid without opening an output file.
@@ -1818,6 +1895,7 @@ def preview_mosaic(
         inspect_crop=inspect_crop,
         photo_inputs=photo_inputs,
         cameras=cameras,
+        tonal=tonal,
     ) as mosaic:
         raster = mosaic.raster()
         if window is not None:

@@ -308,3 +308,36 @@ def test_disabled_terms_stay_at_zero() -> None:
 
     np.testing.assert_array_equal(solution.vignetting, 0.0)
     assert solution.gradient.shape == (9, 1, 0)
+
+
+@pytest.mark.parametrize("channels", [1, 3])
+def test_panel_terms_apply_the_solved_correction(channels: int) -> None:
+    from astromosaic.photometry import PanelCorrection
+    from astromosaic.pipeline.tonal_fit import TonalPanel, panel_terms
+
+    rng = np.random.default_rng(61)
+    panels = _panels(rng, channels)
+    solution = solve_tonal(
+        _problem(9, channels, gradient_order=2),
+        _samples(rng, panels, channels),
+        _stars(rng, panels, channels),
+    )
+    level = type("Level", (), {"factor": 8})()
+    tonal_panels = [
+        TonalPanel(str(index), level, None, _WIDTH, _HEIGHT, 0)  # type: ignore[arg-type]
+        for index in range(9)
+    ]
+    terms = panel_terms(solution, tonal_panels)
+    x = rng.uniform(0, _WIDTH - 1, 500)
+    y = rng.uniform(0, _HEIGHT - 1, 500)
+    uv, _ = _source_terms(np.stack((x, y), axis=1))
+    cx, cy = tonal_panels[0].center
+    radius = np.hypot(x - cx, y - cy) / tonal_panels[0].radius
+    for index in (0, 5, 8):
+        values = rng.uniform(0.01, 0.08, (500, channels))
+        expected = solution.corrected(index, values, uv, radius)
+        term = terms[index]
+        assert term is not None
+        applied = values.copy() if channels > 1 else values[:, 0].copy()
+        PanelCorrection(tonal=term).apply(applied, x, y, _WIDTH, _HEIGHT)
+        np.testing.assert_allclose(applied.reshape(500, -1), expected, rtol=1e-12, atol=1e-15)

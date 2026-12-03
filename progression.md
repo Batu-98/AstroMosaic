@@ -2024,6 +2024,19 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Not checked** Real data; the solve time on 23 panels (the 3-channel synthetic solve takes about 2.5 s).
 - **Next** R5a: overlap samples from the mosaic panels (8× level, star mask, spatial roles), star flux pairs from the alignment, and the correction applied in the CPU renderer, the GPU viewer and export for linear and photo panels.
 
+### 2026-12-03 - R5a: tonal correction in the preview and export
+
+- **Changed**
+  - [`pipeline/tonal_fit.py`](src/astromosaic/pipeline/tonal_fit.py): overlap samples in panel space. A 64 px grid on each panel is carried through the sky into every panel whose sky cap overlaps it, and both sides are read as 5 × 5 block medians on the 8× decode-cache level, only where the whole block is valid. Spatial roles come from 4 × 4 point blocks; at most 300 samples are kept per pair. The solution is cached by panel identity and geometry, not by the output grid.
+  - [`photometry`](src/astromosaic/photometry/__init__.py): `TonalTerms` on `PanelCorrection`, applied in source space by the CPU renderer and, with the same formula, by the GPU compositor's shader.
+  - [`pipeline/mosaic.py`](src/astromosaic/pipeline/mosaic.py), [`storage/project.py`](src/astromosaic/storage/project.py): aligned (camera-model) projects with *Standard* brightness fit and apply the terms in previews and exports; exports still sample the original files and take only the samples from the cache. Exports record the solve in HISTORY.
+  - Solver changes from the real data: a damped Gauss-Newton with soft-L1 reweighting replaces `least_squares` (synthetic tests 26 s to 4 s); a gain is fitted only for panels with star flux pairs, otherwise it keeps its exposure prior, because on `panaroma1` the free gains collapsed toward zero against offsets and planes; the vignetting curve is held within 0.3–1.05 on the detector; the radial leverage threshold is 0.3; corrupted overlaps are down-weighted in at most three rounds.
+- **Checked**
+  - `panaroma1` (23 panels, no star pairs yet): the solve takes 8.2 s and the preview 11.6 s with it. The preview before and after (`output/r5a/panaroma1-before-after.png`, not versioned): the frame edges in the sky are gone; faint edges remain along the rim among the trees. The fitted corner vignetting is 46%. Held-out seam steps fall from P50/P95 7.8%/27.3% to 3.2%/15.1%; the samples include trees and the horizon (no sky masks), and the remaining residual still correlates with the radius difference and the horizontal position.
+  - New tests: the panel terms reproduce the solved correction exactly; the GPU blend matches the CPU visual path with tonal terms (RTX 4070, `ASTROMOSAIC_TEST_OPENGL=1`). Full suite: 493 passed, 40 skipped; mypy (`src`) and Ruff pass.
+- **Not checked** The desktop window and the packaged build; photo (ICC) panels, which keep the chain fit; the 1% seam target.
+- **Next** R5a: star flux pairs from the alignment detections (free gains), then sky-only samples (altitude or masks) and the residual vignetting shape; persistence, toggles, CLI and the report.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:
