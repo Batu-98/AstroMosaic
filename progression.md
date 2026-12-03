@@ -2010,6 +2010,20 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Not checked** An owner hand check of the dragged grid, the crop and the orientation in the packaged desktop; `panaroma1` in the packaged desktop window.
 - **Next** Owner check of beta 40; interactive crop on a dragged grid; R5a.
 
+### 2026-12-03 - Owner check of beta 40 and the start of R5a
+
+- **Changed** The `panaroma1` project used for the R4b checks lived in a session scratch folder. It is now kept at `data/panaroma1/panaroma1.astromosaic` (not versioned), with its source paths rewritten to `output/r0-baseline-panaroma1/linear/` and the common surface-brightness scale declared.
+- **Checked** The owner opened `panaroma1` in the packaged beta 40 desktop: the preview works and the orientation matches the photos (Q-052 accepted). Hard straight brightness steps remain between the frames.
+- **Found** The linear preview of `panaroma1` applies no brightness correction: the R3 chain fit runs only for photo panels (an ICC profile or an sRGB EXIF tag), and these linear TIFFs have neither. R5a must apply to linear and photo panels alike. The preview error for undeclared units is not clear to a photographer.
+- **Next** R5a, the joint tonal solve; the owner chose it before the interactive crop.
+
+### 2026-12-03 - R5a: the joint tonal solver
+
+- **Changed** [`photometry/tonal.py`](src/astromosaic/photometry/tonal.py): the Section 7.1 model `I' = g·I/V(r) + o + G(u, v)` solved in one robust problem (`least_squares`, soft-L1, sparse Jacobian, log-gains) over paired overlap samples and star flux ratios. Per connected component, the panel with the most overlaps is the reference. Panels without overlap keep their exposure prior. Vignetting is shared per lens group and needs radial leverage (the spread of r² differences between the two sides); terms whose posterior corner uncertainty is too large return to their prior and are reported. Noise and star scatter are estimated from the residuals, and corrupted overlaps are down-weighted one at a time. Held-out samples give each seam's step before and after. The module has no I/O; the pipeline is not connected yet.
+- **Checked** New [`test_tonal_solve.py`](tests/numerical/test_tonal_solve.py) on synthetic 3 × 3 sets (gains ±30%, per-channel white balance, 40% corner vignetting, relative planes, a curved sky, 80 star pairs per overlap, 1% star scatter): gains within 0.5%, the vignetting curve within 1% at every radius, gradients within 0.2% of the sky level as a mean over the detector, every held-out seam step ≤ 1%. Extrapolated to the corners alone, the gradient error reaches 0.25%: where the sky is nearly planar across a panel, a small gain error trades against the plane, and the star pairs decide the gain. Also: thin overlaps leave vignetting at its prior; removing one panel changes no gain by more than 1%; a cloud on one overlap is the only overlap down-weighted; separate components get their own reference; disabled terms stay at zero. Ruff and mypy pass on the new module.
+- **Not checked** Real data; the solve time on 23 panels (the 3-channel synthetic solve takes about 2.5 s).
+- **Next** R5a: overlap samples from the mosaic panels (8× level, star mask, spatial roles), star flux pairs from the alignment, and the correction applied in the CPU renderer, the GPU viewer and export for linear and photo panels.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:
