@@ -3,7 +3,7 @@
 - **Date:** 2026-11-28
 - **Status:** Active plan. The owner approved the direction and the product decisions in [Section 2.3](#23-owner-decisions-recorded-2026-11-28). Decision 5 (2026-11-29) puts a working product ahead of the remaining scientific gates. R0 recorded them in [ADR-0034](adr/0034-nightscape-product-reorientation.md) and architecture plan [revision 4.0](../astro_mosaic_python_first_architecture_en.md). The regression set is in the [regression manifest](regression-set.md).
 - **Supersedes:** The earlier version of this file, which covered only render performance. Those findings are retained and extended in [Appendix A](#appendix-a--render-performance-findings).
-- **Acceptance projects:** `tests/test1.astromosaic` (two masked 4040 × 6064 RGB TIFF nightscape panels, Nikon Z 6II, 50 mm) and the owner's 23-panel `panaroma1` NEF set ([Section 10](#10-validation-approach)).
+- **Acceptance projects:** `tests/test1.astromosaic` (two masked 4040 × 6064 RGB TIFF nightscape panels, Nikon Z 6II, 50 mm) and the owner's 23-panel `panaroma1` NEF set ([Section 10](#10-validation-approach)). Since 2026-12-04 the owner's five-panel Sony `pano16` ARW set is the main development set and `panaroma1` the reserve ([regression set](regression-set.md)).
 
 ## 1. Why this update is needed
 
@@ -313,7 +313,8 @@ Replace research-grade gates with a fixed **regression set** and automatic metri
 | Set | Content | Purpose |
 | --- | --- | --- |
 | Test1 | Two masked 50 mm RGB TIFF panels | Primary gate; Panel 2 is placed from Panel 1 through their star link, without a blind search, and its catalog match is attempted from the predicted pose |
-| Owner `panaroma1` nightscape | 23 Nikon D5300 NEF panels in `data/panaroma1/nef-raw-files/` (local, not versioned): 24 mm on APS-C (about 33.7″/px, 56° × 37° per frame), f/4, 10 s, ISO 6400, untracked, captured over 18 minutes in three rows: horizon with lit trees, middle with partial tree line, and an almost sky-only upper row | Camera RAW import, multi-anchor placement, sky-only panels without terrain features, sky rotation of about 4.6° relative to the ground during capture, short star trails (up to about 4–5 px), vignetting and seams |
+| Owner `pano16` nightscape (main development set) | Five Sony A7R ARW panels in `data/pano16/` (local, not versioned): 24 mm full frame (about 42″/px), 8 s, ISO 2500, one row with mountains and a lone tree | Star links on a single row, tonal seams, feathering, terrain and parallax at the horizon, quick runs |
+| Owner `panaroma1` nightscape (reserve) | 23 Nikon D5300 NEF panels in `data/panaroma1/nef-raw-files/` (local, not versioned): 24 mm on APS-C (about 33.7″/px, 56° × 37° per frame), f/4, 10 s, ISO 6400, untracked, captured over 18 minutes in three rows: horizon with lit trees, middle with partial tree line, and an almost sky-only upper row | Camera RAW import, multi-anchor placement, sky-only panels without terrain features, sky rotation of about 4.6° relative to the ground during capture, short star trails (up to about 4–5 px), vignetting and seams |
 | Public wide-field controls | The native 20 mm and 35 mm linear TIFFs from the [public library](public-test-data.md) | Short focal length, strong distortion |
 | Fisheye or ultra-wide set | One set at 14–20 mm or fisheye (owner or public) | Projection types and refraction |
 | Legacy deep-sky control | The existing M31 two-panel FITS project | Maintained path regression only |

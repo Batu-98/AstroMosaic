@@ -25,6 +25,7 @@ The application bundles these model facts as an offline lookup. It keeps embedde
 | Nikon Z 7 | 4.35 | Derived from 35.9 mm and 8256 px | [Nikon specifications](https://imaging.nikon.com/imaging/lineup/mirrorless/z_7/) |
 | Nikon Z 7II | 4.35 | Derived from 35.9 mm and 8256 px | [Nikon reference manual](https://onlinemanual.nikonimglib.com/z7II_z6II/en/15_technical_notes_08.html) |
 | Nikon Z 8 | 4.35 | Derived from 35.9 mm and 8256 px | [Nikon specifications](https://imaging.nikon.com/imaging/lineup/mirrorless/z_8/) |
+| Sony α7R (ILCE-7R) | 4.88 | Derived from 35.9 mm and 7360 px | [Sony specifications](https://www.sony.com/electronics/support/e-mount-body-ilce-7-series/ilce-7r/specifications) |
 | Sony α7 III (ILCE-7M3) | 5.93 | Derived from 35.6 mm and 6000 px | [Sony specifications](https://www.sony.com/electronics/support/e-mount-body-ilce-7-series/ilce-7m3/specifications) |
 | Sony α7 IV (ILCE-7M4) | 5.12 | Derived from 35.9 mm and 7008 px | [Sony specifications](https://www.sony.com/electronics/support/e-mount-body-ilce-7-series/ilce-7m4/specifications), [Sony product page](https://electronics.sony.com/imaging/interchangeable-lens-cameras/all-interchangeable-lens-cameras/p/ilce7m4-b) |
 | Sony α7R IV (ILCE-7RM4) | 3.76 | Derived from 35.7 mm and 9504 px | [Sony specifications](https://www.sony.com/lr/electronics/interchangeable-lens-cameras/ilce-7rm4/specifications) |

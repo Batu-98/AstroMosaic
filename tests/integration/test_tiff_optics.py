@@ -246,3 +246,13 @@ def test_panel_settings_displays_imported_camera_and_optical_hints(
     finally:
         dialog.close()
         parent.close()
+
+
+@pytest.mark.parametrize(
+    "model,expected",
+    [("ILCE-7R", 4.88), ("SONY ILCE-7R", 4.88), ("ILCE-7RM4", 3.76), ("NIKON D5300", 3.92)],
+)
+def test_camera_catalog_tells_the_first_sony_a7r_from_later_models(model: str, expected: float) -> None:
+    from astromosaic.astrometry.camera_catalog import camera_pixel_size
+
+    assert camera_pixel_size(model) == expected

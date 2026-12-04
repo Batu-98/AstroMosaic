@@ -25,8 +25,41 @@
       ]
     },
     {
+      "name": "pano16",
+      "purpose": "Main development set: five Sony A7R 24 mm ARW panels in one row; star links, tonal seams, feathering, terrain.",
+      "folder": "data/pano16",
+      "status": "recorded",
+      "files": [
+        {
+          "name": "DSC07211.ARW",
+          "size_bytes": 36798464,
+          "sha256": "d7ae20111dff83066450e502efe3d0c2e1ed85bdd09da40fdee94086343191fa"
+        },
+        {
+          "name": "DSC07217.ARW",
+          "size_bytes": 36831232,
+          "sha256": "3a104fce166ffb3ddec87f58882217688b7d239c3e1025a7ce4fc5d1bc4285cf"
+        },
+        {
+          "name": "DSC07223.ARW",
+          "size_bytes": 36798464,
+          "sha256": "517e6aa6354ac7148a77c6b5195c30a42528ad3a7d15c3541984e5290330b05c"
+        },
+        {
+          "name": "DSC07229.ARW",
+          "size_bytes": 36798464,
+          "sha256": "8aa542e2f17d5c4f6d9a55a7e958b403e8a10474e7becc50bc4359eb24ec2e6a"
+        },
+        {
+          "name": "DSC07235.ARW",
+          "size_bytes": 36798464,
+          "sha256": "4799651bd51b2a16dcfe39f97c0815b33d7321d89152b88c5e8efdd4cbc6395c"
+        }
+      ]
+    },
+    {
       "name": "panaroma1",
-      "purpose": "Owner 23-panel Nikon D5300 24 mm NEF set in three rows; camera RAW, multi-anchor placement, sky-only row.",
+      "purpose": "Reserve set: owner 23-panel Nikon D5300 24 mm NEF set in three rows; camera RAW, multi-anchor placement, sky-only row.",
       "folder": "data/panaroma1/nef-raw-files",
       "status": "recorded",
       "files": [

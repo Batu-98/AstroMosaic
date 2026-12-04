@@ -91,7 +91,7 @@ def test_refuses_unexpected_count_without_output(tmp_path: Path, fake_rawpy: lis
     source, destination = tmp_path / "nef", tmp_path / "out"
     _sources(source)
 
-    with pytest.raises(ValueError, match="Expected 23 NEF files, found 2"):
+    with pytest.raises(ValueError, match="Expected 23 RAW files, found 2"):
         baseline.prepare(source, destination, set_name="panaroma1", expected=23)
 
     assert not destination.exists()
@@ -104,3 +104,11 @@ def test_refuses_existing_destination(tmp_path: Path, fake_rawpy: list[dict[str,
 
     with pytest.raises(FileExistsError):
         baseline.prepare(source, destination, set_name="panaroma1", expected=None)
+
+
+def test_lists_sony_arw_files(tmp_path: Path) -> None:
+    (tmp_path / "DSC07217.ARW").write_bytes(b"b")
+    (tmp_path / "DSC07211.arw").write_bytes(b"a")
+    (tmp_path / "DSC07211.jpg").write_bytes(b"j")
+
+    assert baseline.raw_files(tmp_path) == ["DSC07211.arw", "DSC07217.ARW"]

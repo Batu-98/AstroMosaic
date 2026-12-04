@@ -1,4 +1,4 @@
-"""Develop an owner NEF set to linear RGB TIFFs for the R0 baseline.
+"""Develop an owner NEF or ARW set to linear RGB TIFFs for the R0 baseline.
 
 The current application cannot read camera RAW. This tool runs outside the
 application with an isolated RawPy install and applies the same conversion as
@@ -17,7 +17,7 @@ from pathlib import Path
 from astromosaic.io.atomic import atomic_binary_file
 from tools.prepare_nightscape_test_panels import decoder_versions, develop_series
 
-_RAW_SUFFIXES = frozenset((".nef",))
+_RAW_SUFFIXES = frozenset((".nef", ".arw"))
 
 
 def raw_files(source: Path) -> list[str]:
@@ -41,9 +41,9 @@ def raw_files(source: Path) -> list[str]:
 def prepare(source: Path, destination: Path, *, set_name: str, expected: int | None) -> None:
     files = raw_files(source)
     if not files:
-        raise ValueError(f"No NEF files found in {source}")
+        raise ValueError(f"No camera RAW files found in {source}")
     if expected is not None and len(files) != expected:
-        raise ValueError(f"Expected {expected} NEF files, found {len(files)}.")
+        raise ValueError(f"Expected {expected} RAW files, found {len(files)}.")
     destination.mkdir(parents=True)
     series = develop_series(source, files, destination / "linear")
     report = dict(
@@ -63,10 +63,10 @@ def prepare(source: Path, destination: Path, *, set_name: str, expected: int | N
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="Folder containing the NEF files.")
+    parser.add_argument("source", type=Path, help="Folder containing the NEF or ARW files.")
     parser.add_argument("destination", type=Path, help="New folder for the linear TIFFs.")
     parser.add_argument("--set-name", default="panaroma1", help="Name recorded in the report.")
-    parser.add_argument("--expect", type=int, help="Required number of NEF files.")
+    parser.add_argument("--expect", type=int, help="Required number of RAW files.")
     args = parser.parse_args()
     prepare(args.source, args.destination, set_name=args.set_name, expected=args.expect)
 

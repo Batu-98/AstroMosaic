@@ -23,6 +23,8 @@ _PIXEL_SIZES = {
     "eosr6markii": 6.00,
     "eosr7": 3.20,
     "eosr8": 6.00,
+    "ilce7r": 4.88,
+    "a7r": 4.88,
     "ilce7m3": 5.93,
     "a7iii": 5.93,
     "ilce7m4": 5.12,

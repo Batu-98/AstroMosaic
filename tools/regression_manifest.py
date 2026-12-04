@@ -27,8 +27,13 @@ SETS: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "tests",
         ("test1.astromosaic",),
     ),
+    "pano16": (
+        "Main development set: five Sony A7R 24 mm ARW panels in one row; star links, tonal seams, feathering, terrain.",
+        "data/pano16",
+        ("*.arw", "*.ARW"),
+    ),
     "panaroma1": (
-        "Owner 23-panel Nikon D5300 24 mm NEF set in three rows; camera RAW, multi-anchor placement, sky-only row.",
+        "Reserve set: owner 23-panel Nikon D5300 24 mm NEF set in three rows; camera RAW, multi-anchor placement, sky-only row.",
         "data/panaroma1/nef-raw-files",
         ("*.nef", "*.NEF"),
     ),
