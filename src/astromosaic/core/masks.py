@@ -119,3 +119,17 @@ def paint_stroke(
                 label,
                 where=(xx - x) ** 2 + (yy - y) ** 2 <= radius**2,
             )
+
+
+def shift_boundary(mask: SourceMask, grow: Literal["sky", "ground"]) -> SourceMask:
+    """Move the sky/ground edge one cell: cells touching the grown label take that label."""
+    label = SKY if grow == "sky" else FOREGROUND
+    grid = mask.grid()
+    grown = grid == label
+    touching = np.zeros_like(grown)
+    touching[1:] |= grown[:-1]
+    touching[:-1] |= grown[1:]
+    touching[:, 1:] |= grown[:, :-1]
+    touching[:, :-1] |= grown[:, 1:]
+    shifted = np.where(touching & ~grown, np.uint8(label), grid).astype(np.uint8)
+    return SourceMask(mask.source_size, shifted.tobytes())

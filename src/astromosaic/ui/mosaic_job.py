@@ -8,6 +8,7 @@ from threading import Event
 from time import monotonic
 
 import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import QObject, QThread, Signal
 
 from astromosaic.alignment.graph import PanelGraph, build_panel_graph
@@ -16,7 +17,13 @@ from astromosaic.astrometry.solve_budget import SolveBudget
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.core.masks import MASK_EDGE, SKY, UNCLASSIFIED, SourceMask
-from astromosaic.display import DisplayFrame, normalize_preview, normalize_tile
+from astromosaic.display import (
+    DEFAULT_MIDTONES,
+    DisplayFrame,
+    normalize_preview,
+    normalize_tile,
+    stretch_rgba,
+)
 from astromosaic.geometry.image import CompositionSpec
 from astromosaic.io import open_panel
 from astromosaic.io.fits import open_fits_sky_mask
@@ -474,6 +481,13 @@ def _panel_thumbnail(
         return read_thumbnail(source, edge, budget, context), (descriptor.width, descriptor.height)
 
 
+def preview_display(thumb: Tile) -> NDArray[np.uint8]:
+    """A grayscale display stretch of a thumbnail for the panel list's mask preview."""
+    height, width = thumb.valid.shape
+    rgba = stretch_rgba(normalize_tile(thumb, (width, height)), DEFAULT_MIDTONES / 100)
+    return np.rint(rgba[..., :3].mean(axis=2)).astype(np.uint8)
+
+
 class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
     label = "foreground check"
     progress_label = "Checking"
@@ -490,6 +504,7 @@ class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
         super().__init__(project, parent)
         self.indices = indices
         self.after_add = after_add
+        self.displays: dict[int, NDArray[np.uint8]] = {}
 
     def perform(self, context: JobContext) -> tuple[MosaicProject, tuple[str, ...]]:
         panels = list(self.project.panels)
@@ -501,6 +516,7 @@ class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
                 thumb, _ = _panel_thumbnail(
                     panel, DETECTION_EDGE, budget, JobContext(context.is_cancelled)
                 )
+                self.displays[index] = preview_display(thumb)
                 panels[index] = replace(panel, foreground_suggestion=suggest_foreground(thumb))
             except (OSError, ValueError) as error:
                 problems.append(f"{panel.source.path.name}: {error}")
@@ -521,10 +537,16 @@ class AutoMaskJob(_ProjectJob[MosaicProject]):
         super().__init__(project, parent)
         self.indices = indices
         self.problems: tuple[str, ...] = ()
+        self.displays: dict[int, NDArray[np.uint8]] = {}
 
     def perform(self, context: JobContext) -> MosaicProject:
-        estimates, self.problems = estimate_panel_masks(self.project, self.indices, context)
+        estimates, self.problems = estimate_panel_masks(
+            self.project, self.indices, context, self._keep_display
+        )
         return apply_mask_estimates(self.project, estimates)
+
+    def _keep_display(self, index: int, thumb: Tile) -> None:
+        self.displays[index] = preview_display(thumb)
 
 
 class PanelLinksJob(_ProjectJob[PanelGraph]):
@@ -569,12 +591,14 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
         super().__init__(project, parent)
         self.index = index
         self.propose = propose
+        self.display: NDArray[np.uint8] | None = None
 
     def perform(self, context: JobContext) -> MaskEditorFrame:
         panel = self.project.panels[self.index]
         attached = panel.sky_mask
         budget = self.project.render.working_bytes
         thumb, size = _panel_thumbnail(panel, MASK_EDGE, budget, context)
+        self.display = preview_display(thumb)
         saved = panel.source_mask
         attachment_error = None
         if attached is not None:

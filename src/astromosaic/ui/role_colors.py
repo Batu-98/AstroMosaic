@@ -1,13 +1,14 @@
 """Colors and labels of the Sky + Ground panel roles and mask states, one source for the UI."""
 
 from astromosaic.core.masks import MaskStatus, PanelRole
+from astromosaic.pipeline.mask_preview import GROUND_TINT, HATCH, SKY_TINT
 
 ROLE_COLORS: dict[PanelRole, str] = {
-    "sky": "#3D7DD8",
+    "sky": SKY_TINT,
     "sky-ground": "#D99A2B",
-    "ground": "#4E9F5A",
+    "ground": GROUND_TINT,
 }
-REVIEW_COLOR = "#D0453A"
+REVIEW_COLOR = HATCH
 ROLE_LABELS: dict[PanelRole, str] = {
     "sky": "Sky",
     "sky-ground": "Sky + Ground",

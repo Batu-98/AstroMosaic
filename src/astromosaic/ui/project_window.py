@@ -6,12 +6,16 @@ import re
 from argparse import Namespace
 from dataclasses import asdict, replace
 from functools import partial
+from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
 from typing import cast
 
+import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import (
+    QModelIndex,
     QPoint,
     QRect,
     QSettings,
@@ -53,10 +57,11 @@ from shiboken6 import isValid
 
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import read_solution_diagnostics
-from astromosaic.core import Region
+from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.masks import FOREGROUND, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
 from astromosaic.pipeline.alignment import AlignOptions
+from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.sky_ground import detect_workflow, needs_auto_mask
@@ -100,7 +105,7 @@ from astromosaic.ui.mosaic_job import (
     SceneDetailJob,
 )
 from astromosaic.ui.panel_links import PanelLinksDialog
-from astromosaic.ui.panel_table import VIEWS, PanelTable, panel_row
+from astromosaic.ui.panel_table import COLUMNS, VIEWS, PanelTable, panel_row
 from astromosaic.ui.plate_solve_details import PlateSolveDetails
 from astromosaic.ui.plate_solve_settings import PlateSolveSettings, load_plate_solve_settings
 from astromosaic.ui.preview_state import PreviewSelection, PreviewState
@@ -451,6 +456,7 @@ class ProjectWindow(QMainWindow):
         self._panel_context_menu.addAction(self.relink_action)
         self._panel_context_menu.addAction(self.remove_action)
         self.panels.panelMenuRequested.connect(self._popup_panel_context)
+        self.panels.doubleClicked.connect(self._panel_double_clicked)
         self.table_view.currentTextChanged.connect(self.panels.show_view)
         self.panels.properties.panelEdited.connect(self._update_panel)
         self.panels.selectionModel().currentRowChanged.connect(self._selection_changed)
@@ -472,6 +478,9 @@ class ProjectWindow(QMainWindow):
         self.mode_banner.hide()
         self._mode_banner_dismissed = False
         self._pending_auto_masks: tuple[int, ...] | None = None
+        # Display thumbnails the mask jobs already read, and the previews composed from them.
+        self._mask_displays: dict[tuple[Path, SourceFingerprint], NDArray[np.uint8]] = {}
+        self._mask_previews: dict[tuple[Path, SourceFingerprint, str], tuple[bytes, int, int]] = {}
         controls.addWidget(self.mode_banner)
         self.panel_content = QStackedWidget()
         self.panel_content.addWidget(self.panels)
@@ -778,6 +787,7 @@ class ProjectWindow(QMainWindow):
                 self._solve_outcomes.get(index),
                 self.project.filter_name,
                 alignment[index],
+                self._mask_preview(panel),
             )
             for index, panel in enumerate(self.project.panels)
         ]
@@ -1643,6 +1653,32 @@ class ProjectWindow(QMainWindow):
             )
         self.mode_banner.setVisible(offer)
 
+    def _keep_mask_displays(
+        self, project: MosaicProject, displays: dict[int, NDArray[np.uint8]]
+    ) -> None:
+        for index, display in displays.items():
+            source = project.panels[index].source
+            self._mask_displays[(source.path, source.fingerprint)] = display
+
+    def _mask_preview(self, panel: ProjectPanel) -> tuple[bytes, int, int] | None:
+        source = panel.source
+        display = self._mask_displays.get((source.path, source.fingerprint))
+        if display is None:
+            return None
+        mask = panel.source_mask
+        key = (source.path, source.fingerprint, sha256(mask.labels).hexdigest() if mask else "none")
+        preview = self._mask_previews.get(key)
+        if preview is None:
+            if len(self._mask_previews) > 512:
+                self._mask_previews.clear()
+            rgba = mask_preview(display, mask.grid() if mask is not None else None)
+            preview = self._mask_previews[key] = (rgba.tobytes(), rgba.shape[1], rgba.shape[0])
+        return preview
+
+    def _panel_double_clicked(self, index: QModelIndex) -> None:
+        if index.isValid() and COLUMNS[index.column()] == "Mask":
+            self._edit_mask()
+
     def _launch_auto_masks(self, indices: tuple[int, ...] | None = None) -> None:
         panels = self.project.panels
         selected = tuple(
@@ -1667,6 +1703,7 @@ class ProjectWindow(QMainWindow):
             self._launch_auto_masks(tuple(index for index in pending if index < count))
 
     def _finish_auto_masks(self, job: AutoMaskJob) -> None:
+        self._keep_mask_displays(job.project, job.displays)
         if job.result is None or job.cancellation_requested:
             self._mask_job_status(job)
             return
@@ -2918,6 +2955,7 @@ class ProjectWindow(QMainWindow):
         self._report_operation(message + details)
 
     def _finish_foreground_check(self, job: ForegroundJob) -> None:
+        self._keep_mask_displays(job.project, job.displays)
         if job.result is None or job.cancellation_requested:
             self._mask_job_status(job)
             return
@@ -2942,6 +2980,8 @@ class ProjectWindow(QMainWindow):
             self._launch_auto_masks(job.indices)
 
     def _finish_mask_editor(self, job: MaskEditorJob) -> None:
+        if job.display is not None:
+            self._keep_mask_displays(job.project, {job.index: job.display})
         if job.result is None or job.cancellation_requested:
             self._mask_job_status(job)
             return
@@ -2968,7 +3008,7 @@ class ProjectWindow(QMainWindow):
             self._report_operation("Sky mask editing cancelled.")
             return
         if (panel.sky_mask is not None and mask is not None and mask == job.result.saved) or (
-            panel.sky_mask is None and mask == panel.source_mask
+            panel.sky_mask is None and mask == panel.source_mask and panel.mask_state is None
         ):
             self._report_operation("Sky mask kept.")
             return
@@ -2982,7 +3022,13 @@ class ProjectWindow(QMainWindow):
             override = None
         self._update_panel(
             job.index,
-            replace(panel, source_mask=mask, sky_mask=None, foreground_override=override),
+            replace(
+                panel,
+                source_mask=mask,
+                sky_mask=None,
+                foreground_override=override,
+                mask_state=None,
+            ),
             summary=message,
             label="Edit Sky Mask",
         )

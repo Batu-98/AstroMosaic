@@ -130,7 +130,7 @@ def test_workspace_control_states_have_distinct_shapes(
             assert len({pixel(disabled, x, 0) for x in range(10, 40)}) > 1
 
             cells = table.viewport().grab().toImage()
-            for column in ("Panel", "Weight"):
+            for column in ("Panel", "WCS"):  # both stay in view beside the thumbnail column
                 selected = table.visualRect(table.cell(0, column))
                 unselected = table.visualRect(table.cell(1, column))
                 assert pixel(cells, selected.center().x(), selected.top()) == accent
@@ -205,7 +205,9 @@ def test_panel_grid_edits_and_appearance(
         if system_font_size == 9:
             assert table.rowHeight(0) < 32
         assert table.viewport().height() >= table.rowHeight(0)
-        critical_columns = ("Panel", "Role", "Sky", "WCS", "Solve result", "Alignment", "Weight", "Band")
+        critical_columns = (
+            "Panel", "Role", "Mask", "Sky", "WCS", "Solve result", "Alignment", "Weight", "Band"
+        )
         assert COLUMNS[: len(critical_columns)] == critical_columns
         header = table.horizontalHeader()
         for name in critical_columns:

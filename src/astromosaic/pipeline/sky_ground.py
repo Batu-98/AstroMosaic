@@ -1,6 +1,6 @@
 """The Sky + Ground working mode: mode detection and automatic masks for a project."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 
 from astromosaic.core import Tile
@@ -38,9 +38,15 @@ def needs_auto_mask(panel: ProjectPanel) -> bool:
 
 
 def estimate_panel_masks(
-    project: MosaicProject, indices: Iterable[int], context: JobContext
+    project: MosaicProject,
+    indices: Iterable[int],
+    context: JobContext,
+    on_thumbnail: Callable[[int, Tile], None] | None = None,
 ) -> tuple[dict[int, MaskEstimate], tuple[str, ...]]:
-    """Estimate a mask for each listed panel; unreadable panels become problem lines."""
+    """Estimate a mask for each listed panel; unreadable panels become problem lines.
+
+    ``on_thumbnail`` sees each thumbnail the estimate read, so callers can show it.
+    """
     selected = list(indices)
     budget = project.render.working_bytes
     estimates: dict[int, MaskEstimate] = {}
@@ -50,6 +56,8 @@ def estimate_panel_masks(
         panel = project.panels[index]
         try:
             thumb, size = panel_thumbnail(panel, MASK_EDGE, budget, quiet)
+            if on_thumbnail is not None:
+                on_thumbnail(index, thumb)
             estimates[index] = estimate_mask(thumb, size, quiet)
         except (OSError, ValueError) as error:
             problems.append(f"{panel.source.path.name}: {error}")

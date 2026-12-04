@@ -183,3 +183,110 @@ def test_preview_outlines_follow_the_role_colors_in_sky_ground_mode(app, tmp_pat
     finally:
         window._saved = window.project
         window.close()
+
+
+def _with_mask_editor(window, trigger: Callable[[], None], edit: Callable[[object], None]) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.ui.mask_editor import MaskEditor
+
+    timer = QTimer()
+    completed: list[Exception | None] = []
+
+    def interact() -> None:
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, MaskEditor):
+            timer.stop()
+            try:
+                edit(dialog)
+            except Exception as error:
+                completed.append(error)
+                dialog.reject()
+            else:
+                completed.append(None)
+
+    timer.timeout.connect(interact)
+    timer.start(10)
+    try:
+        trigger()
+        _until(window, lambda: bool(completed) and window.job is None)
+        if completed[0] is not None:
+            raise completed[0]
+    finally:
+        timer.stop()
+
+
+def _mixed_project_with_auto_mask(app, tmp_path: Path):  # type: ignore[no-untyped-def]
+    window = _window(app, tmp_path)
+    window._add_paths((_write_scene(tmp_path / "mixed.tiff", ground=True),))
+    _until(window, lambda: window.job is None and window.project.panels[0].mask_status is not None)
+    assert window.project.panels[0].mask_status in ("auto", "review")
+    return window
+
+
+def test_mask_cell_shows_the_preview_and_opens_the_editor(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    from PySide6.QtTest import QTest
+
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        cell = window.panels.cell(0, "Mask")
+        image = cell.data(Qt.ItemDataRole.DecorationRole)
+        assert isinstance(image, QImage)
+        assert (image.width(), image.height()) == (96, 64)
+        assert window.panels.rowHeight(0) >= 64
+        opened: list[str] = []
+
+        def close(dialog) -> None:  # type: ignore[no-untyped-def]
+            opened.append(dialog.windowTitle())
+            dialog.reject()
+
+        def double_click() -> None:
+            window.panels.scrollTo(cell)
+            center = window.panels.visualRect(cell).center()
+            # A real double-click presses first; the view only reports a pressed cell.
+            QTest.mouseClick(window.panels.viewport(), Qt.MouseButton.LeftButton, pos=center)
+            QTest.mouseDClick(window.panels.viewport(), Qt.MouseButton.LeftButton, pos=center)
+
+        _with_mask_editor(window, double_click, close)
+        assert opened == ["Sky mask — mixed.tiff"]
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_applying_an_edit_marks_the_mask_edited(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        before = window.project.panels[0]
+        preview = window.panels.cell(0, "Mask").data(1)
+
+        def grow_and_apply(dialog) -> None:  # type: ignore[no-untyped-def]
+            dialog.grow_sky_button.click()
+            assert dialog.canvas.history.undo_label == "Grow Sky"
+            dialog.apply_button.click()
+
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        _with_mask_editor(window, window.mask_action.trigger, grow_and_apply)
+        after = window.project.panels[0]
+        assert after.mask_status == "edited"
+        assert after.source_mask is not None and after.source_mask != before.source_mask
+        assert window.panels.cell(0, "Mask").data(1) != preview
+        window.undo_action.trigger()
+        assert window.project.panels[0] == before
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_accepting_an_unchanged_auto_mask_marks_it_edited(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        _with_mask_editor(window, window.mask_action.trigger, lambda d: d.apply_button.click())  # type: ignore[attr-defined]
+        assert window.project.panels[0].mask_status == "edited"
+    finally:
+        window._saved = window.project
+        window.close()

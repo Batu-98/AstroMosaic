@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QColor,
     QContextMenuEvent,
     QFont,
+    QImage,
     QPainter,
     QPaintEvent,
     QPalette,
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from astromosaic.astrometry.hints import PanelOptics
+from astromosaic.pipeline.mask_preview import PREVIEW_SIZE
 from astromosaic.storage.project import PanelInspection, PanelSolveOutcome, ProjectPanel
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 from astromosaic.ui.role_colors import MASK_LABELS, REVIEW_COLOR, ROLE_COLORS, ROLE_LABELS
@@ -47,6 +49,7 @@ _FOCAL_LENGTH = "Focal length (mm)"
 _WIDTHS = {
     "Panel": 160,
     "Role": 120,
+    "Mask": 104,
     "Sky": 46,
     "WCS": 94,
     "Solve result": 130,
@@ -87,6 +90,7 @@ VIEWS = {
     "Overview": (
         "Panel",
         "Role",
+        "Mask",
         "Sky",
         "Sky mask",
         "WCS",
@@ -146,6 +150,7 @@ class PanelRow:
     linked: bool
     source_linked: bool
     catalog_pixel_size: bool
+    preview: tuple[bytes, int, int] | None = None
 
 
 def panel_row(
@@ -154,6 +159,7 @@ def panel_row(
     outcome: PanelSolveOutcome | None,
     project_band: str | None,
     alignment: str | None = None,
+    preview: tuple[bytes, int, int] | None = None,
 ) -> PanelRow:
     references = panel.references()
     statuses = {role: ref.status() for role, ref in references}
@@ -247,7 +253,7 @@ def panel_row(
         )
     return PanelRow(
         panel, values, "\n".join(detail), not attention, statuses["Source"] == "Ready",
-        info.catalog_pixel_size if info else False,
+        info.catalog_pixel_size if info else False, preview,
     )
 
 
@@ -304,6 +310,9 @@ class PanelTableModel(QAbstractTableModel):
         if role == _Role.DecorationRole:
             if key == "Role":
                 return QColor(ROLE_COLORS[row.panel.role])
+            if key == "Mask" and row.preview is not None:
+                pixels, width, height = row.preview
+                return QImage(pixels, width, height, 4 * width, QImage.Format.Format_RGBA8888).copy()
             if key == "Sky mask" and row.panel.mask_status in ("review", "missing"):
                 return QColor(REVIEW_COLOR)
             return None
@@ -314,7 +323,7 @@ class PanelTableModel(QAbstractTableModel):
                 return format_decimal(value, self._view.locale())
             return "" if value is None else str(value)
         if role == _Role.DisplayRole:
-            if key == "Sky":
+            if key in ("Sky", "Mask"):
                 return None
             if isinstance(value, float):
                 return format_decimal(value, self._view.locale(), 9)
@@ -461,6 +470,8 @@ class PanelTable(QTableView):
         self.selectionModel().selectionChanged.connect(lambda: self._pinned_cells.update())
         self.properties.dataChanged.connect(lambda: self._pinned_cells.update())
         self.properties.modelReset.connect(self._update_pin)
+        self.properties.modelReset.connect(self._fit_rows)
+        self.properties.dataChanged.connect(self._fit_rows)
         self._resize_for_font()
         self.show_view("Overview")
 
@@ -478,13 +489,21 @@ class PanelTable(QTableView):
         if event.type() == QEvent.Type.FontChange:
             QTimer.singleShot(0, self, self._resize_for_font)
 
+    def _fit_rows(self) -> None:
+        """Rows grow to hold the mask thumbnails once any panel has one."""
+        height = max(26, self.fontMetrics().height() + 8)
+        if any(row.preview is not None for row in self.properties.rows):
+            height = max(height, PREVIEW_SIZE[1] + 4)
+        if self.verticalHeader().defaultSectionSize() != height:
+            self.verticalHeader().setDefaultSectionSize(height)
+
     def _resize_for_font(self) -> None:
         font = self.font()
         if font == self._column_font:
             return
         self._column_font = font
         metrics = self.fontMetrics()
-        self.verticalHeader().setDefaultSectionSize(max(26, metrics.height() + 8))
+        self._fit_rows()
         header = self.horizontalHeader()
         status_labels = {
             "WCS": ("Unavailable", "Checking…"),

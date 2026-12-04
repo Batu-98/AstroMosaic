@@ -1,5 +1,8 @@
 """Edit a source-coordinate mask over a bounded panel preview."""
 
+from functools import partial
+from typing import Literal
+
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen
@@ -16,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astromosaic.core.masks import FOREGROUND, SKY, SourceMask, paint_stroke
+from astromosaic.core.masks import FOREGROUND, SKY, SourceMask, paint_stroke, shift_boundary
 from astromosaic.display import DEFAULT_MIDTONES, stretch_rgba
 from astromosaic.ui.draft_history import add_draft_history_controls
 from astromosaic.ui.edit_history import EditHistory
@@ -72,6 +75,14 @@ class _MaskCanvas(QWidget):
 
     def use_proposal(self, mask: SourceMask) -> None:
         if not self.painting and self.history.commit(mask.labels, "Auto Sky Mask"):
+            self._restore_grid()
+
+    def grow(self, label: Literal["sky", "ground"]) -> None:
+        """Move the sky/ground boundary one cell toward the other label."""
+        if self.painting:
+            return
+        shifted = shift_boundary(SourceMask(self.source_size, self.grid.tobytes()), label)
+        if self.history.commit(shifted.labels, "Grow Sky" if label == "sky" else "Grow Ground"):
             self._restore_grid()
 
     def undo(self) -> None:
@@ -241,6 +252,18 @@ class MaskEditor(QDialog):
         self.reset_button.setAutoDefault(False)
         self.reset_button.clicked.connect(self.canvas.reset_edits)
         controls.addWidget(self.reset_button)
+        self.grow_sky_button = QPushButton("Grow Sky")
+        self.grow_sky_button.setToolTip("Move the horizon down by one mask cell.")
+        self.grow_ground_button = QPushButton("Grow Ground")
+        self.grow_ground_button.setToolTip("Move the horizon up by one mask cell.")
+        grow: tuple[tuple[QPushButton, Literal["sky", "ground"]], ...] = (
+            (self.grow_sky_button, "sky"),
+            (self.grow_ground_button, "ground"),
+        )
+        for button, label in grow:
+            button.setAutoDefault(False)
+            button.clicked.connect(partial(self.canvas.grow, label))
+            controls.addWidget(button)
         layout.addLayout(controls)
         self.guidance = QLabel("Select the sky. The remaining valid area becomes foreground.")
         self.guidance.setWordWrap(True)
@@ -304,6 +327,8 @@ class MaskEditor(QDialog):
         self.undo_action.setEnabled(idle and self.canvas.history.undo_label is not None)
         self.redo_action.setEnabled(idle and self.canvas.history.redo_label is not None)
         self.reset_button.setEnabled(idle)
+        self.grow_sky_button.setEnabled(idle)
+        self.grow_ground_button.setEnabled(idle)
         has_labels = bool(self.canvas.grid.any())
         foreground_only = has_labels and not np.any(self.canvas.grid == SKY)
         self.apply_button.setText("Apply as Foreground Only" if foreground_only else "Apply Mask")
