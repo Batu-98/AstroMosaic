@@ -291,6 +291,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility** Agent: run the test with `faulthandler` and Qt debug output, and find which object the collector frees, then release it explicitly with its context current.
 - **Closure condition** 30 consecutive native runs pass without a crash.
 
+### Q-055 - Ground ghosting from the sidereal drift between panels
+
+- **Status / priority** Open / P1
+- **Opened / updated** 2026-12-04
+- **Affected workflow** Every nightscape mosaic with terrain, in previews and exports. Seen on the ridge of the master set `pano16-denoise`.
+- **Impact and evidence** Panels are placed by their stars, so the terrain moves against them by the Earth's rotation between captures. `pano16` panels were taken 77â€“97 s apart (04:56:15 to 05:01:54), which is 0.32Â°â€“0.79Â° from the reference panel. With a focal length of 5068 px the terrain of overlapping panels lands 15â€“32 px apart (SIFT ground matches, pairs 1-2, 2-3, 3-4 and 4-5), and the feathered overlap shows a doubled ridge. A two-parameter model with the ground rotated from the sky about one fixed pole axis by the sidereal angle of each capture time removes the doubled ridge in a 1/4-scale render; free per-panel ground rotations leave part of it. [Measurement entry](progression.md#2026-12-04---ground-ghosting-measured-on-pano16-denoise)
+- **Current assumption** The tripod ties the ground to the sky through the capture times, so the ground needs only the pole direction: from a plate-solved anchor when there is one, otherwise fitted from ground matches. Each pixel then takes the sky or the ground rotation through a feathered sky mask along the horizon.
+- **Next action / responsibility** Agent: plan and build the foreground layer of reorientation plan Section 8 on this model (capture times, pole fit, sky mask blend in the CPU renderer and GPU shader), then measure the ridge on `pano16-denoise`.
+- **Closure condition** The `pano16-denoise` ridge shows no doubled edge in the preview and the export, with the stars still single.
+
 ### Q-054 - Linear PixInsight TIFFs tagged sRGB
 
 - **Status / priority** Open / P3

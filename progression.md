@@ -2203,6 +2203,12 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - Source: full suite 550 passed, 40 skipped at the R4c merge. Packaged: CLI `--version` 0.1.0b42; `pano16-denoise` photo export in 17 s with seam steps P50 1.3%, P95 1.6%, as from source; desktop check passed on CPU and OpenGL (RTX 4070, GPU scene active); title `AstroMosaic 0.1.0b42 (Beta)`; BUILD-INFO commit and launcher checksum match.
 - Not checked: the R4c drags, typed angles, rulers and guides by hand in the packaged desktop. Next: owner review on `pano16-denoise`, then R4c item 4 (Straighten).
 
+### 2026-12-04 - Ground ghosting measured on pano16-denoise
+
+- **Changed** Records only: Q-055 and a note in Section 8 of the reorientation plan. The owner asked why the mountain ridge of `pano16-denoise` is doubled.
+- **Checked** Scratch scripts (not in the repository) matched SIFT features between 1/4-scale panels and measured them under the saved star rotations. Ground matches differ by a median 15.4, 32.4, 22.8 and 15.2 px for pairs 1-2, 2-3, 3-4 and 4-5. The capture times are 04:56:15, 04:57:52, 04:59:25, 05:00:42 and 05:01:54, which is 0.79Â°, 0.39Â°, 0.32Â° and 0.62Â° of sidereal rotation from panel 3. Free ground rotations fitted on 54 inlier matches are 0.71Â°, 0.41Â°, 0.37Â° and 0.59Â° (residual P50/P95 2.6/3.4 px). A model with one pole axis and the sidereal angles leaves a clean ridge in a feathered render, while the free fit leaves part of the 1-2 doubling.
+- **Next** Plan and build the foreground layer on the sidereal model: capture times, pole direction from an anchor or ground matches, and a feathered sky mask choosing the sky or the ground rotation in the CPU renderer and the GPU shader.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:
