@@ -27,8 +27,13 @@ SETS: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "tests",
         ("test1.astromosaic",),
     ),
+    "pano16-denoise": (
+        "Master test set: pano16 denoised in PixInsight; linear 16-bit TIFFs with an sRGB ICC tag.",
+        "data/pano16_denoise",
+        ("*.tiff",),
+    ),
     "pano16": (
-        "Main development set: five Sony A7R 24 mm ARW panels in one row; star links, tonal seams, feathering, terrain.",
+        "Raw source of the master set: five Sony A7R 24 mm ARW panels in one row.",
         "data/pano16",
         ("*.arw", "*.ARW"),
     ),

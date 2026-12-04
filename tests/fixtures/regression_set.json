@@ -25,8 +25,41 @@
       ]
     },
     {
+      "name": "pano16-denoise",
+      "purpose": "Master test set: pano16 denoised in PixInsight; linear 16-bit TIFFs with an sRGB ICC tag.",
+      "folder": "data/pano16_denoise",
+      "status": "recorded",
+      "files": [
+        {
+          "name": "DSC07211.tiff",
+          "size_bytes": 217361984,
+          "sha256": "37ec61ec2aeb1c0a13ef2d463ebe505d5f6025f731fe2f279392e347e85bd619"
+        },
+        {
+          "name": "DSC07217.tiff",
+          "size_bytes": 217361984,
+          "sha256": "5ec02cbafc1604d6b1c8606a237423b46060582052587fa9b72865530a3862ea"
+        },
+        {
+          "name": "DSC07223.tiff",
+          "size_bytes": 217361984,
+          "sha256": "4f50426767c318d68d80b40bb3715f4c7c8f5dbe0eb03022b1ecf615ae3edd2f"
+        },
+        {
+          "name": "DSC07229.tiff",
+          "size_bytes": 217361984,
+          "sha256": "6f19ee17c9c4469a03ddd76273c827446f46fafe205e3877f69c4307dd3dd299"
+        },
+        {
+          "name": "DSC07235.tiff",
+          "size_bytes": 217361984,
+          "sha256": "c3a23487446410a6c333f9f8622193685341bf6a8b4f62f3887d145c199f7826"
+        }
+      ]
+    },
+    {
       "name": "pano16",
-      "purpose": "Main development set: five Sony A7R 24 mm ARW panels in one row; star links, tonal seams, feathering, terrain.",
+      "purpose": "Raw source of the master set: five Sony A7R 24 mm ARW panels in one row.",
       "folder": "data/pano16",
       "status": "recorded",
       "files": [

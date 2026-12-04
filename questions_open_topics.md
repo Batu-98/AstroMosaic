@@ -291,6 +291,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility** Agent: run the test with `faulthandler` and Qt debug output, and find which object the collector frees, then release it explicitly with its context current.
 - **Closure condition** 30 consecutive native runs pass without a crash.
 
+### Q-054 - Linear PixInsight TIFFs tagged sRGB
+
+- **Status / priority** Open / P3
+- **Opened / updated** 2026-12-04
+- **Affected workflow** Linear sky exports (`astromosaic project export`) and previews of TIFFs written by PixInsight, such as the master set `pano16-denoise`.
+- **Impact and evidence** PixInsight 1.9.6 wrote the denoised `pano16` TIFFs with an embedded sRGB ICC profile, but their values are linear: the median matches the RawPy development (ratio 0.92) and the correlation with it is 0.93, while sRGB-encoded values would sit far higher. The application reads the tag as sRGB-encoded samples, so the linear export stops with "uses sRGB-encoded samples". The photo path works once `linear-srgb` is assigned to the project.
+- **Current assumption** The photo profile assignment (`linear-srgb`) is the user's statement that the samples are linear, so the linear sky path could accept panels whose assigned profile is linear, while keeping the refusal for files only tagged sRGB.
+- **Next action / responsibility** Owner: confirm that the PixInsight export was linear (no stretch). Agent: then let a linear profile assignment admit such panels to the linear sky path, with a test.
+- **Closure condition** `pano16-denoise` exports as a linear sky layer with its assignment, or the owner decides the master set stays photo-only.
+
 ## Resolved Topics
 
 ### Q-053 - Tonal sky terms on the foreground
