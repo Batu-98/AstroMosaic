@@ -1589,6 +1589,7 @@ class ProjectWindow(QMainWindow):
             self,
             preview_grid=overview.fitted_grid if overview is not None else None,
             suggested_rotation=overview.suggested_rotation if overview is not None else None,
+            level=overview.level if overview is not None else None,
             input_metadata=", ".join(sorted(inputs)),
         )
         try:

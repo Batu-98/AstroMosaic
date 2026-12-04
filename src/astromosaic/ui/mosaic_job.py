@@ -371,6 +371,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
             fitted_grid=preview.fitted_grid,
             suggested_crop=preview.suggested_crop,
             suggested_rotation=preview.suggested_rotation,
+            level=preview.level,
             photo=preview.photo,
             overview_edge=self.adaptive_edge or 0,
             tonal=preview.tonal,
