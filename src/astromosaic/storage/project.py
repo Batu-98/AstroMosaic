@@ -104,6 +104,7 @@ from astromosaic.pipeline.mosaic import (
 )
 from astromosaic.pipeline.mosaic import SkyPreflight as SkyPreflight
 from astromosaic.pipeline.refinement import RefinementSpec
+from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.tonal_fit import TonalSettings
 
 _TAN_SCHEMA_VERSION = 4
@@ -119,6 +120,9 @@ _WIDE_PROJECTION_SCHEMA_VERSION = 12
 _TOP_DOWN_SCHEMA_VERSION = 13
 # The photo record may turn off the tonal solve's vignetting and gradient terms.
 _TONAL_SCHEMA_VERSION = 14
+# Preview guide lines at full-grid output positions.
+_GUIDES_SCHEMA_VERSION = 15
+_MAX_GUIDES = 200
 _MAX_MANIFEST_BYTES = 4 * 1024**2
 type Layer = Literal["sky", "foreground", "composition"]
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
@@ -259,6 +263,7 @@ class MosaicProject:
     frame_locks: frozenset[FrameLock] = frozenset()
     photo_settings: PhotoSettings = PhotoSettings()
     alignment: AlignmentSolution | None = None
+    guides: tuple[Guide, ...] = ()
 
     def validate(self) -> None:
         spec = self.render
@@ -266,6 +271,8 @@ class MosaicProject:
         spec.output_geometry()
         if not self.frame_locks <= FRAME_LOCKS:
             raise ValueError("Unknown automatic framing lock.")
+        if len(self.guides) > _MAX_GUIDES:
+            raise ValueError(f"A project keeps at most {_MAX_GUIDES} guides.")
         if any(not isfinite(panel.weight) or panel.weight <= 0 for panel in self.panels):
             raise ValueError("Panel weights must be positive and finite.")
         if self.composition is not None and self.composition.sky_crop_bottom >= region.height:
@@ -1191,6 +1198,8 @@ def save_project(
     tonal_terms = not project.photo_settings.vignetting or not project.photo_settings.gradient
     if tonal_terms:
         schema_version = _TONAL_SCHEMA_VERSION
+    if project.guides:
+        schema_version = _GUIDES_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1218,6 +1227,11 @@ def save_project(
             }
         } if schema_version >= _PHOTO_SCHEMA_VERSION else {}),
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
+        **({
+            "guides": [
+                {"axis": guide.axis, "position": guide.position} for guide in project.guides
+            ]
+        } if project.guides else {}),
         "panels": [
             {
                 "source": _encode_reference(panel.source, directory),
@@ -1498,6 +1512,21 @@ def _decode_refinement(value: object, schema_version: int) -> RefinementSpec | N
     return RefinementSpec(None if radius is None else _number(radius), background)
 
 
+def _decode_guides(value: object, schema_version: int) -> tuple[Guide, ...]:
+    if not isinstance(value, list) or len(value) > _MAX_GUIDES:
+        raise ValueError("Invalid preview guides.")
+    if value and schema_version < _GUIDES_SCHEMA_VERSION:
+        raise ValueError("Preview guides require project manifest version 15.")
+    guides = []
+    for item in value:
+        record = _object(item)
+        axis = record["axis"]
+        if axis not in ("horizontal", "vertical"):
+            raise ValueError("Invalid guide axis.")
+        guides.append(Guide(axis, _number(record["position"])))
+    return tuple(guides)
+
+
 def _decode_frame_locks(value: object, schema_version: int) -> frozenset[FrameLock]:
     if not isinstance(value, list) or any(
         not isinstance(field, str) or field not in FRAME_LOCKS for field in value
@@ -1575,7 +1604,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _TONAL_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _GUIDES_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -1613,6 +1642,7 @@ def load_project(path: Path) -> MosaicProject:
                 AlignmentSolution.from_json(data["alignment"], len(data["panels"]))
                 if "alignment" in data else None
             ),
+            guides=_decode_guides(data.get("guides", []), schema_version),
         )
         project.validate()
         return project

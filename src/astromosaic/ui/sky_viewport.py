@@ -3,6 +3,8 @@
 from math import ceil, floor, sqrt
 from pathlib import Path
 
+import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QColor,
@@ -19,8 +21,10 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -29,6 +33,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from astromosaic.core import Region
 from astromosaic.display import (
@@ -42,13 +47,24 @@ from astromosaic.display import (
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.photometry.photo import PhotoTone
+from astromosaic.pipeline.framing import SkyPose
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE, RenderSpec
+from astromosaic.pipeline.rulers import (
+    Guide,
+    GuideAxis,
+    angle_profile,
+    degree_step,
+    degree_ticks,
+    grid_center,
+    horizon_line,
+)
 from astromosaic.pipeline.sky_drag import DragMode, SkyDrag, pose_text
 from astromosaic.ui.appearance import ResponsiveRow
 from astromosaic.ui.gpu_mosaic import GpuResources
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
 from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
+from astromosaic.ui.preview_rulers import RulerBar
 
 _PREVIEW_KEYS = "Arrow keys pan. Plus or minus zoom. Home fits the view."
 _SKY_DRAG_KEYS = (
@@ -56,6 +72,9 @@ _SKY_DRAG_KEYS = (
     " Middle-drag or Space+drag pans the view. Esc cancels a drag."
 )
 _PAN_BUTTONS = (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton)
+_GUIDE_GRAB = 5.0  # screen pixels from a guide that pick it up
+_GUIDE_INK = QColor(94, 214, 255)
+_GRID_SPACING = 90  # screen pixels between grid lines, at least
 _CROP_KEYS = "Arrow keys move the crop. Shift+arrows resize it. Ctrl+arrows pan. Esc cancels."
 _ARROW_DIRECTIONS: dict[int, tuple[int, int]] = {
     Qt.Key.Key_Left: (-1, 0),
@@ -148,6 +167,7 @@ class SkyViewport(QWidget):
     crop_cancelled = Signal()
     outline_selected = Signal(object)
     grid_dragged = Signal(object)  # the sky grid with a new center and roll
+    guides_changed = Signal(object)  # the guides after an edit, as a tuple of Guide
 
     def __init__(self, *, use_gpu: bool = True) -> None:
         super().__init__()
@@ -172,6 +192,12 @@ class SkyViewport(QWidget):
         self._sky_drag: tuple[SkyDrag, Qt.MouseButton] | None = None
         self._sky_view: ViewFrame | None = None
         self._space_held = False  # Space turns a left drag into a view pan
+        # Guides at full-grid output positions; a guide being placed or moved.
+        self._guides: tuple[Guide, ...] = ()
+        self._guide_drag: tuple[int | None, GuideAxis, float | None] | None = None
+        self._level: SkyPose | None = None
+        self._profiles: dict[str, tuple[NDArray[np.float64], NDArray[np.float64]]] = {}
+        self._horizon: NDArray[np.float64] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -185,7 +211,17 @@ class SkyViewport(QWidget):
         self._pages = QStackedLayout(self._surface)
         self._raster = _RasterPreview(self)
         self._configure_canvas(self._raster)
-        layout.addWidget(self._surface, 1)
+        self.top_ruler = RulerBar(self, "x")
+        self.left_ruler = RulerBar(self, "y")
+        ruled = QGridLayout()
+        ruled.setContentsMargins(0, 0, 0, 0)
+        ruled.setSpacing(0)
+        ruled.addWidget(self.top_ruler, 0, 1)
+        ruled.addWidget(self.left_ruler, 1, 0)
+        ruled.addWidget(self._surface, 1, 1)
+        ruled.setRowStretch(1, 1)
+        ruled.setColumnStretch(1, 1)
+        layout.addLayout(ruled, 1)
 
         navigation = QWidget()
         navigation_row = QHBoxLayout(navigation)
@@ -225,6 +261,16 @@ class SkyViewport(QWidget):
         self.tone_box.setCurrentIndex(1)
         self.tone_box.currentIndexChanged.connect(self._update_display)
         controls.addWidget(self.tone_box)
+        self.rulers_box = QCheckBox("Rulers")
+        self.rulers_box.setChecked(True)
+        self.rulers_box.setToolTip("Rulers in output pixels and degrees from the grid center.")
+        self.grid_box = QCheckBox("Grid")
+        self.grid_box.setToolTip("Lines at the ruler's degree ticks and a cross at the grid center.")
+        self.horizon_box = QCheckBox("Horizon")
+        self.horizon_box.setToolTip("The level horizon of the panels' pan axis.")
+        for box in (self.rulers_box, self.grid_box, self.horizon_box):
+            box.toggled.connect(self._overlays_toggled)
+            controls.addWidget(box)
         controls.addStretch()
         self._backend = QLabel()
         self._backend.setAccessibleName("Preview renderer")
@@ -238,6 +284,7 @@ class SkyViewport(QWidget):
         navigation_row.addWidget(self._pose_readout)
         layout.addWidget(ResponsiveRow(navigation, controls))
         self.view_changed.connect(self._update_readout)
+        self.view_changed.connect(self._update_rulers)
         self.set_frame(None)
 
     @property
@@ -316,10 +363,67 @@ class SkyViewport(QWidget):
     def focus_crop(self) -> None:
         self._surface.setFocus(Qt.FocusReason.OtherFocusReason)
 
-    def set_sky_grid(self, spec: RenderSpec | None) -> None:
-        """The sky grid of the shown preview, which drags can move and roll."""
+    def set_sky_grid(self, spec: RenderSpec | None, level: SkyPose | None = None) -> None:
+        """The sky grid of the shown preview, which drags can move and roll, and the
+        panorama's level pose for the horizon line."""
+        if spec != self._sky_grid or level != self._level:
+            self._profiles.clear()
+            self._horizon = None
         self._sky_grid = spec
+        self._level = level
+        self.horizon_box.setEnabled(level is not None)
         self._update_keyboard_help()
+        self._update_rulers()
+
+    @property
+    def guides(self) -> tuple[Guide, ...]:
+        return self._guides
+
+    def set_guides(self, guides: tuple[Guide, ...]) -> None:
+        if guides != self._guides:
+            self._guides = guides
+            self.canvas.update()
+
+    def _grid_shown(self) -> RenderSpec | None:
+        """The sky grid when it describes the shown raster."""
+        spec, frame = self._sky_grid, self._frame
+        if spec is None or frame is None:
+            return None
+        region = spec.output_region()
+        return spec if (region.width, region.height) == frame.output_size else None
+
+    def _crop_origin(self) -> tuple[int, int]:
+        spec = self._grid_shown()
+        if spec is None:
+            return 0, 0
+        region = spec.output_region()
+        return region.x, region.y
+
+    def ruler_profile(
+        self, axis: str
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], float] | None:
+        """Output coordinates and degrees from the grid center along the central row (x)
+        or column (y), and the grid's degrees per output pixel."""
+        spec = self._grid_shown()
+        if spec is None:
+            return None
+        if axis not in self._profiles:
+            try:
+                self._profiles[axis] = angle_profile(spec, "x" if axis == "x" else "y")
+            except ValueError:
+                return None
+        coords, angles = self._profiles[axis]
+        return coords, angles, spec.scale_arcsec / 3600
+
+    def _overlays_toggled(self) -> None:
+        self._update_rulers()
+        self.canvas.update()
+
+    def _update_rulers(self) -> None:
+        visible = self.rulers_box.isChecked() and self._frame is not None
+        for ruler in (self.top_ruler, self.left_ruler):
+            ruler.setVisible(visible)
+            ruler.update()
 
     @property
     def can_drag_sky(self) -> bool:
@@ -396,6 +500,90 @@ class SkyViewport(QWidget):
             return True
         return False
 
+    def _screen_position(self, axis: GuideAxis, position: float) -> float:
+        """The canvas coordinate of a full-grid guide position."""
+        assert self._frame is not None
+        image = self.image_rect()
+        origin = self._crop_origin()
+        if axis == "vertical":
+            scale = image.width() / self._frame.output_size[0]
+            return image.x() + (position - origin[0] + 0.5) * scale
+        scale = image.height() / self._frame.output_size[1]
+        return image.y() + (position - origin[1] + 0.5) * scale
+
+    def _guide_position(self, axis: GuideAxis, point: QPointF) -> float:
+        """The full-grid guide position under a canvas point."""
+        x, y = self._output_pixel(point)
+        origin = self._crop_origin()
+        return round(x + origin[0], 1) if axis == "vertical" else round(y + origin[1], 1)
+
+    def _guide_at(self, point: QPointF) -> int | None:
+        best: tuple[float, int] | None = None
+        for index, guide in enumerate(self._guides):
+            screen = self._screen_position(guide.axis, guide.position)
+            distance = abs((point.x() if guide.axis == "vertical" else point.y()) - screen)
+            if distance <= _GUIDE_GRAB and (best is None or distance < best[0]):
+                best = distance, index
+        return None if best is None else best[1]
+
+    def begin_ruler_guide(self, axis: GuideAxis) -> None:
+        """Start placing a new guide from a ruler."""
+        self._guide_drag = None, axis, None
+
+    def move_guide_to(self, global_point: QPointF) -> None:
+        if self._guide_drag is None or self._frame is None:
+            return
+        index, axis, _ = self._guide_drag
+        point = QPointF(self.canvas.mapFromGlobal(global_point.toPoint()))
+        inside = QRectF(self.canvas.rect()).contains(point)
+        self._guide_drag = index, axis, self._guide_position(axis, point) if inside else None
+        self.canvas.update()
+
+    def finish_guide(self, global_point: QPointF) -> None:
+        """Place, move or (when dropped outside the preview) remove the dragged guide."""
+        if self._guide_drag is None:
+            return
+        self.move_guide_to(global_point)
+        index, axis, position = self._guide_drag
+        self._guide_drag = None
+        guides = list(self._guides)
+        if index is not None:
+            del guides[index]
+        if position is not None:
+            guides.append(Guide(axis, position))
+        if tuple(guides) != self._guides:
+            self._guides = tuple(guides)
+            self.guides_changed.emit(self._guides)
+        self.canvas.unsetCursor()
+        self.canvas.update()
+
+    def _guide_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
+        if self._guide_drag is not None:
+            if kind == QEvent.Type.MouseMove:
+                self.move_guide_to(event.globalPosition())
+            elif kind == QEvent.Type.MouseButtonRelease:
+                self.finish_guide(event.globalPosition())
+            return True
+        if (
+            kind == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and not self._space_held
+            and (index := self._guide_at(event.position())) is not None
+        ):
+            axis = self._guides[index].axis
+            self._guide_drag = index, axis, self._guides[index].position
+            self.canvas.setCursor(
+                Qt.CursorShape.SplitVCursor if axis == "horizontal" else Qt.CursorShape.SplitHCursor
+            )
+            return True
+        if kind == QEvent.Type.MouseMove and not event.buttons() and self._guides:
+            if self._guide_at(event.position()) is not None:
+                self.canvas.setCursor(Qt.CursorShape.PointingHandCursor)
+            elif self._sky_drag is None and self._drag is None:
+                self.canvas.unsetCursor()
+        return False
+
     def _show_sky_view(self, view: ViewFrame) -> None:
         self._sky_view = view
         self._pose_readout.setText(pose_text(view))
@@ -412,6 +600,93 @@ class SkyViewport(QWidget):
         if self._gl is not None:
             self._gl.set_analytic_view(None)
         self.canvas.update()
+
+    def _paint_guides(self, painter: QPainter, image: QRectF) -> None:
+        """Grid, horizon and guide lines; the grid and horizon follow the preview grid."""
+        assert self._frame is not None
+        canvas = QRectF(self.canvas.rect())
+        spec = self._grid_shown()
+        painter.save()
+        try:
+            if spec is not None and self._sky_view is None and self.grid_box.isChecked():
+                self._paint_grid(painter, spec, image, canvas)
+            if (
+                spec is not None and self._level is not None and self._sky_view is None
+                and self.horizon_box.isChecked()
+            ):
+                self._paint_horizon(painter, spec, image)
+            lines = [(guide.axis, guide.position) for guide in self._guides]
+            if self._guide_drag is not None:
+                index, axis, position = self._guide_drag
+                if index is not None:
+                    del lines[index]
+                if position is not None:
+                    lines.append((axis, position))
+            for axis, position in lines:
+                at = self._screen_position(axis, position)
+                if axis == "vertical":
+                    start, end = QPointF(at, canvas.top()), QPointF(at, canvas.bottom())
+                else:
+                    start, end = QPointF(canvas.left(), at), QPointF(canvas.right(), at)
+                painter.setPen(QPen(QColor(0, 0, 0, 170), 3))
+                painter.drawLine(start, end)
+                painter.setPen(QPen(_GUIDE_INK, 1))
+                painter.drawLine(start, end)
+        finally:
+            painter.restore()
+
+    def _paint_grid(
+        self, painter: QPainter, spec: RenderSpec, image: QRectF, canvas: QRectF
+    ) -> None:
+        assert self._frame is not None
+        width, height = self._frame.output_size
+        sx, sy = image.width() / width, image.height() / height
+        painter.setPen(QPen(QColor(255, 255, 255, 70), 1, Qt.PenStyle.DotLine))
+        for axis in ("x", "y"):
+            profile = self.ruler_profile(axis)
+            if profile is None:
+                continue
+            coords, angles, degrees_per_pixel = profile
+            scale = sx if axis == "x" else sy
+            step = degree_step(_GRID_SPACING * degrees_per_pixel / scale)
+            for coordinate, _ in degree_ticks(coords, angles, step):
+                if axis == "x":
+                    x = image.x() + (coordinate + 0.5) * sx
+                    painter.drawLine(QPointF(x, canvas.top()), QPointF(x, canvas.bottom()))
+                else:
+                    y = image.y() + (coordinate + 0.5) * sy
+                    painter.drawLine(QPointF(canvas.left(), y), QPointF(canvas.right(), y))
+        cx, cy = grid_center(spec)
+        center = QPointF(image.x() + (cx + 0.5) * sx, image.y() + (cy + 0.5) * sy)
+        painter.setPen(QPen(QColor(255, 255, 255, 200), 1.5))
+        painter.drawLine(center - QPointF(9, 0), center + QPointF(9, 0))
+        painter.drawLine(center - QPointF(0, 9), center + QPointF(0, 9))
+
+    def _paint_horizon(self, painter: QPainter, spec: RenderSpec, image: QRectF) -> None:
+        assert self._frame is not None and self._level is not None
+        if self._horizon is None:
+            try:
+                self._horizon = horizon_line(spec, self._level)
+            except ValueError:
+                return
+        width, height = self._frame.output_size
+        sx, sy = image.width() / width, image.height() / height
+        path = QPainterPath()
+        drawing = False
+        for x, y in self._horizon:
+            if not (x == x and y == y):  # NaN breaks the line
+                drawing = False
+                continue
+            point = QPointF(image.x() + (x + 0.5) * sx, image.y() + (y + 0.5) * sy)
+            if drawing:
+                path.lineTo(point)
+            else:
+                path.moveTo(point)
+                drawing = True
+        painter.setPen(QPen(QColor(0, 0, 0, 160), 3))
+        painter.drawPath(path)
+        painter.setPen(QPen(QColor(255, 176, 92), 1.5, Qt.PenStyle.DashLine))
+        painter.drawPath(path)
 
     def _update_keyboard_help(self) -> None:
         help_text = _CROP_KEYS if self._editing_crop else _PREVIEW_KEYS
@@ -545,6 +820,7 @@ class SkyViewport(QWidget):
         self.actual_size_button.setEnabled(frame is not None)
         self.tone_box.setVisible(frame is not None and frame.photo_levels is not None)
         self._select_canvas()
+        self._update_rulers()
 
     def set_gpu_enabled(self, enabled: bool) -> None:
         self._use_gpu = enabled and QApplication.platformName() not in {"minimal", "offscreen"}
@@ -689,6 +965,9 @@ class SkyViewport(QWidget):
         )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        pages = getattr(self, "_pages", None)
+        if pages is not None and not isValid(pages):
+            return False  # the surface outlives its page layout while the window is destroyed
         kind = event.type()
         if watched is self._gl and kind == QEvent.Type.Show:
             QTimer.singleShot(0, self._check_context)
@@ -801,6 +1080,8 @@ class SkyViewport(QWidget):
     def _mouse_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
         if self._editing_crop and self._crop is not None and self._edit_crop(kind, event):
             return True
+        if not self._editing_crop and self._sky_drag is None and self._guide_event(kind, event):
+            return True
         if self._sky_drag_event(kind, event):
             return True
         if kind == QEvent.Type.MouseMove and self._drag is not None:
@@ -886,6 +1167,7 @@ class SkyViewport(QWidget):
             rect = screen_rect(self._detail[0], image, size)
             painter.fillRect(rect, QColor(*BACKGROUND_RGB))
             painter.drawImage(rect, self._detail_image)
+        self._paint_guides(painter, image)
         # Detector outlines belong to the preview grid, not to a dragged view.
         if (
             self._outlines_visible and self._outline_paths and not image.isEmpty()
