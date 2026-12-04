@@ -319,3 +319,81 @@ def test_gpu_memory_readout_text() -> None:
     assert text.splitlines()[1] == "Textures: 231 MiB of a 6.0 GiB budget"
     assert "23 panels" in text and "9 pages" in text and "Detail grids" not in text
     assert "Detail grids: 2 MiB" in resources_text(replace(resources, detail_bytes=2 * 1024**2))
+
+
+def test_plain_drags_move_and_roll_the_panorama_and_other_drags_pan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.pipeline.mosaic import RenderSpec
+    from astromosaic.pipeline.sky_drag import SkyDrag
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = cast(QApplication | None, QApplication.instance()) or QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    # The analytic GPU view is not needed to follow the drag state.
+    monkeypatch.setattr(SkyViewport, "can_drag_sky", property(lambda self: True))
+    viewport = SkyViewport(use_gpu=False)
+    viewport.resize(400, 320)
+    spec = RenderSpec((130.0, 35.0), (301, 201), 360.0, 0.0, projection="CAR")
+    rgba = np.ones((201, 301, 4), dtype=np.float32)
+    rgba.setflags(write=False)
+    dragged: list[RenderSpec] = []
+    viewport.grid_dragged.connect(dragged.append)
+    try:
+        viewport.show()
+        viewport.set_frame(DisplayFrame((301, 201), rgba, True))
+        viewport.set_sky_grid(spec)
+        app.processEvents()
+        canvas = viewport.canvas
+        rect = viewport.image_rect()
+        start = rect.center().toPoint()
+        end = start + QPoint(40, 6)
+
+        def drag(button: Qt.MouseButton, modifier: Qt.KeyboardModifier) -> None:
+            QTest.mousePress(canvas, button, modifier, start)
+            QTest.mouseMove(canvas, end)
+            QTest.mouseRelease(canvas, button, modifier, end)
+
+        drag(Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        assert len(dragged) == 1 and dragged[0].center != spec.center
+        assert viewport.image_rect() == rect  # the panorama moved, not the view
+        assert not viewport.sky_dragging
+
+        # Shift holds the move to the larger, horizontal travel: the same as a level drag.
+        viewport.cancel_sky_drag()
+        drag(Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier)
+        press, pointer = viewport._output_pixel(start.toPointF()), viewport._output_pixel(end.toPointF())
+        expected = SkyDrag.begin(spec, "move", press)
+        assert expected is not None
+        level = expected.finish(expected.update((pointer[0], press[1])))
+        assert dragged[1].center == pytest.approx(level.center, abs=1e-9)
+        assert dragged[1].rotation_deg == pytest.approx(level.rotation_deg, abs=1e-9)
+
+        viewport.cancel_sky_drag()
+        drag(Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier)
+        assert len(dragged) == 3 and dragged[2].rotation_deg != pytest.approx(0.0)
+
+        # A click selects instead of dragging; the middle button and Space+drag pan.
+        viewport.cancel_sky_drag()
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=start)
+        assert len(dragged) == 3
+        drag(Qt.MouseButton.MiddleButton, Qt.KeyboardModifier.NoModifier)
+        panned = viewport.image_rect()
+        assert (panned.x() - rect.x(), panned.y() - rect.y()) == pytest.approx((40, 6))
+        surface = viewport._surface
+        surface.setFocus()
+        QTest.keyPress(surface, Qt.Key.Key_Space)
+        drag(Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        QTest.keyRelease(surface, Qt.Key.Key_Space)
+        moved = viewport.image_rect()
+        assert (moved.x() - panned.x(), moved.y() - panned.y()) == pytest.approx((40, 6))
+        assert len(dragged) == 3
+    finally:
+        viewport.close()
