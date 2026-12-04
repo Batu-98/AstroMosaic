@@ -28,6 +28,7 @@ from astromosaic.photometry.tonal import (
     TonalSolution,
     solve_tonal,
 )
+from astromosaic.pipeline.tonal_stars import measure_star_pairs
 
 type FloatArray = NDArray[np.float64]
 
@@ -58,6 +59,7 @@ class TonalPanel:
     height: int
     group: int  # lens group; panels of one camera model share vignetting
     log_gain_prior: float = 0.0
+    full: CacheLevel | None = None  # full-resolution level for star flux pairs
 
     @property
     def center(self) -> tuple[float, float]:
@@ -104,6 +106,9 @@ def _block_medians(
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
     """Medians of the reduced-level blocks around source points; valid only when whole."""
     factor = level.factor
+    # Points that did not map into this panel have no coordinates; keep them outside.
+    finite = np.isfinite(x) & np.isfinite(y)
+    x, y = np.where(finite, x, -1e9), np.where(finite, y, -1e9)
     column = np.rint((x - (factor - 1) / 2) / factor).astype(np.int64)
     row = np.rint((y - (factor - 1) / 2) / factor).astype(np.int64)
     inside = (
@@ -294,8 +299,12 @@ def fit_tonal(
             log_gain_prior=np.array([panel.log_gain_prior for panel in panels]),
             vignetting=settings.vignetting,
             gradient_order=settings.gradient_order,
+            achromatic_gain=True,
         )
-        solution = solve_tonal(problem, samples)
+        if context.on_stage is not None:
+            context.on_stage("tonal-stars")
+        stars = measure_star_pairs(panels, samples, context)
+        solution = solve_tonal(problem, samples, stars)
         context.check_cancelled()
         with _cache_lock:
             _cached = (key, solution)

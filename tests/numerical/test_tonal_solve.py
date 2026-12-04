@@ -282,6 +282,28 @@ def test_a_corrupted_overlap_is_down_weighted_and_reported() -> None:
             assert pair.after_step.max() <= 0.01, (pair.first, pair.second, pair.after_step)
 
 
+def test_star_gains_hold_against_foreground_in_the_sky_samples() -> None:
+    """Achromatic gains come from green star pairs alone; sky samples cannot move them."""
+    rng = np.random.default_rng(37)
+    panels = [
+        replace(panel, log_gain=np.full(3, panel.log_gain.mean())) for panel in _panels(rng, 3)
+    ]
+    samples = _samples(rng, panels, 3)
+    # Trees and glow in one side of panel 2: brighter than any sky term can model.
+    for side, values, uv in (
+        (samples.first, samples.first_values, samples.first_uv),
+        (samples.second, samples.second_values, samples.second_uv),
+    ):
+        values[(side == 2) & (uv[:, 0] > 0.3)] *= 1.2
+    stars = _stars(rng, panels, 3)
+    green = stars.subset(stars.channel == 1)
+    solution = solve_tonal(_problem(9, 3, achromatic_gain=True), samples, green)
+
+    for index, panel in enumerate(panels):
+        gain_error = np.exp(solution.log_gain[index] - panel.log_gain) - 1
+        assert np.max(np.abs(gain_error)) < 0.005, (index, gain_error)
+
+
 def test_separate_components_have_their_own_reference() -> None:
     rng = np.random.default_rng(41)
     left = _panels(rng, 1, columns=2, rows=1, step=2100)

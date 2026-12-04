@@ -690,6 +690,7 @@ def _apply_tonal(
                 source.key, source.level_for(DEFAULT_LEVEL), panel.geometry,
                 descriptor.width, descriptor.height,
                 0 if isinstance(panel.geometry, CameraGeometry) else -1,
+                full=source.levels[0],
             )
         )
     terms, solution = fit_tonal(tonal_panels, settings, context)

@@ -7,11 +7,14 @@ coordinates ``(u, v)`` and normalized radius ``r`` from the principal point beco
 
     I' = g[i, c] * I / V[L](r) + o[i, c] + G[i, c](u, v)
 
-with ``V(r) = 1 + a1 r^2 + a2 r^4 + a3 r^6``. One robust least-squares problem fits
-log-gains, offsets, relative gradients and the vignetting curves to paired overlap
-samples (both panels read at the same sky point) and to star flux ratios. Each
-connected overlap component has a reference panel with gain 1, offset 0 and no
-gradient. Terms the data do not constrain keep their prior and are reported.
+with ``V(r) = 1 + a1 r^2 + a2 r^4 + a3 r^6``. The solve has two stages. Star flux
+ratios fix the gains first: a smooth night sky cannot separate a gain from an offset
+and a plane, and where the samples also hold foreground or changing glow, a sky fit
+would push the gains far from what the stars show. One robust least-squares problem
+then fits offsets, relative gradients and the vignetting curves to paired overlap
+samples (both panels read at the same sky point) with those gains held. Each
+connected overlap component has a reference panel with its prior gain, offset 0 and
+no gradient. Terms the data do not constrain keep their prior and are reported.
 
 Values are solved in units of the median sample level ("sky units"); the returned
 offsets and gradients are in the input units again. This module has no I/O and no
@@ -51,7 +54,10 @@ _MAX_ITERATIONS = 100
 # steep penalty applies, so a curve cannot absorb gains or the sky level.
 _CURVE_RADII = np.linspace(0.0, 1.0, 11)
 _CURVE_LOW, _CURVE_HIGH, _CURVE_SIGMA = 0.3, 1.05, 0.002
+_GAUGE_SIGMA = 1e-4  # log gain; holds a component's mean fitted gain
 _MIN_GAIN_STARS = 10  # star pairs a panel needs before its gain is fitted
+_STAR_ITERATIONS = 15
+_STAR_CURVE_SIGMA = 2.0  # log vignetting coefficients in the star gain fit
 _MAX_OUTLIER_ROUNDS = 3
 
 
@@ -168,8 +174,10 @@ class TonalProblem:
     gain_sigma: float = 0.7  # log units
     vignetting_sigma: float = 0.5
     gradient_sigma: float = 0.1  # sky units at the panel edge
-    star_sigma: float = 0.03  # log flux
     min_pair_samples: int = 12
+    # One gain change per panel for all channels, as from exposure or transparency;
+    # star pairs may then come from one channel.
+    achromatic_gain: bool = False
 
     def __post_init__(self) -> None:
         if self.panels < 1 or self.channels < 1:
@@ -292,8 +300,6 @@ class _Model:
         groups: IntArray,
         samples: TonalSamples,
         rows: IntArray,
-        stars: StarPairs | None,
-        star_rows: IntArray,
         prior: FloatArray,
     ) -> None:
         self.problem, self.layout, self.groups = problem, layout, groups
@@ -310,20 +316,6 @@ class _Model:
         self.base_weight = np.sqrt(np.maximum(weight, 0.0))
         self.pair_weight = np.ones(rows.size)
         self.noise = 0.01
-        self.star_sigma = problem.star_sigma
-        if stars is not None and star_rows.size:
-            self.star_first = stars.first[star_rows]
-            self.star_second = stars.second[star_rows]
-            self.star_channel = stars.channel[star_rows]
-            self.star_log_ratio = np.log(stars.first_flux[star_rows]) - np.log(
-                stars.second_flux[star_rows]
-            )
-            self.star_powers = (
-                _powers(stars.first_radius[star_rows]),
-                _powers(stars.second_radius[star_rows]),
-            )
-        else:
-            self.star_first = np.zeros(0, dtype=np.int64)
         self.prior = prior
         self.columns, self.lookup = layout.index()
 
@@ -355,38 +347,11 @@ class _Model:
             result += np.einsum("nct,nt->nc", gradient, self.basis[side])
         return np.asarray(result, dtype=np.float64)
 
-    def _star_log_curves(self, vector: FloatArray) -> tuple[FloatArray, FloatArray]:
-        curves = []
-        for side, panels in enumerate((self.star_first, self.star_second)):
-            group = self.groups[panels]
-            curve = np.ones(panels.size)
-            if self.layout.vignetting.size:
-                has = group >= 0
-                coefficients = vector[self.layout.vignetting]
-                curve[has] = 1 + np.sum(
-                    self.star_powers[side][has] * coefficients[group[has]], axis=1
-                )
-            curves.append(np.maximum(curve, 0.05))
-        return curves[0], curves[1]
-
     def residuals(self, free: FloatArray, base: FloatArray) -> FloatArray:
         vector = self.full(free, base)
         scale = (self.base_weight * self.pair_weight / self.noise)[:, None]
         data = ((self.corrected(vector, 0) - self.corrected(vector, 1)) * scale).ravel()
         parts = [data]
-        if self.star_first.size:
-            first_curve, second_curve = self._star_log_curves(vector)
-            log_gain = vector[self.layout.log_gain]
-            parts.append(
-                (
-                    log_gain[self.star_first, self.star_channel]
-                    - log_gain[self.star_second, self.star_channel]
-                    + self.star_log_ratio
-                    - np.log(first_curve)
-                    + np.log(second_curve)
-                )
-                / self.star_sigma
-            )
         parts.append(self._prior_residuals(vector))
         parts.append(self._curve_penalty(vector)[0])
         return np.concatenate(parts)
@@ -453,45 +418,6 @@ class _Model:
                 cols_list.append(free_columns[keep])
                 vals_list.append(np.broadcast_to(values, (count, channels))[keep])
         offset = count * channels
-        if self.star_first.size:
-            stars = self.star_first.size
-            star_rows = offset + np.arange(stars)
-            inverse_sigma = 1 / self.star_sigma
-            first_curve, second_curve = self._star_log_curves(vector)
-            star_entries = [
-                (
-                    layout.log_gain[self.star_first, self.star_channel],
-                    np.full(stars, inverse_sigma),
-                ),
-                (
-                    layout.log_gain[self.star_second, self.star_channel],
-                    np.full(stars, -inverse_sigma),
-                ),
-            ]
-            if coefficients is not None:
-                for side, (panels, curve, sign) in enumerate(
-                    ((self.star_first, first_curve, -1.0), (self.star_second, second_curve, 1.0))
-                ):
-                    group = self.groups[panels]
-                    has = group >= 0
-                    for m in range(VIGNETTING_TERMS):
-                        star_columns = np.full(stars, -1, dtype=np.int64)
-                        star_columns[has] = layout.vignetting[group[has], m]
-                        star_entries.append(
-                            (
-                                star_columns,
-                                sign * self.star_powers[side][:, m] / curve * inverse_sigma,
-                            )
-                        )
-            for star_columns, values in star_entries:
-                free_columns = np.where(
-                    star_columns >= 0, self.lookup[np.maximum(star_columns, 0)], -1
-                )
-                keep = free_columns >= 0
-                rows_list.append(star_rows[keep])
-                cols_list.append(free_columns[keep])
-                vals_list.append(values[keep])
-            offset += stars
         prior_count = self.columns.size
         rows_list.append(offset + np.arange(prior_count))
         cols_list.append(np.arange(prior_count))
@@ -604,22 +530,28 @@ def solve_tonal(
         same = component[stars.first] == component[stars.second]
         star_rows = np.flatnonzero(valid & same & in_component[stars.first])
 
-    # Free parameters: every term of a linked, non-reference panel; vignetting by group.
-    # Smooth night skies cannot separate a gain from an offset and a plane, so a gain
-    # is fitted only where star flux pairs measure it; elsewhere it keeps its prior.
+    # Gains come from the star flux pairs alone and stay fixed in the sky solve; a panel
+    # with too few pairs keeps its prior.
     star_count = np.zeros(n, dtype=np.int64)
     if stars is not None and star_rows.size:
         np.add.at(star_count, stars.first[star_rows], 1)
         np.add.at(star_count, stars.second[star_rows], 1)
+    measured = in_component & (star_count >= _MIN_GAIN_STARS)
+    if stars is not None and measured.any():
+        gains = prior[layout.log_gain]
+        _star_gains(problem, stars, star_rows, measured, component, references, groups, gains)
+        prior[layout.log_gain] = gains
+    unmeasured = [
+        panel + 1
+        for panel in map(int, np.flatnonzero(in_component & ~measured))
+        if panel not in references
+    ]
+    # Free parameters: offsets and gradients of a linked, non-reference panel;
+    # vignetting by group.
     gradient_free = np.zeros(n, dtype=np.bool_)
-    unmeasured = []
     for panel in map(int, np.flatnonzero(in_component)):
         if panel in references:
             continue
-        if star_count[panel] >= _MIN_GAIN_STARS:
-            layout.free[layout.log_gain[panel]] = True
-        else:
-            unmeasured.append(panel + 1)
         layout.free[layout.offset[panel]] = True
         if layout.terms:
             layout.free[layout.gradient[panel].ravel()] = True
@@ -672,8 +604,6 @@ def solve_tonal(
                 groups,
                 normalized,
                 rows,
-                stars if star_rows.size else None,
-                star_rows,
                 normalized_prior,
             )
 
@@ -681,7 +611,6 @@ def solve_tonal(
         vector = run(model, normalized_prior)
         noise = _noise(model, vector)
         model.noise = noise
-        model.star_sigma = _star_scatter(model, vector, problem.star_sigma)
         vector = run(model, vector)
         noise = _noise(model, vector)
 
@@ -755,9 +684,9 @@ def solve_tonal(
                         vector[layout.gradient[panel].ravel()] = 0.0
                         refit = True
         if refit and layout.free.any():
-            weights, star_sigma = model.pair_weight, model.star_sigma
+            weights = model.pair_weight
             model = build()
-            model.noise, model.pair_weight, model.star_sigma = noise, weights, star_sigma
+            model.noise, model.pair_weight = noise, weights
             vector = run(model, vector)
         vector[layout.offset.ravel()] *= scale
         vector[layout.gradient.ravel()] *= scale
@@ -785,6 +714,106 @@ def solve_tonal(
     )
     pairs = _pair_fits(solution, samples, pair_ids, training, held, set(pair_down.tolist()), n)
     return replace(solution, pairs=pairs, seconds=perf_counter() - started)
+
+
+def _star_gains(
+    problem: TonalProblem,
+    stars: StarPairs,
+    rows: IntArray,
+    measured: BoolArray,
+    component: IntArray,
+    references: list[int],
+    groups: IntArray,
+    log_gain: FloatArray,
+) -> None:
+    """Fit the log gains of measured panels in place from star flux ratios.
+
+    A pair says ``l_a - l_b + log(f_a / f_b) - log V(r_a) + log V(r_b) = 0``; log V is a
+    nuisance polynomial in r^2 per lens group. A measured reference keeps its gain;
+    otherwise the mean of the fitted gains of its component stays at the prior mean.
+    Soft-L1 reweighting at a robust scatter estimate absorbs mismatched stars.
+    """
+    n, channels = log_gain.shape
+    achromatic = problem.achromatic_gain
+    per_panel = 1 if achromatic else channels
+    index = np.full((n, per_panel), -1, dtype=np.int64)
+    fitted = measured.copy()
+    fitted[[r for r in references if measured[r]]] = False
+    index[fitted] = np.arange(int(fitted.sum()) * per_panel).reshape(-1, per_panel)
+    unknowns = int(fitted.sum()) * per_panel
+    curve_groups = int(groups.max(initial=-1)) + 1 if problem.vignetting else 0
+    columns = unknowns + curve_groups * VIGNETTING_TERMS
+
+    first, second = stars.first[rows], stars.second[rows]
+    channel = stars.channel[rows]
+    slot = np.zeros_like(channel) if achromatic else channel
+    target = (
+        log_gain[second, channel]
+        - log_gain[first, channel]
+        - np.log(stars.first_flux[rows])
+        + np.log(stars.second_flux[rows])
+    )
+    matrix = np.zeros((rows.size, columns))
+    line = np.arange(rows.size)
+    for panels, sign in ((first, 1.0), (second, -1.0)):
+        column = index[panels, slot]
+        has = column >= 0
+        matrix[line[has], column[has]] += sign
+        # A fitted panel's slot replaces its prior; an achromatic slot is channel 0.
+        target[has] += sign * log_gain[panels[has], slot[has]]
+    if curve_groups:
+        for panels, radius, sign in (
+            (first, stars.first_radius[rows], -1.0),
+            (second, stars.second_radius[rows], 1.0),
+        ):
+            group = groups[panels]
+            has = group >= 0
+            for m in range(VIGNETTING_TERMS):
+                np.add.at(
+                    matrix,
+                    (line[has], unknowns + group[has] * VIGNETTING_TERMS + m),
+                    sign * radius[has] ** (2 * m + 2),
+                )
+    # matrix @ x = target with x = fitted log gains, then log V coefficients.
+    extra = [np.eye(columns)[:unknowns] / problem.gain_sigma]
+    extra_target = [
+        np.concatenate([log_gain[p, :per_panel] for p in np.flatnonzero(fitted)])
+        / problem.gain_sigma
+        if unknowns
+        else np.zeros(0)
+    ]
+    extra.append(np.eye(columns)[unknowns:] / _STAR_CURVE_SIGMA)
+    extra_target.append(np.zeros(columns - unknowns))
+    for number, reference in enumerate(references):
+        members = np.flatnonzero(fitted & (component == number))
+        if measured[reference] or not members.size:
+            continue
+        for c in range(per_panel):
+            row = np.zeros(columns)
+            row[index[members, c]] = 1 / members.size / _GAUGE_SIGMA
+            extra.append(row[None])
+            extra_target.append(np.array([log_gain[members, c].mean() / _GAUGE_SIGMA]))
+    prior_rows, prior_target = np.vstack(extra), np.concatenate(extra_target)
+
+    weight = np.ones(rows.size)
+    sigma = 1.0
+    solution = np.zeros(columns)
+    for _ in range(_STAR_ITERATIONS):
+        scaled = weight / sigma
+        system = np.vstack((matrix * scaled[:, None], prior_rows))
+        solution = np.linalg.lstsq(
+            system, np.concatenate((target * scaled, prior_target)), rcond=None
+        )[0]
+        residual = matrix @ solution - target
+        sigma = max(1.4826 * float(np.median(np.abs(residual))), _MIN_STAR_SIGMA)
+        scaled_residual = residual / (_ROBUST_SCALE * sigma)
+        weight = 1 / np.sqrt(np.sqrt(1 + scaled_residual * scaled_residual))
+    for panel in map(int, np.flatnonzero(fitted)):
+        values = solution[index[panel]]
+        if achromatic:
+            log_gain[panel] += values[0] - log_gain[panel, 0]
+        else:
+            log_gain[panel] = values
 
 
 def _radial_leverage(samples: TonalSamples, rows: IntArray, groups: IntArray, group: int) -> float:
@@ -819,7 +848,7 @@ def _robust_solve(model: _Model, start: FloatArray) -> FloatArray:
     so each iteration costs little more than evaluating the residuals.
     """
     x = start[model.columns].copy()
-    rows = model.first.size * model.channels + model.star_first.size
+    rows = model.first.size * model.channels
 
     def weights(residual: FloatArray) -> FloatArray:
         weight = np.ones(residual.size)
@@ -862,23 +891,6 @@ def _robust_solve(model: _Model, start: FloatArray) -> FloatArray:
         if not improved or change <= 1e-10 * max(current, 1.0) or np.max(np.abs(step)) < 1e-10:
             break
     return x
-
-
-def _star_scatter(model: _Model, vector: FloatArray, fallback: float) -> float:
-    """Robust scatter of the star flux ratios about the fitted gains, in log units."""
-    if model.star_first.size < 10:
-        return fallback
-    first_curve, second_curve = model._star_log_curves(vector)
-    log_gain = vector[model.layout.log_gain]
-    residual = (
-        log_gain[model.star_first, model.star_channel]
-        - log_gain[model.star_second, model.star_channel]
-        + model.star_log_ratio
-        - np.log(first_curve)
-        + np.log(second_curve)
-    )
-    mad = float(np.median(np.abs(residual - np.median(residual))))
-    return max(1.4826 * mad, _MIN_STAR_SIGMA)
 
 
 def _covariance(model: _Model, vector: FloatArray) -> FloatArray | None:
