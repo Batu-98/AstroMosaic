@@ -1,8 +1,11 @@
 """Star flux pairs for the R5a tonal solve on two synthetic overlapping panels."""
 
+import json
+from dataclasses import asdict
 from math import cos, radians
 
 import numpy as np
+import pytest
 from numpy.typing import NDArray
 from warp_reference import _geometry
 
@@ -11,7 +14,13 @@ from astromosaic.core.job import DEFAULT_JOB_CONTEXT
 from astromosaic.geometry import PanelGeometry, sky_output_wcs
 from astromosaic.io.decode_cache import CacheLevel
 from astromosaic.photometry.tonal import vignetting
-from astromosaic.pipeline.tonal_fit import TonalPanel, TonalSettings, fit_tonal, sample_overlaps
+from astromosaic.pipeline.tonal_fit import (
+    TonalPanel,
+    TonalSettings,
+    fit_tonal,
+    sample_overlaps,
+    tonal_report,
+)
 from astromosaic.pipeline.tonal_stars import measure_star_pairs
 
 _SIZE = (1200, 800)
@@ -108,6 +117,14 @@ def test_star_pairs_measure_gain_and_vignetting_ratios() -> None:
     true = gains[moving] / gains[solution.references[0]]
     np.testing.assert_allclose(fitted, true, rtol=0.01)
     assert terms[moving] is not None
+
+    # The report carries plain values for the CLI JSON.
+    report = tonal_report(solution)
+    json.dumps(asdict(report))
+    assert len(report.seams) == 1 and report.references == (solution.references[0] + 1,)
+    assert report.gains[moving] == pytest.approx(true[0], rel=0.01)
+    assert report.seams[0].after_percent < report.seams[0].before_percent
+    assert any(line.startswith("Seam steps after the solve") for line in report.lines())
 
 
 def test_samples_skip_the_estimated_foreground() -> None:

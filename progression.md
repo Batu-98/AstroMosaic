@@ -2085,6 +2085,18 @@ The table is a status summary, not a replacement for the full exit gates in Sect
   - Full suite: 504 passed, 40 skipped; Ruff and mypy (`src`) pass.
 - **Next** R5a: persistence of the solution, toggles and CLI flags, the report.
 
+### 2026-12-04 - R5a: term toggles and the seam step report
+
+- **Changed**
+  - [`photometry/photo_settings.py`](src/astromosaic/photometry/photo_settings.py), [`storage/project.py`](src/astromosaic/storage/project.py): `PhotoSettings` has `vignetting` and `gradient` (both on by default); they choose the tonal solve's terms. Turning one off saves manifest version 14 with both values in the photo record; default projects keep their earlier version.
+  - [`ui/project_settings.py`](src/astromosaic/ui/project_settings.py): Mosaic Settings → Photo has *Vignetting* and *Sky gradient* check boxes, enabled with *Standard* brightness.
+  - [`cli/project.py`](src/astromosaic/cli/project.py): `project set-photo` and `export-photo` take `--[no-]vignetting` and `--[no-]gradient`. Exports print the seam step report (P50, P95, the three largest held-out steps) and put a `tonal` block in the JSON: seams, gains, references, corner vignetting per lens group, star pairs, samples, time and notes ([`pipeline/tonal_fit.py`](src/astromosaic/pipeline/tonal_fit.py) `TonalReport`, carried on `MosaicResult` and `PreviewFrame`).
+- **Checked**
+  - `astromosaic project export data/panaroma1/panaroma1.astromosaic`: 82 seams, 1,579 star pairs, 6.2 s solve; seam steps P50 2.0%, P95 5.0%, max 19.7% (seam 9 / 23, from 72.9%). Corner vignetting 52%.
+  - New tests: manifest version 14 round trip and the CLI flags; the settings dialog toggles; the report holds plain JSON values. Full suite: 505 passed, 40 skipped; Ruff and mypy (`src`) pass.
+- **Not checked** The desktop window and the packaged build; `export-photo` of `panaroma1` needs a photo profile and photo panels still skip the tonal solve.
+- **Next** R5a: the persisted solution and its staleness rule; photo (ICC) panels.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:

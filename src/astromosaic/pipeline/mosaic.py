@@ -71,9 +71,11 @@ from astromosaic.pipeline.refinement import (
 from astromosaic.pipeline.tonal_fit import (
     DEFAULT_LEVEL,
     TonalPanel,
+    TonalReport,
     TonalSettings,
     fit_tonal,
     solution_lines,
+    tonal_report,
 )
 from astromosaic.resampling import (
     SamplingWindow,
@@ -205,6 +207,7 @@ class MosaicResult:
     common_pixels: int | None = None
     photo: PhotoReport | None = None
     profile: RenderProfile | None = None
+    tonal: TonalReport | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +236,7 @@ class PreviewFrame:
     outlines: tuple[DetectorOutline, ...] = ()
     profile: RenderProfile | None = None
     gpu_scene: GpuScene | None = None
+    tonal: TonalReport | None = None
 
 
 class _RasterPanel(Protocol):
@@ -903,6 +907,7 @@ class _RasterPlan:
     footprint_bytes: int = 0
     profile_bytes: int = 0
     photo: PhotoReport | None = None
+    tonal: TonalReport | None = None
 
     def peak_reserved_bytes(self, raster_peak: int) -> int:
         if self.photo is not None:
@@ -1041,6 +1046,7 @@ class _PreparedMosaic:
             footprint_bytes=self.footprint_bytes,
             profile_bytes=self.profile_bytes,
             photo=self.photo,
+            tonal=tonal_report(self.tonal) if self.tonal is not None else None,
         )
 
 
@@ -1559,6 +1565,7 @@ def _write_raster(
         common_pixels=common if layers else None,
         photo=mosaic.photo,
         profile=profile.result(),
+        tonal=mosaic.tonal,
     )
 
 
@@ -1631,6 +1638,7 @@ def _preview_frame(
         mosaic.seam_width,
         photo=mosaic.photo,
         profile=profile.result(),
+        tonal=mosaic.tonal,
     )
 
 

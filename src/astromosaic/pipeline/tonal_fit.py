@@ -366,6 +366,102 @@ def fit_tonal(
     return panel_terms(solution, panels, skies), solution
 
 
+@dataclass(frozen=True, slots=True)
+class TonalSeam:
+    """Held-out brightness step of one overlap, the largest over the channels."""
+
+    first: int  # one-based panel numbers
+    second: int
+    before_percent: float  # of the local sky level
+    after_percent: float
+    down_weighted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TonalReport:
+    """The joint tonal solve in plain values, for the CLI JSON and the summary."""
+
+    seams: tuple[TonalSeam, ...]
+    gains: tuple[float, ...]  # per panel, the mean over channels
+    references: tuple[int, ...]  # one-based panel numbers
+    corner_vignetting_percent: tuple[float | None, ...]  # per lens group; None if unfitted
+    star_pairs: int
+    training_samples: int
+    seconds: float
+    notes: tuple[str, ...]
+
+    def step_percentiles(self) -> tuple[float, float, float] | None:
+        """P50, P95 and the largest held-out step after the solve, in percent."""
+        steps = [seam.after_percent for seam in self.seams if np.isfinite(seam.after_percent)]
+        if not steps:
+            return None
+        p50, p95, top = np.percentile(steps, [50, 95, 100])
+        return float(p50), float(p95), float(top)
+
+    def lines(self) -> list[str]:
+        lines = [
+            f"Tonal solve: {len(self.seams)} seams, {self.star_pairs:,} star pairs, "
+            f"{self.training_samples:,} sky samples, {self.seconds:.1f} s."
+        ]
+        steps = self.step_percentiles()
+        if steps is not None:
+            lines.append(
+                "Seam steps after the solve: P50 {:.1f}%, P95 {:.1f}%, max {:.1f}% of the sky.".format(
+                    *steps
+                )
+            )
+        worst = sorted(
+            (seam for seam in self.seams if np.isfinite(seam.after_percent)),
+            key=lambda seam: seam.after_percent,
+            reverse=True,
+        )
+        for seam in worst[:3]:
+            flag = " (down-weighted)" if seam.down_weighted else ""
+            lines.append(
+                f"Seam {seam.first} / {seam.second}: {seam.before_percent:.1f}% to "
+                f"{seam.after_percent:.1f}%{flag}"
+            )
+        lines.extend(self.notes)
+        return lines
+
+
+def _percent(values: FloatArray) -> float:
+    finite = np.asarray(values, dtype=np.float64)
+    finite = finite[np.isfinite(finite)]
+    return round(100 * float(finite.max()), 3) if finite.size else float("nan")
+
+
+def tonal_report(solution: TonalSolution) -> TonalReport:
+    """Plain values of a solve: seam steps, gains and vignetting."""
+    corners = tuple(
+        round(100 * (1 - (1 + float(np.sum(curve)))), 2) if constrained else None
+        for curve, constrained in zip(
+            solution.vignetting, solution.vignetting_constrained, strict=True
+        )
+    )
+    return TonalReport(
+        seams=tuple(
+            TonalSeam(
+                pair.first + 1,
+                pair.second + 1,
+                _percent(pair.before_step),
+                _percent(pair.after_step),
+                pair.down_weighted,
+            )
+            for pair in solution.pairs
+        ),
+        gains=tuple(
+            round(float(np.mean(np.exp(row))), 5) for row in np.asarray(solution.log_gain)
+        ),
+        references=tuple(reference + 1 for reference in solution.references),
+        corner_vignetting_percent=corners,
+        star_pairs=solution.star_pairs,
+        training_samples=solution.training_samples,
+        seconds=round(solution.seconds, 2),
+        notes=solution.notes,
+    )
+
+
 def solution_lines(solution: TonalSolution, names: Sequence[str]) -> list[str]:
     """A short text report: seam steps, gains and the vignetting curves."""
     lines = [

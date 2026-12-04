@@ -96,6 +96,9 @@ class PhotoSettings:
     profile: PhotoProfile = PhotoProfile()
     exposure: ExposureMode = "metadata"
     brightness: BrightnessMode = "standard"
+    # R5a terms of the joint tonal solve (Standard brightness on aligned projects).
+    vignetting: bool = True
+    gradient: bool = True
 
     def __post_init__(self) -> None:
         if self.exposure not in EXPOSURE_LABELS or self.brightness not in BRIGHTNESS_LABELS:

@@ -7,7 +7,7 @@ import logging
 import signal
 import sys
 import warnings
-from argparse import ArgumentParser, Namespace
+from argparse import ArgumentParser, BooleanOptionalAction, Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
@@ -179,6 +179,14 @@ def _add_photo_options(parser: ArgumentParser) -> None:
     parser.add_argument(
         "--brightness", choices=("off", "sky-offset", "standard"), help="Photo brightness matching.",
     )
+    parser.add_argument(
+        "--vignetting", action=BooleanOptionalAction, default=None,
+        help="Fit lens vignetting in the Standard tonal solve of aligned projects.",
+    )
+    parser.add_argument(
+        "--gradient", action=BooleanOptionalAction, default=None,
+        help="Fit sky gradients in the Standard tonal solve of aligned projects.",
+    )
 
 
 def _photo_options(
@@ -220,6 +228,8 @@ def _photo_options(
         profile=profile(arguments.photo_profile) if arguments.photo_profile is not None else saved.profile,
         exposure=arguments.exposure if arguments.exposure is not None else saved.exposure,
         brightness=arguments.brightness if arguments.brightness is not None else saved.brightness,
+        vignetting=arguments.vignetting if arguments.vignetting is not None else saved.vignetting,
+        gradient=arguments.gradient if arguments.gradient is not None else saved.gradient,
     ))
 
 
@@ -599,7 +609,9 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         mosaic = render_project_photo(project, arguments.output, job, tone=tone, band=band)
         result.update(_mosaic_fields(mosaic))
         summary = f"Exported sky photo with {mosaic.width} x {mosaic.height} pixels."
-        return "\n".join([summary, *mosaic.photo.lines()]) if mosaic.photo is not None else summary
+        photo_lines = mosaic.photo.lines() if mosaic.photo is not None else []
+        tonal_lines = mosaic.tonal.lines() if mosaic.tonal is not None else []
+        return "\n".join([summary, *photo_lines, *tonal_lines])
     try:
         mosaic = render_project_layer(project, arguments.layer, arguments.output, job, band=band)
     except RefinementRejected as error:
@@ -608,7 +620,8 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     result.update(_mosaic_fields(mosaic))
     del result["photo"]
     label = f"sky band {band!r}" if band is not None else f"{arguments.layer} layer"
-    return f"Exported {label} with {mosaic.width} x {mosaic.height} pixels."
+    summary = f"Exported {label} with {mosaic.width} x {mosaic.height} pixels."
+    return "\n".join([summary, *(mosaic.tonal.lines() if mosaic.tonal is not None else [])])
 
 
 def _export_wcs(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:

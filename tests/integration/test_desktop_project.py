@@ -144,6 +144,14 @@ def test_desktop_decimal_input_uses_its_locale(
         updated = mosaic.settings()
         assert updated.render.scale_arcsec == 1.5 and updated.render.rotation_deg == 2.25
         assert updated.refinement is not None and updated.refinement.max_shift_px == 2.75
+        # The tonal terms follow Standard brightness, the default.
+        assert mosaic.photo_gradient.isEnabled()
+        mosaic.photo_gradient.setChecked(False)
+        updated = mosaic.settings()
+        assert updated.photo_settings.gradient is False and updated.photo_settings.vignetting
+        mosaic.photo_brightness.setCurrentIndex(mosaic.photo_brightness.findData("off"))
+        assert not mosaic.photo_gradient.isEnabled()
+        mosaic.photo_brightness.setCurrentIndex(mosaic.photo_brightness.findData("standard"))
         manifest = tmp_path / "localized.astromosaic"
         save_project(manifest, updated)
         assert load_project(manifest) == updated

@@ -273,7 +273,26 @@ class ProjectSettings(_SettingsDialog):
             self.photo_brightness.findData(project.photo_settings.brightness)
         )
         photo.addRow("Brightness matching", self.photo_brightness)
+        self.photo_vignetting = QCheckBox("Vignetting")
+        self.photo_vignetting.setChecked(project.photo_settings.vignetting)
+        self.photo_vignetting.setToolTip("Fit the lens falloff toward the frame corners.")
+        self.photo_gradient = QCheckBox("Sky gradient")
+        self.photo_gradient.setChecked(project.photo_settings.gradient)
+        self.photo_gradient.setToolTip("Fit a sky brightness slope across each panel.")
+        terms = QHBoxLayout()
+        terms.addWidget(self.photo_vignetting)
+        terms.addWidget(self.photo_gradient)
+        terms.addStretch(1)
+        photo.addRow("Standard terms", terms)
+        self.photo_brightness.currentIndexChanged.connect(self._update_tonal_terms)
+        self._update_tonal_terms()
         self.buttons()
+
+    def _update_tonal_terms(self) -> None:
+        # The terms belong to the joint tonal solve, which Standard brightness runs.
+        standard = self.photo_brightness.currentData() == "standard"
+        self.photo_vignetting.setEnabled(standard)
+        self.photo_gradient.setEnabled(standard)
 
     def _update_locks(self, auto_frame: bool) -> None:
         for lock in self.locks.values():
@@ -348,6 +367,8 @@ class ProjectSettings(_SettingsDialog):
                 profile,
                 cast(ExposureMode, self.photo_exposure.currentData()),
                 cast(BrightnessMode, self.photo_brightness.currentData()),
+                self.photo_vignetting.isChecked(),
+                self.photo_gradient.isChecked(),
             ),
             composition=self.project.composition if spec == previous else None,
         )
