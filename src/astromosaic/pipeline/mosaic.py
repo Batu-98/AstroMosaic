@@ -51,6 +51,7 @@ from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_su
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
+from astromosaic.pipeline.feather import feather_weight, feather_width
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock, fit_preview_grid
 from astromosaic.pipeline.gpu_scene import (
     DEFAULT_SCENE_BYTES,
@@ -248,6 +249,8 @@ class _RasterPanel(Protocol):
     def weight(self) -> float: ...
     @property
     def correction(self) -> PanelCorrection | None: ...
+    @property
+    def feather(self) -> float: ...
 
 
 type _Coordinates = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]
@@ -264,6 +267,7 @@ class _Panel:
     correction: PanelCorrection | None = None
     footprint: PixelBounds | None = None
     rms_arcsec: float | None = None
+    feather: float = 0.0  # source pixels over which the weight fades at the frame edge
 
 
 def _footprint_reservation(panels: int, working_bytes: int) -> int:
@@ -563,10 +567,15 @@ def _try_tile[P: _RasterPanel](
         if correction is not None:
             correction.apply(values, px[indices], py[indices], descriptor.width, descriptor.height)
 
+        weight: float | NDArray[np.float64] = panel.weight
+        if panel.feather > 0:
+            weight = panel.weight * feather_weight(
+                px[indices], py[indices], descriptor.width, descriptor.height, panel.feather
+            )
         # Scale at each pixel so both very large and very small finite weights remain usable.
-        scale = np.maximum(weight_scale[indices], panel.weight)
+        scale = np.maximum(weight_scale[indices], weight)
         previous = (weight_scale[indices] / scale).astype(numerator.dtype)
-        current = (panel.weight / scale).astype(numerator.dtype)
+        current = (weight / scale).astype(numerator.dtype)
         numerator[indices] = (
             numerator[indices] * previous[:, None]
             + values.reshape(indices.size, channels) * current[:, None]
@@ -1388,6 +1397,18 @@ def _prepare_mosaic(
                 panels, paths, sky.inputs, spec, context, pyramid=intent == "preview"
             )
         tonal_solution = None
+        if cameras:
+            # Nightscape panels fade toward their frame edges (R5b Feather); scientific
+            # WCS mosaics keep the linear weighted blend.
+            panels = [
+                replace(
+                    panel,
+                    feather=feather_width(
+                        panel.source.descriptor.width, panel.source.descriptor.height
+                    ),
+                )
+                for panel in panels
+            ]
         if tonal is not None and joint_tonal:
             panels, tonal_solution = _apply_tonal(
                 panels, paths, sky.inputs, spec, tonal, context
@@ -1862,6 +1883,7 @@ def _gpu_scene(
                 spacing,
                 finer,
                 PanelWarp(panel.geometry, shift, panel.footprint),
+                feather=panel.feather,
             )
         )
     return GpuScene(raster, mosaic.size, tuple(panels), mosaic.target) if panels else None

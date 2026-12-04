@@ -28,6 +28,7 @@ from astromosaic.geometry import PanelGeometry, sky_output_wcs
 from astromosaic.geometry.node_grid import PanelNodeGrid
 from astromosaic.geometry.warp import TileWarp
 from astromosaic.photometry import PanelCorrection, SkyWeight, TonalTerms
+from astromosaic.pipeline.feather import feather_weight
 from astromosaic.pipeline.gpu_scene import GpuLevel, build_detail, detail_request
 from astromosaic.pipeline.mosaic import RenderSpec, preview_mosaic
 from astromosaic.resampling import sample_visual, source_window
@@ -182,6 +183,7 @@ def _cpu(
     factor: int,
     region: Region,
     scale: tuple[float, float],
+    feather: float = 0.0,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
     """Blend as the CPU visual preview; also return the band along each panel's edge."""
     warp = TileWarp.from_region(target, region, scale, always=True)
@@ -207,8 +209,10 @@ def _cpu(
         if panel.correction is not None:
             height, width = panel.valid.shape
             panel.correction.apply(values, px[indices, None], py[indices, None], width, height)
-        numerator[indices] += panel.weight * values
-        denominator[indices] += panel.weight
+        height, width = panel.valid.shape
+        weight = panel.weight * feather_weight(px[indices], py[indices], width, height, feather)
+        numerator[indices] += weight[:, None] * values
+        denominator[indices] += weight
         mask = np.zeros(count, np.bool_)
         mask[indices] = True
         mask = mask.reshape(edges.shape)
@@ -241,11 +245,12 @@ _SKY_GRID = np.clip(
 _TONAL_SKY = PanelCorrection(tonal=replace(_TONAL_TERMS, sky=SkyWeight(_SKY_GRID, 8)))
 
 
+@pytest.mark.parametrize("feather", [0.0, 40.0])
 @pytest.mark.parametrize("tonal", ["none", "terms", "sky"])
 @pytest.mark.parametrize("factor", [1, 2])
 @pytest.mark.parametrize("channels", [3, 1])
 def test_gpu_blend_matches_cpu_visual_path(
-    compositor: GpuMosaicCompositor, factor: int, channels: int, tonal: str
+    compositor: GpuMosaicCompositor, factor: int, channels: int, tonal: str, feather: float
 ) -> None:
     size = (420, 300)
     region = Region(0, 0, *size)
@@ -270,13 +275,22 @@ def test_gpu_blend_matches_cpu_visual_path(
         grid = PanelNodeGrid.build(target, panel.geometry, region)
         height, width = panel.valid.shape
         gpu_panels.append(
-            GpuPanel(pixels, valid, factor, (width, height), grid, panel.weight, panel.correction)
+            GpuPanel(
+                pixels,
+                valid,
+                factor,
+                (width, height),
+                grid,
+                panel.weight,
+                panel.correction,
+                feather=feather,
+            )
         )
     compositor.set_panels(gpu_panels)
     assert compositor.texture_bytes > 0
     drawn = compositor.render(size, (0, 0))
     covered = drawn[..., 3] > 0
-    expected, expected_covered, edges = _cpu(target, panels, factor, region, (1.0, 1.0))
+    expected, expected_covered, edges = _cpu(target, panels, factor, region, (1.0, 1.0), feather)
 
     # Coverage agrees except along a one-pixel band at each panel's edge, where
     # OpenCV's 1/32 px position rounding can add or drop a sample.

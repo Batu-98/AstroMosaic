@@ -44,6 +44,7 @@ class ForegroundSource:
     mask: SourceMask
     transform: GroundPanel
     correction: PanelCorrection | None = None
+    feather: float = 0.0  # foreground panels keep the linear blend
 
     @property
     def name(self) -> str:

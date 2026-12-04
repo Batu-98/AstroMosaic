@@ -2143,6 +2143,18 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Changed** [`pipeline/tonal_fit.py`](src/astromosaic/pipeline/tonal_fit.py): `TonalSeam.held_out`; the report marks listed seams with fewer than 10 held-out samples, e.g. "Seam 9 / 23: 72.9% to 19.7% (4 held-out samples)". New test for the mark. Full suite: 507 passed, 40 skipped.
 - **Next** The 1% seam target is not met on `panaroma1` (P95 4.5% on supported seams); per-sample residuals of about 4.5% suggest more samples per seam or a smaller block-median noise before a model change. Then R5b seams and blending.
 
+### 2026-12-04 - R5b: feather blending for nightscape panels
+
+- **Changed**
+  - [`pipeline/feather.py`](src/astromosaic/pipeline/feather.py) (new): a panel's blend weight rises as a smoothstep from its frame edge over a feather width (default 15% of the shorter frame side), with a floor of 0.001 so the edge stays covered where no other panel reaches.
+  - [`pipeline/mosaic.py`](src/astromosaic/pipeline/mosaic.py): camera-aligned (nightscape) projects set the feather on every panel; the tile blend multiplies the panel weight by it. Scientific WCS mosaics and foreground panels keep the linear weighted blend.
+  - [`ui/gpu_mosaic.py`](src/astromosaic/ui/gpu_mosaic.py), [`pipeline/gpu_scene.py`](src/astromosaic/pipeline/gpu_scene.py): the GPU viewer evaluates the same weight from a `feather` uniform.
+- **Checked**
+  - `panaroma1` preview before and after (`output/r5b-feather.png`, not versioned): the straight frame-edge lines along the rim are mostly gone; the inner sky is unchanged.
+  - New tests: the feather values and their monotonic rise; the GPU blend matches the CPU path with a feather (24 cases on the RTX 4070). Full suite with `ASTROMOSAIC_TEST_OPENGL=1`: 510 passed, 89 skipped; Ruff and mypy (`src`) pass.
+- **Not checked** The desktop window and the packaged build; a feather setting in the UI, manifest and CLI (the width is fixed for now); feathering along sky-mask edges, which follows the frame rectangle only.
+- **Next** R5b: the Feather/Linear mode setting with an adjustable width, then the tiled multiband blend.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:

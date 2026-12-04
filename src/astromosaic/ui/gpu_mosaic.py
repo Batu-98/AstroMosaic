@@ -34,6 +34,7 @@ from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.geometry.node_grid import MISSING, MISSING_LIMIT, PanelNodeGrid
 from astromosaic.photometry import PanelCorrection, TonalTerms
+from astromosaic.pipeline.feather import FEATHER_FLOOR
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuLevel, GpuPanel
 from astromosaic.ui.analytic_glsl import ANALYTIC_GLSL, set_analytic_uniforms
 
@@ -84,6 +85,7 @@ uniform ivec2 pageOrigin;
 uniform ivec4 owned;
 uniform vec2 sourceSize;
 uniform float weight;
+uniform float feather;  // pipeline.feather: the weight fades over this many source pixels
 uniform float gain;
 uniform vec3 background;
 // R5a tonal terms (photometry.TonalTerms): g * I / V(r) + o + G(u, v).
@@ -243,7 +245,13 @@ void main() {{
         value = tonalGain * value / max(curve, 0.05)
               + (hasSky != 0 ? skyAt(source) : 1.0) * shift;
     }}
-    result = vec4(weight * value, weight);
+    float w = weight;
+    if (feather > 0.0) {{
+        vec2 edge = min(source + 0.5, sourceSize - 0.5 - source);
+        float t = clamp(min(edge.x, edge.y) / feather, 0.0, 1.0);
+        w *= max(t * t * (3.0 - 2.0 * t), {FEATHER_FLOOR:.1e});
+    }}
+    result = vec4(w * value, w);
 }}
 """
 
@@ -1140,6 +1148,7 @@ class GpuMosaicCompositor:
         gl.glUniform4i(location(b"owned"), *page.owned)
         gl.glUniform2f(location(b"sourceSize"), *(float(v) for v in panel.source_size))
         gl.glUniform1f(location(b"weight"), panel.weight / top_weight)
+        gl.glUniform1f(location(b"feather"), panel.feather)
         gl.glUniform1f(location(b"gain"), correction.gain)
         gl.glUniform3f(location(b"background"), *correction.background)
         _set_tonal_uniforms(gl, location, correction.tonal, mono=panel.pixels.ndim == 2)
