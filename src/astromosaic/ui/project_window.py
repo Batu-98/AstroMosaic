@@ -2609,6 +2609,9 @@ class ProjectWindow(QMainWindow):
             if job.result.photo is not None:
                 for line in job.result.photo.lines():
                     self.command_panel.append_summary(line)
+            if job.result.tonal is not None:
+                for line in job.result.tonal.lines():
+                    self.command_panel.append_summary(line)
         elif job.cancelled:
             self.progress.setValue(0)
             self._report_operation("Mosaic cancelled.")
@@ -2727,6 +2730,10 @@ class ProjectWindow(QMainWindow):
         self._report_operation(text)
         if result.photo is not None:
             for line in result.photo.lines():
+                self.command_panel.append_summary(line)
+        if result.tonal is not None:
+            # The preview names only the largest step; exports list more and the notes.
+            for line in result.tonal.lines(worst=1, notes=False):
                 self.command_panel.append_summary(line)
         self._view_changed()
 

@@ -126,6 +126,8 @@ def test_star_pairs_measure_gain_and_vignetting_ratios() -> None:
     assert report.gains[moving] == pytest.approx(true[0], rel=0.01)
     assert report.seams[0].after_percent < report.seams[0].before_percent
     assert any(line.startswith("Seam steps after the solve") for line in report.lines())
+    # The desktop preview shows the summary and the largest step only.
+    assert len(report.lines(worst=1, notes=False)) == 3
 
 
 def test_samples_skip_the_estimated_foreground() -> None:

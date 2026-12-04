@@ -2118,6 +2118,16 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Not checked** The desktop and the packaged build.
 - **Next** R5a: the remaining acceptance items on real data (the 1% seam target, Test1 and the 12-panel set); then R5b seams and blending.
 
+### 2026-12-04 - R5a: tonal summary in the desktop
+
+- **Changed**
+  - [`ui/preview_state.py`](src/astromosaic/ui/preview_state.py), [`ui/mosaic_job.py`](src/astromosaic/ui/mosaic_job.py), [`ui/project_window.py`](src/astromosaic/ui/project_window.py): previews carry the `TonalReport`; the command panel summary shows the solve line, the seam step percentiles and the largest step after a preview, and the full report (three largest steps and the notes) after an export, beside the photo lines.
+  - [`pipeline/tonal_fit.py`](src/astromosaic/pipeline/tonal_fit.py): `TonalReport.lines(worst=, notes=)` chooses how many steps and whether the notes are listed.
+- **Checked**
+  - `panaroma1` preview: the report lines are "Tonal solve: 82 seams, 1,579 star pairs, 17,729 sky samples, 6.0 s.", "Seam steps after the solve: P50 2.0%, P95 5.0%, max 19.7% of the sky." and "Seam 9 / 23: 72.9% to 19.7%". Full suite: 506 passed, 40 skipped; Ruff and mypy (`src`) pass.
+- **Not checked** The lines in the running desktop window and the packaged build.
+- **Next** R5a: the remaining acceptance items on real data (the 1% seam target, Test1 and the 12-panel set); then R5b seams and blending.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:

@@ -516,7 +516,8 @@ class TonalReport:
         p50, p95, top = np.percentile(steps, [50, 95, 100])
         return float(p50), float(p95), float(top)
 
-    def lines(self) -> list[str]:
+    def lines(self, *, worst: int = 3, notes: bool = True) -> list[str]:
+        """The summary, the ``worst`` largest seam steps and, with ``notes``, the notes."""
         lines = [
             f"Tonal solve: {len(self.seams)} seams, {self.star_pairs:,} star pairs, "
             f"{self.training_samples:,} sky samples, {self.seconds:.1f} s."
@@ -528,18 +529,19 @@ class TonalReport:
                     *steps
                 )
             )
-        worst = sorted(
+        largest = sorted(
             (seam for seam in self.seams if np.isfinite(seam.after_percent)),
             key=lambda seam: seam.after_percent,
             reverse=True,
         )
-        for seam in worst[:3]:
+        for seam in largest[:worst]:
             flag = " (down-weighted)" if seam.down_weighted else ""
             lines.append(
                 f"Seam {seam.first} / {seam.second}: {seam.before_percent:.1f}% to "
                 f"{seam.after_percent:.1f}%{flag}"
             )
-        lines.extend(self.notes)
+        if notes:
+            lines.extend(self.notes)
         return lines
 
 
