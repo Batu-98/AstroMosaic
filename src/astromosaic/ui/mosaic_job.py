@@ -41,6 +41,10 @@ from astromosaic.pipeline.mosaic import (
     SkyCalibrationError,
     SkyCalibrationRequirement,
 )
+from astromosaic.pipeline.sky_ground import (
+    apply_mask_estimates,
+    estimate_panel_masks,
+)
 from astromosaic.storage.project import (
     FileReference,
     Layer,
@@ -504,6 +508,23 @@ class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
                 context.on_progress(done, len(self.indices))
         context.check_cancelled()
         return replace(self.project, panels=tuple(panels)), tuple(problems)
+
+
+class AutoMaskJob(_ProjectJob[MosaicProject]):
+    """Estimate automatic sky masks; the window keeps the user's edited and attached masks."""
+
+    label = "automatic sky masks"
+    progress_label = "Estimated masks for"
+    progress_units = "panels"
+
+    def __init__(self, project: MosaicProject, indices: tuple[int, ...], parent: QObject) -> None:
+        super().__init__(project, parent)
+        self.indices = indices
+        self.problems: tuple[str, ...] = ()
+
+    def perform(self, context: JobContext) -> MosaicProject:
+        estimates, self.problems = estimate_panel_masks(self.project, self.indices, context)
+        return apply_mask_estimates(self.project, estimates)
 
 
 class PanelLinksJob(_ProjectJob[PanelGraph]):

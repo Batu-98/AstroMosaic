@@ -5,6 +5,7 @@ import logging
 import re
 from argparse import Namespace
 from dataclasses import asdict, replace
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDockWidget,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -52,11 +54,12 @@ from shiboken6 import isValid
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import read_solution_diagnostics
 from astromosaic.core import Region
-from astromosaic.core.masks import FOREGROUND
+from astromosaic.core.masks import FOREGROUND, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.rulers import Guide
+from astromosaic.pipeline.sky_ground import detect_workflow, needs_auto_mask
 from astromosaic.storage.project import (
     FileReference,
     Layer,
@@ -80,6 +83,7 @@ from astromosaic.ui.foreground_details import ForegroundAlignmentDetails
 from astromosaic.ui.mask_editor import MaskEditor
 from astromosaic.ui.mosaic_job import (
     AlignJob,
+    AutoMaskJob,
     CompositionProposalJob,
     ExportReviewJob,
     ForegroundAlignmentJob,
@@ -106,6 +110,7 @@ from astromosaic.ui.project_settings import (
     PanelSettings,
     ProjectSettings,
 )
+from astromosaic.ui.role_colors import ROLE_COLORS, ROLE_LABELS
 from astromosaic.ui.sky_viewport import SkyViewport
 from astromosaic.ui.terrain_editor import TerrainPointEditor
 from astromosaic.ui.workspace_settings import (
@@ -128,6 +133,7 @@ _Job = (
     | ExportReviewJob
     | PreviewJob
     | ForegroundJob
+    | AutoMaskJob
     | MaskEditorJob
     | ForegroundAlignmentJob
     | CompositionProposalJob
@@ -136,6 +142,8 @@ _Job = (
     | AlignJob
 )
 _LAYERS: tuple[Layer, ...] = ("sky", "foreground", "composition")
+_WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
+_ROLES: tuple[PanelRole, ...] = ("sky", "sky-ground", "ground")
 _CALIBRATION_GUIDANCE: dict[SkyCalibrationRequirement, str] = {
     "filter": "Select a Sky band when panels have different filter labels. "
     "Use Common filter in Mosaic Settings to assign unlabeled panels to a known band.",
@@ -343,6 +351,15 @@ class ProjectWindow(QMainWindow):
         self.open_button.clicked.connect(self._open)
         main_panel_row.addWidget(self.open_button)
         buttons.addStretch()
+        self.mode_box = QComboBox()
+        self.mode_box.addItems(["Simple", "Sky + Ground"])
+        self.mode_box.setAccessibleName("Working mode")
+        self.mode_box.setToolTip(
+            "Simple aligns every panel by its stars. Sky + Ground masks the panels with ground "
+            "and stitches the sky and the ground separately."
+        )
+        self.mode_box.currentIndexChanged.connect(self._mode_changed)
+        buttons.addWidget(self.mode_box)
         self.table_view = QComboBox()
         self.table_view.addItems(list(VIEWS))
         self.table_view.setAccessibleName("Panel table columns")
@@ -422,6 +439,11 @@ class ProjectWindow(QMainWindow):
         self._panel_context_menu.addAction(self.mask_action)
         self._panel_context_menu.addAction(self.propose_mask)
         self._panel_context_menu.addAction(self.check_foreground)
+        role_menu = self._panel_context_menu.addMenu("Role")
+        self.role_actions = {
+            role: role_menu.addAction(ROLE_LABELS[role], partial(self._set_role, role))
+            for role in _ROLES
+        }
         self._panel_context_menu.addSeparator()
         self._context_panel_settings = self._panel_context_menu.addAction(
             self.panel_button.text(), self._panel_settings
@@ -435,6 +457,22 @@ class ProjectWindow(QMainWindow):
         self.recent_list = QListWidget()
         self.recent_list.setAccessibleName("Recent projects")
         self.recent_list.itemActivated.connect(self._open_recent_item)
+        self.mode_banner = QFrame()
+        self.mode_banner.setFrameShape(QFrame.Shape.StyledPanel)
+        banner_row = QHBoxLayout(self.mode_banner)
+        self.mode_banner_text = QLabel()
+        self.mode_banner_text.setWordWrap(True)
+        banner_row.addWidget(self.mode_banner_text, 1)
+        self.mode_banner_use = QPushButton("Use Sky + Ground")
+        self.mode_banner_use.clicked.connect(lambda: self.mode_box.setCurrentIndex(1))
+        banner_row.addWidget(self.mode_banner_use)
+        self.mode_banner_dismiss = QPushButton("Dismiss")
+        self.mode_banner_dismiss.clicked.connect(self._dismiss_mode_banner)
+        banner_row.addWidget(self.mode_banner_dismiss)
+        self.mode_banner.hide()
+        self._mode_banner_dismissed = False
+        self._pending_auto_masks: tuple[int, ...] | None = None
+        controls.addWidget(self.mode_banner)
         self.panel_content = QStackedWidget()
         self.panel_content.addWidget(self.panels)
         self.panel_content.addWidget(self.recent_list)
@@ -722,6 +760,11 @@ class ProjectWindow(QMainWindow):
 
     def _refresh(self, selected: int = -1) -> None:
         self.viewport.set_guides(self.project.guides)
+        self._refresh_mode()
+        self.viewport.set_outline_colors(
+            {panel.source.path: ROLE_COLORS[panel.role] for panel in self.project.panels}
+            if self.project.workflow == "sky-ground" else {}
+        )
         if self._solved_panels is not self.project.panels:
             self._solved_panels = ()
             if self._solve_outcomes and not isinstance(self.job, PlateSolveJob):
@@ -1549,6 +1592,93 @@ class ProjectWindow(QMainWindow):
     @Slot(str)
     def _invalid_panel_edit(self, detail: str) -> None:
         self._report_operation("Invalid panel edit.", detail=detail)
+
+    def _set_role(self, role: PanelRole) -> None:
+        index = self.panels.currentIndex().row()
+        if index < 0 or (self.job is not None and not isinstance(self.job, PreviewJob)):
+            return
+        panel = self.project.panels[index]
+        updated = panel.with_role(role)
+        if updated == panel:
+            return
+        self._update_panel(
+            index,
+            updated,
+            summary=f"{panel.source.path.name} is now {ROLE_LABELS[role]}.",
+            label="Set Panel Role",
+        )
+        if self.project.workflow == "sky-ground":
+            self._launch_auto_masks((index,))
+
+    def _mode_changed(self, position: int) -> None:
+        workflow = _WORKFLOWS[position]
+        if workflow == self.project.workflow:
+            return
+        busy = self.job is not None and not isinstance(self.job, PreviewJob)
+        if busy or not self._commit_project(
+            replace(self.project, workflow=workflow), "Change Mode"
+        ):
+            self._refresh_mode()
+            return
+        self._refresh(self.panels.currentIndex().row())
+        self._report_operation(f"Working mode: {self.mode_box.currentText()}.")
+        if workflow == "sky-ground":
+            self._launch_auto_masks()
+
+    def _dismiss_mode_banner(self) -> None:
+        self._mode_banner_dismissed = True
+        self.mode_banner.hide()
+
+    def _refresh_mode(self) -> None:
+        with QSignalBlocker(self.mode_box):
+            self.mode_box.setCurrentIndex(_WORKFLOWS.index(self.project.workflow))
+        ground = sum(panel.role != "sky" for panel in self.project.panels)
+        offer = (
+            self.project.workflow == "simple" and ground > 0 and not self._mode_banner_dismissed
+        )
+        if offer:
+            plural = "" if ground == 1 else "s"
+            self.mode_banner_text.setText(
+                f"Ground found in {ground} panel{plural}. Use Sky + Ground mode?"
+            )
+        self.mode_banner.setVisible(offer)
+
+    def _launch_auto_masks(self, indices: tuple[int, ...] | None = None) -> None:
+        panels = self.project.panels
+        selected = tuple(
+            index
+            for index in (range(len(panels)) if indices is None else indices)
+            if needs_auto_mask(panels[index])
+        )
+        if not selected:
+            return
+        if self._is_running():
+            # A running job (often a live preview) finishes first; the estimate follows it.
+            pending = self._pending_auto_masks or ()
+            self._pending_auto_masks = tuple(sorted({*pending, *selected}))
+            return
+        self._pending_auto_masks = None
+        self._launch_job(AutoMaskJob(self.project, selected, self), "Estimating sky masks…")
+
+    def _run_pending_auto_masks(self) -> None:
+        pending, self._pending_auto_masks = self._pending_auto_masks, None
+        if pending is not None and self.project.workflow == "sky-ground":
+            count = len(self.project.panels)
+            self._launch_auto_masks(tuple(index for index in pending if index < count))
+
+    def _finish_auto_masks(self, job: AutoMaskJob) -> None:
+        if job.result is None or job.cancellation_requested:
+            self._mask_job_status(job)
+            return
+        self._commit_project(job.result, "Auto Sky Masks")
+        self._refresh(self.panels.currentIndex().row())
+        self.progress.setValue(100)
+        if job.problems:
+            self._report_operation(
+                f"Sky masks failed for {len(job.problems)} panel(s).", detail=job.problems[0]
+            )
+        else:
+            self._report_operation(f"Estimated sky masks for {len(job.indices)} panel(s).")
 
     def _check_foreground(self) -> None:
         index = self.panels.currentIndex().row()
@@ -2577,6 +2707,8 @@ class ProjectWindow(QMainWindow):
         job, self.job = self.job, None
         assert job is not None
         self._set_running()
+        if self._pending_auto_masks is not None:
+            QTimer.singleShot(0, self._run_pending_auto_masks)
         if self._pending_grid is not None and isinstance(job, PreviewJob) and not self._close_after_job:
             grid, self._pending_grid = self._pending_grid, None
             self._apply_dragged_grid(grid)
@@ -2599,6 +2731,8 @@ class ProjectWindow(QMainWindow):
                 self._report_operation("Could not add dropped panels.", detail=job.error or "Unknown error.")
         elif isinstance(job, ForegroundJob):
             self._finish_foreground_check(job)
+        elif isinstance(job, AutoMaskJob):
+            self._finish_auto_masks(job)
         elif isinstance(job, MaskEditorJob):
             self._finish_mask_editor(job)
         elif isinstance(job, (ForegroundAlignmentJob, CompositionProposalJob)):
@@ -2789,6 +2923,9 @@ class ProjectWindow(QMainWindow):
             return
         project, problems = job.result
         if job.after_add:
+            if job.indices[:1] == (0,):
+                # A new project starts in the mode its panels suggest, within the same edit.
+                project = replace(project, workflow=detect_workflow(project))
             if self._history.complete_edit(job.project, project):
                 self._revision += 1
         else:
@@ -2801,6 +2938,8 @@ class ProjectWindow(QMainWindow):
             )
         else:
             self._report_operation(f"Checked {len(job.indices)} panel(s) for foreground.")
+        if self.project.workflow == "sky-ground":
+            self._launch_auto_masks(job.indices)
 
     def _finish_mask_editor(self, job: MaskEditorJob) -> None:
         if job.result is None or job.cancellation_requested:
@@ -2848,7 +2987,7 @@ class ProjectWindow(QMainWindow):
             label="Edit Sky Mask",
         )
 
-    def _mask_job_status(self, job: ForegroundJob | MaskEditorJob) -> None:
+    def _mask_job_status(self, job: ForegroundJob | AutoMaskJob | MaskEditorJob) -> None:
         self.progress.setValue(0)
         name = job.label.capitalize()
         if job.cancellation_requested:

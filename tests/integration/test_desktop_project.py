@@ -942,6 +942,14 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         window.show()
         QTest.mouseClick(window.add_button, left)
         until(lambda: window.job is None)
+        # A new project with ground starts in Sky + Ground mode with an automatic mask;
+        # this test follows the manual mask workflow of Simple mode from there.
+        assert window.project.workflow == "sky-ground"
+        assert window.project.panels[0].mask_status in ("auto", "review")
+        assert window.undo_action.text() == "&Undo Auto Sky Masks"
+        window.undo_action.trigger()
+        window.mode_box.setCurrentIndex(0)
+        assert (window.project.workflow, window.project.panels[0].source_mask) == ("simple", None)
         assert window.project.panels[0].foreground_tag == "mixed"
         assert window.project.panels[1].foreground_tag == "sky-only"
         assert window.propose_mask.isEnabled()
@@ -955,7 +963,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         assert window.propose_mask.isEnabled()
         set_tag(0)
         assert not window.panels.isColumnHidden(window.panels.cell(0, "Sky mask").column())
-        assert window.panels.cell(0, "Sky mask").data() == "Needed"
+        assert window.panels.cell(0, "Sky mask").data() == "Missing"
 
         window.panels.selectRow(1)
         rect = window.panels.visualRect(window.panels.cell(0, "Sky mask"))
