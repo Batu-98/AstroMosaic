@@ -484,6 +484,9 @@ def fit_tonal(
     return panel_terms(solution, panels, skies), solution
 
 
+_FEW_HELD_OUT = 10  # below this a seam step is flagged in the report
+
+
 @dataclass(frozen=True, slots=True)
 class TonalSeam:
     """Held-out brightness step of one overlap, the largest over the channels."""
@@ -493,6 +496,7 @@ class TonalSeam:
     before_percent: float  # of the local sky level
     after_percent: float
     down_weighted: bool
+    held_out: int = 0  # samples behind the step; a few give a noisy value
 
 
 @dataclass(frozen=True, slots=True)
@@ -536,6 +540,8 @@ class TonalReport:
         )
         for seam in largest[:worst]:
             flag = " (down-weighted)" if seam.down_weighted else ""
+            if seam.held_out < _FEW_HELD_OUT:
+                flag += f" ({seam.held_out} held-out samples)"
             lines.append(
                 f"Seam {seam.first} / {seam.second}: {seam.before_percent:.1f}% to "
                 f"{seam.after_percent:.1f}%{flag}"
@@ -567,6 +573,7 @@ def tonal_report(solution: TonalSolution) -> TonalReport:
                 _percent(pair.before_step),
                 _percent(pair.after_step),
                 pair.down_weighted,
+                pair.held_out,
             )
             for pair in solution.pairs
         ),

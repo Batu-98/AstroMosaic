@@ -198,3 +198,16 @@ def test_stored_solutions_are_reused_until_the_panels_change(
     path = next(store.glob("*.npz"))
     path.write_bytes(b"broken")
     assert tonal_fit.load_solution(path) is None
+
+
+def test_the_report_flags_seams_with_few_held_out_samples() -> None:
+    from astromosaic.pipeline.tonal_fit import TonalReport, TonalSeam
+
+    report = TonalReport(
+        seams=(TonalSeam(1, 2, 30.0, 12.0, False, 4), TonalSeam(1, 3, 20.0, 1.0, False, 40)),
+        gains=(1.0, 1.0, 1.0), references=(1,), corner_vignetting_percent=(None,),
+        star_pairs=0, training_samples=100, seconds=0.1, notes=(),
+    )  # fmt: skip
+    lines = report.lines()
+    assert "Seam 1 / 2: 30.0% to 12.0% (4 held-out samples)" in lines
+    assert "Seam 1 / 3: 20.0% to 1.0%" in lines

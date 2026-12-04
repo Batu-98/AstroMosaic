@@ -2134,6 +2134,15 @@ The table is a status summary, not a replacement for the full exit gates in Sect
   - Test1 (scratch copy of `tests/test1.astromosaic`, `align --save`: both panels placed, overlap P50/P95 0.19/0.52 px, removed afterwards): the tonal solve uses 242 sky samples on the one seam and takes 0.15 s (preview 3.1 s). The held-out seam step falls from 39.5% to 0.21% of the sky, within the 1% R5a target. The second panel's gain is 1.525 and the fitted corner vignetting is 61%. The gain follows the stars: 240 green star pairs at similar radii (median 0.59 and 0.56 of the half-diagonal) are 1.50 times brighter in the first panel, although its exposure is shorter (210 s against 240 s, f/2.8, ISO 3200). The difference is in the files (transparency, dew or processing); the exposure prior alone would have scaled the second panel the wrong way.
 - **Next** R5a: the 12-panel set and the `panaroma1` seams (P95 5.0%) against the 1% target; then R5b seams and blending.
 
+### 2026-12-04 - R5a: the largest panaroma1 seam steps rest on a few samples
+
+- **Checked**
+  - The largest `panaroma1` seam step (panels 9 / 23, 19.7%) lies in a thin strip along the top edge of panel 9 and the far corner of panel 23 (radius 0.89–0.98 of the half-diagonal): 36 samples, 4 held out, 5 star pairs. The next two (10 / 20 at 8.1%, 4 / 13 at 6.1%) have 3 held-out samples each.
+  - Held-out residuals per sample, by the larger radius of the two sides: median 4.4–4.9% (P95 12.8–14.3%) up to radius 0.9 and 7.2% (P95 22%) beyond it. The residual is flat over most of the frame, which points to block-median noise and sky change between exposures rather than the vignetting model; the far corners keep a little more.
+  - Over the 79 seams with at least 10 held-out samples the steps are P50 1.9%, P95 4.5%, max 5.3%.
+- **Changed** [`pipeline/tonal_fit.py`](src/astromosaic/pipeline/tonal_fit.py): `TonalSeam.held_out`; the report marks listed seams with fewer than 10 held-out samples, e.g. "Seam 9 / 23: 72.9% to 19.7% (4 held-out samples)". New test for the mark. Full suite: 507 passed, 40 skipped.
+- **Next** The 1% seam target is not met on `panaroma1` (P95 4.5% on supported seams); per-sample residuals of about 4.5% suggest more samples per seam or a smaller block-median noise before a model change. Then R5b seams and blending.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:
