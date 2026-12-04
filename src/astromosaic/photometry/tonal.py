@@ -42,10 +42,10 @@ VIGNETTING_TERMS = 3
 _MIN_RADIAL_LEVERAGE = 0.3
 # Posterior standard deviation limits, in sky units at the panel corner.
 _MAX_VIGNETTING_STD = 0.01
-# At 0.02 panaroma1 keeps its gradients and the held-out seam P95 falls from 10% to 5%,
-# but gradients fitted on the sky also apply to the foreground in the panel corners and
-# tint it blue (Q-053); until additive terms follow the sky mask, they stay strict.
-_MAX_GRADIENT_STD = 0.005
+# At 0.02 panaroma1 keeps its gradients and the held-out seam P95 falls from 10% to 5%.
+# The renderers weight offsets and gradients by the open-sky estimate, so gradients
+# fitted on the sky do not tint the foreground in the panel corners (Q-053).
+_MAX_GRADIENT_STD = 0.02
 _ROBUST_SCALE = 3.0  # soft-L1 transition, in noise standard deviations
 _OUTLIER_FACTOR = 4.0
 _OUTLIER_WEIGHT = 0.01

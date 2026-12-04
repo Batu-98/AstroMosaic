@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import hypot
 from threading import Lock
 
@@ -23,20 +23,21 @@ from numpy.typing import NDArray
 from astromosaic.core.job import JobContext
 from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry, geometry_key
 from astromosaic.io.decode_cache import CacheLevel
-from astromosaic.photometry import TonalTerms
+from astromosaic.photometry import SkyWeight, TonalTerms
 from astromosaic.photometry.tonal import (
     TonalProblem,
     TonalSamples,
     TonalSolution,
     solve_tonal,
 )
-from astromosaic.pipeline.tonal_sky import sky_pixels
+from astromosaic.pipeline.tonal_sky import sky_estimate
 from astromosaic.pipeline.tonal_stars import measure_star_pairs
 
 type FloatArray = NDArray[np.float64]
 
 DEFAULT_LEVEL = 8  # decode-cache reduction used for samples
 _SKY_WORKERS = 4  # each holds one reduced level and a few filter buffers
+_GRADIENT_SIGMA = 0.02  # sky units at the panel edge
 _SPACING_PX = 64  # source pixels between sample points
 _BLOCK_HALF = 2  # a (2h + 1)^2 block of reduced pixels per sample
 _PER_PAIR = 300  # samples kept per overlapping pair
@@ -113,9 +114,11 @@ def _block_medians(
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
     """Medians of the reduced-level blocks around source points; valid only when whole."""
     factor = level.factor
-    # Points that did not map into this panel have no coordinates; keep them outside.
+    # Points that did not map into this panel have no coordinates, or far-off ones from
+    # behind the projection; keep them outside without overflowing the integer cast.
     finite = np.isfinite(x) & np.isfinite(y)
-    x, y = np.where(finite, x, -1e9), np.where(finite, y, -1e9)
+    x = np.clip(np.where(finite, x, -1e9), -1e9, 1e9)
+    y = np.clip(np.where(finite, y, -1e9), -1e9, 1e9)
     column = np.rint((x - (factor - 1) / 2) / factor).astype(np.int64)
     row = np.rint((y - (factor - 1) / 2) / factor).astype(np.int64)
     inside = (
@@ -145,15 +148,18 @@ def _block_medians(
     return values, inside
 
 
-def _sky_masks(panels: Sequence[TonalPanel], context: JobContext) -> list[NDArray[np.bool_] | None]:
-    """Open-sky masks on the sampled levels of panels that need one, a few at a time."""
+SkyEstimate = tuple[NDArray[np.bool_], NDArray[np.uint8]]
 
-    def one(panel: TonalPanel) -> NDArray[np.bool_] | None:
+
+def estimate_skies(panels: Sequence[TonalPanel], context: JobContext) -> list[SkyEstimate | None]:
+    """Open-sky masks and render weights of panels that need one, a few at a time."""
+
+    def one(panel: TonalPanel) -> SkyEstimate | None:
         context.check_cancelled()
         if not panel.find_sky:
             return None
         level = panel.level
-        return sky_pixels(np.asarray(level.pixels), np.asarray(level.valid, dtype=np.bool_))
+        return sky_estimate(np.asarray(level.pixels), np.asarray(level.valid, dtype=np.bool_))
 
     workers = max(1, min(_SKY_WORKERS, os.cpu_count() or 1, len(panels)))
     with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-sky") as pool:
@@ -161,16 +167,25 @@ def _sky_masks(panels: Sequence[TonalPanel], context: JobContext) -> list[NDArra
 
 
 def sample_overlaps(
-    panels: Sequence[TonalPanel], context: JobContext, *, per_pair: int = _PER_PAIR
+    panels: Sequence[TonalPanel],
+    context: JobContext,
+    *,
+    per_pair: int = _PER_PAIR,
+    skies: Sequence[SkyEstimate | None] | None = None,
 ) -> TonalSamples:
-    """Paired block medians over every overlap, with spatial training and held-out roles."""
+    """Paired block medians over every overlap, with spatial training and held-out roles.
+
+    ``skies`` are the panels' open-sky estimates; they are made here when not given.
+    """
     footprints = [_footprint(panel) for panel in panels]
     channels = {1 if panel.level.pixels.ndim == 2 else panel.level.pixels.shape[2]
                 for panel in panels}  # fmt: skip
     if len(channels) != 1:
         raise ValueError("The tonal solve needs panels with the same channel layout.")
     count = channels.pop()
-    skies = _sky_masks(panels, context)
+    if skies is None:
+        skies = estimate_skies(panels, context)
+    masks = [None if item is None else item[0] for item in skies]
     parts: dict[str, list[NDArray[np.generic]]] = {
         key: [] for key in ("first", "second", "a", "b", "ua", "ub", "ra", "rb", "held")
     }
@@ -195,7 +210,7 @@ def sample_overlaps(
         x, y = gx.ravel(), gy.ravel()
         ix, iy = np.meshgrid(np.arange(xs.size), np.arange(ys.size))
         held = ((ix.ravel() // _HELD_CELL) + 2 * (iy.ravel() // _HELD_CELL)) % 5 == 0
-        values_a, valid_a = _block_medians(panel.level, x, y, skies[i])
+        values_a, valid_a = _block_medians(panel.level, x, y, masks[i])
         if not valid_a.any():
             continue
         sky = panel.geometry.forward(x[valid_a], y[valid_a])
@@ -207,7 +222,7 @@ def sample_overlaps(
             xb, yb = mapped[:, 0], mapped[:, 1]
             finite = np.isfinite(xb) & np.isfinite(yb)
             xb, yb = np.where(finite, xb, -1e9), np.where(finite, yb, -1e9)
-            values_b, valid_b = _block_medians(other.level, xb, yb, skies[j])
+            values_b, valid_b = _block_medians(other.level, xb, yb, masks[j])
             keep = np.flatnonzero(valid_b & finite)
             if keep.size > per_pair:
                 keep = keep[np.linspace(0, keep.size - 1, per_pair).astype(np.int64)]
@@ -260,8 +275,15 @@ def _triple(values: FloatArray) -> tuple[float, float, float]:
     return padded[0], padded[1], padded[2]
 
 
-def panel_terms(solution: TonalSolution, panels: Sequence[TonalPanel]) -> list[TonalTerms | None]:
-    """Per-panel corrections; a panel without any fitted term gets None."""
+def panel_terms(
+    solution: TonalSolution,
+    panels: Sequence[TonalPanel],
+    skies: Sequence[SkyEstimate | None] | None = None,
+) -> list[TonalTerms | None]:
+    """Per-panel corrections; a panel without any fitted term gets None.
+
+    With a sky estimate, a panel's offsets and gradients fade out over its foreground.
+    """
     result: list[TonalTerms | None] = []
     terms = solution.gradient.shape[2]
     for index, panel in enumerate(panels):
@@ -283,6 +305,9 @@ def panel_terms(solution: TonalSolution, panels: Sequence[TonalPanel]) -> list[T
             center=panel.center,
             radius=panel.radius,
         )
+        estimate = skies[index] if skies is not None else None
+        if estimate is not None and np.any(estimate[1] < 255):
+            item = replace(item, sky=SkyWeight(estimate[1], panel.level.factor))
         identity = TonalTerms(center=panel.center, radius=panel.radius)
         result.append(None if item == identity else item)
     return result
@@ -290,7 +315,7 @@ def panel_terms(solution: TonalSolution, panels: Sequence[TonalPanel]) -> list[T
 
 # Previews repeat the solve for every view; it depends only on the panels and settings.
 _cache_lock = Lock()
-_cached: tuple[tuple[object, ...], TonalSolution] | None = None
+_cached: tuple[tuple[object, ...], TonalSolution, list[SkyEstimate | None]] | None = None
 
 
 def fit_tonal(
@@ -307,11 +332,14 @@ def fit_tonal(
         ),
     )  # fmt: skip
     with _cache_lock:
-        solution = _cached[1] if _cached is not None and _cached[0] == key else None
-    if solution is None:
+        hit = _cached if _cached is not None and _cached[0] == key else None
+    if hit is not None:
+        solution, skies = hit[1], hit[2]
+    else:
         if context.on_stage is not None:
             context.on_stage("tonal-samples")
-        samples = sample_overlaps(panels, context)
+        skies = estimate_skies(panels, context)
+        samples = sample_overlaps(panels, context, skies=skies)
         context.check_cancelled()
         if context.on_stage is not None:
             context.on_stage("tonal-solve")
@@ -323,6 +351,9 @@ def fit_tonal(
             log_gain_prior=np.array([panel.log_gain_prior for panel in panels]),
             vignetting=settings.vignetting,
             gradient_order=settings.gradient_order,
+            # Sky gradients across one panel are a few percent; a tight prior keeps
+            # weakly constrained panels from bending (Q-053).
+            gradient_sigma=_GRADIENT_SIGMA,
             achromatic_gain=True,
         )
         if context.on_stage is not None:
@@ -331,8 +362,8 @@ def fit_tonal(
         solution = solve_tonal(problem, samples, stars)
         context.check_cancelled()
         with _cache_lock:
-            _cached = (key, solution)
-    return panel_terms(solution, panels), solution
+            _cached = (key, solution, skies)
+    return panel_terms(solution, panels, skies), solution
 
 
 def solution_lines(solution: TonalSolution, names: Sequence[str]) -> list[str]:

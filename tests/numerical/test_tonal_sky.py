@@ -1,9 +1,10 @@
 """Open-sky estimation for the R5a tonal samples on a synthetic reduced level."""
 
 import numpy as np
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import binary_erosion, gaussian_filter
 
-from astromosaic.pipeline.tonal_sky import sky_pixels
+from astromosaic.photometry import SkyWeight, TonalTerms
+from astromosaic.pipeline.tonal_sky import sky_estimate, sky_pixels
 
 
 def _scene(
@@ -53,3 +54,34 @@ def test_sky_pixels_respect_invalid_pixels() -> None:
     valid[:, :40] = False
 
     assert not sky_pixels(pixels, valid)[:, :40].any()
+
+
+def test_sky_weight_fades_out_over_the_foreground() -> None:
+    pixels, valid, foreground = _scene(np.random.default_rng(17))
+    mask, weight = sky_estimate(pixels, valid)
+
+    assert weight.dtype == np.uint8
+    np.testing.assert_array_equal(mask, sky_pixels(pixels, valid))
+    # Deep inside the foreground the terms are off; on the sample mask they are on.
+    deep = binary_erosion(foreground, iterations=4)
+    assert np.percentile(weight[deep], 99) < 10
+    assert np.percentile(weight[mask], 5) > 245
+    # The weight follows the foreground edge more closely than the sample mask.
+    assert np.mean(weight[~foreground] > 128) > np.mean(mask[~foreground])
+
+
+def test_sky_weight_interpolates_between_grid_centers() -> None:
+    grid = np.array([[0, 255], [255, 255]], dtype=np.uint8)
+    weight = SkyWeight(grid, 8)
+    # Grid pixel i covers source pixels [8 i, 8 i + 8); its center is at 8 i + 3.5.
+    x = np.array([3.5, 11.5, 7.5, 0.0, 15.0])
+    y = np.array([3.5, 3.5, 3.5, 0.0, 15.0])
+    np.testing.assert_allclose(weight.at(x, y), [0.0, 1.0, 0.5, 0.0, 1.0])
+
+
+def test_tonal_terms_keep_the_foreground_free_of_sky_terms() -> None:
+    sky = SkyWeight(np.array([[0, 255]], dtype=np.uint8), 8)
+    terms = TonalTerms(gain=(2.0, 2.0, 2.0), offset=(0.1, 0.1, 0.1), sky=sky)
+    values = np.ones((2, 3))
+    terms.apply(values, np.array([3.5, 11.5]), np.array([3.5, 3.5]), 16, 8)
+    np.testing.assert_allclose(values, [[2.0] * 3, [2.1] * 3])

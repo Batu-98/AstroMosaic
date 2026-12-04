@@ -94,6 +94,10 @@ uniform vec3 tonalGradient[5];
 uniform vec3 vignetting;
 uniform vec2 opticalCenter;
 uniform float vignettingRadius;
+// Open-sky weight (photometry.SkyWeight): offsets and gradients fade out over the foreground.
+uniform sampler2D skyWeight;
+uniform int hasSky;
+uniform float skyFactor;
 uniform int mono;
 uniform int mode;
 // Detail window: both passes compute the same detail raster position, so the overview
@@ -116,6 +120,21 @@ vec4 catmullRom(float t) {{
     float t3 = t2 * t;
     return 0.5 * vec4(-t3 + 2.0 * t2 - t, 3.0 * t3 - 5.0 * t2 + 2.0,
                       -3.0 * t3 + 4.0 * t2 + t, t3 - t2);
+}}
+
+float skyAt(vec2 source) {{
+    // Bilinear between grid centers with texelFetch, as SkyWeight.at does.
+    ivec2 size = textureSize(skyWeight, 0);
+    vec2 grid = clamp((source - 0.5 * (skyFactor - 1.0)) / skyFactor,
+                      vec2(0.0), vec2(size - 1));
+    ivec2 low = min(ivec2(grid), max(size - 2, ivec2(0)));
+    ivec2 high = min(low + 1, size - 1);
+    vec2 t = grid - vec2(low);
+    float top = mix(texelFetch(skyWeight, low, 0).r,
+                    texelFetch(skyWeight, ivec2(high.x, low.y), 0).r, t.x);
+    float bottom = mix(texelFetch(skyWeight, ivec2(low.x, high.y), 0).r,
+                       texelFetch(skyWeight, high, 0).r, t.x);
+    return mix(top, bottom, t.y);
 }}
 
 bool sourcePixel(vec2 raster, out vec2 source) {{
@@ -217,10 +236,12 @@ void main() {{
         vec2 offset = (source - opticalCenter) / vignettingRadius;
         float r2 = dot(offset, offset);
         float curve = 1.0 + r2 * (vignetting.x + r2 * (vignetting.y + r2 * vignetting.z));
-        value = tonalGain * value / max(curve, 0.05) + tonalOffset
+        vec3 shift = tonalOffset
               + tonalGradient[0] * u + tonalGradient[1] * v
               + tonalGradient[2] * (u * u) + tonalGradient[3] * (u * v)
               + tonalGradient[4] * (v * v);
+        value = tonalGain * value / max(curve, 0.05)
+              + (hasSky != 0 ? skyAt(source) : 1.0) * shift;
     }}
     result = vec4(weight * value, weight);
 }}
@@ -245,6 +266,7 @@ def _set_tonal_uniforms(
     gl.glUniform3f(location(b"vignetting"), *terms.vignetting)
     gl.glUniform2f(location(b"opticalCenter"), *terms.center)
     gl.glUniform1f(location(b"vignettingRadius"), terms.radius)
+    gl.glUniform1f(location(b"skyFactor"), float(terms.sky.factor if terms.sky else 1))
 
 
 def software_renderer(renderer: str) -> bool:
@@ -357,10 +379,12 @@ class _Resident:
     pages: dict[tuple[int, int, int], _Page] = field(default_factory=dict)  # level, col, row
     pending: dict[tuple[int, int, int], Future[_Prepared]] = field(default_factory=dict)
     detail: _Geometry | None = None  # finer grid inside the compositor's detail window
+    sky: QOpenGLTexture | None = None  # the tonal terms' open-sky weight
 
     @property
     def nbytes(self) -> int:
         geometry = self.geometry.nbytes + (self.detail.nbytes if self.detail else 0)
+        geometry += _texture_bytes(self.sky) if self.sky is not None else 0
         return geometry + self.base.nbytes + sum(page.nbytes for page in self.pages.values())
 
     def drop_detail(self) -> None:
@@ -371,6 +395,8 @@ class _Resident:
     def destroy(self) -> None:
         self.geometry.destroy()
         self.drop_detail()
+        if self.sky is not None and isValid(self.sky):
+            self.sky.destroy()
         self.base.destroy()
         for page in self.pages.values():
             page.destroy()
@@ -660,7 +686,21 @@ class GpuMosaicCompositor:
         except GpuMosaicUnavailable:
             geometry.destroy()
             raise
-        return _Resident(panel, geometry, base)
+        tonal = panel.correction.tonal if panel.correction is not None else None
+        sky = None
+        if tonal is not None and tonal.sky is not None:
+            try:
+                sky = self._texture(
+                    tonal.sky.values,
+                    QOpenGLTexture.TextureFormat.R8_UNorm,
+                    QOpenGLTexture.PixelFormat.Red,
+                    QOpenGLTexture.PixelType.UInt8,
+                )
+            except GpuMosaicUnavailable:
+                geometry.destroy()
+                base.destroy()
+                raise
+        return _Resident(panel, geometry, base, sky=sky)
 
     @property
     def analytic_view(self) -> ViewFrame | None:
@@ -1078,8 +1118,10 @@ class GpuMosaicCompositor:
     ) -> None:
         gl, program, panel = self._gl, self._program, resident.panel
         grid = geometry.grid
-        textures = (*geometry.textures, page.image, page.validity)
-        names = (b"nodes", b"cells", b"overrides", b"image", b"validity")
+        textures: tuple[QOpenGLTexture, ...] = (*geometry.textures, page.image, page.validity)
+        names: tuple[bytes, ...] = (b"nodes", b"cells", b"overrides", b"image", b"validity")
+        if resident.sky is not None:
+            textures, names = (*textures, resident.sky), (*names, b"skyWeight")
         for unit, (name, texture) in enumerate(zip(names, textures, strict=True)):
             texture.bind(unit)
             gl.glUniform1i(program.uniformLocation(name), unit)
@@ -1101,6 +1143,7 @@ class GpuMosaicCompositor:
         gl.glUniform1f(location(b"gain"), correction.gain)
         gl.glUniform3f(location(b"background"), *correction.background)
         _set_tonal_uniforms(gl, location, correction.tonal, mono=panel.pixels.ndim == 2)
+        gl.glUniform1i(location(b"hasSky"), int(resident.sky is not None))
         gl.glUniform1i(location(b"mono"), int(panel.pixels.ndim == 2))
         gl.glUniform1i(location(b"mode"), int(mode == "coordinates"))
         camera = _panel_camera(panel)

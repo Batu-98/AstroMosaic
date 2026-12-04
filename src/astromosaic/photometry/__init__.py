@@ -1,6 +1,6 @@
 """Relative photometric corrections in source coordinates."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,6 +14,35 @@ def normalized_pixel(values: NDArray[np.float64], length: int) -> NDArray[np.flo
     return 2 * np.clip(values, 0, length - 1) / max(length - 1, 1) - 1
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class SkyWeight:
+    """How much of each source pixel is open sky, 0 to 1, on a reduced grid.
+
+    Pixel ``i`` of the grid covers source pixels ``[i f, (i + 1) f)``; values between
+    pixel centers are interpolated bilinearly, as the GPU viewer's linear sampler does.
+    """
+
+    values: NDArray[np.uint8]  # 0 (foreground) to 255 (sky)
+    factor: int
+
+    def __post_init__(self) -> None:
+        if self.values.ndim != 2 or self.factor < 1:
+            raise ValueError("A sky weight needs a 2D grid and a positive reduction factor.")
+
+    def at(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> NDArray[np.float64]:
+        height, width = self.values.shape
+        gx = np.clip((x - (self.factor - 1) / 2) / self.factor, 0, width - 1)
+        gy = np.clip((y - (self.factor - 1) / 2) / self.factor, 0, height - 1)
+        x0 = np.minimum(gx.astype(np.int64), max(width - 2, 0))
+        y0 = np.minimum(gy.astype(np.int64), max(height - 2, 0))
+        x1, y1 = np.minimum(x0 + 1, width - 1), np.minimum(y0 + 1, height - 1)
+        fx, fy = gx - x0, gy - y0
+        grid = self.values
+        top = grid[y0, x0] * (1 - fx) + grid[y0, x1] * fx
+        bottom = grid[y1, x0] * (1 - fx) + grid[y1, x1] * fx
+        return np.asarray((top * (1 - fy) + bottom * fy) / 255.0, dtype=np.float64)
+
+
 @dataclass(frozen=True, slots=True)
 class TonalTerms:
     """The R5a joint tonal correction of one panel: ``g * I / V(r) + o + G(u, v)``.
@@ -22,6 +51,9 @@ class TonalTerms:
     The gradient terms are (u, v, u², uv, v²) over normalized source coordinates;
     the radius is the distance from ``center`` divided by ``radius``, both in source
     pixels. The GPU viewer evaluates the same function (`ui/gpu_mosaic.py`).
+
+    Offsets and gradients are fitted on the sky; with ``sky`` they are weighted by it,
+    so the foreground keeps only the gain and the vignetting correction.
     """
 
     gain: Triple = (1.0, 1.0, 1.0)
@@ -30,6 +62,7 @@ class TonalTerms:
     vignetting: Triple = (0.0, 0.0, 0.0)
     center: tuple[float, float] = (0.0, 0.0)
     radius: float = 1.0
+    sky: SkyWeight | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if len(self.gradient) != 5 or self.radius <= 0:
@@ -59,6 +92,8 @@ class TonalTerms:
             for basis, term in zip((u, v, u * u, u * v, v * v), self.gradient, strict=True):
                 if any(term):
                     shift += basis[:, None] * np.asarray(term[:channels], dtype=np.float64)
+        if self.sky is not None:
+            shift *= self.sky.at(x, y)[:, None]
         work *= scale.astype(work.dtype)
         work += shift.astype(work.dtype)
 

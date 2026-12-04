@@ -295,13 +295,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-053 - Tonal sky terms on the foreground
 
-- **Status / priority** Open / P2
+- **Status / priority** Resolved / P2
 - **Opened / updated** 2026-12-04
 - **Affected workflow** R5a tonal correction of aligned projects with *Standard* brightness, in previews and exports.
 - **Impact and evidence** Offsets and gradients are fitted on sky samples only (estimated sky mask, `pipeline/tonal_sky.py`) but apply to every pixel of a panel. On `panaroma1`, gradients allowed at a corner uncertainty of 2% lower the held-out seam steps from P50/P95 3.4%/10.0% to 2.0%/5.0%, but they extrapolate into the tree-filled corners: the median foreground blue rises from 200 to 540 (raw units; 293 with the gradients dropped) and the trees near the rim turn blue. The solver therefore keeps the strict limit (0.5%), which drops every `panaroma1` gradient. [Sky-only samples entry](progression.md#2026-12-04---r5a-sky-only-overlap-samples)
 - **Current assumption** Additive sky terms should follow the sky: weight offsets and gradients by a feathered sky mask in the CPU renderer and the GPU shader, or leave them out of the foreground layer once it exists (Section 9 of the reorientation plan).
 - **Next action / responsibility** Agent: carry the estimated or saved sky mask to the renderers as a reduced texture, weight the additive terms by it, then relax the gradient limit and compare the seams and the foreground color on `panaroma1`.
 - **Closure condition** `panaroma1` keeps its gradients (held-out seam P95 near 5%) while the foreground color stays within a few percent of the uncorrected panels.
+- **Resolution** The sky estimate also gives a feathered render weight (dilation 1, Gaussian σ 1.5 reduced pixels), carried as `SkyWeight` on `TonalTerms`; the CPU renderer and the GPU shader multiply offsets and gradients by it, so the foreground keeps only the gain and the vignetting correction. The gradient limit is 2% again, with a gradient prior of 2% of the sky level. On `panaroma1` the held-out seam steps fall from P50/P95/max 3.4%/10.0%/28% to 2.0%/5.0%/19.7%, and the median foreground color is (1022, 133, 257) against (1036, 141, 249) with strict gradients and (1060, 21, 540) without the weight. A few blue patches remain in dark trees on the left rim, where the estimate takes foliage for sky. Panels with a saved sky mask get no weight yet. [Weighting entry](progression.md#2026-12-04---r5a-sky-terms-follow-the-sky)
 
 ### Q-052 - Sky grid rows are shown and saved top-down
 
