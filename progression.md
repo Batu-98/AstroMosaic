@@ -2155,6 +2155,12 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Not checked** The desktop window and the packaged build; a feather setting in the UI, manifest and CLI (the width is fixed for now); feathering along sky-mask edges, which follows the frame rectangle only.
 - **Next** R5b: the Feather/Linear mode setting with an adjustable width, then the tiled multiband blend.
 
+### Local beta 41 build
+
+- Built 0.1.0b41 from a clean worktree at `28f31ed13fe005ed60120ce9cde05352dfe79ab0` (R5a tonal solve, R5b feather). Desktop launcher SHA-256 `3B6D6D67…C2B0`, CLI `199CB00C…F02E`; recorded in BUILD-INFO.json.
+- Source: full suite 505 passed, 40 skipped (77 skipped with OpenGL tests on). Packaged: CLI `--version` 0.1.0b41; panaroma1 export 24 s with the tonal report; desktop check passed on CPU and OpenGL (RTX 4070); title `AstroMosaic 0.1.0b41 (Beta)`.
+- Not checked: owner hand test of the feather and tonal results in the desktop. Next: R5b feather mode/width settings, then multiband blending.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:
