@@ -52,7 +52,13 @@ from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
 from astromosaic.pipeline.feather import feather_weight, feather_width
-from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock, fit_preview_grid
+from astromosaic.pipeline.framing import (
+    FRAME_LOCKS,
+    FrameLock,
+    SkyPose,
+    fit_preview_grid,
+    level_pose,
+)
 from astromosaic.pipeline.gpu_scene import (
     DEFAULT_SCENE_BYTES,
     GpuLevel,
@@ -232,6 +238,7 @@ class PreviewFrame:
     visual_only: bool = False
     suggested_crop: Region | None = None
     suggested_rotation: float | None = None
+    level: SkyPose | None = None  # the panorama's level pose, for yaw, pitch and roll
     tone_levels: tuple[float, float] | None = None
     photo: PhotoReport | None = None
     outlines: tuple[DetectorOutline, ...] = ()
@@ -985,6 +992,7 @@ class _PreparedMosaic:
     photo: PhotoReport | None = None
     preview: bool = False
     tonal: TonalSolution | None = None
+    level: SkyPose | None = None
 
     def try_tile(
         self,
@@ -1332,6 +1340,20 @@ def _prepare_mosaic(
                 spec = framing.grid
             crop = spec.output_region()
         target = spec.output_geometry()
+        level = None
+        if cameras:
+            # The reference for typed yaw, pitch and roll; panels without sky do not count.
+            sky_panels = []
+            for index, (path, panel) in enumerate(zip(paths, panels, strict=True)):
+                mask = sky_masks.get(index)
+                descriptor = panel.source.descriptor
+                bounds = (
+                    mask.bounds(SKY) if isinstance(mask, SourceMask)
+                    else Region(0, 0, descriptor.width, descriptor.height)
+                )
+                if bounds is not None:
+                    sky_panels.append((path, panel.geometry, bounds))
+            level = level_pose(sky_panels, context) if sky_panels else None
 
         if photo and crop.width * crop.height * 8 > spec.max_output_bytes:
             raise ValueError("The photo TIFF exceeds the configured output byte limit.")
@@ -1438,7 +1460,7 @@ def _prepare_mosaic(
             framing.suggested_crop if framing is not None else None,
             framing.suggested_rotation if framing is not None else None,
             photo_preparation.profile_bytes, photo_report, preview=intent == "preview",
-            tonal=tonal_solution,
+            tonal=tonal_solution, level=level,
         )
 
 
@@ -1958,7 +1980,10 @@ def preview_mosaic(
             ),
         )
         frame = replace(
-            frame, suggested_crop=mosaic.suggested_crop, suggested_rotation=mosaic.suggested_rotation
+            frame,
+            suggested_crop=mosaic.suggested_crop,
+            suggested_rotation=mosaic.suggested_rotation,
+            level=mosaic.level,
         )
         if not include_outlines:
             return frame

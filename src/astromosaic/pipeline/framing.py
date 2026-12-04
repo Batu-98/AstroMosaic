@@ -39,6 +39,7 @@ _SEAM_WINDOW_DEG = 15
 # A Panini grid shows at most 150 degrees to each side and 75 degrees up or down.
 _PANINI_MAX_LON_DEG = 150.0
 _PANINI_MAX_LAT_DEG = 75.0
+_LEVEL_SAMPLES = 9
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +138,55 @@ def _cylinder_frame(
     native_y = np.cross(axis, center)
     roll = degrees(atan2(-float(native_y @ north), float(native_y @ east)))
     return (degrees(ra) % 360, degrees(dec)), roll
+
+
+@dataclass(frozen=True, slots=True)
+class SkyPose:
+    """A sky grid center (ICRS degrees) and roll (degrees, as RenderSpec.rotation_deg)."""
+
+    center: tuple[float, float]
+    roll: float
+
+
+def _level_roll(center: NDArray[np.float64], axis: NDArray[np.float64]) -> float:
+    ra = atan2(float(center[1]), float(center[0]))
+    dec = atan2(float(center[2]), hypot(float(center[0]), float(center[1])))
+    east = np.array([-sin(ra), cos(ra), 0.0])
+    north = np.array([-sin(dec) * cos(ra), -sin(dec) * sin(ra), cos(dec)])
+    native_y = np.cross(axis, center)
+    return degrees(atan2(-float(native_y @ north), float(native_y @ east)))
+
+
+def _center(vector: NDArray[np.float64]) -> tuple[float, float]:
+    x, y, z = (float(value) for value in vector)
+    return degrees(atan2(y, x)) % 360, degrees(atan2(z, hypot(x, y)))
+
+
+def level_pose(
+    panels: Sequence[tuple[Path, SkyGeometry, Region]], context: JobContext
+) -> SkyPose | None:
+    """The panorama's level pose, or None without a usable footprint."""
+    direction = np.zeros(3)
+    axes = []
+    for _, geometry, region in panels:
+        context.check_cancelled()
+        sky = _footprint(geometry, region, _LEVEL_SAMPLES)
+        if sky.size:
+            direction += np.asarray(sky.cartesian.xyz.value, dtype=np.float64).mean(axis=1)
+        if (found := _detector_axes(geometry, region)) is not None:
+            axes.append(found)
+    norm = np.linalg.norm(direction)
+    if norm <= 1e-9:
+        return None
+    direction /= norm
+    if axes and len(axes) == len(panels):
+        views, x_axes, y_axes = (np.array(column) for column in zip(*axes, strict=True))
+        if (axis := _pan_axis(views, x_axes, y_axes)) is not None:
+            horizon = direction - (direction @ axis) * axis
+            if np.linalg.norm(horizon) > 1e-6:
+                horizon /= np.linalg.norm(horizon)
+                return SkyPose(_center(horizon), _level_roll(horizon, axis))
+    return SkyPose(_center(direction), 0.0)
 
 
 def _rotation_extents(

@@ -2179,6 +2179,12 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Checked** New viewport test drives plain, Shift-locked and right drags, a click, a middle-button pan and a Space pan. Full suite 515 passed, 40 skipped; GPU mosaic tests with OpenGL 35 passed; mypy at the 22-error baseline. Not checked: drags in the desktop on `pano16` by hand.
 - **Next** R4c item 2: typed yaw, pitch and roll with Auto Frame as zero; then rulers and guides.
 
+### 2026-12-04 - R4c: typed yaw, pitch and roll from the level pose
+
+- **Changed** New [`level_pose`](src/astromosaic/pipeline/framing.py) gives the panorama's level pose: facing the middle of the panels on the horizon of their pan axis, horizon level; without a determined pan axis, the mean direction with north up. Every render of an aligned project computes it (9 × 9 footprint samples per panel) and previews pass it to the desktop. [`pipeline/sky_pose.py`](src/astromosaic/pipeline/sky_pose.py) converts between the grid's center and roll and yaw (right positive), pitch (up positive) and roll (the grid rotation's sign) from that pose. Mosaic Settings shows Yaw, Pitch and Roll spin boxes (0.01°) kept in step with RA, Dec and Rotation, plus a *Level* button; values apply when the dialog is accepted. Zero is the level pose rather than the Auto Frame pose, because Auto Frame centers on the mean direction, which lies above the horizon for wide rows.
+- **Checked** New `test_sky_pose.py` (21 tests: round trips in TAN, STG, CAR and Panini, sign conventions, level pose on a synthetic pan head in landscape and portrait, the no-axis fallback) and a dialog test in English and German locales. Full suite 538 passed, 40 skipped; mypy at the 22-error baseline. On `pano16` the Auto Frame ZEA grid reads yaw 0.0°, pitch 40.8°, roll −2.4°; a CAR export at yaw 0, pitch 15 shows a level horizon and an upright tree (`output/r4c/pano16-level.png`, not versioned). `panaroma1` reads pitch 89.2° because its wide azimuth range puts the mean near the zenith. Not checked: the dialog in the desktop by hand.
+- **Next** CLI options for yaw, pitch and roll; then R4c item 3, rulers and guides.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:

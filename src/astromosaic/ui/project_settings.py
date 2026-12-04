@@ -38,9 +38,10 @@ from astromosaic.photometry.photo_settings import (
     PhotoSettings,
     ProfileMode,
 )
-from astromosaic.pipeline.framing import FrameLock
+from astromosaic.pipeline.framing import FrameLock, SkyPose
 from astromosaic.pipeline.mosaic import DEFAULT_SKY_BAND, RenderSpec
 from astromosaic.pipeline.refinement import RefinementSpec
+from astromosaic.pipeline.sky_pose import ViewAngles, pose_from_angles, view_angles
 from astromosaic.storage.project import (
     FileReference,
     MosaicProject,
@@ -162,6 +163,7 @@ class ProjectSettings(_SettingsDialog):
         preview_grid: RenderSpec | None = None,
         suggested_rotation: float | None = None,
         input_metadata: str = "",
+        level: SkyPose | None = None,
     ) -> None:
         super().__init__("Mosaic settings", parent, tab="Sky Grid")
         self.project = project
@@ -206,6 +208,10 @@ class ProjectSettings(_SettingsDialog):
                 format_decimal(suggested_rotation, self.rotation.locale())
             ))
             self.form.addRow(suggestion)
+        self.level = level
+        self.view_angles: dict[str, QDoubleSpinBox] = {}
+        if level is not None:
+            self._add_view_angles()
         crop = spec.crop
         self.crop = self.field(
             "Crop (x, y, width, height)",
@@ -287,6 +293,85 @@ class ProjectSettings(_SettingsDialog):
         self.photo_brightness.currentIndexChanged.connect(self._update_tonal_terms)
         self._update_tonal_terms()
         self.buttons()
+
+    def _add_view_angles(self) -> None:
+        """Yaw, pitch and roll from the panorama's level pose, kept in step with the grid."""
+        row = QHBoxLayout()
+        for name, limit, tip in (
+            ("Yaw", 180.0, "Turns the view right (positive) or left about the horizon's vertical."),
+            ("Pitch", 90.0, "Tilts the view up (positive) or down."),
+            ("Roll", 180.0, "Turns the image about the view center, like Rotation."),
+        ):
+            box = QDoubleSpinBox()
+            box.setLocale(self.locale())
+            box.setRange(-limit, limit)
+            box.setDecimals(2)
+            box.setSingleStep(0.1)
+            box.setSuffix("°")
+            box.setWrapping(name != "Pitch")
+            box.setAccessibleName(f"{name} from the level pose")
+            box.setToolTip(tip)
+            box.valueChanged.connect(self._angles_changed)
+            label = QLabel(name)
+            label.setBuddy(box)
+            row.addWidget(label)
+            row.addWidget(box)
+            self.view_angles[name.lower()] = box
+        reset = QPushButton("Level")
+        reset.setToolTip(
+            "Face the middle of the panorama on a level horizon (yaw, pitch and roll 0)."
+        )
+        reset.clicked.connect(lambda: self.set_view_angles(ViewAngles(0.0, 0.0, 0.0)))
+        row.addWidget(reset)
+        self.form.addRow("View (°)", row)
+        self._syncing = False
+        for edit in (self.ra, self.dec, self.rotation):
+            edit.textChanged.connect(self._grid_edited)
+        self.projection.currentIndexChanged.connect(self._grid_edited)
+        self._grid_edited()
+
+    def _projection_code(self) -> SkyProjection:
+        return cast(SkyProjection, self.projection.currentData())
+
+    def set_view_angles(self, angles: ViewAngles) -> None:
+        self._syncing = True
+        try:
+            for name, value in (("yaw", angles.yaw), ("pitch", angles.pitch), ("roll", angles.roll)):
+                self.view_angles[name].setValue(value)
+        finally:
+            self._syncing = False
+        self._angles_changed()
+
+    def _angles_changed(self) -> None:
+        if self._syncing or self.level is None:
+            return
+        angles = ViewAngles(*(self.view_angles[name].value() for name in ("yaw", "pitch", "roll")))
+        pose = pose_from_angles(self.level, angles, self._projection_code())
+        self._syncing = True
+        try:
+            for edit, value in zip(
+                (self.ra, self.dec, self.rotation), (*pose.center, pose.roll), strict=True
+            ):
+                edit.setText(format_decimal(round(value, 9), edit.locale()))
+        finally:
+            self._syncing = False
+
+    def _grid_edited(self) -> None:
+        if self._syncing or self.level is None:
+            return
+        try:
+            pose = SkyPose(
+                (self.decimal(self.ra), self.decimal(self.dec)), self.decimal(self.rotation)
+            )
+        except ValueError:
+            return
+        angles = view_angles(self.level, pose, self._projection_code())
+        self._syncing = True
+        try:
+            for name, value in (("yaw", angles.yaw), ("pitch", angles.pitch), ("roll", angles.roll)):
+                self.view_angles[name].setValue(round(value, 2))
+        finally:
+            self._syncing = False
 
     def _update_tonal_terms(self) -> None:
         # The terms belong to the joint tonal solve, which Standard brightness runs.

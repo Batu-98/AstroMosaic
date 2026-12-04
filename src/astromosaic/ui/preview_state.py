@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from astromosaic.core import Region
 from astromosaic.display import DisplayFrame
 from astromosaic.geometry.outline import DetectorOutline
+from astromosaic.pipeline.framing import SkyPose
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.pipeline.photo_fit import PhotoReport
 from astromosaic.pipeline.tonal_fit import TonalReport
@@ -34,6 +35,7 @@ class PreviewResult:
     fitted_grid: RenderSpec | None = None
     suggested_crop: Region | None = None
     suggested_rotation: float | None = None
+    level: SkyPose | None = None
     photo: PhotoReport | None = None
     overview_edge: int = 0
     tonal: TonalReport | None = None
@@ -50,6 +52,7 @@ class PreviewOverview:
     suggested_rotation: float | None
     overview_edge: int
     outlines: tuple[DetectorOutline, ...] = ()
+    level: SkyPose | None = None
 
     @property
     def fitted_grid(self) -> RenderSpec | None:
@@ -165,6 +168,7 @@ class PreviewState:
             result.suggested_rotation,
             result.overview_edge,
             result.outlines,
+            result.level,
         )
         return self._overview
 

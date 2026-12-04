@@ -1214,3 +1214,59 @@ def test_desktop_composition_propose_edit_and_export(
                 assert job.wait(10_000)
         window.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_mosaic_settings_type_yaw_pitch_and_roll_from_the_level_pose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    import os
+
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QLocale
+    from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+
+    from astromosaic.pipeline.framing import SkyPose
+    from astromosaic.pipeline.sky_pose import ViewAngles, pose_from_angles
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance()
+    if not isinstance(app, QApplication):
+        app = QApplication([])
+    parent = QWidget()
+    parent.setLocale(QLocale(language))
+    source = tmp_path / "source.fits"
+    write_smoke_panel(source)
+    panel = ProjectPanel(FileReference.capture(source))
+    level = SkyPose((80.0, 15.0), 20.0)
+    start = pose_from_angles(level, ViewAngles(12.5, -3.25, 1.5), "CAR")
+    project = MosaicProject(
+        (panel,), RenderSpec(start.center, (64, 64), 2.5, start.roll, projection="CAR")
+    )
+    plain = ProjectSettings(project, parent)
+    assert not plain.view_angles  # no level pose without a preview of an aligned project
+    dialog = ProjectSettings(project, parent, level=level)
+    try:
+        angles = dialog.view_angles
+        values = [angles[name].value() for name in ("yaw", "pitch", "roll")]
+        assert values == pytest.approx([12.5, -3.25, 1.5])
+        assert dialog.settings() == project  # showing the angles changes nothing
+        angles["yaw"].setValue(40.0)
+        angles["pitch"].setValue(5.0)
+        expected = pose_from_angles(level, ViewAngles(40.0, 5.0, 1.5), "CAR")
+        render = dialog.settings().render
+        assert render.center == pytest.approx(expected.center, abs=1e-8)
+        assert render.rotation_deg == pytest.approx(expected.roll, abs=1e-8)
+        # Typing a grid rotation moves the roll field with it.
+        dialog.rotation.setText(dialog.rotation.text())
+        next(b for b in dialog.findChildren(QPushButton) if b.text() == "Level").click()
+        render = dialog.settings().render
+        assert render.center == pytest.approx(level.center, abs=1e-8)
+        assert render.rotation_deg == pytest.approx(level.roll, abs=1e-8)
+        assert angles["yaw"].value() == angles["pitch"].value() == angles["roll"].value() == 0
+    finally:
+        dialog.close()
+        plain.close()
+        parent.close()
