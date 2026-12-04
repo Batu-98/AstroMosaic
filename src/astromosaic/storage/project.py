@@ -218,12 +218,20 @@ class ProjectPanel:
 
     def with_role(self, role: PanelRole) -> "ProjectPanel":
         if role == "sky":
-            return replace(self, include_sky=True, foreground_override="sky-only")
+            panel = replace(self, include_sky=True, foreground_override="sky-only")
+            if self.mask_state in ("auto", "review"):
+                # A Sky panel joins the sky whole; only a mask the user made stays.
+                panel = replace(panel, source_mask=None, mask_state=None)
+            return panel
         if role == "sky-ground":
             return replace(self, include_sky=True, foreground_override="mixed")
         if role == "ground":
             return replace(self, include_sky=False, foreground_override="mixed")
         raise ValueError(f"Unknown panel role: {role}")
+
+    def with_automatic_role(self) -> "ProjectPanel":
+        """Let ground detection choose the role again; masks the panel has stay."""
+        return replace(self, include_sky=True, foreground_override=None)
 
     @property
     def mask_status(self) -> MaskStatus | None:

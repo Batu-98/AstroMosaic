@@ -488,6 +488,33 @@ def preview_display(thumb: Tile) -> NDArray[np.uint8]:
     return np.rint(rgba[..., :3].mean(axis=2)).astype(np.uint8)
 
 
+class MaskThumbnailJob(_ProjectJob[dict[int, NDArray[np.uint8]]]):
+    """Read small display images for the mask previews of a reopened project."""
+
+    label = "mask thumbnails"
+    progress_label = "Reading"
+    progress_units = "panels"
+
+    def __init__(self, project: MosaicProject, indices: tuple[int, ...], parent: QObject) -> None:
+        super().__init__(project, parent)
+        self.indices = indices
+
+    def perform(self, context: JobContext) -> dict[int, NDArray[np.uint8]]:
+        budget = self.project.render.working_bytes
+        displays: dict[int, NDArray[np.uint8]] = {}
+        for index in self.indices:
+            panel = self.project.panels[index]
+            try:
+                thumb, _ = _panel_thumbnail(
+                    panel, DETECTION_EDGE, budget, JobContext(context.is_cancelled)
+                )
+            except (OSError, ValueError):
+                continue  # the Link and Mask columns already report unreadable sources
+            displays[index] = preview_display(thumb)
+        context.check_cancelled()
+        return displays
+
+
 class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
     label = "foreground check"
     progress_label = "Checking"

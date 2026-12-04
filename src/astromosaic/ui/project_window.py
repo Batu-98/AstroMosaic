@@ -64,7 +64,7 @@ from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.rulers import Guide
-from astromosaic.pipeline.sky_ground import detect_workflow, needs_auto_mask
+from astromosaic.pipeline.sky_ground import detect_workflow, needs_estimate
 from astromosaic.storage.project import (
     FileReference,
     Layer,
@@ -95,6 +95,7 @@ from astromosaic.ui.mosaic_job import (
     ForegroundAlignmentReport,
     ForegroundJob,
     MaskEditorJob,
+    MaskThumbnailJob,
     MosaicJob,
     PanelInspectionJob,
     PanelIntakeJob,
@@ -196,6 +197,8 @@ class ProjectWindow(QMainWindow):
         self.project_path: Path | None = None
         self.job: _Job | None = None
         self._inspection_job: PanelInspectionJob | None = None
+        self._thumbnail_job: MaskThumbnailJob | None = None
+        self._thumbnails_tried: set[tuple[Path, SourceFingerprint]] = set()
         self._inspected_panels: tuple[ProjectPanel, ...] = ()
         self._inspections: tuple[PanelInspection, ...] = ()
         self._solved_panels: tuple[ProjectPanel, ...] = ()
@@ -449,6 +452,9 @@ class ProjectWindow(QMainWindow):
             role: role_menu.addAction(ROLE_LABELS[role], partial(self._set_role, role))
             for role in _ROLES
         }
+        role_menu.addSeparator()
+        self.automatic_role_action = role_menu.addAction("Automatic", self._set_automatic_role)
+        self.automatic_role_action.setToolTip("Let ground detection choose the role.")
         self._panel_context_menu.addSeparator()
         self._context_panel_settings = self._panel_context_menu.addAction(
             self.panel_button.text(), self._panel_settings
@@ -812,6 +818,7 @@ class ProjectWindow(QMainWindow):
         self._refresh_history_actions()
         self._layer_controls()
         self._start_panel_inspection()
+        self._start_mask_thumbnails()
         if self._live_pending and not self._is_running():
             self._preview_timer.start()
 
@@ -890,6 +897,38 @@ class ProjectWindow(QMainWindow):
             self._inspection_revision = self._revision
             job.finished.connect(self._finish_panel_inspection)
             job.start()
+
+    def _start_mask_thumbnails(self) -> None:
+        """Read display images for saved masks that have no thumbnail yet."""
+        if self._thumbnail_job is not None or self._close_after_job:
+            return
+        keys = [(p.source.path, p.source.fingerprint) for p in self.project.panels]
+        indices = tuple(
+            index
+            for index, (panel, key) in enumerate(zip(self.project.panels, keys, strict=True))
+            if panel.source_mask is not None
+            and key not in self._mask_displays
+            and key not in self._thumbnails_tried
+        )
+        if not indices:
+            return
+        self._thumbnails_tried.update(keys[index] for index in indices)
+        job = MaskThumbnailJob(self.project, indices, self)
+        self._thumbnail_job = job
+        job.finished.connect(self._finish_mask_thumbnails)
+        job.start()
+
+    @Slot()
+    def _finish_mask_thumbnails(self) -> None:
+        job, self._thumbnail_job = self._thumbnail_job, None
+        assert job is not None
+        if job.result is not None and not job.cancellation_requested:
+            self._keep_mask_displays(job.project, job.result)
+        job.deleteLater()
+        if self._close_after_job:
+            self._finish_close_if_ready()
+            return
+        self._refresh(self.panels.currentIndex().row())
 
     @Slot()
     def _finish_panel_inspection(self) -> None:
@@ -1603,22 +1642,27 @@ class ProjectWindow(QMainWindow):
     def _invalid_panel_edit(self, detail: str) -> None:
         self._report_operation("Invalid panel edit.", detail=detail)
 
-    def _set_role(self, role: PanelRole) -> None:
+    def _set_role(self, role: PanelRole | None) -> None:
+        """Give the current panel a role, or let detection choose it when ``role`` is None."""
         index = self.panels.currentIndex().row()
         if index < 0 or (self.job is not None and not isinstance(self.job, PreviewJob)):
             return
         panel = self.project.panels[index]
-        updated = panel.with_role(role)
+        updated = panel.with_automatic_role() if role is None else panel.with_role(role)
         if updated == panel:
             return
+        name = "detected automatically" if role is None else ROLE_LABELS[role]
         self._update_panel(
             index,
             updated,
-            summary=f"{panel.source.path.name} is now {ROLE_LABELS[role]}.",
+            summary=f"{panel.source.path.name} is now {name}.",
             label="Set Panel Role",
         )
         if self.project.workflow == "sky-ground":
             self._launch_auto_masks((index,))
+
+    def _set_automatic_role(self) -> None:
+        self._set_role(None)
 
     def _mode_changed(self, position: int) -> None:
         workflow = _WORKFLOWS[position]
@@ -1631,7 +1675,14 @@ class ProjectWindow(QMainWindow):
             self._refresh_mode()
             return
         self._refresh(self.panels.currentIndex().row())
-        self._report_operation(f"Working mode: {self.mode_box.currentText()}.")
+        message = f"Working mode: {self.mode_box.currentText()}."
+        manual = sum(p.role == "sky" and p.role_manual for p in self.project.panels)
+        if workflow == "sky-ground" and manual:
+            message += (
+                f" {manual} panel(s) are set to Sky by hand and keep no mask;"
+                " choose Role → Automatic to detect their ground."
+            )
+        self._report_operation(message)
         if workflow == "sky-ground":
             self._launch_auto_masks()
 
@@ -1684,7 +1735,7 @@ class ProjectWindow(QMainWindow):
         selected = tuple(
             index
             for index in (range(len(panels)) if indices is None else indices)
-            if needs_auto_mask(panels[index])
+            if needs_estimate(panels[index])
         )
         if not selected:
             return
@@ -3079,7 +3130,7 @@ class ProjectWindow(QMainWindow):
         if (
             self._close_after_job and not self._is_running()
             and self._inspection_job is None and self._detail_job is None
-            and self._scene_detail_job is None
+            and self._scene_detail_job is None and self._thumbnail_job is None
         ):
             self._close_after_job = False
             QTimer.singleShot(0, self.close)
@@ -3088,6 +3139,7 @@ class ProjectWindow(QMainWindow):
         if (
             self._is_running() or self._inspection_job is not None
             or self._detail_job is not None or self._scene_detail_job is not None
+            or self._thumbnail_job is not None
         ):
             self._close_after_job = True
             self._preview_timer.stop()
@@ -3096,6 +3148,8 @@ class ProjectWindow(QMainWindow):
             self._cancel()
             if self._inspection_job is not None:
                 self._inspection_job.cancel()
+            if self._thumbnail_job is not None:
+                self._thumbnail_job.cancel()
             if self._detail_job is not None:
                 self._detail_job.cancel()
             if self._scene_detail_job is not None:

@@ -290,3 +290,46 @@ def test_accepting_an_unchanged_auto_mask_marks_it_edited(app, tmp_path: Path) -
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_mode_switch_names_manual_sky_panels_and_automatic_role_estimates_them(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    window = _window(app, tmp_path)
+    try:
+        mixed = ProjectPanel(
+            FileReference.capture(_write_scene(tmp_path / "mixed.tiff", ground=True))
+        ).with_role("sky")  # as `project create` saves panels
+        window._set_project(MosaicProject((mixed,)), None)
+        window.mode_box.setCurrentIndex(window.mode_box.findText("Sky + Ground"))
+        assert window.project.workflow == "sky-ground"
+        assert "set to Sky by hand" in window.status.text()
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        window.automatic_role_action.trigger()
+        assert window.undo_action.text() == "&Undo Set Panel Role"
+        _until(window, lambda: window.job is None and window.project.panels[0].mask_status is not None)
+        assert window.project.panels[0].role == "sky-ground"
+        assert window.project.panels[0].mask_status in ("auto", "review")
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_reopened_project_shows_mask_thumbnails(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    project = window.project
+    window._saved = project
+    window.close()
+    reopened = _window(app, tmp_path)
+    try:
+        reopened._set_project(replace(project), None)
+        def thumbnail() -> object:
+            return reopened.panels.cell(0, "Mask").data(Qt.ItemDataRole.DecorationRole)
+
+        _until(reopened, lambda: isinstance(thumbnail(), QImage))
+    finally:
+        reopened._saved = reopened.project
+        reopened.close()

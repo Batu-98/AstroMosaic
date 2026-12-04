@@ -145,7 +145,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         action="append",
         required=True,
         metavar="PANEL=ROLE",
-        help="Give a one-based panel the role sky, sky-ground or ground.",
+        help="Give a one-based panel the role sky, sky-ground, ground or auto (detected).",
     )
     auto_masks = commands.add_parser(
         "auto-masks", help="Estimate sky masks for panels with ground and save a copy."
@@ -517,11 +517,15 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
         message = f"Set the working mode to {arguments.mode}."
     elif action == "set-role":
         roles = panel_assignments(arguments.panel, len(project.panels), "ROLE")
-        if any(role not in _ROLE_NAMES for role in roles.values()):
-            raise ValueError("Each panel role must be sky, sky-ground or ground.")
+        if any(role not in (*_ROLE_NAMES, "auto") for role in roles.values()):
+            raise ValueError("Each panel role must be sky, sky-ground, ground or auto.")
         panels = list(project.panels)
         for index, role in roles.items():
-            panels[index] = panels[index].with_role(cast(PanelRole, role))
+            panels[index] = (
+                panels[index].with_automatic_role()
+                if role == "auto"
+                else panels[index].with_role(cast(PanelRole, role))
+            )
         project = replace(project, panels=tuple(panels))
         message = f"Set the role of {len(roles)} panel(s)."
     else:
@@ -540,9 +544,21 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
         if indices and not estimates:
             raise ValueError("No panel could be read. " + " ".join(problems))
         project = apply_mask_estimates(project, estimates)
+        manual = [
+            number
+            for number, panel in enumerate(project.panels, start=1)
+            if panel.role == "sky" and panel.role_manual
+        ]
         result["problems"] = list(problems)
+        result["manual_sky"] = manual
         lines = list(problems)
         message = f"Estimated sky masks for {len(estimates)} panel(s)."
+        if manual:
+            numbers = ", ".join(map(str, manual))
+            message += (
+                f" Panel(s) {numbers} are set to Sky by hand and were skipped;"
+                " give them the role auto to detect their ground."
+            )
     result["panels"] = [
         {"panel": number, "role": panel.role, "mask": panel.mask_status}
         for number, panel in enumerate(project.panels, start=1)

@@ -262,6 +262,22 @@ def test_ground_role_leaves_the_sky_inputs(tmp_path: Path) -> None:
     assert restored.sky_indices() == (0, 1)
 
 
+def test_sky_role_drops_an_automatic_mask_but_keeps_an_edited_one(tmp_path: Path) -> None:
+    from astromosaic.core.masks import SourceMask
+
+    source = tmp_path / "panel.fits"
+    write_smoke_panel(source)
+    mask = SourceMask((4, 2), bytes([1, 1, 1, 1, 2, 2, 2, 2]))
+    ground = ProjectPanel(FileReference.capture(source)).with_role("ground")
+    for state in ("auto", "review"):
+        automatic = replace(ground, source_mask=mask, mask_state=state)
+        sky = automatic.with_role("sky")
+        assert sky.source_mask is None and sky.mask_state is None
+        assert sky.sky_input() is None  # the whole frame joins the sky again
+    edited = replace(ground, source_mask=mask).with_role("sky")
+    assert edited.source_mask == mask and edited.sky_input() == mask
+
+
 def test_workflow_and_mask_state_round_trip_in_manifest_16(tmp_path: Path) -> None:
     from astromosaic.core.masks import SourceMask
 
@@ -372,6 +388,24 @@ def test_cli_auto_masks_reports_roles_and_states(
     assert report["panels"] == [{"panel": 1, "role": "sky-ground", "mask": "auto"}]
     assert report["problems"] == []
     assert load_project(out).panels[0].mask_status == "auto"
+
+
+def test_cli_auto_masks_names_manual_sky_panels_and_set_role_auto_frees_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from astromosaic.cli import main
+
+    path = _smoke_project(tmp_path)
+    manual = tmp_path / "Manual.astromosaic"
+    assert main(["project", "set-role", str(path), "-o", str(manual), "--panel", "2=sky"]) == 0
+    capsys.readouterr()
+    out = tmp_path / "Masked.astromosaic"
+    assert main(["project", "auto-masks", str(manual), "-o", str(out), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["manual_sky"] == [2]
+    freed = tmp_path / "Freed.astromosaic"
+    assert main(["project", "set-role", str(manual), "-o", str(freed), "--panel", "2=auto"]) == 0
+    panel = load_project(freed).panels[1]
+    assert panel.foreground_override is None and panel.include_sky and not panel.role_manual
 
 
 def test_cli_set_role_rejects_a_missing_panel(tmp_path: Path) -> None:

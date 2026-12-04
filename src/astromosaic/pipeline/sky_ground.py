@@ -37,6 +37,18 @@ def needs_auto_mask(panel: ProjectPanel) -> bool:
     )
 
 
+def needs_estimate(panel: ProjectPanel) -> bool:
+    """True when the panel needs an automatic mask or its role was never detected."""
+    undetected = (
+        panel.include_sky
+        and panel.foreground_override is None
+        and panel.foreground_suggestion is None
+        and panel.source_mask is None
+        and panel.sky_mask is None
+    )
+    return undetected or needs_auto_mask(panel)
+
+
 def estimate_panel_masks(
     project: MosaicProject,
     indices: Iterable[int],
