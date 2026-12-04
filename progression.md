@@ -2131,7 +2131,7 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 ### 2026-12-04 - R5a: Test1 seam step
 
 - **Checked**
-  - Test1 (scratch copy of `tests/test1.astromosaic`, `align --save`: both panels placed, overlap P50/P95 0.19/0.52 px, removed afterwards): the tonal solve uses 242 sky samples on the one seam and takes 0.15 s (preview 3.1 s). The held-out seam step falls from 39.5% to 0.21% of the sky, within the 1% R5a target. The second panel's gain is 1.525 and the fitted corner vignetting is 61%; with one seam both rest on a single overlap and are not checked against the exposures.
+  - Test1 (scratch copy of `tests/test1.astromosaic`, `align --save`: both panels placed, overlap P50/P95 0.19/0.52 px, removed afterwards): the tonal solve uses 242 sky samples on the one seam and takes 0.15 s (preview 3.1 s). The held-out seam step falls from 39.5% to 0.21% of the sky, within the 1% R5a target. The second panel's gain is 1.525 and the fitted corner vignetting is 61%. The gain follows the stars: 240 green star pairs at similar radii (median 0.59 and 0.56 of the half-diagonal) are 1.50 times brighter in the first panel, although its exposure is shorter (210 s against 240 s, f/2.8, ISO 3200). The difference is in the files (transparency, dew or processing); the exposure prior alone would have scaled the second panel the wrong way.
 - **Next** R5a: the 12-panel set and the `panaroma1` seams (P95 5.0%) against the 1% target; then R5b seams and blending.
 
 ## Entry Template
