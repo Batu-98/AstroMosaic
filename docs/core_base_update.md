@@ -463,9 +463,40 @@ Delivered in two steps. The tonal solve comes first because it is independent of
   - **Persistence.** The photo solution survives save and reopen, and becomes stale when a panel, the masks or the alignment change.
 - **R5b acceptance:** In owner review, no visible seam at 100% or full view on all regression sets. Seam brightness step ≤ 1% of local sky (relaxed from 0.5% on 2026-11-29). No star doubling or cut stars on seams. Tile boundaries are invisible (byte comparison against a single-tile render of a test region within tolerance). Export time stays within 1.5× of the R4b time, tonal solve included.
 
+### SG — Sky and ground layers (S1–S5)
+
+Requested by the owner on 2026-12-04, design approved on 2026-12-05.
+
+- **Goal:** the application recognizes frames with sky and ground and masks them automatically, with review and editing in the panel list. It stitches the sky and the ground separately on one sphere, then lays the ground over the sky with an automatic placement and fine adjustment by the user.
+- **Modes:** a *Simple* mode keeps today's star-only behavior. Capture times are not used.
+- **Design:** [Sky and ground workflow](superpowers/specs/2026-12-04-sky-ground-workflow-design.md) (scope and acceptance per stage in its Section 11).
+- **S1 — Modes, roles and masks:**
+  - The *Simple* and *Sky + Ground* modes.
+  - Colored panel roles (*Sky*, *Sky + Ground*, *Ground*).
+  - A combined automatic mask with *Auto*, *Review*, *Edited* and *Missing* states.
+  - Mask thumbnails in the panel list.
+  - Manifest 16.
+  - CLI `set-mode`, `set-role` and `auto-masks`.
+  - [Implementation plan](superpowers/plans/2026-12-05-sky-ground-s1-roles-and-masks.md)
+- **S2 — Ground stitch:** masked SIFT matches, rotation-only pair checks and the bundle adjustment with the lens held from the sky. Target: held-out ground residual ≤ 1.5 px P95 on `pano16-denoise`, reported rather than gating.
+- **S3 — Composition:**
+  - Two-layer rendering in the CPU renderer and the GPU viewer.
+  - An edge-refined layer mask.
+  - The horizon gap fill and its report.
+  - Automatic ground placement.
+  - Layer views.
+  - Composition and mask exports.
+- **S4 — Fine adjustment:** dragging the ground layer, typed offsets, *Reset to automatic*, *Ground exposure*, and the CLI `set-ground-offset`.
+- **S5 — Wrap-up:**
+  - The ground tonal solve.
+  - A real set with separate ground frames.
+  - Retirement of the Phase 3E 2D foreground and composition path, with an ADR.
+  - Packaged beta.
+- **Effect on other stages:** R6 no longer carries the foreground layer or the horizon feather. R5b seams apply within each layer.
+
 ### R6 — Workflow and manual control points
 
-- **Scope:** Create mosaic flow; Align view; lens group editor; status badges; sky control-point editor; foreground layer through the new renderer and the shared lens intrinsics; improved horizon feather; CLI parity for the full flow (`astromosaic mosaic` with a project file).
+- **Scope:** Create mosaic flow; Align view; lens group editor; status badges; sky and ground control-point editor; CLI parity for the full flow (`astromosaic mosaic` with a project file). The foreground layer and the horizon feather moved to [SG](#sg--sky-and-ground-layers-s1s5).
 - **Acceptance:** The default flow from Add panels to export takes ≤ 5 actions on Test1 and `panaroma1`. A panel made unlinkable on purpose (mask reduced) can be recovered with ≤ 3 manual star pairs. CLI and desktop produce matching outputs. Undo/redo covers the new edits.
 
 ### R7 — Nightscape acceptance and beta handoff
