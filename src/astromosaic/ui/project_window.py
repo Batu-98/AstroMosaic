@@ -56,6 +56,7 @@ from astromosaic.core.masks import FOREGROUND
 from astromosaic.display import DisplayFrame
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
+from astromosaic.pipeline.rulers import Guide
 from astromosaic.storage.project import (
     FileReference,
     Layer,
@@ -326,6 +327,7 @@ class ProjectWindow(QMainWindow):
         self.viewport.crop_cancelled.connect(self._restore_crop_preview)
         self.viewport.outline_selected.connect(self._select_preview_panel)
         self.viewport.grid_dragged.connect(self._apply_dragged_grid)
+        self.viewport.guides_changed.connect(self._apply_guides)
         self._editor = QWidget(body)
         controls = QVBoxLayout(self._editor)
         controls.setContentsMargins(0, 0, 0, 2)
@@ -719,6 +721,7 @@ class ProjectWindow(QMainWindow):
         return [panel.status.capitalize() for panel in solution.panels]
 
     def _refresh(self, selected: int = -1) -> None:
+        self.viewport.set_guides(self.project.guides)
         if self._solved_panels is not self.project.panels:
             self._solved_panels = ()
             if self._solve_outcomes and not isinstance(self.job, PlateSolveJob):
@@ -2090,6 +2093,11 @@ class ProjectWindow(QMainWindow):
         self._report_operation(text)
 
     @Slot(object)
+    def _apply_guides(self, guides: tuple[Guide, ...]) -> None:
+        """Save guide edits from the preview rulers; they change no rendered output."""
+        if self._commit_project(replace(self.project, guides=guides), "Edit Guides"):
+            self._refresh_history_actions()
+
     def _apply_dragged_grid(self, grid: RenderSpec) -> None:
         """Save the center and roll of a sky drag in the viewer and rebuild the preview."""
         if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
@@ -2249,7 +2257,7 @@ class ProjectWindow(QMainWindow):
             self.viewport.set_crop(crop, editing=draft is not None and self.job is None)
             if draft is None and overview is not None:
                 sky_grid = overview.fitted_grid or self.project.render
-        self.viewport.set_sky_grid(sky_grid)
+        self.viewport.set_sky_grid(sky_grid, overview.level if overview is not None else None)
 
     @Slot()
     def _paint_display(self) -> None:

@@ -397,3 +397,74 @@ def test_plain_drags_move_and_roll_the_panorama_and_other_drags_pan(
         assert len(dragged) == 3
     finally:
         viewport.close()
+
+
+def test_rulers_create_move_and_remove_guides(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.pipeline.framing import SkyPose
+    from astromosaic.pipeline.mosaic import RenderSpec
+    from astromosaic.pipeline.rulers import Guide
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = cast(QApplication | None, QApplication.instance()) or QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    viewport = SkyViewport(use_gpu=False)
+    viewport.resize(500, 400)
+    spec = RenderSpec((130.0, 35.0), (401, 301), 360.0, 0.0, crop=Region(50, 20, 301, 201))
+    rgba = np.ones((201, 301, 4), dtype=np.float32)
+    rgba.setflags(write=False)
+    edits: list[tuple[Guide, ...]] = []
+    viewport.guides_changed.connect(edits.append)
+    try:
+        viewport.show()
+        viewport.set_frame(DisplayFrame((301, 201), rgba, True))
+        assert viewport.ruler_profile("x") is None  # degrees need the sky grid
+        viewport.set_sky_grid(spec, SkyPose(spec.center, 0.0))
+        app.processEvents()
+        assert viewport.top_ruler.isVisible() and viewport.left_ruler.isVisible()
+        coords, angles, per_pixel = viewport.ruler_profile("x")  # type: ignore[misc]
+        assert per_pixel == pytest.approx(0.1) and np.nanmax(angles) > 10
+        canvas, rect = viewport.canvas, viewport.image_rect()
+
+        def canvas_global(x: float, y: float) -> QPoint:
+            return canvas.mapToGlobal(QPoint(round(x), round(y)))
+
+        # Drag from the top ruler to output row 100 of the crop: full-grid row 120.
+        ruler = viewport.top_ruler
+        y = rect.y() + 100.5 * rect.height() / 201
+        target = ruler.mapFromGlobal(canvas_global(rect.center().x(), y))
+        QTest.mousePress(ruler, Qt.MouseButton.LeftButton, pos=QPoint(40, 10))
+        QTest.mouseMove(ruler, target)
+        QTest.mouseRelease(ruler, Qt.MouseButton.LeftButton, pos=target)
+        assert len(edits) == 1 and len(edits[0]) == 1
+        guide = edits[0][0]
+        assert guide.axis == "horizontal" and abs(guide.position - 120) <= 0.6
+        # A guide stays put while the panorama is dragged elsewhere; dragging it moves it.
+        start = QPoint(round(rect.center().x()), round(y))
+        lower = QPoint(start.x(), round(y + 30))
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+        QTest.mouseMove(canvas, lower)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, lower)
+        assert len(edits) == 2 and edits[1][0].position > guide.position + 10
+        # Dropping a guide outside the preview removes it.
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, lower)
+        QTest.mouseMove(canvas, QPoint(lower.x(), -40))
+        QTest.mouseRelease(
+            canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(lower.x(), -40)
+        )
+        assert edits[-1] == () and viewport.guides == ()
+        # Grid and horizon overlays paint without errors, and rulers can be hidden.
+        viewport.grid_box.setChecked(True)
+        viewport.horizon_box.setChecked(True)
+        viewport.set_guides((Guide("vertical", 60.0),))
+        assert not canvas.grab().toImage().isNull()
+        viewport.rulers_box.setChecked(False)
+        assert not viewport.top_ruler.isVisible()
+    finally:
+        viewport.close()

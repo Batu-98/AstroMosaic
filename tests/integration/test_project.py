@@ -185,3 +185,32 @@ def test_tonal_terms_round_trip_in_manifest_version_14(tmp_path: Path) -> None:
     again = tmp_path / "Again.astromosaic"
     assert main(["project", "set-photo", str(copy), "-o", str(again), "--vignetting"]) == 0
     assert load_project(again).photo_settings.gradient is False
+
+
+def test_guides_round_trip_in_manifest_version_15(tmp_path: Path) -> None:
+    from astromosaic.pipeline.rulers import Guide
+
+    source = tmp_path / "panel.fits"
+    write_smoke_panel(source)
+    project = MosaicProject(
+        (ProjectPanel(FileReference.capture(source)),),
+        guides=(Guide("horizontal", 120.5), Guide("vertical", -3.0)),
+    )
+    path = tmp_path / "Guides.astromosaic"
+    save_project(path, project)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] == 15
+    assert data["guides"] == [
+        {"axis": "horizontal", "position": 120.5}, {"axis": "vertical", "position": -3.0}
+    ]
+    assert load_project(path) == project
+    # Without guides the record and the version stay as before.
+    save_project(tmp_path / "Plain.astromosaic", replace(project, guides=()))
+    plain = json.loads((tmp_path / "Plain.astromosaic").read_text(encoding="utf-8"))
+    assert plain["version"] < 15 and "guides" not in plain
+    # Guides need version 15 and a known axis.
+    for version, guide in ((14, {"axis": "horizontal", "position": 1}), (15, {"axis": "up", "position": 1})):
+        plain["version"], plain["guides"] = version, [guide]
+        path.write_text(json.dumps(plain), encoding="utf-8")
+        with pytest.raises(ValueError, match="Invalid project manifest"):
+            load_project(path)
