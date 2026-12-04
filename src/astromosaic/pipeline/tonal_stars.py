@@ -15,7 +15,10 @@ change of a panel as achromatic.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -40,6 +43,8 @@ _MAX_OFFSET = 3.0  # pixels between the predicted and the found position
 _PLATEAU = 0.97  # fraction of the peak that marks a flat (saturated) top
 _MAX_PLATEAU = 2  # pixels near the peak allowed besides the peak itself
 _GREEN = 1
+_WORKERS = 4
+_GEOMETRY_LOCK = Lock()
 
 
 def _cutouts(
@@ -70,14 +75,20 @@ def _cutouts(
 
 
 def _brightest(pixels: NDArray[np.float64]) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Offset of the brightest pixel from the cutout center, and its SNR."""
+    """Offset of the brightest pixel from the cutout center, and its SNR.
+
+    The cutouts are wholly valid; a non-finite value counts as the background.
+    """
     luma = pixels.mean(axis=3)
     count, size, _ = luma.shape
     flat = luma.reshape(count, -1)
-    peak = np.nanargmax(np.where(np.isfinite(flat), flat, -np.inf), axis=1)
+    finite = np.isfinite(flat)
+    peak = np.argmax(np.where(finite, flat, -np.inf), axis=1)
     py, px = np.divmod(peak, size)
-    background = np.nanmedian(flat, axis=1)
-    sigma = 1.4826 * np.nanmedian(np.abs(flat - background[:, None]), axis=1)
+    if not finite.all():
+        flat = np.where(finite, flat, np.median(flat[finite]) if finite.any() else 0.0)
+    background = np.median(flat, axis=1)
+    sigma = 1.4826 * np.median(np.abs(flat - background[:, None]), axis=1)
     value = flat[np.arange(count), peak]
     snr = (value - background) / np.maximum(sigma, 1e-12)
     half = (size - 1) / 2
@@ -108,17 +119,28 @@ def measure_star_pairs(
     parts: dict[str, list[NDArray[np.generic]]] = {
         key: [] for key in ("first", "second", "channel", "fa", "fb", "ra", "rb")
     }
-    keys = np.unique(np.stack((samples.first, samples.second), axis=1), axis=0)
-    for i, j in keys:
+    keys = [
+        (int(i), int(j))
+        for i, j in np.unique(np.stack((samples.first, samples.second), axis=1), axis=0)
+    ]
+
+    def one(pair: tuple[int, int]) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None:
         context.check_cancelled()
-        a, b = panels[int(i)], panels[int(j)]
+        i, j = pair
+        a, b = panels[i], panels[j]
         full_a, full_b = a.full, b.full
         if full_a is None or full_b is None:
-            continue
+            return None
         rows = np.flatnonzero((samples.first == i) & (samples.second == j))
         x = (samples.first_uv[rows, 0] + 1) / 2 * (a.width - 1)
         y = (samples.first_uv[rows, 1] + 1) / 2 * (a.height - 1)
-        found = _measure(a, b, full_a, full_b, x, y)
+        return _measure(a, b, full_a, full_b, x, y)
+
+    # NumPy releases the GIL in the cutout gathers and medians.
+    workers = max(1, min(_WORKERS, os.cpu_count() or 1, len(keys)))
+    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-stars") as pool:
+        results = list(pool.map(one, keys))
+    for (i, j), found in zip(keys, results, strict=True):
         if found is None:
             continue
         flux_a, flux_b, radius_a, radius_b = found
@@ -162,7 +184,8 @@ def _measure(
     sx = column[ok][keep] + dx[keep]
     sy = row[ok][keep] + dy[keep]
     cut_a, ok_a, _, _ = _cutouts(full_a, sx, sy, _HALF)
-    mapped = b.geometry.inverse(a.geometry.forward(sx, sy))
+    with _GEOMETRY_LOCK:  # a WCS-backed geometry is not safe to share between threads
+        mapped = b.geometry.inverse(a.geometry.forward(sx, sy))
     bx, by = mapped[:, 0], mapped[:, 1]
     finite = np.isfinite(bx) & np.isfinite(by)
     bx, by = np.where(finite, bx, -1e9), np.where(finite, by, -1e9)

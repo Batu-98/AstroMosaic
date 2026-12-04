@@ -2072,8 +2072,18 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Checked**
   - `panaroma1`: held-out seam steps P50/P95/max 2.0%/5.0%/19.7% (strict gradients: 3.4%/10.0%/28%). Median foreground color (1022, 133, 257) against (1036, 141, 249) with strict gradients and (1060, 21, 540) with the gradients but no weight. Comparison: `output/r5a/panaroma1-q053.png` (strict, weighted, unweighted; not versioned). A few blue patches remain in dark trees on the left rim, where the estimate takes foliage for sky. The preview takes about 45 s cold.
   - New tests: the weight is off deep in the foreground and on over the sample mask, `SkyWeight` interpolates between grid centers, the terms leave the foreground's additive part out, and the GPU blend matches the CPU path with a sky weight. Full suite with `ASTROMOSAIC_TEST_OPENGL=1`: 505 passed, 77 skipped; Ruff and mypy (`src`) pass.
-- **Not checked** The desktop window and the packaged build; panels with a saved sky mask get no weight yet.
-- **Next** R5a: persistence of the solution, toggles and CLI flags, the report; saved sky masks as render weights.
+- **Not checked** The desktop window and the packaged build. Panels with a saved sky mask need no weight: their foreground is invalid in the sky source.
+- **Next** R5a: persistence of the solution, toggles and CLI flags, the report.
+
+### 2026-12-04 - R5a: faster star pairs and solve
+
+- **Changed**
+  - [`pipeline/tonal_stars.py`](src/astromosaic/pipeline/tonal_stars.py): the overlap pairs are measured on four threads, and the search windows use plain medians (they are wholly valid) instead of `nanmedian`. Geometry calls hold a lock, because a WCS-backed geometry is not safe to share between threads.
+  - [`photometry/tonal.py`](src/astromosaic/photometry/tonal.py): the damped Gauss-Newton step uses a Cholesky solve; on this machine `np.linalg.solve` spent 10–20 ms on a 220 × 220 system in OpenBLAS threading against 0.3 ms.
+- **Checked**
+  - `panaroma1`: star pairs 19.4 → 2.5 s, the solve 12.6 → 8.0 s in the preview (2.4 s alone; the rest is contention with the tile threads that run at the same time), the tonal step 33 → 14 s and the preview 37 → 18 s. Seam steps and gains are unchanged.
+  - Full suite: 504 passed, 40 skipped; Ruff and mypy (`src`) pass.
+- **Next** R5a: persistence of the solution, toggles and CLI flags, the report.
 
 ## Entry Template
 

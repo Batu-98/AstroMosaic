@@ -29,7 +29,7 @@ from time import perf_counter
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import sparse
+from scipy import linalg, sparse
 
 type FloatArray = NDArray[np.float64]
 type IntArray = NDArray[np.int64]
@@ -877,8 +877,11 @@ def _robust_solve(model: _Model, start: FloatArray) -> FloatArray:
         improved = False
         while damping < 1e12:
             try:
-                step = np.linalg.solve(normal + damping * np.diag(diagonal), -gradient)
-            except np.linalg.LinAlgError:
+                # The damped normal matrix is symmetric positive definite; a Cholesky
+                # solve is also far faster here than np.linalg.solve (OpenBLAS threads).
+                factor = linalg.cho_factor(normal + damping * np.diag(diagonal), check_finite=False)
+                step = linalg.cho_solve(factor, -gradient, check_finite=False)
+            except (np.linalg.LinAlgError, linalg.LinAlgError):
                 damping *= 10
                 continue
             trial = x + step
