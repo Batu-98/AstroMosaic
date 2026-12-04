@@ -321,3 +321,64 @@ def test_unknown_or_early_workflow_and_mask_state_are_refused(
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError):
         load_project(path)
+
+
+def _smoke_project(tmp_path: Path, count: int = 2) -> Path:
+    panels = []
+    for number in range(count):
+        source = tmp_path / f"panel{number}.fits"
+        write_smoke_panel(source)
+        panels.append(ProjectPanel(FileReference.capture(source)))
+    path = tmp_path / "Night.astromosaic"
+    save_project(path, MosaicProject(tuple(panels)))
+    return path
+
+
+def test_cli_set_role_and_mode_save_manifest_16(tmp_path: Path) -> None:
+    from astromosaic.cli import main
+
+    path = _smoke_project(tmp_path)
+    roles, mode = tmp_path / "Roles.astromosaic", tmp_path / "Mode.astromosaic"
+    assert main(["project", "set-role", str(path), "-o", str(roles), "--panel", "2=ground"]) == 0
+    assert [p.role for p in load_project(roles).panels] == ["sky", "ground"]
+    assert main(["project", "set-mode", str(roles), "-o", str(mode), "sky-ground"]) == 0
+    assert load_project(mode).workflow == "sky-ground"
+    assert json.loads(mode.read_text(encoding="utf-8"))["version"] == 16
+
+
+def test_cli_auto_masks_reports_roles_and_states(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import numpy as np
+    import tifffile
+
+    from astromosaic.cli import main
+
+    rng = np.random.default_rng(3)
+    y, x = np.mgrid[0:250, 0:384]
+    sky = 1000 + rng.normal(0, 25, y.shape)
+    stars = rng.random(y.shape) < 0.01
+    sky[stars] += rng.uniform(200, 3000, int(stars.sum()))
+    sky[y > 190 + 10 * np.sin(x / 25)] = 150
+    source = tmp_path / "mixed.tiff"
+    tifffile.imwrite(
+        source, np.repeat((sky / 4000)[..., None], 3, axis=2).astype(np.float32), photometric="rgb"
+    )
+    path = tmp_path / "Mixed.astromosaic"
+    save_project(path, MosaicProject((ProjectPanel(FileReference.capture(source)),)))
+    out = tmp_path / "Masked.astromosaic"
+    assert main(["project", "auto-masks", str(path), "-o", str(out), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["panels"] == [{"panel": 1, "role": "sky-ground", "mask": "auto"}]
+    assert report["problems"] == []
+    assert load_project(out).panels[0].mask_status == "auto"
+
+
+def test_cli_set_role_rejects_a_missing_panel(tmp_path: Path) -> None:
+    from astromosaic.cli import main
+
+    path = _smoke_project(tmp_path)
+    out = tmp_path / "Out.astromosaic"
+    assert main(["project", "set-role", str(path), "-o", str(out), "--panel", "9=sky"]) == 1
+    assert main(["project", "set-role", str(path), "-o", str(out), "--panel", "1=trees"]) == 1
+    assert not out.exists()

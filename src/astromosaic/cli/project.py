@@ -138,6 +138,23 @@ def add_project_commands(parser: ArgumentParser) -> None:
         _add_photo_options(command)
     for command in (validate, export, photo):
         command.add_argument("--band", metavar="FILTER", help="Select one saved sky band.")
+    set_mode = commands.add_parser("set-mode", help="Save the working mode in a project copy.")
+    set_role = commands.add_parser("set-role", help="Save panel roles in a project copy.")
+    set_role.add_argument(
+        "--panel",
+        action="append",
+        required=True,
+        metavar="PANEL=ROLE",
+        help="Give a one-based panel the role sky, sky-ground or ground.",
+    )
+    auto_masks = commands.add_parser(
+        "auto-masks", help="Estimate sky masks for panels with ground and save a copy."
+    )
+    auto_masks.add_argument("--progress", action="store_true", help="Report panel counts.")
+    for command in (set_mode, set_role, auto_masks):
+        command.add_argument("path", type=Path, help="Saved .astromosaic project.")
+        command.add_argument("-o", "--output", required=True, type=Path, help="A new project path.")
+    set_mode.add_argument("mode", choices=("simple", "sky-ground"), help="Working mode.")
     fit = commands.add_parser(
         "fit-foreground", help="Fit terrain control points and optionally save the alignment."
     )
@@ -156,6 +173,9 @@ def add_project_commands(parser: ArgumentParser) -> None:
         settings,
         fit,
         derived,
+        set_mode,
+        set_role,
+        auto_masks,
     ):
         command.add_argument("--json", action="store_true", help="Emit a versioned JSON result.")
 
@@ -471,6 +491,70 @@ def _prepare_copy(arguments: Namespace, result: dict[str, object], job: JobConte
     return f"{message} Saved project copy."
 
 
+_ROLE_NAMES = {"sky": "Sky", "sky-ground": "Sky + Ground", "ground": "Ground"}
+
+
+def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:
+    """Save the working mode, panel roles or automatic sky masks in a project copy."""
+    from typing import cast
+
+    from astromosaic.core.masks import PanelRole
+    from astromosaic.pipeline.sky_ground import apply_mask_estimates, estimate_panel_masks
+    from astromosaic.storage.project import load_project, save_project
+
+    destination: Path = arguments.output
+    result["output"] = str(destination)
+    if destination.suffix.lower() != ".astromosaic":
+        raise ValueError("The project filename must end in .astromosaic.")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"The output file already exists: {destination}")
+    job.check_cancelled()
+    project = load_project(arguments.path)
+    action = arguments.project_command
+    lines: list[str] = []
+    if action == "set-mode":
+        project = replace(project, workflow=arguments.mode)
+        message = f"Set the working mode to {arguments.mode}."
+    elif action == "set-role":
+        roles = panel_assignments(arguments.panel, len(project.panels), "ROLE")
+        if any(role not in _ROLE_NAMES for role in roles.values()):
+            raise ValueError("Each panel role must be sky, sky-ground or ground.")
+        panels = list(project.panels)
+        for index, role in roles.items():
+            panels[index] = panels[index].with_role(cast(PanelRole, role))
+        project = replace(project, panels=tuple(panels))
+        message = f"Set the role of {len(roles)} panel(s)."
+    else:
+        # Panels the user marked Sky keep no mask; every other panel is estimated.
+        indices = [
+            index
+            for index, panel in enumerate(project.panels)
+            if not (panel.role == "sky" and panel.role_manual)
+        ]
+        estimate_job = with_render_reporting(
+            job,
+            arguments.progress,
+            lambda done, total: _foreground_progress(done, total, arguments.json),
+        )
+        estimates, problems = estimate_panel_masks(project, indices, estimate_job)
+        if indices and not estimates:
+            raise ValueError("No panel could be read. " + " ".join(problems))
+        project = apply_mask_estimates(project, estimates)
+        result["problems"] = list(problems)
+        lines = list(problems)
+        message = f"Estimated sky masks for {len(estimates)} panel(s)."
+    result["panels"] = [
+        {"panel": number, "role": panel.role, "mask": panel.mask_status}
+        for number, panel in enumerate(project.panels, start=1)
+    ]
+    lines += [
+        f"Panel {number}: {_ROLE_NAMES[panel.role]} · mask {panel.mask_status or 'none'}"
+        for number, panel in enumerate(project.panels, start=1)
+    ]
+    save_project(destination, project, context=job)
+    return "\n".join([*lines, f"{message} Saved project copy."])
+
+
 def _write_event(event: str, **fields: object) -> None:
     payload = {"schema_version": _REPORT_VERSION, "event": event, **fields}
     print(json.dumps(payload, sort_keys=True), file=sys.stderr, flush=True)
@@ -732,6 +816,8 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 save_project(arguments.output, project, context=job)
                 result.update(output=str(arguments.output), panels=len(project.panels))
                 message = f"Saved photo settings to {arguments.output}."
+            elif action in {"set-mode", "set-role", "auto-masks"}:
+                message = _sky_ground_copy(arguments, result, job)
             elif action in {
                 "relink",
                 "solve",
