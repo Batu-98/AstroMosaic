@@ -15,6 +15,10 @@ FOREGROUND = 2
 MASK_EDGE = 384
 ForegroundTag = Literal["sky-only", "mixed"]
 ForegroundSuggestion = Literal["sky-only", "uncertain", "mixed"]
+PanelRole = Literal["sky", "sky-ground", "ground"]
+MaskState = Literal["auto", "review", "edited"]
+MaskStatus = Literal["auto", "review", "edited", "missing"]
+Workflow = Literal["simple", "sky-ground"]
 
 
 def bounded_grid(size: tuple[int, int], edge: int) -> tuple[int, int]:

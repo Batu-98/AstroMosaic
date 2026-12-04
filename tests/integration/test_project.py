@@ -214,3 +214,110 @@ def test_guides_round_trip_in_manifest_version_15(tmp_path: Path) -> None:
         path.write_text(json.dumps(plain), encoding="utf-8")
         with pytest.raises(ValueError, match="Invalid project manifest"):
             load_project(path)
+
+
+def _mixed_panel(tmp_path: Path, name: str = "panel.fits") -> ProjectPanel:
+    source = tmp_path / name
+    write_smoke_panel(source)
+    return ProjectPanel(FileReference.capture(source))
+
+
+def test_panel_role_follows_sky_flag_and_override(tmp_path: Path) -> None:
+    panel = _mixed_panel(tmp_path)
+    assert panel.role == "sky" and not panel.role_manual
+    assert replace(panel, foreground_suggestion="uncertain").role == "sky-ground"
+    assert replace(panel, foreground_suggestion="mixed").role == "sky-ground"
+    ground = panel.with_role("ground")
+    assert (ground.include_sky, ground.foreground_override, ground.role) == (
+        False, "mixed", "ground"
+    )
+    assert ground.role_manual
+    back = ground.with_role("sky")
+    assert (back.include_sky, back.foreground_override, back.role_manual) == (
+        True, "sky-only", True
+    )
+    both = panel.with_role("sky-ground")
+    assert (both.include_sky, both.foreground_override, both.role) == (True, "mixed", "sky-ground")
+
+
+def test_mask_status_reports_missing_auto_and_edited(tmp_path: Path) -> None:
+    from astromosaic.core.masks import SourceMask
+
+    panel = _mixed_panel(tmp_path).with_role("sky-ground")
+    assert panel.mask_status == "missing"
+    mask = SourceMask((4, 2), bytes([1, 1, 1, 1, 2, 2, 2, 2]))
+    assert replace(panel, source_mask=mask, mask_state="review").mask_status == "review"
+    assert replace(panel, source_mask=mask, mask_state="auto").mask_status == "auto"
+    assert replace(panel, source_mask=mask).mask_status == "edited"
+    assert panel.with_role("sky").mask_status is None
+
+
+def test_ground_role_leaves_the_sky_inputs(tmp_path: Path) -> None:
+    first, second = _mixed_panel(tmp_path, "a.fits"), _mixed_panel(tmp_path, "b.fits")
+    project = MosaicProject((first, second))
+    assert project.sky_indices() == (0, 1)
+    changed = replace(project, panels=(first.with_role("ground"), second))
+    assert changed.sky_indices() == (1,)
+    restored = replace(changed, panels=(changed.panels[0].with_role("sky"), second))
+    assert restored.sky_indices() == (0, 1)
+
+
+def test_workflow_and_mask_state_round_trip_in_manifest_16(tmp_path: Path) -> None:
+    from astromosaic.core.masks import SourceMask
+
+    source = tmp_path / "panel.fits"
+    write_smoke_panel(source)
+    mask = SourceMask((4, 2), bytes([1, 1, 1, 1, 2, 2, 2, 2]))
+    panel = replace(
+        ProjectPanel(FileReference.capture(source)).with_role("sky-ground"),
+        source_mask=mask,
+        mask_state="review",
+    )
+    project = MosaicProject((panel,), workflow="sky-ground")
+    path = tmp_path / "Layers.astromosaic"
+    save_project(path, project)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] == 16
+    assert data["workflow"] == "sky-ground"
+    assert data["panels"][0]["mask_state"] == "review"
+    assert load_project(path) == project
+
+
+def test_default_project_keeps_its_manifest_version(tmp_path: Path) -> None:
+    source = tmp_path / "panel.fits"
+    write_smoke_panel(source)
+    project = MosaicProject((ProjectPanel(FileReference.capture(source)),))
+    path = tmp_path / "Plain.astromosaic"
+    save_project(path, project)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] <= 15
+    assert "workflow" not in data and "mask_state" not in data["panels"][0]
+    loaded = load_project(path)
+    assert loaded.workflow == "simple" and loaded.panels[0].mask_state is None
+
+
+@pytest.mark.parametrize(
+    ("version", "key", "value"),
+    [
+        (16, "workflow", "both"),
+        (16, "mask_state", "guessed"),
+        (15, "workflow", "sky-ground"),
+        (15, "mask_state", "auto"),
+    ],
+)
+def test_unknown_or_early_workflow_and_mask_state_are_refused(
+    tmp_path: Path, version: int, key: str, value: str
+) -> None:
+    source = tmp_path / "panel.fits"
+    write_smoke_panel(source)
+    path = tmp_path / "Bad.astromosaic"
+    save_project(path, MosaicProject((ProjectPanel(FileReference.capture(source)),)))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["version"] = version
+    if key == "workflow":
+        data["workflow"] = value
+    else:
+        data["panels"][0]["mask_state"] = value
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_project(path)

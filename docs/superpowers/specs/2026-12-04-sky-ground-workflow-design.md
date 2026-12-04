@@ -122,12 +122,12 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 
 **Storage**
 
-- One explicit field per panel: `role: "sky" | "sky-ground" | "ground"`, plus `role_source: "auto" | "manual"`.
-- It replaces the meaning now spread over `include_sky`, `foreground_override` and the presence of labels in `source_mask`.
-- Migration of older projects:
+- The role is derived from the existing panel fields rather than stored twice (decided in the S1 plan):
   - `include_sky = False` → *Ground*.
-  - A mask with both labels → *Sky + Ground*.
-  - Otherwise → *Sky*.
+  - Otherwise, a sky-only or unchecked tag → *Sky*.
+  - Otherwise → *Sky + Ground*.
+- A role is *manual* when the user set an override (`foreground_override`) or turned the panel into *Ground*. Choosing a role writes those two fields, so *Simple* mode reads the same meaning it reads today.
+- The only new panel field is the mask state (`auto`, `review`, or none for edited and legacy masks), together with the project's `workflow`. Both are saved in manifest version 16.
 
 **Colors**
 
