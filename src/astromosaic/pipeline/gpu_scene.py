@@ -61,6 +61,7 @@ class GpuPanel:
     source_spacing: float = 0.0
     finer: tuple[GpuLevel, ...] = ()
     warp: PanelWarp | None = None
+    feather: float = 0.0  # source pixels; see `pipeline.feather`
 
     @property
     def nbytes(self) -> int:
