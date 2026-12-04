@@ -10,12 +10,17 @@ solution.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from math import hypot
+from pathlib import Path
 from threading import Lock
+from typing import Any
+from uuid import uuid4
 
 import numpy as np
 from numpy.typing import NDArray
@@ -25,6 +30,7 @@ from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry, geometr
 from astromosaic.io.decode_cache import CacheLevel
 from astromosaic.photometry import SkyWeight, TonalTerms
 from astromosaic.photometry.tonal import (
+    PairFit,
     TonalProblem,
     TonalSamples,
     TonalSolution,
@@ -313,15 +319,116 @@ def panel_terms(
     return result
 
 
+# Bump when the solver or the samples change, so stored solutions are not reused.
+_STORE_VERSION = "tonal-v1"
+_PAIR_FIELDS = ("first", "second", "training", "held_out", "robust_residual", "down_weighted")
+
+
+def _store_path(store: Path, key: tuple[object, ...]) -> Path:
+    digest = sha256(repr((_STORE_VERSION, key)).encode("utf-8")).hexdigest()
+    return store / f"{digest}.npz"
+
+
+def save_solution(path: Path, solution: TonalSolution) -> None:
+    """Write a solution as plain arrays; a later reader rebuilds it without pickles."""
+    pairs = solution.pairs
+    channels = solution.log_gain.shape[1] if solution.log_gain.ndim == 2 else 1
+    meta = {
+        "gradient_order": solution.gradient_order,
+        "references": list(solution.references),
+        "notes": list(solution.notes),
+        "scale": solution.scale,
+        "noise": solution.noise,
+        "training_samples": solution.training_samples,
+        "star_pairs": solution.star_pairs,
+        "seconds": solution.seconds,
+    }
+    arrays: dict[str, Any] = {
+        "log_gain": solution.log_gain,
+        "offset": solution.offset,
+        "gradient": solution.gradient,
+        "vignetting": solution.vignetting,
+        "vignetting_constrained": solution.vignetting_constrained,
+        "gradient_constrained": solution.gradient_constrained,
+        "component": solution.component,
+        "lens_groups": solution.lens_groups,
+        "pair_before": np.array([pair.before_step for pair in pairs]).reshape(-1, channels),
+        "pair_after": np.array([pair.after_step for pair in pairs]).reshape(-1, channels),
+        **{
+            f"pair_{name}": np.array([getattr(pair, name) for pair in pairs])
+            for name in _PAIR_FIELDS
+        },
+        "meta": np.array(json.dumps(meta)),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f".{path.stem}.{uuid4().hex}.npz")
+    try:
+        np.savez(partial, **arrays)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def load_solution(path: Path) -> TonalSolution | None:
+    """A stored solution, or None when it is missing or unreadable."""
+    try:
+        with np.load(path, allow_pickle=False) as data:
+            meta = json.loads(str(data["meta"]))
+            count = data["pair_first"].size
+            pairs = tuple(
+                PairFit(
+                    int(data["pair_first"][i]),
+                    int(data["pair_second"][i]),
+                    int(data["pair_training"][i]),
+                    int(data["pair_held_out"][i]),
+                    np.array(data["pair_before"][i], dtype=np.float64),
+                    np.array(data["pair_after"][i], dtype=np.float64),
+                    float(data["pair_robust_residual"][i]),
+                    bool(data["pair_down_weighted"][i]),
+                )
+                for i in range(count)
+            )
+            return TonalSolution(
+                log_gain=np.array(data["log_gain"], dtype=np.float64),
+                offset=np.array(data["offset"], dtype=np.float64),
+                gradient=np.array(data["gradient"], dtype=np.float64),
+                gradient_order=int(meta["gradient_order"]),
+                vignetting=np.array(data["vignetting"], dtype=np.float64),
+                vignetting_constrained=np.array(data["vignetting_constrained"], dtype=np.bool_),
+                gradient_constrained=np.array(data["gradient_constrained"], dtype=np.bool_),
+                component=np.array(data["component"], dtype=np.int64),
+                references=tuple(int(item) for item in meta["references"]),
+                pairs=pairs,
+                notes=tuple(str(item) for item in meta["notes"]),
+                scale=float(meta["scale"]),
+                noise=float(meta["noise"]),
+                training_samples=int(meta["training_samples"]),
+                star_pairs=int(meta["star_pairs"]),
+                seconds=float(meta["seconds"]),
+                lens_groups=np.array(data["lens_groups"], dtype=np.int64),
+            )
+    except (OSError, KeyError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
 # Previews repeat the solve for every view; it depends only on the panels and settings.
 _cache_lock = Lock()
 _cached: tuple[tuple[object, ...], TonalSolution, list[SkyEstimate | None]] | None = None
 
 
 def fit_tonal(
-    panels: Sequence[TonalPanel], settings: TonalSettings, context: JobContext
+    panels: Sequence[TonalPanel],
+    settings: TonalSettings,
+    context: JobContext,
+    *,
+    store: Path | None = None,
 ) -> tuple[list[TonalTerms | None], TonalSolution]:
-    """Solve the joint tonal model over the panels' overlaps and return their terms."""
+    """Solve the joint tonal model over the panels' overlaps and return their terms.
+
+    With ``store`` (a folder of rebuildable files), a solution for the same panels,
+    geometry and settings is read from there instead of solved again, also after a
+    restart; a changed panel, mask or alignment changes the key, so it is not reused.
+    """
     global _cached
     key = (
         settings,
@@ -333,8 +440,14 @@ def fit_tonal(
     )  # fmt: skip
     with _cache_lock:
         hit = _cached if _cached is not None and _cached[0] == key else None
+    stored = load_solution(_store_path(store, key)) if hit is None and store is not None else None
     if hit is not None:
         solution, skies = hit[1], hit[2]
+    elif stored is not None and stored.log_gain.shape[0] == len(panels):
+        solution = stored
+        skies = estimate_skies(panels, context)
+        with _cache_lock:
+            _cached = (key, solution, skies)
     else:
         if context.on_stage is not None:
             context.on_stage("tonal-samples")
@@ -363,6 +476,11 @@ def fit_tonal(
         context.check_cancelled()
         with _cache_lock:
             _cached = (key, solution, skies)
+        if store is not None:
+            try:
+                save_solution(_store_path(store, key), solution)
+            except OSError:
+                pass  # the store only saves time; the solve itself succeeded
     return panel_terms(solution, panels, skies), solution
 
 
@@ -450,9 +568,7 @@ def tonal_report(solution: TonalSolution) -> TonalReport:
             )
             for pair in solution.pairs
         ),
-        gains=tuple(
-            round(float(np.mean(np.exp(row))), 5) for row in np.asarray(solution.log_gain)
-        ),
+        gains=tuple(round(float(np.mean(np.exp(row))), 5) for row in np.asarray(solution.log_gain)),
         references=tuple(reference + 1 for reference in solution.references),
         corner_vignetting_percent=corners,
         star_pairs=solution.star_pairs,

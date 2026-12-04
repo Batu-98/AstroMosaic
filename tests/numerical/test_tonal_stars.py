@@ -1,8 +1,9 @@
 """Star flux pairs for the R5a tonal solve on two synthetic overlapping panels."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from math import cos, radians
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -152,3 +153,46 @@ def test_samples_skip_the_estimated_foreground() -> None:
     rows = (samples.first_uv[:, 1] + 1) / 2 * (_SIZE[1] - 1)
     assert samples.first.size > 30
     assert rows.max() < 600
+
+
+def test_stored_solutions_are_reused_until_the_panels_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import astromosaic.pipeline.tonal_fit as tonal_fit
+
+    rng = np.random.default_rng(9)
+    shift = 0.55 * _SIZE[0] * _SCALE / 3600 / cos(radians(20))
+    geometries = [_panel_geometry(150.0, 0.0), _panel_geometry(150.0 + shift, 4.0)]
+    stars = (
+        rng.uniform(149.5, 150.5 + shift, 600),
+        rng.uniform(16.7, 23.3, 600),
+        rng.uniform(2000, 40000, 600),
+    )
+    panels = []
+    for index, (geometry, gain) in enumerate(zip(geometries, (1.0, 1.2), strict=True)):
+        full, reduced = _levels(_render(geometry, stars, np.full(3, gain), rng))
+        panels.append(TonalPanel(str(index), reduced, geometry, *_SIZE, 0, full=full))
+    store = tmp_path / "tonal"
+    monkeypatch.setattr(tonal_fit, "_cached", None)  # the same keys as another test
+    _, solved = fit_tonal(panels, TonalSettings(), DEFAULT_JOB_CONTEXT, store=store)
+    assert len(list(store.glob("*.npz"))) == 1
+
+    # A new process has no memory cache; the stored solution replaces the solve.
+    monkeypatch.setattr(tonal_fit, "_cached", None)
+    monkeypatch.setattr(tonal_fit, "solve_tonal", None)  # fails if the solve runs
+    terms, loaded = fit_tonal(panels, TonalSettings(), DEFAULT_JOB_CONTEXT, store=store)
+    np.testing.assert_array_equal(loaded.log_gain, solved.log_gain)
+    np.testing.assert_array_equal(loaded.gradient, solved.gradient)
+    assert loaded.pairs[0].after_step.tolist() == solved.pairs[0].after_step.tolist()
+    assert loaded.references == solved.references and loaded.notes == solved.notes
+    assert terms[1] is not None
+
+    # Another panel key (a changed source or mask) misses the store and solves again.
+    monkeypatch.setattr(tonal_fit, "_cached", None)
+    changed = [panels[0], replace(panels[1], key="changed")]
+    with pytest.raises(TypeError):
+        fit_tonal(changed, TonalSettings(), DEFAULT_JOB_CONTEXT, store=store)
+    # An unreadable file counts as missing.
+    path = next(store.glob("*.npz"))
+    path.write_bytes(b"broken")
+    assert tonal_fit.load_solution(path) is None

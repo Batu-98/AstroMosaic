@@ -2097,6 +2097,27 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Not checked** The desktop window and the packaged build; `export-photo` of `panaroma1` needs a photo profile and photo panels still skip the tonal solve.
 - **Next** R5a: the persisted solution and its staleness rule; photo (ICC) panels.
 
+### 2026-12-04 - R5a: photo panels join the tonal solve
+
+- **Changed**
+  - [`pipeline/mosaic.py`](src/astromosaic/pipeline/mosaic.py), [`pipeline/photo_preparation.py`](src/astromosaic/pipeline/photo_preparation.py): on aligned projects with *Standard* brightness, photo (profile-managed) panels now go through the joint tonal solve as linear panels do. The photo fit keeps color and exposure and skips its brightness chain; each panel's exposure gain becomes its tonal gain prior, and the tonal gain replaces it in the correction.
+- **Checked**
+  - `astromosaic project export-photo data/panaroma1/panaroma1.astromosaic --photo-profile assume-srgb --tone preview`: 83 seams, 2,450 star pairs, 6.7 s solve; seam steps P50 2.3%, P95 5.9%, max 13.8%. The exported sky shows no panel edges (`output/r5a/photo-check-small.png`, not versioned). With a warm decode cache the export takes 33 s against 19 s with `--brightness off` (1.7×, above the 1.25× R5a target at this 2,625 × 2,630 output size); the first run took 4 min because it built the photo decode cache.
+  - Full suite: 505 passed, 40 skipped; Ruff and mypy (`src`) pass.
+- **Not checked** A focused test of the photo path with an aligned project; the desktop and the packaged build; the export time ratio at full resolution.
+- **Next** R5a: the persisted solution and its staleness rule; export time against the 1.25× target.
+
+### 2026-12-04 - R5a: stored tonal solutions
+
+- **Changed**
+  - [`pipeline/tonal_fit.py`](src/astromosaic/pipeline/tonal_fit.py): `fit_tonal(..., store=)` keeps each solution as plain arrays (`.npz`, no pickles) in `tonal/` beside the decode cache, named by a SHA-256 of the solver version, settings, panel cache keys (source, decode settings and saved masks), geometry (alignment), lens groups and gain priors. A later process reads it instead of sampling and solving again; only the sky weights are estimated again (about 2 s). A changed panel, mask or alignment gives another key, so a stale solution is never used; unreadable files count as missing, and the files are rebuildable cache, trimmed with the decode cache.
+  - Decision: the solution is kept as cache, not in the project manifest. It is derived from the panels and settings the manifest already records, it is rebuilt when missing, and keeping it out of the manifest keeps saves small and avoids a manifest version for derived data. This meets the R5a persistence criterion (survives save and reopen, stale on panel, mask or alignment changes) without the desktop having to carry the solution into the project.
+- **Checked**
+  - `panaroma1` preview in two processes: 14.4 s with the solve, 5.1 s with the stored solution (tonal step 11.0 → 2.5 s), the same seam steps. Photo export: 30 s with the solve, 22 s with the stored solution against 19 s without brightness matching (1.16×, within the 1.25× target).
+  - New test: a stored solution replaces the solve in a fresh process, matches the solved arrays, is missed when a panel key changes, and a broken file counts as missing. Full suite: 506 passed, 40 skipped; Ruff and mypy (`src`) pass.
+- **Not checked** The desktop and the packaged build.
+- **Next** R5a: the remaining acceptance items on real data (the 1% seam target, Test1 and the 12-panel set); then R5b seams and blending.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:

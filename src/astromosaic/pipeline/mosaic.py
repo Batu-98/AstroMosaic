@@ -689,21 +689,26 @@ def _apply_tonal(
             except (OSError, ValueError):
                 return panels, None
         descriptor = source.descriptor
+        # An exposure gain (photo metadata or manual EV) is the panel's gain prior; the
+        # tonal gain then replaces it.
+        exposure = panel.correction.gain if panel.correction is not None else 1.0
         tonal_panels.append(
             TonalPanel(
                 source.key, source.level_for(DEFAULT_LEVEL), panel.geometry,
                 descriptor.width, descriptor.height,
                 0 if isinstance(panel.geometry, CameraGeometry) else -1,
+                log_gain_prior=float(np.log(exposure)) if exposure > 0 else 0.0,
                 full=source.levels[0],
                 find_sky=source.sky_mask_fingerprint is None,
             )
         )
-    terms, solution = fit_tonal(tonal_panels, settings, context)
+    # Solutions are kept beside the decode cache, which already holds the panels' levels.
+    terms, solution = fit_tonal(tonal_panels, settings, context, store=cache.root / "tonal")
     result = []
     for panel, term in zip(panels, terms, strict=True):
         if term is not None:
             base = panel.correction if panel.correction is not None else PanelCorrection()
-            panel = replace(panel, correction=replace(base, tonal=term))
+            panel = replace(panel, correction=replace(base, gain=1.0, tonal=term))
         result.append(panel)
     return result, solution
 
@@ -1321,8 +1326,13 @@ def _prepare_mosaic(
 
         if photo and crop.width * crop.height * 8 > spec.max_output_bytes:
             raise ValueError("The photo TIFF exceeds the configured output byte limit.")
+        # On aligned projects the joint tonal solve replaces the photo brightness fit; the
+        # photo fit keeps color and exposure, which become the tonal gain priors.
+        joint_tonal = tonal is not None and bool(cameras) and len(panels) > 1
         if photo_panels:
-            corrections, photo_report = photo_preparation.fit(photo_panels, spec, target, context)
+            corrections, photo_report = photo_preparation.fit(
+                photo_panels, spec, target, context, brightness="off" if joint_tonal else None
+            )
             panels = [
                 replace(panel, source=item.source, correction=correction)
                 for panel, item, correction in zip(panels, photo_panels, corrections, strict=True)
@@ -1378,7 +1388,7 @@ def _prepare_mosaic(
                 panels, paths, sky.inputs, spec, context, pyramid=intent == "preview"
             )
         tonal_solution = None
-        if tonal is not None and cameras and not photo_panels and len(panels) > 1:
+        if tonal is not None and joint_tonal:
             panels, tonal_solution = _apply_tonal(
                 panels, paths, sky.inputs, spec, tonal, context
             )

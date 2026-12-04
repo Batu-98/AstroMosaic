@@ -12,7 +12,12 @@ from astromosaic.geometry import PanelGeometry
 from astromosaic.geometry.camera_sky import SkyGeometry
 from astromosaic.io import PanelSource
 from astromosaic.photometry import PanelCorrection
-from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings, validate_photo_ev
+from astromosaic.photometry.photo_settings import (
+    BrightnessMode,
+    PhotoProfile,
+    PhotoSettings,
+    validate_photo_ev,
+)
 from astromosaic.pipeline.photo_color import PhotoTileSource, resolve_photo_profile
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport, prepare_photo_fit
 
@@ -119,8 +124,13 @@ class PhotoPreparation:
         spec: RenderSpec,
         target: PanelGeometry,
         context: JobContext,
+        *,
+        brightness: BrightnessMode | None = None,
     ) -> tuple[list[PanelCorrection | None], PhotoReport]:
+        """Fit color, exposure and brightness; ``brightness`` overrides the setting."""
         settings = self._inputs.settings
+        if brightness is not None:
+            settings = replace(settings, brightness=brightness)
         if spec.crop is not None and settings.brightness != "off":
             target = replace(spec, crop=None).output_geometry()
         return prepare_photo_fit(
