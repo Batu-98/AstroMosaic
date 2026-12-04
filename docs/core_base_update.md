@@ -297,7 +297,7 @@ Section 9 reuses these values for the seam badges.
 - Run the foreground layer through the new renderer: decode cache, warp maps, parallel tiles and multiband blending between foreground panels.
 - Improve the horizon transition: a feathered seam along the mask boundary, with edge-aware refinement of the mask near trees and mountain ridges as a later item.
 - The foreground can use the same lens group intrinsics as the sky, because the lens is the same. This gives terrain alignment a better start.
-- Tie the ground to the sky through the capture times: on a tripod the ground rotation of each panel is its sky rotation turned about the celestial pole by the sidereal angle since the reference capture. Only the pole direction is unknown, from a plate-solved anchor or fitted from ground matches. On `pano16-denoise` this removes the 15–32 px doubled ridge. [Q-055](../questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)
+- Stitch the ground on its own, as rotations on the same sphere fitted to masked ground matches, and place it over the sky with one layer rotation that the user can fine-tune. Capture times are not used (owner decision, 2026-12-04). [Sky and ground workflow design](superpowers/specs/2026-12-04-sky-ground-workflow-design.md) · [Q-055](../questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)
 
 ## 9. Desktop workflow
 
