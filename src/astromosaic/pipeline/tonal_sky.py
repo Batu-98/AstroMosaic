@@ -54,7 +54,9 @@ def _stars(
     return structured, density < 0.5 / _EMPTY_WINDOW**2
 
 
-def _foreground(pixels: NDArray[np.floating], valid: NDArray[np.bool_]) -> NDArray[np.bool_] | None:
+def foreground_cells(
+    pixels: NDArray[np.floating], valid: NDArray[np.bool_]
+) -> NDArray[np.bool_] | None:
     """Foreground cues before dilation; None when the level is too small to judge."""
     luma = np.asarray(pixels, dtype=np.float64)
     if luma.ndim == 3:
@@ -114,7 +116,7 @@ def sky_estimate(
     terms fade out over a few reduced pixels instead of stepping at the edge.
     """
     valid = np.asarray(valid, dtype=np.bool_)
-    foreground = _foreground(pixels, valid)
+    foreground = foreground_cells(pixels, valid)
     if foreground is None:
         return valid.copy(), np.full(valid.shape, 255, dtype=np.uint8)
     mask = _open_sky(foreground, _DILATION) & valid
