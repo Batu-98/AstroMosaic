@@ -1,0 +1,128 @@
+"""Sky pixels for the R5a tonal samples, found on a reduced decode-cache level.
+
+Overlap samples on trees, buildings or the ground do not follow the sky model: the
+foreground stays fixed while the sky turns between exposures, and lit trees differ
+from frame to frame. Without a saved sky mask, a panel's foreground is estimated
+from two cues on the 8× level:
+
+* structure that survives a 3 × 3 median: stars are single pixels at this level and
+  vanish, while foliage, branches and horizon edges remain;
+* no stars at all over a wide window, and dark pixels along its edge: dark ground
+  and tree silhouettes.
+
+Small or enclosed sky islands inside the foreground are dropped. A dilated mask selects the
+samples; a feathered weight lets the renderers apply the sky offsets and gradients to the
+sky only.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.ndimage import binary_dilation, gaussian_filter, label, median_filter, uniform_filter
+
+_STAR_MEDIAN = 3  # removes stars, single pixels at the 8× level; 5 leaves dark trees open
+_STRUCTURE_MEDIAN = 7
+_STRUCTURE_LIMIT = 1.2  # star-free structure, in sky noise; open sky is about 0.4
+_CALM_LIMIT = 1.5  # first pass, in the noise of the whole level
+_PEAK_SIGMA = 5.0
+_STRUCTURE_WINDOW = 9
+_EMPTY_WINDOW = 31  # pixels at the 8× level (about 250 source pixels)
+_DILATION = 4  # margin of the sample mask
+_FEATHER = 1.5  # reduced pixels; softens the edge of the render weight
+_DARK_FRACTION = 0.6  # of the median sky level, next to star-free ground
+_MIN_ISLAND = 0.02  # sky components smaller than this fraction of the level are dropped
+_MAX_ENCLOSED = 0.1  # the same for components that do not reach the frame edge
+
+
+def _spread(values: NDArray[np.float64]) -> float:
+    return max(1.4826 * float(np.median(np.abs(values))), 1e-12)
+
+
+def _stars(
+    residual: NDArray[np.float64],
+    structure: NDArray[np.float64],
+    valid: NDArray[np.bool_],
+    noise: float,
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Structured pixels, and pixels without a star in a wide window around them."""
+    structured = structure > _STRUCTURE_LIMIT * noise
+    # Stars count only where it is calm; edges and foliage also leave single-pixel peaks.
+    peaks = (residual > _PEAK_SIGMA * noise) & valid & ~structured
+    # A window mean below half a peak is empty; it absorbs the filter's rounding.
+    density = uniform_filter(peaks.astype(np.float64), _EMPTY_WINDOW, mode="nearest")
+    return structured, density < 0.5 / _EMPTY_WINDOW**2
+
+
+def _foreground(pixels: NDArray[np.floating], valid: NDArray[np.bool_]) -> NDArray[np.bool_] | None:
+    """Foreground cues before dilation; None when the level is too small to judge."""
+    luma = np.asarray(pixels, dtype=np.float64)
+    if luma.ndim == 3:
+        luma = luma.mean(axis=2)
+    if luma.shape[0] < _EMPTY_WINDOW or luma.shape[1] < _EMPTY_WINDOW or not valid.any():
+        return None
+    luma = np.where(valid, luma, np.median(luma[valid]))
+    smooth = median_filter(luma, size=_STAR_MEDIAN, mode="nearest")
+    residual = luma - smooth
+    structure = uniform_filter(
+        np.abs(smooth - median_filter(smooth, size=_STRUCTURE_MEDIAN, mode="nearest")),
+        _STRUCTURE_WINDOW,
+        mode="nearest",
+    )
+    # The noise of the whole level includes the foreground. Measure it again on the calm
+    # part, and once more on its starry part: dark ground is calm but quieter than sky.
+    noise = _spread(residual[valid])
+    calm = valid & (structure < _CALM_LIMIT * noise)
+    if calm.any():
+        noise = _spread(residual[calm])
+        _, starless = _stars(residual, structure, valid, noise)
+        if np.any(calm & ~starless):
+            noise = _spread(residual[calm & ~starless])
+    structured, empty = _stars(residual, structure, valid, noise)
+    foreground = structured | empty | ~valid
+    # A star-free window places the edge of dark ground only to within half its width;
+    # there, dark pixels belong to the ground too. Elsewhere darkness alone would also
+    # take the vignetted corners of a sky panel.
+    if empty.any() and np.any(~foreground):
+        level = float(np.median(smooth[~foreground]))
+        border = binary_dilation(empty, iterations=_EMPTY_WINDOW // 2 + 1)
+        foreground |= border & (smooth < _DARK_FRACTION * level)
+    return np.asarray(foreground, dtype=np.bool_)
+
+
+def _open_sky(foreground: NDArray[np.bool_], dilation: int) -> NDArray[np.bool_]:
+    sky = ~binary_dilation(foreground, iterations=dilation) if dilation else ~foreground
+    labels, count = label(sky)
+    if count:
+        sizes = np.bincount(labels.ravel(), minlength=count + 1)
+        edge = np.zeros(count + 1, dtype=np.bool_)
+        edge[np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1]))] = True
+        # Gaps inside trees are enclosed by foreground; open sky reaches the frame edge.
+        small = (sizes < _MIN_ISLAND * sky.size) | (~edge & (sizes < _MAX_ENCLOSED * sky.size))
+        small[0] = False
+        sky[small[labels]] = False
+    return np.asarray(sky, dtype=np.bool_)
+
+
+def sky_estimate(
+    pixels: NDArray[np.floating], valid: NDArray[np.bool_]
+) -> tuple[NDArray[np.bool_], NDArray[np.uint8]]:
+    """Open sky of a reduced level: a strict mask for samples and a soft render weight.
+
+    The mask keeps a margin around the foreground, so samples never touch it. The
+    weight (0 to 255) follows the foreground edge closely and is feathered, so the sky
+    terms fade out over a few reduced pixels instead of stepping at the edge.
+    """
+    valid = np.asarray(valid, dtype=np.bool_)
+    foreground = _foreground(pixels, valid)
+    if foreground is None:
+        return valid.copy(), np.full(valid.shape, 255, dtype=np.uint8)
+    mask = _open_sky(foreground, _DILATION) & valid
+    soft = gaussian_filter(_open_sky(foreground, 1).astype(np.float32), _FEATHER)
+    weight = np.clip(np.rint(255 * soft), 0, 255).astype(np.uint8)
+    return mask, weight
+
+
+def sky_pixels(pixels: NDArray[np.floating], valid: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """True where a reduced level shows open sky with a margin; shape of ``valid``."""
+    return sky_estimate(pixels, valid)[0]

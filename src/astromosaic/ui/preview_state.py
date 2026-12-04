@@ -9,6 +9,7 @@ from astromosaic.display import DisplayFrame
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.pipeline.photo_fit import PhotoReport
+from astromosaic.pipeline.tonal_fit import TonalReport
 from astromosaic.storage.project import Layer, MosaicProject
 
 
@@ -35,6 +36,7 @@ class PreviewResult:
     suggested_rotation: float | None = None
     photo: PhotoReport | None = None
     overview_edge: int = 0
+    tonal: TonalReport | None = None
     outlines: tuple[DetectorOutline, ...] = ()
 
 

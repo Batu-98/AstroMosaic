@@ -104,6 +104,7 @@ from astromosaic.pipeline.mosaic import (
 )
 from astromosaic.pipeline.mosaic import SkyPreflight as SkyPreflight
 from astromosaic.pipeline.refinement import RefinementSpec
+from astromosaic.pipeline.tonal_fit import TonalSettings
 
 _TAN_SCHEMA_VERSION = 4
 _PROJECTION_SCHEMA_VERSION = 5
@@ -116,6 +117,8 @@ _ALIGNMENT_SCHEMA_VERSION = 11
 _WIDE_PROJECTION_SCHEMA_VERSION = 12
 # Output rows run top-down (north first); earlier crops counted rows from the south edge.
 _TOP_DOWN_SCHEMA_VERSION = 13
+# The photo record may turn off the tonal solve's vignetting and gradient terms.
+_TONAL_SCHEMA_VERSION = 14
 _MAX_MANIFEST_BYTES = 4 * 1024**2
 type Layer = Literal["sky", "foreground", "composition"]
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
@@ -386,6 +389,7 @@ class _PanelInputs(TypedDict):
     refinement: RefinementSpec | None
     photo_inputs: NotRequired[PhotoInputs]
     cameras: NotRequired[dict[int, CameraGeometry]]
+    tonal: NotRequired[TonalSettings]
 
 
 def _check_reference(role: str, reference: FileReference, context: JobContext) -> None:
@@ -684,6 +688,12 @@ def _verified_inputs(
         # The bundle adjustment already registered the stars, so refinement is not repeated.
         inputs["cameras"] = cameras
         inputs["wcs_sidecars"] = {}
+        if project.photo_settings.brightness == "standard":
+            # R5a: the joint tonal solve applies to aligned nightscape projects.
+            settings = project.photo_settings
+            inputs["tonal"] = TonalSettings(
+                vignetting=settings.vignetting, gradient_order=1 if settings.gradient else 0
+            )
     if use_photo:
         inputs["photo_inputs"] = PhotoInputs(
             project.photo_settings,
@@ -1178,6 +1188,9 @@ def save_project(
         schema_version = _WIDE_PROJECTION_SCHEMA_VERSION
     if project.render.crop is not None:
         schema_version = _TOP_DOWN_SCHEMA_VERSION
+    tonal_terms = not project.photo_settings.vignetting or not project.photo_settings.gradient
+    if tonal_terms:
+        schema_version = _TONAL_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1198,6 +1211,10 @@ def save_project(
                 "profile": _encode_profile(project.photo_settings.profile, directory),
                 "exposure": project.photo_settings.exposure,
                 "brightness": project.photo_settings.brightness,
+                **({
+                    "vignetting": project.photo_settings.vignetting,
+                    "gradient": project.photo_settings.gradient,
+                } if tonal_terms else {}),
             }
         } if schema_version >= _PHOTO_SCHEMA_VERSION else {}),
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
@@ -1297,12 +1314,17 @@ def _decode_profile(value: object, directory: Path) -> PhotoProfile:
 def _decode_photo(value: object, directory: Path) -> PhotoSettings:
     record = _object(value)
     exposure, brightness = record["exposure"], record["brightness"]
+    vignetting, gradient = record.get("vignetting", True), record.get("gradient", True)
     if not isinstance(exposure, str) or not isinstance(brightness, str):
         raise ValueError("Invalid photo exposure or brightness setting.")
+    if not isinstance(vignetting, bool) or not isinstance(gradient, bool):
+        raise ValueError("Invalid photo vignetting or gradient setting.")
     return PhotoSettings(
         _decode_profile(record["profile"], directory),
         cast(ExposureMode, exposure),
         cast(BrightnessMode, brightness),
+        vignetting,
+        gradient,
     )
 
 
@@ -1553,7 +1575,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _TOP_DOWN_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _TONAL_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")

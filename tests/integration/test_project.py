@@ -154,3 +154,34 @@ def test_invalid_project_is_rejected(tmp_path: Path, field: str, value: object) 
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid project manifest"):
         load_project(path)
+
+
+def test_tonal_terms_round_trip_in_manifest_version_14(tmp_path: Path) -> None:
+    from astromosaic.photometry.photo_settings import PhotoSettings
+
+    source = tmp_path / "panel.fits"
+    write_smoke_panel(source)
+    project = MosaicProject(
+        (ProjectPanel(FileReference.capture(source)),),
+        photo_settings=PhotoSettings(vignetting=False),
+    )
+    path = tmp_path / "Night.astromosaic"
+    save_project(path, project)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] == 14
+    assert data["photo"]["vignetting"] is False and data["photo"]["gradient"] is True
+    assert load_project(path) == project
+    # Default terms keep the earlier manifest version and record.
+    path = tmp_path / "Default.astromosaic"
+    save_project(path, replace(project, photo_settings=PhotoSettings(brightness="off")))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] < 14 and "vignetting" not in data["photo"]
+    # The CLI saves the terms in a copy; a later call keeps what it does not name.
+    from astromosaic.cli import main
+
+    copy = tmp_path / "Copy.astromosaic"
+    assert main(["project", "set-photo", str(path), "-o", str(copy), "--no-gradient"]) == 0
+    assert load_project(copy).photo_settings == PhotoSettings(brightness="off", gradient=False)
+    again = tmp_path / "Again.astromosaic"
+    assert main(["project", "set-photo", str(copy), "-o", str(again), "--vignetting"]) == 0
+    assert load_project(again).photo_settings.gradient is False

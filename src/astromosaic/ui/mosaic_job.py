@@ -373,6 +373,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
             suggested_rotation=preview.suggested_rotation,
             photo=preview.photo,
             overview_edge=self.adaptive_edge or 0,
+            tonal=preview.tonal,
             outlines=preview.outlines,
         )
 
