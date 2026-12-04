@@ -1,0 +1,55 @@
+"""Open-sky estimation for the R5a tonal samples on a synthetic reduced level."""
+
+import numpy as np
+from scipy.ndimage import gaussian_filter
+
+from astromosaic.pipeline.tonal_sky import sky_pixels
+
+
+def _scene(
+    rng: np.random.Generator, *, foreground: bool = True
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    height, width = 250, 380
+    y, x = np.mgrid[0:height, 0:width]
+    radius = np.hypot(x - width / 2, y - height / 2) / np.hypot(width, height) * 2
+    sky = 1000 * (1 - 0.4 * radius**2) + rng.normal(0, 25, (height, width))
+    stars = rng.random((height, width)) < 0.01
+    sky[stars] += rng.uniform(200, 3000, int(stars.sum()))
+    mask = np.zeros((height, width), dtype=np.bool_)
+    if not foreground:
+        return np.repeat(sky[..., None], 3, axis=2).astype(np.float32), ~mask, mask
+    # Dark ground across the bottom: no stars, low level.
+    ground = y > 190 + 10 * np.sin(x / 25)
+    sky[ground] = 150 + rng.normal(0, 8, int(ground.sum()))
+    mask |= ground
+    # A lit tree: bright, structured foliage on a few-pixel scale.
+    tree = (x - 90) ** 2 / 40**2 + (y - 150) ** 2 / 70**2 < 1
+    foliage = gaussian_filter(rng.normal(0, 1, (height, width)), 1.5) * 1500 + 1800
+    sky[tree] = foliage[tree]
+    mask |= tree
+    pixels = np.repeat(sky[..., None], 3, axis=2).astype(np.float32)
+    return pixels, np.ones((height, width), dtype=np.bool_), mask
+
+
+def test_sky_pixels_drop_ground_and_lit_trees_but_keep_starry_sky() -> None:
+    pixels, valid, foreground = _scene(np.random.default_rng(7))
+    sky = sky_pixels(pixels, valid)
+
+    assert not np.any(sky & foreground)
+    open_sky = ~foreground
+    # The dilated edge around the foreground and the frame border cost a little sky.
+    assert sky[open_sky].mean() > 0.85
+
+
+def test_sky_pixels_keep_a_sky_only_panel() -> None:
+    pixels, valid, _ = _scene(np.random.default_rng(11), foreground=False)
+    sky = sky_pixels(pixels, valid)
+
+    assert sky.mean() > 0.95
+
+
+def test_sky_pixels_respect_invalid_pixels() -> None:
+    pixels, valid, _ = _scene(np.random.default_rng(13))
+    valid[:, :40] = False
+
+    assert not sky_pixels(pixels, valid)[:, :40].any()

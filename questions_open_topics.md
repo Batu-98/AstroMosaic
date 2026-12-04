@@ -293,6 +293,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Resolved Topics
 
+### Q-053 - Tonal sky terms on the foreground
+
+- **Status / priority** Open / P2
+- **Opened / updated** 2026-12-04
+- **Affected workflow** R5a tonal correction of aligned projects with *Standard* brightness, in previews and exports.
+- **Impact and evidence** Offsets and gradients are fitted on sky samples only (estimated sky mask, `pipeline/tonal_sky.py`) but apply to every pixel of a panel. On `panaroma1`, gradients allowed at a corner uncertainty of 2% lower the held-out seam steps from P50/P95 3.4%/10.0% to 2.0%/5.0%, but they extrapolate into the tree-filled corners: the median foreground blue rises from 200 to 540 (raw units; 293 with the gradients dropped) and the trees near the rim turn blue. The solver therefore keeps the strict limit (0.5%), which drops every `panaroma1` gradient. [Sky-only samples entry](progression.md#2026-12-04---r5a-sky-only-overlap-samples)
+- **Current assumption** Additive sky terms should follow the sky: weight offsets and gradients by a feathered sky mask in the CPU renderer and the GPU shader, or leave them out of the foreground layer once it exists (Section 9 of the reorientation plan).
+- **Next action / responsibility** Agent: carry the estimated or saved sky mask to the renderers as a reduced texture, weight the additive terms by it, then relax the gradient limit and compare the seams and the foreground color on `panaroma1`.
+- **Closure condition** `panaroma1` keeps its gradients (held-out seam P95 near 5%) while the foreground color stays within a few percent of the uncorrected panels.
+
 ### Q-052 - Sky grid rows are shown and saved top-down
 
 - **Status / priority** Resolved / P1

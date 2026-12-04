@@ -10,7 +10,9 @@ solution.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from math import hypot
 from threading import Lock
@@ -28,11 +30,13 @@ from astromosaic.photometry.tonal import (
     TonalSolution,
     solve_tonal,
 )
+from astromosaic.pipeline.tonal_sky import sky_pixels
 from astromosaic.pipeline.tonal_stars import measure_star_pairs
 
 type FloatArray = NDArray[np.float64]
 
 DEFAULT_LEVEL = 8  # decode-cache reduction used for samples
+_SKY_WORKERS = 4  # each holds one reduced level and a few filter buffers
 _SPACING_PX = 64  # source pixels between sample points
 _BLOCK_HALF = 2  # a (2h + 1)^2 block of reduced pixels per sample
 _PER_PAIR = 300  # samples kept per overlapping pair
@@ -60,6 +64,9 @@ class TonalPanel:
     group: int  # lens group; panels of one camera model share vignetting
     log_gain_prior: float = 0.0
     full: CacheLevel | None = None  # full-resolution level for star flux pairs
+    # Estimate the open sky on ``level`` and sample only there; off when a saved mask
+    # already removes the foreground.
+    find_sky: bool = False
 
     @property
     def center(self) -> tuple[float, float]:
@@ -102,7 +109,7 @@ def _footprint(panel: TonalPanel) -> tuple[FloatArray, float] | None:
 
 
 def _block_medians(
-    level: CacheLevel, x: FloatArray, y: FloatArray
+    level: CacheLevel, x: FloatArray, y: FloatArray, sky: NDArray[np.bool_] | None = None
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
     """Medians of the reduced-level blocks around source points; valid only when whole."""
     factor = level.factor
@@ -127,7 +134,8 @@ def _block_medians(
     rows = np.broadcast_to(row[indices, None, None] + steps[None, :, None], shape)
     columns = np.broadcast_to(column[indices, None, None] + steps[None, None, :], shape)
     rows, columns = rows.reshape(indices.size, -1), columns.reshape(indices.size, -1)
-    whole = np.all(np.asarray(level.valid[rows, columns], dtype=np.bool_), axis=1)
+    usable = level.valid if sky is None else sky
+    whole = np.all(np.asarray(usable[rows, columns], dtype=np.bool_), axis=1)
     pixels = np.asarray(level.pixels[rows, columns], dtype=np.float64)
     if pixels.ndim == 2:
         pixels = pixels[..., None]
@@ -135,6 +143,21 @@ def _block_medians(
     inside[indices] = whole
     values[~inside] = np.nan
     return values, inside
+
+
+def _sky_masks(panels: Sequence[TonalPanel], context: JobContext) -> list[NDArray[np.bool_] | None]:
+    """Open-sky masks on the sampled levels of panels that need one, a few at a time."""
+
+    def one(panel: TonalPanel) -> NDArray[np.bool_] | None:
+        context.check_cancelled()
+        if not panel.find_sky:
+            return None
+        level = panel.level
+        return sky_pixels(np.asarray(level.pixels), np.asarray(level.valid, dtype=np.bool_))
+
+    workers = max(1, min(_SKY_WORKERS, os.cpu_count() or 1, len(panels)))
+    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-sky") as pool:
+        return list(pool.map(one, panels))
 
 
 def sample_overlaps(
@@ -147,6 +170,7 @@ def sample_overlaps(
     if len(channels) != 1:
         raise ValueError("The tonal solve needs panels with the same channel layout.")
     count = channels.pop()
+    skies = _sky_masks(panels, context)
     parts: dict[str, list[NDArray[np.generic]]] = {
         key: [] for key in ("first", "second", "a", "b", "ua", "ub", "ra", "rb", "held")
     }
@@ -171,7 +195,7 @@ def sample_overlaps(
         x, y = gx.ravel(), gy.ravel()
         ix, iy = np.meshgrid(np.arange(xs.size), np.arange(ys.size))
         held = ((ix.ravel() // _HELD_CELL) + 2 * (iy.ravel() // _HELD_CELL)) % 5 == 0
-        values_a, valid_a = _block_medians(panel.level, x, y)
+        values_a, valid_a = _block_medians(panel.level, x, y, skies[i])
         if not valid_a.any():
             continue
         sky = panel.geometry.forward(x[valid_a], y[valid_a])
@@ -183,7 +207,7 @@ def sample_overlaps(
             xb, yb = mapped[:, 0], mapped[:, 1]
             finite = np.isfinite(xb) & np.isfinite(yb)
             xb, yb = np.where(finite, xb, -1e9), np.where(finite, yb, -1e9)
-            values_b, valid_b = _block_medians(other.level, xb, yb)
+            values_b, valid_b = _block_medians(other.level, xb, yb, skies[j])
             keep = np.flatnonzero(valid_b & finite)
             if keep.size > per_pair:
                 keep = keep[np.linspace(0, keep.size - 1, per_pair).astype(np.int64)]
@@ -278,7 +302,7 @@ def fit_tonal(
         settings,
         tuple(
             (panel.key, panel.level.factor, geometry_key(panel.geometry), panel.group,
-             panel.log_gain_prior)
+             panel.log_gain_prior, panel.find_sky)
             for panel in panels
         ),
     )  # fmt: skip

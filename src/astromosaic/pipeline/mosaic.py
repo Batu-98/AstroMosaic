@@ -691,6 +691,7 @@ def _apply_tonal(
                 descriptor.width, descriptor.height,
                 0 if isinstance(panel.geometry, CameraGeometry) else -1,
                 full=source.levels[0],
+                find_sky=source.sky_mask_fingerprint is None,
             )
         )
     terms, solution = fit_tonal(tonal_panels, settings, context)

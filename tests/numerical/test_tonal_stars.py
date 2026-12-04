@@ -31,6 +31,7 @@ def _render(
     stars: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]],
     gain: NDArray[np.float64],
     rng: np.random.Generator,
+    noise: float = 1.0,
 ) -> NDArray[np.float32]:
     width, height = _SIZE
     y, x = np.mgrid[0:height, 0:width].astype(np.float64)
@@ -51,7 +52,7 @@ def _render(
     planes = []
     for channel, scale in enumerate((1.0, 0.8, 0.6)):
         value = curve * (100.0 * scale + light * scale) / gain[channel]
-        value += rng.normal(0, 1.0, value.shape)
+        value += rng.normal(0, noise, value.shape)
         planes.append(np.minimum(value, _CLIP))
     return np.stack(planes, axis=-1).astype(np.float32)
 
@@ -107,3 +108,30 @@ def test_star_pairs_measure_gain_and_vignetting_ratios() -> None:
     true = gains[moving] / gains[solution.references[0]]
     np.testing.assert_allclose(fitted, true, rtol=0.01)
     assert terms[moving] is not None
+
+
+def test_samples_skip_the_estimated_foreground() -> None:
+    rng = np.random.default_rng(5)
+    shift = 0.55 * _SIZE[0] * _SCALE / 3600 / cos(radians(20))
+    geometries = [_panel_geometry(150.0, 0.0), _panel_geometry(150.0 + shift, 4.0)]
+    # Typical night-sky stars: single pixels a few noise levels high on the 8× level.
+    # They cover both panels, so no part of the sky is starless.
+    stars = (
+        rng.uniform(144.0, 162.0, 3000),
+        rng.uniform(16.0, 24.0, 3000),
+        rng.uniform(200, 4000, 3000),
+    )
+    panels = []
+    for index, geometry in enumerate(geometries):
+        # Sky noise as in real exposures, so stars stay single peaks on the 8× level.
+        pixels = _render(geometry, stars, np.ones(3), rng, noise=15.0)
+        if index == 0:
+            # Dark ground over the bottom quarter of the first panel.
+            pixels[600:] = 5 + rng.normal(0, 1, pixels[600:].shape)
+        full, reduced = _levels(pixels)
+        panels.append(TonalPanel(str(index), reduced, geometry, *_SIZE, 0, find_sky=True))
+
+    samples = sample_overlaps(panels, DEFAULT_JOB_CONTEXT)
+    rows = (samples.first_uv[:, 1] + 1) / 2 * (_SIZE[1] - 1)
+    assert samples.first.size > 30
+    assert rows.max() < 600
