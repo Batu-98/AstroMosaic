@@ -2173,6 +2173,12 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Checked** Plan text and anchors reviewed; documentation only.
 - **Next** Continue R5b; start R4c with the direct drag and rulers when the owner chooses.
 
+### 2026-12-04 - R4c: plain drags move and roll the panorama
+
+- **Changed** [`ui/sky_viewport.py`](src/astromosaic/ui/sky_viewport.py): in the sky preview of an aligned project, a plain left drag moves the panorama (yaw and pitch) and a right drag rolls it, as in PTGui; Shift is no longer needed. Shift during a move holds it to the larger of its horizontal and vertical travel (`SkyDrag.update(..., lock=True)` in [`pipeline/sky_drag.py`](src/astromosaic/pipeline/sky_drag.py)). The middle button and Space + left drag pan the view; projects without a camera-model view and the crop tool keep the left-drag pan. A click without movement still selects a panel outline, a double click fits the view, and the status row shows the center and roll during a drag.
+- **Checked** New viewport test drives plain, Shift-locked and right drags, a click, a middle-button pan and a Space pan. Full suite 515 passed, 40 skipped; GPU mosaic tests with OpenGL 35 passed; mypy at the 22-error baseline. Not checked: drags in the desktop on `pano16` by hand.
+- **Next** R4c item 2: typed yaw, pitch and roll with Auto Frame as zero; then rulers and guides.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:

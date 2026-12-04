@@ -44,7 +44,7 @@ from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE, RenderSpec
-from astromosaic.pipeline.sky_drag import DragMode, SkyDrag
+from astromosaic.pipeline.sky_drag import DragMode, SkyDrag, pose_text
 from astromosaic.ui.appearance import ResponsiveRow
 from astromosaic.ui.gpu_mosaic import GpuResources
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
@@ -52,8 +52,10 @@ from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
 
 _PREVIEW_KEYS = "Arrow keys pan. Plus or minus zoom. Home fits the view."
 _SKY_DRAG_KEYS = (
-    " Shift+drag moves the sky grid center; Shift+right-drag rolls it. Esc cancels a drag."
+    " Drag moves the panorama and right-drag rolls it; hold Shift to move along one axis."
+    " Middle-drag or Space+drag pans the view. Esc cancels a drag."
 )
+_PAN_BUTTONS = (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton)
 _CROP_KEYS = "Arrow keys move the crop. Shift+arrows resize it. Ctrl+arrows pan. Esc cancels."
 _ARROW_DIRECTIONS: dict[int, tuple[int, int]] = {
     Qt.Key.Key_Left: (-1, 0),
@@ -169,6 +171,7 @@ class SkyViewport(QWidget):
         self._sky_grid: RenderSpec | None = None
         self._sky_drag: tuple[SkyDrag, Qt.MouseButton] | None = None
         self._sky_view: ViewFrame | None = None
+        self._space_held = False  # Space turns a left drag into a view pan
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -230,6 +233,9 @@ class SkyViewport(QWidget):
         self._zoom_readout = QLabel()
         self._zoom_readout.setAccessibleName("Actual preview zoom")
         navigation_row.addWidget(self._zoom_readout)
+        self._pose_readout = QLabel()
+        self._pose_readout.setAccessibleName("Panorama center and roll while dragging")
+        navigation_row.addWidget(self._pose_readout)
         layout.addWidget(ResponsiveRow(navigation, controls))
         self.view_changed.connect(self._update_readout)
         self.set_frame(None)
@@ -311,7 +317,7 @@ class SkyViewport(QWidget):
         self._surface.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def set_sky_grid(self, spec: RenderSpec | None) -> None:
-        """The sky grid of the shown preview, which Shift+drags can move and roll."""
+        """The sky grid of the shown preview, which drags can move and roll."""
         self._sky_grid = spec
         self._update_keyboard_help()
 
@@ -339,14 +345,24 @@ class SkyViewport(QWidget):
     def _sky_drag_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
         if self._sky_drag is not None:
             drag, button = self._sky_drag
+            lock = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             if kind == QEvent.Type.MouseMove:
-                self._show_sky_view(drag.update(self._output_pixel(event.position())))
+                self._show_sky_view(drag.update(self._output_pixel(event.position()), lock=lock))
                 return True
             if kind == QEvent.Type.MouseButtonRelease and event.button() == button:
+                press, self._press = self._press, None
+                if press is not None and (
+                    (event.position() - press).manhattanLength() < QApplication.startDragDistance()
+                ):
+                    self.cancel_sky_drag()  # a click: select an outline, keep the grid
+                    if button == Qt.MouseButton.LeftButton:
+                        self._pick_outline(event.position())
+                    return True
                 self._sky_drag = None
                 self.canvas.unsetCursor()
-                view = drag.update(self._output_pixel(event.position()))
+                view = drag.update(self._output_pixel(event.position()), lock=lock)
                 self._show_sky_view(view)
+                self._pose_readout.clear()
                 spec = drag.finish(view)
                 if spec != drag.spec:
                     self.grid_dragged.emit(spec)
@@ -354,11 +370,15 @@ class SkyViewport(QWidget):
                     self.cancel_sky_drag()
                 return True
             return True  # other buttons wait for the drag to end
-        shift = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        others = event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
         button = event.button()
         if (
             kind == QEvent.Type.MouseButtonPress
-            and shift
+            and not others
+            and not self._space_held
             and button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton)
             and self.can_drag_sky
         ):
@@ -368,6 +388,7 @@ class SkyViewport(QWidget):
             if started is None:
                 return False
             self._sky_drag = started, button
+            self._press = event.position()
             self.clear_detail()
             self.canvas.setCursor(
                 Qt.CursorShape.SizeAllCursor if mode == "move" else Qt.CursorShape.CrossCursor
@@ -377,6 +398,7 @@ class SkyViewport(QWidget):
 
     def _show_sky_view(self, view: ViewFrame) -> None:
         self._sky_view = view
+        self._pose_readout.setText(pose_text(view))
         if self._gl is not None:
             self._gl.set_analytic_view(view)
 
@@ -384,6 +406,8 @@ class SkyViewport(QWidget):
         """Drop a drag and its view, returning to the shown preview grid."""
         self._sky_drag = None
         self._sky_view = None
+        self._press = None
+        self._pose_readout.clear()
         self.canvas.unsetCursor()
         if self._gl is not None:
             self._gl.set_analytic_view(None)
@@ -675,6 +699,17 @@ class SkyViewport(QWidget):
             and isinstance(event, QKeyEvent)
         ):
             return self._key_event(event)
+        if (
+            watched is self._surface and kind == QEvent.Type.KeyRelease
+            and isinstance(event, QKeyEvent) and event.key() == Qt.Key.Key_Space
+        ):
+            if not event.isAutoRepeat():
+                self._space_held = False
+                if self._drag is None:
+                    self.canvas.unsetCursor()
+            return True
+        if kind == QEvent.Type.FocusOut and watched is self._surface:
+            self._space_held = False
         if watched is self._pages.currentWidget():
             if kind in (QEvent.Type.Resize, QEvent.Type.DevicePixelRatioChange):
                 self.view_changed.emit()
@@ -697,6 +732,12 @@ class SkyViewport(QWidget):
         direction = _ARROW_DIRECTIONS.get(key)
         if self._sky_drag is not None and key == Qt.Key.Key_Escape:
             self.cancel_sky_drag()
+            return True
+        if key == Qt.Key.Key_Space and not self._editing_crop:
+            if not event.isAutoRepeat() and self.can_drag_sky:
+                self._space_held = True
+                if self._drag is None:
+                    self.canvas.setCursor(Qt.CursorShape.OpenHandCursor)
             return True
         if self._editing_crop:
             if key == Qt.Key.Key_Escape and modifiers == Qt.KeyboardModifier.NoModifier:
@@ -768,20 +809,28 @@ class SkyViewport(QWidget):
             self.canvas.update()
             self.view_changed.emit()
             return True
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() in _PAN_BUTTONS:
             if kind == QEvent.Type.MouseButtonPress:
                 self._drag = event.position()
                 self._press = event.position()
                 self.canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
                 return True
             if kind == QEvent.Type.MouseButtonRelease:
-                if self._press is not None and (event.position() - self._press).manhattanLength() < QApplication.startDragDistance():
+                if (
+                    event.button() == Qt.MouseButton.LeftButton
+                    and self._press is not None
+                    and (event.position() - self._press).manhattanLength()
+                    < QApplication.startDragDistance()
+                ):
                     self._pick_outline(event.position())
                 self._press = None
                 self._drag = None
-                self.canvas.unsetCursor()
+                if self._space_held:
+                    self.canvas.setCursor(Qt.CursorShape.OpenHandCursor)
+                else:
+                    self.canvas.unsetCursor()
                 return True
-            if kind == QEvent.Type.MouseButtonDblClick:
+            if kind == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
                 self.fit()
                 return True
         return False

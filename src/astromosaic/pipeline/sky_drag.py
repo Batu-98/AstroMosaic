@@ -1,10 +1,12 @@
-"""Drag the sky grid's center and roll in the viewer (R4b).
+"""Drag the sky grid's center and roll in the viewer (R4b, plain drags since R4c).
 
 A drag keeps the grid's size, scale, projection and crop and turns the sky. Moving keeps
 the sky point grabbed at the press under the pointer; rolling turns the sky about the grid
 center by the angle the pointer sweeps around it. Each update returns the view frame for
 the analytic GPU warp, and `finish` turns the last frame into the grid's center and roll.
 Positions are output pixel coordinates of the preview grid (pixel centers at integers).
+A locked move follows only the larger of the pointer's horizontal and vertical travel, so
+a drag turns the panorama in yaw alone or in pitch alone.
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ class SkyDrag:
     start: ViewFrame
     grabbed: NDArray[np.float64] | None  # sky direction under the press, when moving
     angle: float  # pointer angle around the grid center at the press, when rolling
+    press: tuple[float, float] = (0.0, 0.0)
 
     @classmethod
     def begin(cls, spec: RenderSpec, mode: DragMode, point: tuple[float, float]) -> SkyDrag | None:
@@ -75,16 +78,23 @@ class SkyDrag:
             grabbed = _direction(geometry, point)
             if grabbed is None:
                 return None
-            return cls(spec, mode, geometry, frame, grabbed, 0.0)
+            return cls(spec, mode, geometry, frame, grabbed, 0.0, point)
         dx, dy = point[0] - frame.center[0], point[1] - frame.center[1]
         if dx == dy == 0:
             return None
-        return cls(spec, mode, geometry, frame, None, atan2(dy, dx))
+        return cls(spec, mode, geometry, frame, None, atan2(dy, dx), point)
 
-    def update(self, point: tuple[float, float]) -> ViewFrame:
-        """The view frame with the drag carried to ``point``."""
+    def locked(self, point: tuple[float, float]) -> tuple[float, float]:
+        """``point`` kept on the press row or column, whichever it has moved less from."""
+        dx, dy = point[0] - self.press[0], point[1] - self.press[1]
+        return (point[0], self.press[1]) if abs(dx) >= abs(dy) else (self.press[0], point[1])
+
+    def update(self, point: tuple[float, float], *, lock: bool = False) -> ViewFrame:
+        """The view frame with the drag carried to ``point``; ``lock`` holds a move to one axis."""
         if self.mode == "move":
             assert self.grabbed is not None
+            if lock:
+                point = self.locked(point)
             under = _direction(self.geometry, point)
             if under is None:
                 return self.start
@@ -110,3 +120,10 @@ class SkyDrag:
         if not all(isfinite(value) for value in (*center, roll)):
             return self.spec
         return replace(self.spec, center=center, rotation_deg=(roll + 180) % 360 - 180)
+
+
+def pose_text(frame: ViewFrame) -> str:
+    """The grid center and roll of ``frame`` for the status readout during a drag."""
+    (longitude, latitude), roll = frame.pose()
+    roll = (roll + 180) % 360 - 180
+    return f"Center {longitude:.2f}°, {latitude:+.2f}° · Roll {roll:+.2f}°"

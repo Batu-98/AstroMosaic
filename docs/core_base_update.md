@@ -431,6 +431,7 @@ Requested by the owner on 2026-12-04: after choosing a projection, the whole pan
   - Straighten recovers a synthetic roll and pitch of 3° within 0.05°, mixed vertical and horizontal lines work, and on `pano16` a line drawn on the tree trunk is vertical within 0.1° after one Straighten. Lines keep their result after a projection change.
   - Shift keeps synthetic verticals parallel in a rectilinear grid, the FITS WCS of a shifted TAN export is valid, and preview and export agree within 0.05 px.
   - Packaged build verified, and the owner checks the drags, rulers and Straighten on `pano16`.
+- **Progress (2026-12-04):** Item 1 is in source: in the sky preview of an aligned project a plain left drag moves the panorama and a right drag rolls it; Shift holds a move to the larger of its horizontal and vertical travel; the middle button and Space + left drag pan the view; a click without movement still selects a panel outline; the status row shows the center and roll while dragging. Not yet checked by the owner in the desktop.
 
 ### R5 — Seams, multiband blending and brightness
 
