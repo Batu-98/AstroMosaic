@@ -30,24 +30,42 @@ _RATIO = 0.8
 _INLIER_RADIUS_PX = 3.0
 _MIN_INLIERS = 12
 _MIN_SPREAD = 0.15  # of the overlap area, inside the inlier hull
-_HYPOTHESES = 3000
+_MIN_HYPOTHESES = 500
+_MAX_HYPOTHESES = 20000
+_CONFIDENCE = 0.999
+_RANSAC_BATCH = 250
+_ROW_CHUNK = 512
 _MIN_PREDICTED_OVERLAP = 0.02
-_REFIT_ROUNDS = 3
+_REFIT_ROUNDS = 10
 
 
 def _ratio_matches(left: GroundFeatures, right: GroundFeatures) -> tuple[IndexArray, IndexArray]:
-    """Left to right descriptor matches passing the ratio test, one left per right."""
+    """Left to right descriptor matches passing the ratio test, one left per right.
+
+    The two nearest right descriptors are found for _ROW_CHUNK left rows at a time,
+    so the distance block holds at most _ROW_CHUNK x M float64 values (about 12 MiB
+    for 3000 right features) and never an N x M matrix.
+    """
     a = left.descriptors.astype(np.float64)
     b = right.descriptors.astype(np.float64)
-    squared = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * a @ b.T
-    distance = np.sqrt(np.maximum(squared, 0.0))
-    nearest = np.argpartition(distance, 1, axis=1)[:, :2]
-    rows = np.arange(a.shape[0])
-    d0, d1 = distance[rows[:, None], nearest].T
-    first = np.where(d0 <= d1, nearest[:, 0], nearest[:, 1])
-    best, second = np.minimum(d0, d1), np.maximum(d0, d1)
-    keep = np.flatnonzero(best < _RATIO * second)
-    li, ri, di = keep.astype(np.intp), first[keep].astype(np.intp), best[keep]
+    b_norm = (b * b).sum(1)[None, :]
+    kept_l: list[IndexArray] = []
+    kept_r: list[IndexArray] = []
+    kept_d: list[FloatArray] = []
+    for start in range(0, a.shape[0], _ROW_CHUNK):
+        block = a[start : start + _ROW_CHUNK]
+        squared = (block * block).sum(1)[:, None] + b_norm - 2.0 * block @ b.T
+        distance = np.sqrt(np.maximum(squared, 0.0))
+        nearest = np.argpartition(distance, 1, axis=1)[:, :2]
+        rows = np.arange(block.shape[0])
+        d0, d1 = distance[rows[:, None], nearest].T
+        first = np.where(d0 <= d1, nearest[:, 0], nearest[:, 1])
+        best, second = np.minimum(d0, d1), np.maximum(d0, d1)
+        keep = np.flatnonzero(best < _RATIO * second)
+        kept_l.append((keep + start).astype(np.intp))
+        kept_r.append(first[keep].astype(np.intp))
+        kept_d.append(best[keep])
+    li, ri, di = np.concatenate(kept_l), np.concatenate(kept_r), np.concatenate(kept_d)
     # Keep the closest left feature for every right feature.
     order = np.lexsort((di, ri))
     li, ri = li[order], ri[order]
@@ -62,23 +80,39 @@ def _fit(left: FloatArray, right: FloatArray) -> FloatArray:
 
 
 def _ransac(lrays: FloatArray, rrays: FloatArray, threshold: float, seed: int) -> FloatArray | None:
+    """Best rotation from 3-match samples, stopping once 99.9% sure of an all-inlier sample."""
     count = lrays.shape[0]
     rng = np.random.default_rng(seed)
-    samples = np.argsort(rng.random((_HYPOTHESES, count)), axis=1)[:, :3]
-    candidates = _batch_rotations(lrays[samples], rrays[samples])
-    best, best_score = -1, -1
-    chunk = max(1, 2_000_000 // count)
-    for start in range(0, candidates.shape[0], chunk):
-        batch = candidates[start : start + chunk]
-        moved = np.einsum("hij,nj->hni", batch, lrays)
+    # A scoring block holds at most about 1M x 3 float64 values.
+    block = max(1, min(_RANSAC_BATCH, 1_000_000 // count))
+    best_rotation: FloatArray | None = None
+    best_score = 2
+    tried = 0
+    needed = _MAX_HYPOTHESES
+    while tried < min(needed, _MAX_HYPOTHESES):
+        samples = rng.integers(0, count, (block, 3))
+        distinct = (
+            (samples[:, 0] != samples[:, 1])
+            & (samples[:, 0] != samples[:, 2])
+            & (samples[:, 1] != samples[:, 2])
+        )
+        samples = samples[distinct]
+        tried += block
+        if not samples.shape[0]:
+            continue
+        candidates = _batch_rotations(lrays[samples], rrays[samples])
+        moved = np.einsum("hij,nj->hni", candidates, lrays)
         scores = (np.linalg.norm(moved - rrays[None], axis=2) < threshold).sum(axis=1)
         top = int(np.argmax(scores))
         if scores[top] > best_score:
-            best, best_score = start + top, int(scores[top])
-    if best < 0 or best_score < 3:
-        return None
-    result: FloatArray = candidates[best]
-    return result
+            best_score = int(scores[top])
+            best_rotation = candidates[top]
+            ratio = best_score / count
+            needed = max(
+                _MIN_HYPOTHESES,
+                int(np.ceil(np.log(1.0 - _CONFIDENCE) / np.log1p(-(ratio**3) + 1e-12))),
+            )
+    return best_rotation
 
 
 def _overlap_cells(lens: LensIntrinsics, rotation: FloatArray) -> FloatArray:
@@ -164,16 +198,18 @@ def candidate_pairs(
 ) -> list[tuple[int, int]]:
     """Panel pairs worth matching on the ground.
 
+    Panels with role ``sky`` have no ground features and take part in no pair.
     Every pair that includes a Ground panel is tried. Two Sky + Ground panels are
     tried when their sky rotations (camera to common frame) predict at least 2%
     overlap.
     """
+    missing = [panel for panel in panels if panel not in roles]
+    if missing:
+        raise ValueError(f"Panels without a role: {missing}.")
     pairs: list[tuple[int, int]] = []
-    for first, second in combinations(panels, 2):
+    for first, second in combinations([panel for panel in panels if roles[panel] != "sky"], 2):
         if "ground" in (roles[first], roles[second]):
             pairs.append((first, second))
-            continue
-        if roles[first] != "sky-ground" or roles[second] != "sky-ground":
             continue
         if first not in sky_rotations or second not in sky_rotations:
             continue
