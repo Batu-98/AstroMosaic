@@ -141,6 +141,7 @@ class PhotoTileSource:
         self._max_tile_bytes = max_tile_bytes
         self.descriptor = source.descriptor
         self.sky_mask_fingerprint = source.sky_mask_fingerprint
+        self.content_key: str | None = getattr(source, "content_key", None)
         self.photo_metadata = source.photo_metadata
 
     @property
@@ -163,6 +164,7 @@ class PhotoTileSource:
                 color.preset or "-",
                 str(self.sky_mask_fingerprint),
                 ",".join(descriptor.mask_provenance),
+                *((self.content_key,) if self.content_key is not None else ()),
             )
         )
 

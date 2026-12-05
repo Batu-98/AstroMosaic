@@ -645,8 +645,22 @@ def _decode_settings(source: PanelSource) -> str | None:
     if isinstance(source, CachedPanelSource):
         return None
     descriptor = source.descriptor
+    content_key = getattr(source, "content_key", None)
     return "|".join(
-        ("linear-v1", str(source.sky_mask_fingerprint), ",".join(descriptor.mask_provenance))
+        (
+            "linear-v1",
+            str(source.sky_mask_fingerprint),
+            ",".join(descriptor.mask_provenance),
+            *((content_key,) if content_key is not None else ()),
+        )
+    )
+
+
+def _cacheable(source: PanelSource) -> bool:
+    """False for legacy foreground sources, whose cache key would not name their mask."""
+    return (
+        "project-foreground-mask" not in source.descriptor.mask_provenance
+        or getattr(source, "content_key", None) is not None
     )
 
 
@@ -668,7 +682,7 @@ def _decoded_panels(
     for path, panel in zip(paths, panels, strict=True):
         source = panel.source
         settings = _decode_settings(source)
-        if settings is None or "project-foreground-mask" in source.descriptor.mask_provenance:
+        if settings is None or not _cacheable(source):
             result.append(panel)
             continue
         context.check_cancelled()
@@ -719,9 +733,7 @@ def _apply_tonal(
         source = panel.source
         if not isinstance(source, CachedPanelSource):
             settings_text = _decode_settings(source)
-            if settings_text is None or (
-                "project-foreground-mask" in source.descriptor.mask_provenance
-            ):
+            if settings_text is None or not _cacheable(source):
                 return panels, None
             try:
                 source = inputs.enter_context(
@@ -1948,18 +1960,27 @@ def _source_spacing(grid: PanelNodeGrid) -> float | None:
 def _gpu_scene(
     mosaic: _PreparedMosaic, raster: tuple[int, int], context: JobContext,
     byte_limit: int = DEFAULT_SCENE_BYTES,
+    *,
+    ground: _PreparedMosaic | None = None,
 ) -> GpuScene | None:
     """Build the GPU viewer scene for a sky preview, or None to keep the CPU display.
 
     Every panel needs a decode cache pyramid, so the viewer reads the level that the CPU
-    preview of the same raster would read.
+    preview of the same raster would read. ``ground`` is the ground layer of a Sky + Ground
+    project on the same grid; its panels follow the sky panels with layer id 1.
     """
     if not mosaic.preview or mosaic.channels not in (1, 3):
+        return None
+    if ground is not None and (
+        not ground.preview or ground.channels != mosaic.channels or ground.size != mosaic.size
+    ):
         return None
     scale = (mosaic.size[0] / raster[0], mosaic.size[1] / raster[1])
     panels: list[GpuPanel] = []
     total = 0
-    for panel in mosaic.panels:
+    sets = [(0, mosaic)] if ground is None else [(0, mosaic), (1, ground)]
+    members = [(layer, owner, panel) for layer, owner in sets for panel in owner.panels]
+    for layer, owner, panel in members:
         context.check_cancelled()
         source = panel.source
         if not isinstance(source, CachedPanelSource) or not source.pyramid:
@@ -1969,7 +1990,7 @@ def _gpu_scene(
             continue
         shift = panel.correction.shift if panel.correction else (0.0, 0.0)
         grid = PanelNodeGrid.build(
-            mosaic.target, panel.geometry, region, scale, shift=shift, spacing=SCENE_NODE_SPACING
+            owner.target, panel.geometry, region, scale, shift=shift, spacing=SCENE_NODE_SPACING
         )
         if not (grid.cells >= 0).any():
             continue
@@ -2000,6 +2021,7 @@ def _gpu_scene(
                 finer,
                 PanelWarp(panel.geometry, shift, panel.footprint),
                 feather=panel.feather,
+                layer=layer,
             )
         )
     return GpuScene(raster, mosaic.size, tuple(panels), mosaic.target) if panels else None

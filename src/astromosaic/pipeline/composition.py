@@ -20,6 +20,7 @@ from scipy.ndimage import gaussian_filter
 
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
+from astromosaic.pipeline.gpu_scene import ALPHA_SIGMA_PX
 from astromosaic.pipeline.mosaic import (
     GAP_FILL_CODE,
     LayerReport,
@@ -31,7 +32,6 @@ from astromosaic.pipeline.mosaic import (
     _WorkingBudget,
 )
 
-ALPHA_SIGMA_PX = 1.5  # output pixels; the width of the join between the layers
 _TRUNCATE = 3.0  # the Gaussian reaches int(3 sigma + 0.5) pixels; a tile halo covers exactly that
 
 type LayerView = Literal["composite", "sky", "ground", "horizon-check", "alpha"]

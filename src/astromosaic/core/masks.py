@@ -65,6 +65,14 @@ class SourceMask:
         )
         return digest.hexdigest()
 
+    @property
+    def foreground_fingerprint(self) -> str:
+        """The identity of the ground cells; sky and unclassified cells count the same."""
+        width, height = self.source_size
+        digest = sha256(f"source-ground-grid-v1:{width}:{height}:".encode("ascii"))
+        digest.update(self.labels.translate(bytes.maketrans(bytes((SKY,)), bytes((UNCLASSIFIED,)))))
+        return digest.hexdigest()
+
     def grid(self) -> NDArray[np.uint8]:
         width, height = self.size
         return np.frombuffer(self.labels, dtype=np.uint8).reshape(height, width)

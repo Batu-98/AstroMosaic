@@ -61,6 +61,8 @@ class _ContentSelectedSource:
         marks = (provenance, "edge-refine-v1") if refiner is not None else (provenance,)
         self.descriptor = replace(panel, mask_provenance=panel.mask_provenance + marks)
         self.sky_mask_fingerprint = mask.sky_fingerprint if label == SKY else None
+        # Ground content has no sky fingerprint; its identity keeps the decode cache apart.
+        self.content_key = mask.foreground_fingerprint if label == FOREGROUND else None
         self.photo_metadata = source.photo_metadata
         self._source = source
         self._mask = mask

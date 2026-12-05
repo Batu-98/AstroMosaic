@@ -20,11 +20,11 @@ from astromosaic.alignment.ground_placement import GroundLayerPlacement, gap_ban
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.pipeline.composition import (
-    ALPHA_SIGMA_PX,
     blend_layers,
     ground_alpha,
     layered_raster,
 )
+from astromosaic.pipeline.gpu_scene import ALPHA_SIGMA_PX
 from astromosaic.pipeline.mosaic import (
     _prepare_mosaic,
     _PreparedMosaic,

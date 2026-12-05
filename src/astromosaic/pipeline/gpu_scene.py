@@ -40,6 +40,8 @@ class PanelWarp:
     shift: tuple[float, float] = (0.0, 0.0)
     footprint: PixelBounds | None = None  # output pixels the panel can reach
 
+ALPHA_SIGMA_PX = 1.5  # output pixels; the width of the join between sky and ground layers
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GpuPanel:
@@ -62,6 +64,7 @@ class GpuPanel:
     finer: tuple[GpuLevel, ...] = ()
     warp: PanelWarp | None = None
     feather: float = 0.0  # source pixels; see `pipeline.feather`
+    layer: int = 0  # 0 sky, 1 ground (a Sky + Ground project's two layers)
 
     @property
     def nbytes(self) -> int:
@@ -89,6 +92,12 @@ class GpuScene:
     output_size: tuple[int, int]
     panels: tuple[GpuPanel, ...]
     target: PanelGeometry | None = None
+    alpha_sigma: float = ALPHA_SIGMA_PX  # output pixels; the ground layer's blend edge
+
+    @property
+    def layers(self) -> tuple[int, ...]:
+        """The layer id of each panel; a scene with a ground layer holds ids 0 and 1."""
+        return tuple(panel.layer for panel in self.panels)
 
     @property
     def nbytes(self) -> int:

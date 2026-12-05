@@ -2,15 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 import pytest
+from composition_scene import scene_project
 from mosaic_reference import CENTER, SCALE_ARCSEC, write_reference_panels
 from photo_reference import write_photo_panels
 
+from astromosaic.core.job import JobContext
 from astromosaic.io.decode_cache import CACHE_ENV
-from astromosaic.pipeline.mosaic import PreviewFrame, RenderSpec, preview_mosaic
+from astromosaic.pipeline.gpu_scene import ALPHA_SIGMA_PX
+from astromosaic.pipeline.mosaic import (
+    PreviewFrame,
+    RenderSpec,
+    _gpu_scene,
+    _prepare_mosaic,
+    _PreparedMosaic,
+    preview_mosaic,
+)
+from astromosaic.storage.project import _verified_ground_inputs, _verified_inputs
 
 SPEC = RenderSpec(CENTER, (1500, 900), SCALE_ARCSEC)
 
@@ -49,9 +62,10 @@ def test_linear_previews_read_cached_levels_and_get_a_scene(
     assert first.factor == 1 and not first.valid.all()
     assert np.isnan(first.pixels[~first.valid]).all()
     # The scientific CLI preview and previews without the cache keep the CPU display.
-    assert preview_mosaic(
-        science, spec, assume_surface_brightness=True, gpu_scene=True
-    ).gpu_scene is None
+    assert (
+        preview_mosaic(science, spec, assume_surface_brightness=True, gpu_scene=True).gpu_scene
+        is None
+    )
     monkeypatch.setenv(CACHE_ENV, "off")
     photo = write_photo_panels(tmp_path, SPEC)
     assert preview_mosaic(photo, SPEC, allow_visual=True, gpu_scene=True).gpu_scene is None
@@ -76,3 +90,68 @@ def test_scene_reaches_the_first_proxy(tmp_path: Path) -> None:
     assert all(proxy.gpu_scene is preview.gpu_scene for proxy in proxies[1:])
     assert max(preview.gpu_scene.raster_size) == 1024
     assert max(proxies[0].tile.region.width, proxies[0].tile.region.height) < 1024
+
+
+# --- the two-layer scene of a Sky + Ground project (S3) ------------------------------------
+
+
+@contextmanager
+def _layer_scene_sets(
+    tmp_path: Path,
+) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic]]:
+    project = scene_project(tmp_path)
+    context = JobContext()
+    ground = _verified_ground_inputs(project, context, project.sky_indices())
+    assert ground is not None
+    with (
+        _prepare_mosaic(
+            spec=project.render,
+            destination=None,
+            context=context,
+            intent="preview",
+            **_verified_inputs(project, context),
+        ) as sky,
+        _prepare_mosaic(
+            spec=sky.spec,
+            destination=None,
+            context=context,
+            intent="preview",
+            fixed_grid=True,
+            **ground.inputs,
+        ) as ground_set,
+    ):
+        yield sky, ground_set
+
+
+def _raster(sky: _PreparedMosaic) -> tuple[int, int]:
+    return (sky.size[0] // 2, sky.size[1] // 2)
+
+
+def test_scene_holds_both_layers_with_their_ids(tmp_path: Path) -> None:
+    with _layer_scene_sets(tmp_path) as (sky, ground):
+        scene = _gpu_scene(sky, _raster(sky), JobContext(), ground=ground)
+    assert scene is not None
+    assert scene.layers == (0, 0, 0, 1, 1, 1)
+    assert scene.alpha_sigma == ALPHA_SIGMA_PX
+    assert [p.layer for p in scene.panels] == list(scene.layers)
+
+
+def test_scene_without_a_ground_set_is_unchanged(tmp_path: Path) -> None:
+    with _layer_scene_sets(tmp_path) as (sky, _):
+        scene = _gpu_scene(sky, _raster(sky), JobContext())
+    assert scene is not None and set(scene.layers) == {0} and len(scene.panels) == 3
+
+
+def test_scene_bytes_include_ground_panels_and_respect_the_limit(tmp_path: Path) -> None:
+    with _layer_scene_sets(tmp_path) as (sky, ground):
+        both = _gpu_scene(sky, _raster(sky), JobContext(), ground=ground)
+        alone = _gpu_scene(sky, _raster(sky), JobContext())
+        assert both is not None and alone is not None and both.nbytes > alone.nbytes
+        assert (
+            _gpu_scene(sky, _raster(sky), JobContext(), ground=ground, byte_limit=alone.nbytes + 1)
+            is None
+        )
+        assert (
+            _gpu_scene(sky, _raster(sky), JobContext(), ground=ground, byte_limit=2 * both.nbytes)
+            is not None
+        )
