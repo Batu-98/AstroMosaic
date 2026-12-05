@@ -17,6 +17,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from astromosaic.alignment.ground_placement import GroundLayerPlacement, place_ground_layer
 from astromosaic.alignment.ground_solution import GroundSolution
 from astromosaic.alignment.solution import AlignmentSolution
 from astromosaic.astrometry.hints import (
@@ -52,6 +53,7 @@ from astromosaic.core.masks import (
     bounded_grid,
 )
 from astromosaic.geometry import read_panel_geometry
+from astromosaic.geometry.camera import PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.geometry.footprint import MAX_FOOTPRINT_COORDINATE
 from astromosaic.geometry.image import CompositionSpec, LayerPlacement
@@ -491,6 +493,10 @@ class _PanelInputs(TypedDict):
     tonal: NotRequired[TonalSettings]
 
 
+class _GroundPanelInputs(_PanelInputs):
+    ground_masks: dict[int, SourceMask]
+
+
 def _check_reference(role: str, reference: FileReference, context: JobContext) -> None:
     context.check_cancelled()
     status = reference.status()
@@ -801,6 +807,72 @@ def _verified_inputs(
             {index: panel.photo_ev for index, panel in enumerate(panels) if panel.photo_ev},
         )
     return inputs
+
+
+@dataclass(frozen=True, slots=True)
+class _GroundRender:
+    """Render inputs of the ground contributors and how they were placed."""
+
+    inputs: _GroundPanelInputs
+    placement: GroundLayerPlacement
+    left_out: tuple[int, ...]  # placed panels of other sky frames, as project indices
+    focal_px: float
+
+
+def _verified_ground_inputs(
+    project: MosaicProject, context: JobContext, sky_indices: Sequence[int]
+) -> _GroundRender | None:
+    """Ground contributors in the frame of the sky layer, or None without a current ground solution."""
+    solution = project.current_ground_solution()
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(sky_indices) if alignment is not None else None
+    if solution is None or alignment is None or frame is None:
+        return None
+    sky = alignment.render_cameras(frame)
+    if not sky:
+        return None
+    roles = {index: panel.role for index, panel in enumerate(project.panels)}
+    placement = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
+    candidates = [
+        index
+        for index in sorted(placement.rotations)
+        if (mask := project.panels[index].source_mask) is not None and FOREGROUND in mask.labels
+    ]
+    left_out = tuple(i for i in candidates if alignment.panels[i].frame not in (None, frame))
+    indices = [i for i in candidates if i not in left_out]
+    if not indices:
+        return None
+    for index in indices:
+        _check_reference("Source", project.panels[index].source, context)
+    lens = alignment.frames[frame].lens
+    mirrored = next(iter(sky.values())).mirrored
+    anchored = alignment.frames[frame].status != "unanchored"
+    panels = [project.panels[i] for i in indices]
+    ground_masks: dict[int, SourceMask] = {}
+    for local, panel in enumerate(panels):
+        mask = panel.source_mask
+        assert mask is not None
+        if mask.source_size != (lens.width, lens.height):
+            raise ValueError(
+                f"{panel.source.path.name}: the image size differs from the aligned lens."
+            )
+        ground_masks[local] = mask
+    inputs: _GroundPanelInputs = {
+        "paths": [panel.source.path for panel in panels],
+        "weights": [panel.weight for panel in panels],
+        "filter_name": project.filter_name,
+        "assume_surface_brightness": project.assume_surface_brightness,
+        "sky_masks": {},
+        "wcs_sidecars": {},
+        "filter_overrides": {},
+        "refinement": None,
+        "cameras": {
+            local: CameraGeometry(PanelCamera(lens, placement.rotations[index], mirrored), anchored)
+            for local, index in enumerate(indices)
+        },
+        "ground_masks": ground_masks,
+    }
+    return _GroundRender(inputs, placement, left_out, lens.focal_px)
 
 
 def validate_project_sky(

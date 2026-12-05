@@ -1110,6 +1110,7 @@ def _open_sky_mosaic(
     intent: SkyRenderIntent = "scientific",
     photo_inputs: PhotoInputs | None = None,
     cameras: Mapping[int, CameraGeometry] | None = None,
+    ground_masks: Mapping[int, SourceMask] | None = None,
 ) -> Iterator[_OpenedSky]:
     if not paths:
         raise ValueError("Supply at least one FITS, TIFF, or XISF panel.")
@@ -1117,11 +1118,17 @@ def _open_sky_mosaic(
     if len(weights) != len(paths) or any(not isfinite(w) or w <= 0 for w in weights):
         raise ValueError("Supply one positive finite weight per input panel.")
     sky_masks = {} if sky_masks is None else sky_masks
+    ground_masks = {} if ground_masks is None else ground_masks
     wcs_sidecars = {} if wcs_sidecars is None else wcs_sidecars
     cameras = {} if cameras is None else cameras
     filter_overrides = {} if filter_overrides is None else filter_overrides
-    if any(index not in range(len(paths)) for index in (*sky_masks, *wcs_sidecars, *cameras)):
-        raise ValueError("Sky mask, WCS sidecar and camera indices must refer to input panels.")
+    if any(
+        index not in range(len(paths))
+        for index in (*sky_masks, *ground_masks, *wcs_sidecars, *cameras)
+    ):
+        raise ValueError(
+            "Sky mask, ground mask, WCS sidecar and camera indices must refer to input panels."
+        )
     if any(index not in range(len(paths)) for index in filter_overrides):
         raise ValueError("Filter override indices must refer to input panels.")
 
@@ -1152,6 +1159,7 @@ def _open_sky_mosaic(
                         path,
                         max_tile_bytes=spec.working_bytes,
                         sky_mask=sky_masks.get(index),
+                        foreground_mask=ground_masks.get(index),
                         keep_icc=visual_allowed,
                     )
                 )
@@ -1281,6 +1289,7 @@ def _prepare_mosaic(
     photo_inputs: PhotoInputs | None = None,
     cameras: Mapping[int, CameraGeometry] | None = None,
     tonal: TonalSettings | None = None,
+    ground_masks: Mapping[int, SourceMask] | None = None,
 ) -> Iterator[_PreparedMosaic]:
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -1301,6 +1310,7 @@ def _prepare_mosaic(
         intent=intent,
         photo_inputs=photo_inputs,
         cameras=cameras,
+        ground_masks=ground_masks,
     ) as sky:
         panels = sky.panels
         crop = sky.crop
