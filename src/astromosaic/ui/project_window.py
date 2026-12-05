@@ -58,7 +58,7 @@ from shiboken6 import isValid
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import read_solution_diagnostics
 from astromosaic.core import Region, SourceFingerprint
-from astromosaic.core.masks import FOREGROUND, PanelRole, Workflow
+from astromosaic.core.masks import FOREGROUND, SKY, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.mask_preview import mask_preview
@@ -170,7 +170,9 @@ class _WorkspaceNavigation(QListWidget):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
     def sizeHint(self) -> QSize:
-        return QSize(self.fontMetrics().horizontalAdvance("Preview") + 26, super().sizeHint().height())
+        return QSize(
+            self.fontMetrics().horizontalAdvance("Preview") + 26, super().sizeHint().height()
+        )
 
     def minimumSizeHint(self) -> QSize:
         return QSize(self.sizeHint().width(), 0)
@@ -260,9 +262,9 @@ class ProjectWindow(QMainWindow):
         self._use_gpu_preview = use_gpu and self._gpu_acceleration_preference()
         self.live_preview_action = view_menu.addAction("Live Sky Preview")
         self.live_preview_action.setCheckable(True)
-        self.live_preview_action.setChecked(bool(
-            self._preferences.value("view/liveSkyPreview", True, type=bool)
-        ))
+        self.live_preview_action.setChecked(
+            bool(self._preferences.value("view/liveSkyPreview", True, type=bool))
+        )
         self.live_preview_action.toggled.connect(self._toggle_live_preview)
         self.live_preview_action.toggled.connect(
             lambda enabled: self._preferences.setValue("view/liveSkyPreview", enabled)
@@ -661,12 +663,17 @@ class ProjectWindow(QMainWindow):
             self.showNormal()
             self._place_window(layout.window, target)
         floating = layout.floating
-        if floating is not None and (dock_screen := self._screen_named(floating.screen)) is not None:
+        if (
+            floating is not None
+            and (dock_screen := self._screen_named(floating.screen)) is not None
+        ):
             work = dock_screen.availableGeometry()
             if work.intersects(floating.rect.translated(work.topLeft())):
                 self.command_dock.setFloating(True)
                 self.command_dock.setScreen(dock_screen)
-                self.command_dock.setGeometry(floating.absolute(work, self.command_dock.minimumSizeHint()))
+                self.command_dock.setGeometry(
+                    floating.absolute(work, self.command_dock.minimumSizeHint())
+                )
         self._sync_command_display()
 
     @staticmethod
@@ -678,7 +685,11 @@ class ProjectWindow(QMainWindow):
         handle = self.windowHandle()
         work = target.availableGeometry()
         minimum = self.minimumSizeHint().expandedTo(self.minimumSize())
-        rect = placement.absolute(work, minimum, handle.frameMargins()) if handle else placement.absolute(work, minimum)
+        rect = (
+            placement.absolute(work, minimum, handle.frameMargins())
+            if handle
+            else placement.absolute(work, minimum)
+        )
         self.setGeometry(rect)
 
     def _default_workspace(self, target: QScreen | None = None) -> None:
@@ -708,11 +719,21 @@ class ProjectWindow(QMainWindow):
             return
         dock = self.command_dock
         area = self.dockWidgetArea(dock)
-        floating = WindowPlacement.capture(dock.geometry(), dock.screen()) if dock.isFloating() else None
-        size = self._current_dock_size(area) if dock.isVisible() and floating is None else self._dock_size
+        floating = (
+            WindowPlacement.capture(dock.geometry(), dock.screen()) if dock.isFloating() else None
+        )
+        size = (
+            self._current_dock_size(area)
+            if dock.isVisible() and floating is None
+            else self._dock_size
+        )
         rect = self.normalGeometry()
-        placement = WindowPlacement.capture(rect, QApplication.screenAt(rect.center()) or self.screen())
-        layout = WorkspaceSettings(placement, self.isMaximized(), self._command_display, area.value, size, floating)
+        placement = WindowPlacement.capture(
+            rect, QApplication.screenAt(rect.center()) or self.screen()
+        )
+        layout = WorkspaceSettings(
+            placement, self.isMaximized(), self._command_display, area.value, size, floating
+        )
         self._preferences.setValue(LAYOUT_KEY, layout.settings())
         self._preferences.sync()
 
@@ -778,7 +799,8 @@ class ProjectWindow(QMainWindow):
         self._refresh_mode()
         self.viewport.set_outline_colors(
             {panel.source.path: ROLE_COLORS[panel.role] for panel in self.project.panels}
-            if self.project.workflow == "sky-ground" else {}
+            if self.project.workflow == "sky-ground"
+            else {}
         )
         if self._solved_panels is not self.project.panels:
             self._solved_panels = ()
@@ -846,7 +868,8 @@ class ProjectWindow(QMainWindow):
             for index, row in enumerate(rows):
                 path = row.panel.source.path
                 matches = (
-                    name in path.name.casefold() and (band is None or row.values["Band"] == band)
+                    name in path.name.casefold()
+                    and (band is None or row.values["Band"] == band)
                     and (wcs is None or row.values["WCS"] == wcs)
                 )
                 self.panels.setRowHidden(index, not matches)
@@ -866,7 +889,11 @@ class ProjectWindow(QMainWindow):
 
     @Slot()
     def _clear_panel_filters(self) -> None:
-        with QSignalBlocker(self.filename_filter), QSignalBlocker(self.band_filter), QSignalBlocker(self.wcs_filter):
+        with (
+            QSignalBlocker(self.filename_filter),
+            QSignalBlocker(self.band_filter),
+            QSignalBlocker(self.wcs_filter),
+        ):
             self.filename_filter.clear()
             self.band_filter.setCurrentIndex(0)
             self.wcs_filter.setCurrentIndex(0)
@@ -1191,7 +1218,9 @@ class ProjectWindow(QMainWindow):
         )
         self.propose_mask.setEnabled(source_ready)
         self._context_panel_settings.setEnabled(editable)
-        self.revalidate_solve_action.setEnabled(source_ready and index in self.project.sky_indices())
+        self.revalidate_solve_action.setEnabled(
+            source_ready and index in self.project.sky_indices()
+        )
         info = self._panel_inspection(index)
         self.solve_details_action.setEnabled(
             selected
@@ -1231,8 +1260,11 @@ class ProjectWindow(QMainWindow):
         visible = self.panel_outlines.isChecked() and selection.layer == "sky"
         self.viewport.show_outlines(visible)
         overview = self._preview_state.current(selection)
-        missing = [f"{item.source.name}: {item.reason}" for item in overview.outlines
-                   if item.reason] if visible and overview else []
+        missing = (
+            [f"{item.source.name}: {item.reason}" for item in overview.outlines if item.reason]
+            if visible and overview
+            else []
+        )
         self.outline_status.setText(missing[0] if missing else "")
         self.outline_status.setToolTip("\n".join(missing))
         self.outline_status.setVisible(bool(missing))
@@ -1315,7 +1347,9 @@ class ProjectWindow(QMainWindow):
     def _refresh_project_start(self) -> None:
         empty = self.project_path is None and not self.project.panels
         self.open_button.setVisible(empty)
-        self.panel_content.setCurrentWidget(self.recent_list if empty and self._recent_projects else self.panels)
+        self.panel_content.setCurrentWidget(
+            self.recent_list if empty and self._recent_projects else self.panels
+        )
 
     def _set_recent(self, projects: tuple[Path, ...]) -> None:
         if not self._workspace_restored:
@@ -1338,10 +1372,14 @@ class ProjectWindow(QMainWindow):
             self.recent_list.addItem(item)
             action = self.recent_menu.addAction(label.replace("&", "&&"))
             action.setToolTip(str(path))
-            action.triggered.connect(lambda _checked=False, path=path: self._open_from_desktop(path))
+            action.triggered.connect(
+                lambda _checked=False, path=path: self._open_from_desktop(path)
+            )
         if self._recent_projects:
             self.recent_menu.addSeparator()
-            self.recent_menu.addAction("Remove Unavailable Projects", self._remove_unavailable_recents)
+            self.recent_menu.addAction(
+                "Remove Unavailable Projects", self._remove_unavailable_recents
+            )
             self.recent_menu.addAction("Clear Recent Projects", lambda: self._set_recent(()))
         else:
             self.recent_menu.addAction("No recent projects").setEnabled(False)
@@ -1544,7 +1582,9 @@ class ProjectWindow(QMainWindow):
                     raise ValueError("Add panels to the active project first.")
                 if action == "preview":
                     if not self._references_ready(self._layer(), self._sky_band()):
-                        raise ValueError("Check the panel Link and WCS columns before building a preview.")
+                        raise ValueError(
+                            "Check the panel Link and WCS columns before building a preview."
+                        )
                     if arguments.grid is not None:
                         if self._layer() != "sky":
                             raise ValueError("Select the sky layer to set the sky preview grid.")
@@ -1694,9 +1734,7 @@ class ProjectWindow(QMainWindow):
         with QSignalBlocker(self.mode_box):
             self.mode_box.setCurrentIndex(_WORKFLOWS.index(self.project.workflow))
         ground = sum(panel.role != "sky" for panel in self.project.panels)
-        offer = (
-            self.project.workflow == "simple" and ground > 0 and not self._mode_banner_dismissed
-        )
+        offer = self.project.workflow == "simple" and ground > 0 and not self._mode_banner_dismissed
         if offer:
             plural = "" if ground == 1 else "s"
             self.mode_banner_text.setText(
@@ -1717,12 +1755,21 @@ class ProjectWindow(QMainWindow):
         if display is None:
             return None
         mask = panel.source_mask
-        key = (source.path, source.fingerprint, sha256(mask.labels).hexdigest() if mask else "none")
+        role = panel.role
+        if role == "ground":
+            labels: NDArray[np.uint8] | None = np.full(display.shape, FOREGROUND, np.uint8)
+        elif mask is not None:
+            labels = mask.grid()
+        else:
+            # A Sky panel joins the sky whole; a Sky + Ground panel without a mask stays plain.
+            labels = np.full(display.shape, SKY, np.uint8) if role == "sky" else None
+        digest = "none" if labels is None else sha256(labels.tobytes()).hexdigest()
+        key = (source.path, source.fingerprint, digest)
         preview = self._mask_previews.get(key)
         if preview is None:
             if len(self._mask_previews) > 512:
                 self._mask_previews.clear()
-            rgba = mask_preview(display, mask.grid() if mask is not None else None)
+            rgba = mask_preview(display, labels)
             preview = self._mask_previews[key] = (rgba.tobytes(), rgba.shape[1], rgba.shape[0])
         return preview
 
@@ -1800,7 +1847,8 @@ class ProjectWindow(QMainWindow):
             if selected_band is None or band == selected_band:
                 descriptor = inspection.descriptor
                 unit = (
-                    "sRGB" if descriptor.icc_encoding == "srgb"
+                    "sRGB"
+                    if descriptor.icc_encoding == "srgb"
                     else descriptor.unit or "no brightness unit"
                 )
                 inputs.add(f"{band} · {unit}")
@@ -1845,7 +1893,8 @@ class ProjectWindow(QMainWindow):
         layout.addWidget(enabled)
         help_text = QLabel(
             "AstroMosaic uses the CPU automatically when GPU acceleration is unavailable."
-            if self._allow_gpu_preview else "CPU preview is forced for this session by --cpu-preview."
+            if self._allow_gpu_preview
+            else "CPU preview is forced for this session by --cpu-preview."
         )
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
@@ -1942,7 +1991,9 @@ class ProjectWindow(QMainWindow):
         )
         message = "Aligning sky panels…"
         if solve.astap is None or solve.astap_catalog is None:
-            message = "Aligning sky panels without ASTAP; set it in Plate Solve Settings to anchor them…"
+            message = (
+                "Aligning sky panels without ASTAP; set it in Plate Solve Settings to anchor them…"
+            )
         self._launch_job(AlignJob(self.project, options, self), message)
 
     def _finish_align(self, job: AlignJob) -> None:
@@ -1951,7 +2002,9 @@ class ProjectWindow(QMainWindow):
             return
         result = job.result
         if result is None or result.solution is None:
-            self._report_operation("Could not align the sky panels.", detail=job.error or "Unknown error.")
+            self._report_operation(
+                "Could not align the sky panels.", detail=job.error or "Unknown error."
+            )
             return
         self.progress.setValue(100)
         self._commit_project(replace(self.project, alignment=result.solution), "Align Sky Panels")
@@ -2039,8 +2092,13 @@ class ProjectWindow(QMainWindow):
         overview = self._preview_state.photo_overview(selection)
         if overview is None:
             return None
-        return ExportRequest(selection.project, selection.layer, selection.band,
-                             overview.grid, self.viewport.photo_tone())
+        return ExportRequest(
+            selection.project,
+            selection.layer,
+            selection.band,
+            overview.grid,
+            self.viewport.photo_tone(),
+        )
 
     def _confirm_export_review(self, description: ExportDescription) -> OutputFormat | None:
         dialog = ExportReview(description, self)
@@ -2063,7 +2121,10 @@ class ProjectWindow(QMainWindow):
             self._report_operation("Export review cancelled.")
             return
         name, _ = QFileDialog.getSaveFileName(
-            self, "Export Photo Mosaic" if photo else "Render Mosaic", "", output.file_filter,
+            self,
+            "Export Photo Mosaic" if photo else "Render Mosaic",
+            "",
+            output.file_filter,
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not name:
@@ -2139,7 +2200,11 @@ class ProjectWindow(QMainWindow):
     def _live_preview(self) -> None:
         if not self._live_pending or self._close_after_job or self._preview_state.crop is not None:
             return
-        if self._is_running() or self._inspection_job is not None or QApplication.activeModalWidget():
+        if (
+            self._is_running()
+            or self._inspection_job is not None
+            or QApplication.activeModalWidget()
+        ):
             self._preview_timer.start()
             return
         selected = self._sky_band()
@@ -2166,8 +2231,10 @@ class ProjectWindow(QMainWindow):
             return
         overview = self._preview_state.current(self._preview_selection())
         if (
-            overview is None or self.viewport.frame is None
-            or self.job is not None or self._close_after_job
+            overview is None
+            or self.viewport.frame is None
+            or self.job is not None
+            or self._close_after_job
         ):
             return
         edge = self.viewport.overview_edge()
@@ -2186,8 +2253,12 @@ class ProjectWindow(QMainWindow):
 
     @Slot()
     def _refresh_adaptive_preview(self) -> None:
-        if (self.pages.currentIndex() != _PREVIEW or self._is_running() or self._close_after_job
-            or QApplication.activeModalWidget() is not None):
+        if (
+            self.pages.currentIndex() != _PREVIEW
+            or self._is_running()
+            or self._close_after_job
+            or QApplication.activeModalWidget() is not None
+        ):
             return
         selection = self._preview_selection()
         edge = self.viewport.overview_edge()
@@ -2201,7 +2272,10 @@ class ProjectWindow(QMainWindow):
             return
         request = self._preview_state.start_adaptive(overview)
         job = PreviewJob(
-            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale(),
+            request,
+            self,
+            adaptive_edge=edge,
+            resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
         )
         self._launch_job(job, "Updating the preview for this window size…")
@@ -2244,8 +2318,10 @@ class ProjectWindow(QMainWindow):
             return
         overview = self._preview_state.current(self._preview_selection())
         if (
-            overview is None or overview.frame.tone_levels is None
-            or self._is_running() or self._close_after_job
+            overview is None
+            or overview.frame.tone_levels is None
+            or self._is_running()
+            or self._close_after_job
         ):
             return
         if self.viewport.detail is not None and self.viewport.detail.contains(window):
@@ -2269,13 +2345,18 @@ class ProjectWindow(QMainWindow):
         request = self.viewport.visible_detail()
         if self.job is not None:
             self.job.start()
-        elif not self._close_after_job and request is not None and (
-            self._detail_revision == self._revision
-            and self._preview_state.current(self._preview_selection()) is job.overview
+        elif (
+            not self._close_after_job
+            and request is not None
+            and (
+                self._detail_revision == self._revision
+                and self._preview_state.current(self._preview_selection()) is job.overview
+            )
         ):
             if (
                 not job.cancellation_requested
-                and job.result is not None and job.window.contains(request)
+                and job.result is not None
+                and job.window.contains(request)
             ):
                 self.viewport.set_detail(job.window, job.result)
             elif job.error is None:
@@ -2350,7 +2431,8 @@ class ProjectWindow(QMainWindow):
     @Slot()
     def _resolution_changed(self) -> None:
         if (
-            not self._close_after_job and self._preview_state.crop is None
+            not self._close_after_job
+            and self._preview_state.crop is None
             and self._preview_state.current(self._preview_selection()) is not None
         ):
             self._preview()
@@ -2373,7 +2455,10 @@ class ProjectWindow(QMainWindow):
         layer = selection.layer
         self._live_ready = self._live_ready or layer == "sky"
         job = PreviewJob(
-            request, self, adaptive_edge=edge, resolution_scale=self.viewport.resolution_scale(),
+            request,
+            self,
+            adaptive_edge=edge,
+            resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
         )
         job.proxy_ready.connect(self._show_proxy)
@@ -2391,7 +2476,9 @@ class ProjectWindow(QMainWindow):
         self._clear_preview_view()
         self._show_crop_bounds(draft.grid.output_region())
         job = PreviewJob(
-            request, self, adaptive_edge=self.viewport.overview_edge(),
+            request,
+            self,
+            adaptive_edge=self.viewport.overview_edge(),
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
         )
@@ -2425,7 +2512,9 @@ class ProjectWindow(QMainWindow):
         previous = self.project
         self._commit_project(
             replace(
-                previous, render=grid, auto_frame_preview=False,
+                previous,
+                render=grid,
+                auto_frame_preview=False,
                 frame_locks=previous.frame_locks | {"crop"},
                 composition=previous.composition if grid == previous.render else None,
             ),
@@ -2453,8 +2542,10 @@ class ProjectWindow(QMainWindow):
     def _show_proxy(self, frame: DisplayFrame, visual_only: bool) -> None:
         job = self.job
         if (
-            isinstance(job, PreviewJob) and self.sender() is job
-            and self._job_revision == self._revision and not job.cancellation_requested
+            isinstance(job, PreviewJob)
+            and self.sender() is job
+            and self._job_revision == self._revision
+            and not job.cancellation_requested
             and self._preview_state.show_proxy(job.request, self._preview_selection(), frame)
         ):
             self.preview_title.setText("Visual Preview" if visual_only else "Preview")
@@ -2620,8 +2711,11 @@ class ProjectWindow(QMainWindow):
         targets = (remembered, default, *alternatives)
         for target in targets:
             if (
-                target is not None and isValid(target) and target.isVisibleTo(self)
-                and target.isEnabled() and target.focusPolicy() != Qt.FocusPolicy.NoFocus
+                target is not None
+                and isValid(target)
+                and target.isVisibleTo(self)
+                and target.isEnabled()
+                and target.focusPolicy() != Qt.FocusPolicy.NoFocus
             ):
                 target.setFocus(reason)
                 return True
@@ -2629,7 +2723,8 @@ class ProjectWindow(QMainWindow):
 
     def focusNextPrevChild(self, next: bool) -> bool:
         if (
-            next and self.focusWidget() is self.navigation
+            next
+            and self.focusWidget() is self.navigation
             and self._focus_workspace(Qt.FocusReason.TabFocusReason)
         ):
             return True
@@ -2660,8 +2755,10 @@ class ProjectWindow(QMainWindow):
     @Slot(bool)
     def _set_preview_focus_mode(self, active: bool) -> None:
         focused = self.focusWidget()
-        restore_focus = focused is self.exit_focus_button or (active and focused is self.command_toggle) or (
-            focused is not None and self.command_dock.isAncestorOf(focused)
+        restore_focus = (
+            focused is self.exit_focus_button
+            or (active and focused is self.command_toggle)
+            or (focused is not None and self.command_dock.isAncestorOf(focused))
         )
         self.exit_focus_button.setVisible(active)
         self._sync_command_display()
@@ -2679,8 +2776,10 @@ class ProjectWindow(QMainWindow):
     @Slot(bool)
     def _show_command_panel(self, visible: bool) -> None:
         focused = self.focusWidget()
-        restore_focus = not visible and focused is not None and (
-            self.command_dock.isAncestorOf(focused) or focused is self.command_toggle
+        restore_focus = (
+            not visible
+            and focused is not None
+            and (self.command_dock.isAncestorOf(focused) or focused is self.command_toggle)
         )
         self._command_display = "expanded" if visible else "hidden"
         if visible:
@@ -2705,7 +2804,9 @@ class ProjectWindow(QMainWindow):
             dock_height = self.command_dock.minimumSizeHint().height() + max(
                 0, transcript_height - output_height
             )
-            self.resizeDocks([self.command_dock], [self._dock_size or dock_height], self._dock_orientation(area))
+            self.resizeDocks(
+                [self.command_dock], [self._dock_size or dock_height], self._dock_orientation(area)
+            )
         self.command_toggle.setText("Collapse Command Panel" if expand else "Expand Command Panel")
         self.command_toggle.setVisible(display != "hidden")
         with QSignalBlocker(self.command_panel_action):
@@ -2797,7 +2898,11 @@ class ProjectWindow(QMainWindow):
         self._set_running()
         if self._pending_auto_masks is not None:
             QTimer.singleShot(0, self._run_pending_auto_masks)
-        if self._pending_grid is not None and isinstance(job, PreviewJob) and not self._close_after_job:
+        if (
+            self._pending_grid is not None
+            and isinstance(job, PreviewJob)
+            and not self._close_after_job
+        ):
             grid, self._pending_grid = self._pending_grid, None
             self._apply_dragged_grid(grid)
             return
@@ -2816,7 +2921,9 @@ class ProjectWindow(QMainWindow):
             elif job.cancellation_requested:
                 self._report_operation("Panel intake cancelled.")
             else:
-                self._report_operation("Could not add dropped panels.", detail=job.error or "Unknown error.")
+                self._report_operation(
+                    "Could not add dropped panels.", detail=job.error or "Unknown error."
+                )
         elif isinstance(job, ForegroundJob):
             self._finish_foreground_check(job)
         elif isinstance(job, AutoMaskJob):
@@ -2862,9 +2969,7 @@ class ProjectWindow(QMainWindow):
                 panels[outcome.index] = replace(panels[outcome.index], wcs_sidecar=outcome.sidecar)
                 solved += 1
         if solved:
-            self._commit_project(
-                replace(self.project, panels=tuple(panels)), "Apply Plate Solve"
-            )
+            self._commit_project(replace(self.project, panels=tuple(panels)), "Apply Plate Solve")
         self._solved_panels = self.project.panels
         self._solve_outcomes = {outcome.index: outcome for outcome in job.outcomes}
         self._refresh(self.panels.currentIndex().row())
@@ -2945,7 +3050,9 @@ class ProjectWindow(QMainWindow):
         frame = overview.frame
         width, height = frame.size
         layer = overview.selection.layer
-        label = "Visual sky preview (sRGB)" if overview.visual_only else f"{layer.capitalize()} preview"
+        label = (
+            "Visual sky preview (sRGB)" if overview.visual_only else f"{layer.capitalize()} preview"
+        )
         text = (
             f"{label} · {width} × {height} samples."
             if frame.has_coverage
@@ -3109,7 +3216,9 @@ class ProjectWindow(QMainWindow):
         self.status.setText(message)
         self.command_panel.append_summary(summary)
 
-    def _report_render_failure(self, summary: str, job: ExportReviewJob | MosaicJob | PreviewJob) -> None:
+    def _report_render_failure(
+        self, summary: str, job: ExportReviewJob | MosaicJob | PreviewJob
+    ) -> None:
         requirement = job.calibration_requirement
         if requirement is not None:
             self._report_operation(f"{summary} {_CALIBRATION_GUIDANCE[requirement]}")
@@ -3128,17 +3237,22 @@ class ProjectWindow(QMainWindow):
 
     def _finish_close_if_ready(self) -> None:
         if (
-            self._close_after_job and not self._is_running()
-            and self._inspection_job is None and self._detail_job is None
-            and self._scene_detail_job is None and self._thumbnail_job is None
+            self._close_after_job
+            and not self._is_running()
+            and self._inspection_job is None
+            and self._detail_job is None
+            and self._scene_detail_job is None
+            and self._thumbnail_job is None
         ):
             self._close_after_job = False
             QTimer.singleShot(0, self.close)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if (
-            self._is_running() or self._inspection_job is not None
-            or self._detail_job is not None or self._scene_detail_job is not None
+            self._is_running()
+            or self._inspection_job is not None
+            or self._detail_job is not None
+            or self._scene_detail_job is not None
             or self._thumbnail_job is not None
         ):
             self._close_after_job = True

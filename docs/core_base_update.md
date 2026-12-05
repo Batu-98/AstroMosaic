@@ -478,7 +478,7 @@ Requested by the owner on 2026-12-04, design approved on 2026-12-05.
   - Manifest 16.
   - CLI `set-mode`, `set-role` and `auto-masks`.
   - [Implementation plan](superpowers/plans/2026-12-05-sky-ground-s1-roles-and-masks.md)
-  - **Status (2026-12-05):** Built on branch `sg1-roles-masks`; full suite, Ruff and mypy pass, and Simple-mode exports match beta 42 byte for byte apart from the version stamp. On `pano16-denoise` all five panels are found as *Sky + Ground* (2 *Auto*, 3 *Review*). Waiting for the owner's review of the mask previews before the merge. Known estimator limits are in Q-056.
+  - **Status (2026-12-05):** Built on branch `sg1-roles-masks`; full suite, Ruff and mypy pass, and Simple-mode exports match beta 42 byte for byte apart from the version stamp. Automatic masks have two labels, sky and ground (owner decision; Q-056 closed): on `pano16-denoise`, `pano16` and `panaroma1` every panel with foreground is *Sky + Ground*, and only `panaroma1` panel 2 is *Review*. Waiting for the owner's merge approval.
 - **S2 — Ground stitch:** masked SIFT matches, rotation-only pair checks and the bundle adjustment with the lens held from the sky. Target: held-out ground residual ≤ 1.5 px P95 on `pano16-denoise`, reported rather than gating.
 - **S3 — Composition:**
   - Two-layer rendering in the CPU renderer and the GPU viewer.

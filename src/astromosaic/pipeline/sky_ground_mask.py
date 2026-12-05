@@ -1,17 +1,20 @@
-"""One automatic sky mask from the horizon and structure estimates, with a review flag.
+"""One automatic sky mask per panel: find the sky, and the rest is ground.
 
-The horizon detector (``masking``) finds one sky/ground boundary per column; the R5a
-structure estimate (``tonal_sky``) finds star-free structure and dark ground, trees
-included. A cell is labeled only where both agree; elsewhere it stays unclassified, and
-a mask whose estimates disagree too much, or whose boundary misses many columns, is
-flagged for the user's review.
+The structure estimate (``tonal_sky``) marks star-free structure and dark ground, trees
+included; texture fainter than a few percent of the sky level is left to the sky. Ground is the part of it that reaches the bottom of the frame or the lower
+part of its sides, grown into the dark cells it touches (the starless-looking inside of
+a dark tree); structure floating in the sky, such as the Milky Way, stays sky. Sky is
+what remains and reaches the top of the frame; pockets of it enclosed by ground become
+ground. The horizon detector (``masking``) is only a cross-check: a mask that disagrees
+with it too much is flagged for the user's review.
 """
 
 from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from scipy.ndimage import binary_dilation
+from numpy.typing import NDArray
+from scipy.ndimage import binary_dilation, label
 
 from astromosaic.core import Tile
 from astromosaic.core.job import JobContext
@@ -19,55 +22,84 @@ from astromosaic.core.masks import FOREGROUND, SKY, ForegroundSuggestion, Source
 from astromosaic.pipeline.masking import horizon_labels
 from astromosaic.pipeline.tonal_sky import foreground_cells
 
-# Starting values; tuned on the real regression sets.
-REVIEW_DISAGREEMENT = 0.05
-REVIEW_OPEN_COLUMNS = 0.10
-_STRUCTURE_MARGIN = 1  # cells
+# Tuned on pano16, pano16-denoise and panaroma1 (2026-12-05).
+REVIEW_DISAGREEMENT = 0.10  # share of the horizon's confident cells labeled the other way
+MIN_GROUND = 0.002  # smaller ground is noise at the frame edge, not foreground
+_DARK_FRACTION = 0.6  # of the median sky level
+_MARGIN = 1  # cells; the structure cues stop just short of a crown's rim
+_MIN_CONTRAST = 0.07  # of the sky level; Milky Way texture measured 0.04-0.06, trees above
 
 
 @dataclass(frozen=True, slots=True)
 class MaskEstimate:
     suggestion: ForegroundSuggestion
-    mask: SourceMask | None  # None when the frame shows only sky
+    mask: SourceMask | None  # None when the frame shows only sky, or nothing was found
     state: Literal["auto", "review"]
-    disagreement: float  # share of classified cells the two estimates label oppositely
-    open_columns: float  # share of columns without both a sky and a foreground cell
+    disagreement: float  # share of the horizon's confident cells labeled the other way
 
 
-def estimate_mask(
-    thumb: Tile, source_size: tuple[int, int], context: JobContext
-) -> MaskEstimate:
+def _touching(mask: NDArray[np.bool_], seeds: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """The connected parts of ``mask`` that contain a seed cell."""
+    labels, count = label(mask)
+    keep = np.zeros(count + 1, dtype=np.bool_)
+    keep[np.unique(labels[seeds & mask])] = True
+    keep[0] = False
+    return np.asarray(keep[labels], dtype=np.bool_)
+
+
+def _edge(shape: tuple[int, int], *, bottom: bool) -> NDArray[np.bool_]:
+    """The bottom row and the lower third of the sides, or the top row and upper third."""
+    height = shape[0]
+    edge = np.zeros(shape, dtype=np.bool_)
+    rows = slice(2 * height // 3, height) if bottom else slice(0, (height + 2) // 3)
+    edge[-1 if bottom else 0] = True
+    edge[rows, 0] = edge[rows, -1] = True
+    return edge
+
+
+def ground_cells(
+    pixels: NDArray[np.floating], valid: NDArray[np.bool_]
+) -> NDArray[np.bool_] | None:
+    """Ground cells of a thumbnail; None when it is too small to judge."""
+    cue = foreground_cells(pixels, valid, min_contrast=_MIN_CONTRAST)
+    if cue is None:
+        return None
+    ground = _touching(cue, _edge(cue.shape, bottom=True))
+    luma = np.asarray(pixels, dtype=np.float64)
+    if luma.ndim == 3:
+        luma = luma.mean(axis=2)
+    # Unsmoothed, so a limb one or two cells wide stays joined to its tree.
+    luma = np.where(valid, luma, np.median(luma[valid]))
+    if ground.any() and not ground.all():
+        dark = luma < _DARK_FRACTION * float(np.median(luma[~ground]))
+        ground = _touching(ground | dark, ground)
+    ground = binary_dilation(ground, iterations=_MARGIN)
+    sky = _touching(~ground, _edge(cue.shape, bottom=False))
+    return np.asarray(~sky, dtype=np.bool_)
+
+
+def estimate_mask(thumb: Tile, source_size: tuple[int, int], context: JobContext) -> MaskEstimate:
     context.check_cancelled()
-    suggestion, horizon = horizon_labels(thumb)
-    if suggestion == "sky-only":
-        return MaskEstimate(suggestion, None, "auto", 0.0, 0.0)
+    horizon_suggestion, horizon = horizon_labels(thumb)
     context.check_cancelled()
-    structure = foreground_cells(thumb.pixels, thumb.valid)
-    if structure is not None:
-        # The structure cues stop just short of a crown's rim; one cell keeps it out of the sky.
-        structure = binary_dilation(structure, iterations=_STRUCTURE_MARGIN)
-    labels = horizon.copy()
-    disagreement = 0.0
-    if structure is not None:
-        sky_by_horizon, ground_by_horizon = horizon == SKY, horizon == FOREGROUND
-        crossed = (sky_by_horizon & structure) | (ground_by_horizon & ~structure)
-        labels[crossed] = 0
-        # Foreground structure the horizon left unlabeled (a tree above the ridge) is kept
-        # out of the sky as unclassified; it never becomes sky.
-        classified = np.count_nonzero(sky_by_horizon | ground_by_horizon)
-        disagreement = np.count_nonzero(crossed) / classified if classified else 1.0
-    has_sky = np.any(labels == SKY, axis=0)
-    has_ground = np.any(labels == FOREGROUND, axis=0)
-    open_columns = float(np.mean(~(has_sky & has_ground)))
-    review = (
-        suggestion == "uncertain"
-        or disagreement > REVIEW_DISAGREEMENT
-        or open_columns > REVIEW_OPEN_COLUMNS
+    ground = ground_cells(thumb.pixels, thumb.valid)
+    if ground is None or np.mean(ground) < MIN_GROUND:
+        if horizon_suggestion == "sky-only":
+            return MaskEstimate("sky-only", None, "auto", 0.0)
+        # The horizon sees ground the sky estimate does not: the user decides.
+        return MaskEstimate("uncertain", None, "review", 1.0)
+    if ground.all() and horizon_suggestion != "sky-only":
+        # No starry sky anywhere (a starless or synthetic frame): the horizon is all there is.
+        labels = np.where(horizon == SKY, SKY, FOREGROUND).astype(np.uint8)
+        return MaskEstimate("mixed", SourceMask(source_size, labels.tobytes()), "review", 0.0)
+    confident = horizon != 0
+    disagreement = (
+        float(np.mean((horizon[confident] == SKY) == ground[confident])) if confident.any() else 0.0
     )
+    labels = np.where(ground, FOREGROUND, SKY).astype(np.uint8)
     return MaskEstimate(
-        suggestion,
+        "mixed",
         SourceMask(source_size, labels.tobytes()),
-        "review" if review else "auto",
-        float(disagreement),
-        open_columns,
+        "review" if disagreement > REVIEW_DISAGREEMENT else "auto",
+        disagreement,
     )

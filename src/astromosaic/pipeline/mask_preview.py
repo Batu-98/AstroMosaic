@@ -3,14 +3,12 @@
 import numpy as np
 from numpy.typing import NDArray
 
-from astromosaic.core.masks import FOREGROUND, SKY, UNCLASSIFIED
+from astromosaic.core.masks import SKY
 
 SKY_TINT = "#3D7DD8"
 GROUND_TINT = "#4E9F5A"
-HATCH = "#D0453A"
 PREVIEW_SIZE = (96, 64)
 _TINT_WEIGHT = 0.35
-_HATCH_STEP = 4
 
 
 def _rgb(color: str) -> NDArray[np.float32]:
@@ -28,7 +26,7 @@ def mask_preview(
     labels: NDArray[np.uint8] | None,
     size: tuple[int, int] = PREVIEW_SIZE,
 ) -> NDArray[np.uint8]:
-    """Letter-box a grayscale display into ``size`` and tint sky, ground and unclassified cells."""
+    """Letter-box a grayscale display into ``size``; sky is tinted blue and the rest green."""
     if display.ndim != 2 or not display.size:
         raise ValueError("Expected a non-empty grayscale display image.")
     width, height = size
@@ -40,12 +38,9 @@ def mask_preview(
     rgb = np.repeat(gray[..., None], 3, axis=2)
     if labels is not None:
         cells = _resample(labels, fit_width, fit_height)
-        for label, color in ((SKY, SKY_TINT), (FOREGROUND, GROUND_TINT)):
-            selected = cells == label
+        sky = cells == SKY
+        for selected, color in ((sky, SKY_TINT), (~sky, GROUND_TINT)):
             rgb[selected] = rgb[selected] * (1 - _TINT_WEIGHT) + _rgb(color) * _TINT_WEIGHT
-        rows, columns = np.indices(cells.shape)
-        hatch = (cells == UNCLASSIFIED) & ((rows + columns) % _HATCH_STEP == 0)
-        rgb[hatch] = _rgb(HATCH)
     preview = np.zeros((height, width, 4), np.uint8)
     top, left = (height - fit_height) // 2, (width - fit_width) // 2
     preview[top : top + fit_height, left : left + fit_width, :3] = np.rint(rgb).astype(np.uint8)

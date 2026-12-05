@@ -293,13 +293,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-056 - Automatic sky masks miss lit foreground and leave open columns unclassified
 
-- **Status / priority** Open / P2
+- **Status / priority** Closed / P2
 - **Opened / updated** 2026-12-05
 - **Affected workflow** *Sky + Ground* mode: automatic masks from `project auto-masks` and the desktop.
 - **Impact and evidence** On `panaroma1`, panels 1 and 8 (trees lit from below, brighter than the sky) and 12 (trees in one corner) are estimated *Sky*, so they get no mask and their foreground would enter the sky stitch. Columns where no horizon is found stay unclassified over their full height, even where they are open sky down to the frame edge (`pano16` panels 2 and 5, `panaroma1` panels 9, 10, 11 and 13); those panels are flagged *Review*, and the structure cue also marks bright Milky Way patches as unclassified. [S1 entry](progression.md#2026-12-05---sg-s1---built-modes-panel-roles-and-automatic-sky-masks)
 - **Current assumption** *Review* flags and manual roles cover these cases in S1: the user sets the role from the context menu and edits the mask.
 - **Next action / responsibility** Agent: after the owner's review, decide with the owner whether open sky columns should become sky and whether a brightness-independent foreground cue is needed, before S3 depends on the masks.
 - **Closure condition** On `pano16-denoise`, `pano16` and `panaroma1`, every panel with visible foreground is estimated *Sky + Ground*, and open-sky columns are labeled sky.
+- **Resolution (2026-12-05)** The owner chose two labels: find the sky, and the rest is ground, with no *unclassified* cells. The estimator now keeps the starry region that reaches the top of the frame as sky; structure and dark cells joined to the bottom edge are ground, and texture below 7% of the sky level (the Milky Way) stays sky. On the three sets every panel with foreground is *Sky + Ground*, including `panaroma1` panels 1, 8, 12 and 16; only `panaroma1` panel 2 (large lit pines the horizon misses) is *Review*. [Entry](progression.md#2026-12-05---sg-s1---changed-two-label-automatic-masks)
 
 ### Q-055 - Ground ghosting from the sidereal drift between panels
 

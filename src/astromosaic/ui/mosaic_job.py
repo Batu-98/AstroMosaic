@@ -37,7 +37,6 @@ from astromosaic.pipeline.foreground import (
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, build_detail
 from astromosaic.pipeline.masking import (
     DETECTION_EDGE,
-    propose_mask,
     read_thumbnail,
     suggest_foreground,
 )
@@ -52,6 +51,7 @@ from astromosaic.pipeline.sky_ground import (
     apply_mask_estimates,
     estimate_panel_masks,
 )
+from astromosaic.pipeline.sky_ground_mask import estimate_mask
 from astromosaic.storage.project import (
     FileReference,
     Layer,
@@ -105,9 +105,9 @@ class BackgroundJob[Result](QThread):
 
     def run(self) -> None:
         try:
-            self.result = self.perform(JobContext(
-                self._cancel.is_set, self._progress, on_stage=self.stage_changed.emit
-            ))
+            self.result = self.perform(
+                JobContext(self._cancel.is_set, self._progress, on_stage=self.stage_changed.emit)
+            )
         except MosaicCancelled:
             self.cancelled = True
         except (OSError, RuntimeError, ValueError) as error:
@@ -361,18 +361,26 @@ class PreviewJob(_ProjectJob[PreviewResult]):
         adaptive = self.request.adaptive_from
         if selection.layer == "sky":
             preview = preview_project(
-                self.project, context, self._publish_proxy if adaptive is None else None,
+                self.project,
+                context,
+                self._publish_proxy if adaptive is None else None,
                 band=selection.band,
                 allow_visual=True,
-                adaptive_edge=self.adaptive_edge, resolution_scale=self.resolution_scale,
+                adaptive_edge=self.adaptive_edge,
+                resolution_scale=self.resolution_scale,
                 grid=adaptive.grid if adaptive is not None else crop_grid,
                 inspect_crop=crop_grid is not None,
                 gpu_scene=self.gpu_scene,
             )
         else:
             preview = preview_project_layer(
-                self.project, selection.layer, context, self._publish_proxy, band=selection.band,
-                adaptive_edge=self.adaptive_edge, resolution_scale=self.resolution_scale,
+                self.project,
+                selection.layer,
+                context,
+                self._publish_proxy,
+                band=selection.band,
+                adaptive_edge=self.adaptive_edge,
+                resolution_scale=self.resolution_scale,
             )
         frame = normalize_preview(preview)
         context.check_cancelled()
@@ -402,11 +410,17 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
         assert levels is not None
         if selection.layer == "sky":
             frame = preview_project(
-                self.project, context, band=selection.band, grid=self.overview.grid,
-                window=self.window, allow_visual=True,
+                self.project,
+                context,
+                band=selection.band,
+                grid=self.overview.grid,
+                window=self.window,
+                allow_visual=True,
             )
         else:
-            frame = preview_project_layer(self.project, selection.layer, context, window=self.window)
+            frame = preview_project_layer(
+                self.project, selection.layer, context, window=self.window
+            )
         display = normalize_preview(frame, levels=levels)
         context.check_cancelled()
         return display
@@ -646,7 +660,7 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
                 attachment_error = str(error)
         if saved is not None and saved.source_size != size:
             raise ValueError("The saved sky mask does not match the source dimensions.")
-        proposed = propose_mask(thumb, size, context)
+        proposed = estimate_mask(thumb, size, context).mask
         image = normalize_tile(thumb, size)
         context.check_cancelled()
         return MaskEditorFrame(image, saved, proposed, attachment_error)

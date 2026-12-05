@@ -44,9 +44,10 @@ def _stars(
     structure: NDArray[np.float64],
     valid: NDArray[np.bool_],
     noise: float,
+    floor: float = 0.0,
 ) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
     """Structured pixels, and pixels without a star in a wide window around them."""
-    structured = structure > _STRUCTURE_LIMIT * noise
+    structured = structure > max(_STRUCTURE_LIMIT * noise, floor)
     # Stars count only where it is calm; edges and foliage also leave single-pixel peaks.
     peaks = (residual > _PEAK_SIGMA * noise) & valid & ~structured
     # A window mean below half a peak is empty; it absorbs the filter's rounding.
@@ -55,9 +56,14 @@ def _stars(
 
 
 def foreground_cells(
-    pixels: NDArray[np.floating], valid: NDArray[np.bool_]
+    pixels: NDArray[np.floating], valid: NDArray[np.bool_], *, min_contrast: float = 0.0
 ) -> NDArray[np.bool_] | None:
-    """Foreground cues before dilation; None when the level is too small to judge."""
+    """Foreground cues before dilation; None when the level is too small to judge.
+
+    ``min_contrast`` drops structure fainter than that share of the sky level: in a
+    denoised frame the Milky Way's texture rises above the low noise, while tree edges
+    and lit foliage stay well above a few percent of the sky.
+    """
     luma = np.asarray(pixels, dtype=np.float64)
     if luma.ndim == 3:
         luma = luma.mean(axis=2)
@@ -81,6 +87,11 @@ def foreground_cells(
         if np.any(calm & ~starless):
             noise = _spread(residual[calm & ~starless])
     structured, empty = _stars(residual, structure, valid, noise)
+    if min_contrast > 0:
+        # Stars on faint texture count again, so a faint glow is not taken for empty ground.
+        open_sky = valid & ~structured & ~empty
+        level = float(np.median(smooth[open_sky] if open_sky.any() else smooth[valid]))
+        structured, empty = _stars(residual, structure, valid, noise, min_contrast * level)
     foreground = structured | empty | ~valid
     # A star-free window places the edge of dark ground only to within half its width;
     # there, dark pixels belong to the ground too. Elsewhere darkness alone would also

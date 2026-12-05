@@ -111,7 +111,9 @@ def test_new_project_takes_the_detected_mode(app, tmp_path: Path) -> None:  # ty
     window = _window(app, tmp_path)
     try:
         window._add_paths((_write_scene(tmp_path / "mixed.tiff", ground=True),))
-        _until(window, lambda: window.job is None and window.project.panels[0].mask_status is not None)
+        _until(
+            window, lambda: window.job is None and window.project.panels[0].mask_status is not None
+        )
         assert window.project.workflow == "sky-ground"
         assert window.project.panels[0].role == "sky-ground"
         assert window.project.panels[0].mask_status in ("auto", "review")
@@ -136,7 +138,9 @@ def test_banner_offers_the_mode_for_an_existing_simple_project(app, tmp_path: Pa
         assert window.mode_banner.isVisible()
         assert "Ground found in 1 panel" in window.mode_banner_text.text()
         window.mode_banner_use.click()
-        _until(window, lambda: window.job is None and window.project.panels[1].mask_status != "missing")
+        _until(
+            window, lambda: window.job is None and window.project.panels[1].mask_status != "missing"
+        )
         assert window.project.workflow == "sky-ground"
         assert window.project.panels[1].mask_status in ("auto", "review")
         assert not window.mode_banner.isVisible()
@@ -257,6 +261,31 @@ def test_mask_cell_shows_the_preview_and_opens_the_editor(app, tmp_path: Path) -
         window.close()
 
 
+def test_mask_cell_tints_a_whole_sky_panel_blue_and_a_ground_panel_green(
+    app, tmp_path: Path
+) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import Qt
+
+    def center_color(window) -> tuple[int, int, int]:  # type: ignore[no-untyped-def]
+        image = window.panels.cell(0, "Mask").data(Qt.ItemDataRole.DecorationRole)
+        color = image.pixelColor(image.width() // 2, image.height() // 4)
+        return color.red(), color.green(), color.blue()
+
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        window._set_role("sky")
+        assert window.project.panels[0].source_mask is None
+        red, green, blue = center_color(window)
+        assert blue > red + 10 and blue > green
+        window._set_role("ground")
+        red, green, blue = center_color(window)
+        assert green > red + 10 and green > blue
+    finally:
+        window._saved = window.project
+        window.close()
+
+
 def test_applying_an_edit_marks_the_mask_edited(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     window = _mixed_project_with_auto_mask(app, tmp_path)
     try:
@@ -292,7 +321,9 @@ def test_accepting_an_unchanged_auto_mask_marks_it_edited(app, tmp_path: Path) -
         window.close()
 
 
-def test_mode_switch_names_manual_sky_panels_and_automatic_role_estimates_them(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+def test_mode_switch_names_manual_sky_panels_and_automatic_role_estimates_them(
+    app, tmp_path: Path
+) -> None:  # type: ignore[no-untyped-def]
     window = _window(app, tmp_path)
     try:
         mixed = ProjectPanel(
@@ -305,7 +336,9 @@ def test_mode_switch_names_manual_sky_panels_and_automatic_role_estimates_them(a
         window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
         window.automatic_role_action.trigger()
         assert window.undo_action.text() == "&Undo Set Panel Role"
-        _until(window, lambda: window.job is None and window.project.panels[0].mask_status is not None)
+        _until(
+            window, lambda: window.job is None and window.project.panels[0].mask_status is not None
+        )
         assert window.project.panels[0].role == "sky-ground"
         assert window.project.panels[0].mask_status in ("auto", "review")
     finally:
@@ -326,6 +359,7 @@ def test_reopened_project_shows_mask_thumbnails(app, tmp_path: Path) -> None:  #
     reopened = _window(app, tmp_path)
     try:
         reopened._set_project(replace(project), None)
+
         def thumbnail() -> object:
             return reopened.panels.cell(0, "Mask").data(Qt.ItemDataRole.DecorationRole)
 
@@ -333,3 +367,22 @@ def test_reopened_project_shows_mask_thumbnails(app, tmp_path: Path) -> None:  #
     finally:
         reopened._saved = reopened.project
         reopened.close()
+
+
+def test_editor_auto_mask_has_only_sky_and_ground(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from astromosaic.core.masks import FOREGROUND, SKY
+
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        seen: list[set[int]] = []
+
+        def inspect(dialog) -> None:  # type: ignore[no-untyped-def]
+            seen.append({int(value) for value in np.unique(dialog.canvas.grid)})
+            dialog.reject()
+
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        _with_mask_editor(window, window.propose_mask.trigger, inspect)
+        assert seen == [{SKY, FOREGROUND}]
+    finally:
+        window._saved = window.project
+        window.close()

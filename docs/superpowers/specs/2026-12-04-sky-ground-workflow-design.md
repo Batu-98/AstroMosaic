@@ -145,9 +145,9 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 - **Two estimators already exist:**
   - The horizon column detector (`masking._horizon`) finds one sky/ground boundary per column.
   - The R5a sky estimate (`pipeline/tonal_sky.py`) finds star-free structure and dark ground, including trees and enclosed shapes.
-- **Combining them:**
-  - Where both agree, the label is set.
-  - Where they disagree, the cell stays *unclassified*, which belongs to neither stitch.
+- **Combining them (owner decision 2026-12-05: two labels only):**
+  - The structure estimate finds the sky: the starry part that reaches the top of the frame. Everything else is ground, so an automatic mask has no *unclassified* cells.
+  - The horizon detector is a cross-check: where the two disagree on too large a share of its confident cells, the mask is flagged *Review*.
 - **Mask states:**
 
   | State | Meaning |
@@ -158,8 +158,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
   | Missing | Role needs a mask and has none |
 
 - **Review rule:** a mask is flagged *Review* when any of these hold:
-  - The two estimators disagree on more than a set share of the boundary.
-  - The boundary is incomplete across the frame width.
+  - The two estimators disagree on more than a set share of the horizon's confident cells.
   - The panel was detected *uncertain*.
   - *(Exact thresholds are left to the builder and are tuned on the regression sets.)*
 - **When it runs:** automatically after import in *Sky + Ground* mode, as a background job with progress. A user edit is never replaced: re-running the estimate on an edited mask asks first.
@@ -167,7 +166,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 ### 6.2 Resolution and the ridge edge
 
 - The editor grid is at most 384 cells on the long side, about 19 source pixels per cell on `pano16`. That is enough to choose features, but too coarse for the composed edge along a ridge or trees.
-- **The unclassified band:** the automatic mask leaves a band of *unclassified* cells between the sky and ground labels on purpose (`propose_mask` keeps a margin), and Section 6.1 can widen it.
+- **The edge band:** the automatic mask has only sky and ground cells (Section 6.1). The refinement band is the few cells on each side of the sky/ground boundary; the ground label already reaches one cell past the structure it found.
 - **Edge refinement (my call):** the render-time step is a small classifier, not only an edge filter. Inside the band it assigns every pixel to sky or ground on the decode-cache level the renderer reads anyway:
   - It uses an edge-aware fit seeded by the labeled cells on both sides: a guided filter, or a per-column brightness split, with the image's own brightness as the guide.
   - It runs only inside the band.
@@ -178,7 +177,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 ### 6.3 Thumbnail and editing
 
 - **Thumbnail:** each panel row shows a thumbnail of about 96 × 64 px from the existing reduced cache, stretched for display.
-  - The mask is drawn over it: sky tinted blue, ground tinted green, unclassified hatched.
+  - The mask is drawn over it: sky tinted blue, everything else tinted green. A *Sky* panel is all blue and a *Ground* panel all green.
   - The state icon sits beside it.
 - **Opening the editor:** double-clicking the thumbnail opens the existing mask editor.
 - **Editor additions:**
@@ -194,7 +193,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 - Unchanged from R2–R5, with two inputs:
   - *Sky* panels, whole frame.
   - The sky label of *Sky + Ground* panels. Star detection is limited to sky cells, which removes star-like false matches on lit terrain.
-- *Unclassified* cells give no features to either stitch. In rendering they are not a hole, as Section 6.2 describes.
+- *Unclassified* cells, which only older or hand-edited masks can hold, give no features to either stitch. In rendering they are not a hole, as Section 6.2 describes.
 
 ### 7.2 Ground layer
 
