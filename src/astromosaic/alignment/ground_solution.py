@@ -25,7 +25,11 @@ def _finite(value: float | None) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class GroundPlacement:
-    """Placement of one project panel; the rotation takes its camera rays into its group."""
+    """Placement of one project panel; the rotation takes its camera rays into its group.
+
+    ``matches`` counts the accepted inlier correspondences of the panel's links, held-out ones
+    included, so it can exceed the number of matches the bundle fit used.
+    """
 
     status: GroundStatus
     group: int | None = None

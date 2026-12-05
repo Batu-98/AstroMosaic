@@ -31,7 +31,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Affected phase:** S2 ground stitch (nightscape reorientation, stage S2) and later ground stages.
 - **Impact and evidence:** The [review report](docs/ground-stitch-2026-12-05-qwen4.md) at `a557a35` found no correctness defects in the tested paths; the findings are maintainability and clarity items: private cross-module imports (`_batch_rotations`, `_spread` from `links.py`), undocumented magic numbers (the 272 bytes-per-view-pixel reserve, `contrastThreshold=0.018`), `GroundPlacement.matches` counting inliers instead of fit matches, mixed-size projects being unable to ground-stitch at all, silent empty feature results, and an O(n^2) ground pair candidate set.
 - **Current assumption:** The S2 gates are calibrated on pano16-denoise and the held-out residual design is sound; the findings do not block the merged stage.
-- **Next action / responsibility:** A small follow-up commit for the private imports and the `matches` meaning; document the mixed-size limitation in the workflow docs when the next docs pass happens.
+- **Next action / responsibility:** F1 (public `batch_rotations`, `coverage_spread`) and F3 (`GroundPlacement.matches` documented as accepted inliers including held-out) are done (2026-12-06). Remaining: document the mixed-size limitation in the workflow docs when the next docs pass happens.
 - **Closure condition:** F1 and F3 addressed in code or documented; F2/F6 comments added when the files next change; the mixed-size behaviour recorded in the workflow docs.
 
 ### Q-003 - Reference datasets and frozen acceptance thresholds

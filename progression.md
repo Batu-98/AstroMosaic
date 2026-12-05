@@ -3175,3 +3175,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** Branch `sg3-composition`: automatic ground placement `G`, ground render inputs, CPU two-layer composition with the smoothed `α`, omni-directional horizon gap fill with report, edge refinement, composition/ground/alpha exports (desktop and CLI `--layer`, `--alpha-output`), GPU two-layer compositor, and layer views (Composite, Sky only, Ground only, Horizon check) in the desktop preview. Owner gate on `pano16-denoise` after two fixes (tree gap, colour difference): accepted.
 - **Checked:** Targeted tests per task green; real-data composition ran on `pano16-denoise` (5 ground panels, none left out); Ruff clean, mypy at 26. Not measured to target: composition time 7x-58x the sky export (target 1.6x). Open items in Q-060.
 - **Next:** Fresh whole-branch review, one fix pass, then merge approval from the owner; S4 (drag target, typed offset, *Ground exposure*).
+
+### 2026-12-06 - S2 review follow-up F1 and F3
+
+- **Changed:** `alignment/links.py` exposes `batch_rotations` and `coverage_spread` as public names, and `ground_links.py` imports them; `GroundPlacement` documents that `matches` counts accepted inliers including held-out ones. Q-058 updated.
+- **Checked:** 39 ground and panel-link tests pass (the known `tools` import failure remains); Ruff clean; mypy unchanged at 26.
+- **Next:** F2/F6 when those files next change; document the mixed-size limitation (F4) in the workflow docs.

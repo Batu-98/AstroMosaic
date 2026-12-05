@@ -143,7 +143,7 @@ def _match_triangles(left: _Triangles, right: _Triangles) -> tuple[IndexArray, I
     return li[keep], ri[keep]
 
 
-def _batch_rotations(left: FloatArray, right: FloatArray) -> FloatArray:
+def batch_rotations(left: FloatArray, right: FloatArray) -> FloatArray:
     """Kabsch rotations for stacks of three-point correspondences, shape (H, 3, 3)."""
     h = np.einsum("hni,hnj->hij", left, right)
     u, _, vt = np.linalg.svd(h)
@@ -244,7 +244,7 @@ def _overlap_cells(
     return x[shared], y[shared]
 
 
-def _spread(points: FloatArray, cells: FloatArray) -> float:
+def coverage_spread(points: FloatArray, cells: FloatArray) -> float:
     if points.shape[0] < 3 or not cells.size:
         return 0.0
     try:
@@ -319,7 +319,7 @@ def match_pair(
     )
     rng = np.random.default_rng(seed)
     order = np.lexsort((rng.random(ti.size), -support))[:_HYPOTHESES]
-    hypotheses = _batch_rotations(lrays[ltri.vertices[ti[order]]], rrays[rtri.vertices[tj[order]]])
+    hypotheses = batch_rotations(lrays[ltri.vertices[ti[order]]], rrays[rtri.vertices[tj[order]]])
     loose = _LOOSE_RADIUS_PX / lens.focal_px * _corner_scale(left, left.x[score_l], left.y[score_l])
     best, best_score = 0, -1.0
     chunk = max(1, 2_000_000 // max(1, score_l.size))
@@ -387,7 +387,7 @@ def match_pair(
         k1=current.k1,
         residual_p50_px=float(np.percentile(residual, 50)),
         residual_p95_px=float(np.percentile(residual, 95)),
-        spread=_spread(
+        spread=coverage_spread(
             np.column_stack((left.x[li], left.y[li])), np.column_stack((cells_x, cells_y))
         ),
         left_indices=li,

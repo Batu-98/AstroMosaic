@@ -18,7 +18,7 @@ from scipy.spatial.transform import Rotation
 
 from astromosaic.alignment.features import COVERAGE_CELL
 from astromosaic.alignment.graph import predicted_overlap
-from astromosaic.alignment.links import PairLink, _batch_rotations, _spread
+from astromosaic.alignment.links import PairLink, batch_rotations, coverage_spread
 from astromosaic.core.masks import PanelRole
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.pipeline.ground_stitch_features import GroundFeatures
@@ -80,7 +80,7 @@ def _ratio_matches(left: GroundFeatures, right: GroundFeatures) -> tuple[IndexAr
 
 
 def _fit(left: FloatArray, right: FloatArray) -> FloatArray:
-    rotation: FloatArray = _batch_rotations(left[None], right[None])[0]
+    rotation: FloatArray = batch_rotations(left[None], right[None])[0]
     return rotation
 
 
@@ -105,7 +105,7 @@ def _ransac(lrays: FloatArray, rrays: FloatArray, threshold: float, seed: int) -
         tried += block
         if not samples.shape[0]:
             continue
-        candidates = _batch_rotations(lrays[samples], rrays[samples])
+        candidates = batch_rotations(lrays[samples], rrays[samples])
         moved = np.einsum("hij,nj->hni", candidates, lrays)
         scores = (np.linalg.norm(moved - rrays[None], axis=2) < threshold).sum(axis=1)
         top = int(np.argmax(scores))
@@ -178,7 +178,7 @@ def match_ground_pair(
     if li.size < _MIN_INLIERS:
         return PairLink(*pair, False, f"{li.size} inliers, {_MIN_INLIERS} needed", **base)  # type: ignore[arg-type]
     cells = _overlap_cells(lens, rotation)
-    spread = _spread(np.column_stack((left.x[li], left.y[li])), cells)
+    spread = coverage_spread(np.column_stack((left.x[li], left.y[li])), cells)
     residual = np.linalg.norm(left.rays[li] @ rotation.T - right.rays[ri], axis=1) * lens.focal_px
     rotvec = Rotation.from_matrix(rotation).as_rotvec()
     return PairLink(
