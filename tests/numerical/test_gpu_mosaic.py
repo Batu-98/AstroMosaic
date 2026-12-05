@@ -680,3 +680,170 @@ def test_detail_grids_make_close_views_exact(compositor: GpuMosaicCompositor) ->
     compositor.set_panels(scene.panels)
     assert compositor.detail is None and compositor.texture_bytes == before
     assert compositor.resources().detail_bytes == 0
+
+
+# --- the two-layer compositor of a Sky + Ground project (S3) -------------------------------
+
+_LAYER_SIZE = (420, 300)
+
+
+def _layer_panels(
+    target: PanelGeometry,
+) -> tuple[list[_Panel], list[_Panel], list[GpuPanel]]:
+    """Two sky panels and one ground panel whose valid part is the lower half."""
+    region = Region(0, 0, *_LAYER_SIZE)
+    sky = [
+        _panel((149.96, 20.01), 7.0, (256, 200), 3, 1.0, None, hole=True),
+        _panel((150.05, 19.99), -4.0, (240, 210), 3, 2.0, None, hole=False),
+    ]
+    ground = _panel((150.0, 19.93), 2.0, (300, 220), 3, 1.0, PanelCorrection(gain=0.8), False)
+    rows = np.arange(ground.valid.shape[0])[:, None]
+    ground = replace(ground, valid=ground.valid & (rows > 90))
+    gpu = []
+    for layer, panel in [(0, sky[0]), (0, sky[1]), (1, ground)]:
+        pixels, valid = _level(panel, 1)
+        grid = PanelNodeGrid.build(target, panel.geometry, region)
+        height, width = panel.valid.shape
+        gpu.append(
+            GpuPanel(
+                pixels,
+                valid,
+                1,
+                (width, height),
+                grid,
+                panel.weight,
+                panel.correction,
+                layer=layer,
+            )
+        )
+    return sky, [ground], gpu
+
+
+def _layer_target() -> PanelGeometry:
+    region = Region(0, 0, *_LAYER_SIZE)
+    return _geometry(
+        sky_output_wcs((150.0, 20.0), _LAYER_SIZE, 31.0, 0.0, region, projection="TAN")
+    )
+
+
+def _cpu_layers(
+    target: PanelGeometry, sky: list[_Panel], ground: list[_Panel]
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float64], NDArray[np.bool_]]:
+    region = Region(0, 0, *_LAYER_SIZE)
+    above, above_valid, _ = _cpu(target, sky, 1, region, (1.0, 1.0))
+    below, below_valid, _ = _cpu(target, ground, 1, region, (1.0, 1.0))
+    return above, above_valid, below, below_valid
+
+
+def test_gpu_composite_matches_cpu_composite(compositor: GpuMosaicCompositor) -> None:
+    from astromosaic.pipeline.composition import ground_alpha
+
+    target = _layer_target()
+    sky, ground, gpu = _layer_panels(target)
+    compositor.set_panels(gpu)
+    drawn = compositor.render(_LAYER_SIZE, (0, 0), view="composite")
+    above, above_valid, below, below_valid = _cpu_layers(target, sky, ground)
+    alpha = ground_alpha(below_valid).astype(np.float64)[..., None]
+    both = above_valid & below_valid
+    expected = np.where(
+        both[..., None],
+        alpha * below + (1 - alpha) * above,
+        np.where(below_valid[..., None], below, above),
+    )
+    covered = above_valid | below_valid
+    # Edge pixels may differ by the sampler's 1/32 px rounding; compare the interior.
+    edges = binary_dilation(covered) ^ binary_erosion(covered)
+    edges |= binary_dilation(below_valid) ^ binary_erosion(below_valid)
+    interior = covered & ~binary_dilation(edges, iterations=2)
+    assert interior.sum() > 0.3 * covered.size
+    assert both.sum() > 500
+    values = drawn[..., :3][interior]
+    reference = expected[interior]
+    assert float(np.abs(values - reference).mean()) <= 1e-3 * float(np.ptp(reference))
+    assert (drawn[..., 3][interior] > 0).all()
+
+
+def _close(actual: NDArray[np.floating], expected: NDArray[np.floating]) -> bool:
+    """Equal but for the sampler's 1/32 px rounding at a few seam pixels."""
+    return bool(np.percentile(np.abs(actual - expected), 99.9) < 5e-4)
+
+
+def test_view_switch_returns_each_layer_alone(compositor: GpuMosaicCompositor) -> None:
+    target = _layer_target()
+    sky, ground, gpu = _layer_panels(target)
+    compositor.set_panels(gpu)
+    above, above_valid, below, below_valid = _cpu_layers(target, sky, ground)
+    inside = binary_erosion(above_valid, iterations=3)
+    only_sky = compositor.render(_LAYER_SIZE, (0, 0), view="sky")
+    assert _close(only_sky[..., :3][inside], above[inside])
+    assert (only_sky[..., 3][~binary_dilation(above_valid)] == 0).all()
+    inside = binary_erosion(below_valid, iterations=3)
+    only_ground = compositor.render(_LAYER_SIZE, (0, 0), view="ground")
+    assert _close(only_ground[..., :3][inside], below[inside])
+    assert (only_ground[..., 3][~binary_dilation(below_valid)] == 0).all()
+    alpha = compositor.render(_LAYER_SIZE, (0, 0), view="alpha")
+    assert alpha[..., 0].min() >= 0.0 and alpha[..., 0].max() <= 1.0 + 1e-6
+    assert alpha[..., 0][binary_erosion(below_valid, iterations=8)].min() > 0.999
+    half = compositor.render(_LAYER_SIZE, (0, 0), view="horizon-check")
+    overlap = binary_erosion(above_valid & below_valid, iterations=3)
+    assert overlap.any()
+    assert _close(half[..., :3][overlap], 0.5 * (above + below)[overlap])
+
+
+def _star_panel(center: tuple[float, float], size: tuple[int, int]) -> _Panel:
+    region = Region(0, 0, *size)
+    geometry = _geometry(sky_output_wcs(center, size, 31.0, 0.0, region, projection="TAN"))
+    y, x = np.mgrid[0 : size[1], 0 : size[0]].astype(np.float64)
+    pixels = np.full((*size[::-1], 3), 0.05, np.float64)
+    for sx, sy in (
+        (0.31 * size[0] + 0.37, 0.42 * size[1] + 0.21),
+        (0.66 * size[0] + 0.8, 0.5 * size[1] + 0.6),
+    ):
+        star = np.exp(-((x - sx) ** 2 + (y - sy) ** 2) / (2 * 1.6**2))
+        pixels += 0.9 * star[..., None]
+    return _Panel(geometry, pixels.astype(np.float32), np.ones(size[::-1], np.bool_), 1.0, None)
+
+
+def _centroid(image: NDArray[np.floating], x: int, y: int, half: int = 6) -> tuple[float, float]:
+    window = image[y - half : y + half + 1, x - half : x + half + 1]
+    window = window - np.median(window)
+    window = np.clip(window, 0.0, None)
+    rows, columns = np.mgrid[-half : half + 1, -half : half + 1]
+    total = float(window.sum())
+    return (
+        x + float((window * columns).sum()) / total,
+        y + float((window * rows).sum()) / total,
+    )
+
+
+@pytest.mark.parametrize("projection", ["TAN", "ZEA", "CAR"])
+def test_star_centroids_agree_within_0_05_px_in_tan_zea_and_car(
+    compositor: GpuMosaicCompositor, projection: str
+) -> None:
+    size = (420, 300)
+    region = Region(0, 0, *size)
+    target = _geometry(
+        sky_output_wcs((150.0, 20.0), size, 31.0, 0.0, region, projection=projection)  # type: ignore[arg-type]
+    )
+    panel = _star_panel((150.02, 19.99), (300, 220))
+    grid = PanelNodeGrid.build(target, panel.geometry, region)
+    height, width = panel.valid.shape
+    compositor.set_panels(
+        [GpuPanel(panel.pixels, panel.valid, 1, (width, height), grid, 1.0, None, layer=1)]
+    )
+    drawn = compositor.render(size, (0, 0), view="ground")
+    expected, covered, _ = _cpu(target, [panel], 1, region, (1.0, 1.0))
+    actual = drawn[..., :3].mean(axis=2)
+    reference = expected.mean(axis=2)
+    assert covered.sum() > 5000
+    peaks = 0
+    for _ in range(2):
+        row, column = np.unravel_index(int(np.argmax(reference)), reference.shape)
+        if 8 <= row < size[1] - 8 and 8 <= column < size[0] - 8:
+            dx = _centroid(actual, int(column), int(row))
+            ex = _centroid(reference, int(column), int(row))
+            assert np.hypot(dx[0] - ex[0], dx[1] - ex[1]) <= 0.05
+            peaks += 1
+        reference = reference.copy()
+        reference[max(row - 10, 0) : row + 11, max(column - 10, 0) : column + 11] = 0.0
+    assert peaks >= 1
