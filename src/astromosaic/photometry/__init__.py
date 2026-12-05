@@ -76,6 +76,8 @@ class TonalTerms:
         width: int,
         height: int,
     ) -> None:
+        if values.size == 0:
+            return
         work = values.reshape(values.shape[0], -1)  # a view; values change in place
         x, y = np.ravel(x), np.ravel(y)
         channels = work.shape[1]

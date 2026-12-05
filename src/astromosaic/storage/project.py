@@ -109,6 +109,7 @@ from astromosaic.pipeline.mosaic import (
     _preview_detail,
     _preview_raster,
     _RasterPlan,
+    _resolve_photo,
     _write_raster,
     preflight_sky_mosaic,
     preview_mosaic,
@@ -116,6 +117,7 @@ from astromosaic.pipeline.mosaic import (
     sky_band_label,
 )
 from astromosaic.pipeline.mosaic import SkyPreflight as SkyPreflight
+from astromosaic.pipeline.photo_preparation import SkyRenderIntent
 from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.tonal_fit import TonalSettings
@@ -826,7 +828,11 @@ class _GroundRender:
 
 
 def _verified_ground_inputs(
-    project: MosaicProject, context: JobContext, sky_indices: Sequence[int]
+    project: MosaicProject,
+    context: JobContext,
+    sky_indices: Sequence[int],
+    *,
+    use_photo: bool = False,
 ) -> _GroundRender | None:
     """Ground contributors in the frame of the sky layer, or None without a current ground solution."""
     solution = project.current_ground_solution()
@@ -878,6 +884,16 @@ def _verified_ground_inputs(
         },
         "ground_masks": ground_masks,
     }
+    if use_photo:
+        inputs["photo_inputs"] = PhotoInputs(
+            project.photo_settings,
+            {
+                local: panel.photo_profile
+                for local, panel in enumerate(panels)
+                if panel.photo_profile is not None
+            },
+            {local: panel.photo_ev for local, panel in enumerate(panels) if panel.photo_ev},
+        )
     return _GroundRender(inputs, placement, left_out, lens.focal_px)
 
 
@@ -1192,14 +1208,15 @@ GROUND_STALE = "The ground solution is missing or stale; run Align."
 
 @contextmanager
 def _layer_sets(
-    project: MosaicProject, context: JobContext
+    project: MosaicProject, context: JobContext, *, photo: bool = False
 ) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic, _GroundRender]]:
     """The prepared sky and ground sets of a Sky + Ground project on one output grid."""
-    sky_inputs = _verified_inputs(project, context)
-    ground = _verified_ground_inputs(project, context, project.sky_indices())
+    sky_inputs = _verified_inputs(project, context, use_photo=photo)
+    ground = _verified_ground_inputs(project, context, project.sky_indices(), use_photo=photo)
     if ground is None:
         raise ValueError(GROUND_STALE)
     band = gap_band_px(ground.placement, ground.focal_px)
+    intent: SkyRenderIntent = "photo" if photo else "scientific"
     with (
         _prepare_mosaic(
             spec=project.render,
@@ -1207,6 +1224,7 @@ def _layer_sets(
             context=context,
             gap_band_px=band,
             refine_edges=True,
+            intent=intent,
             **sky_inputs,
         ) as sky,
         _prepare_mosaic(
@@ -1215,6 +1233,7 @@ def _layer_sets(
             context=context,
             fixed_grid=True,
             refine_edges=True,
+            intent=intent,
             **ground.inputs,
         ) as ground_set,
     ):
@@ -1323,6 +1342,27 @@ def render_project_layer(
             return result
     with _project_layer(project, layer, context) as raster:
         return _write_raster(raster, destination, context)
+
+
+def render_project_composition_photo(
+    project: MosaicProject,
+    destination: Path,
+    context: JobContext,
+    *,
+    tone: PhotoTone | None,
+    layer: Layer = "composition",
+) -> MosaicResult:
+    """Render the Sky + Ground composition (or its ground layer) of sRGB photo panels."""
+    if project.workflow != "sky-ground" or layer not in ("composition", "ground"):
+        raise ValueError("A photo composition needs a Sky + Ground project.")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"The output file already exists: {destination}")
+    with _layer_sets(project, context, photo=True) as (sky, ground_set, ground):
+        raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
+        # A photo TIFF holds the picture only; the contribution raster is not written.
+        raster = replace(raster, seam_width=None)
+        photo = _resolve_photo(raster, PhotoExport(tone), context)
+        return _write_raster(raster, destination, context, photo=photo)
 
 
 def inspect_project_export(

@@ -1676,7 +1676,7 @@ def _write_raster(
             started = perf_counter()
             if photo is not None:
                 encode_photo_tile(rendered.tile, photo.tone)
-            writer.write(rendered.tile, rendered.contributions)
+            writer.write(rendered.tile, rendered.contributions if layers else None)
             profile.write_seconds += perf_counter() - started
             covered += int(np.count_nonzero(rendered.tile.valid))
             if rendered.common_coverage is not None:
