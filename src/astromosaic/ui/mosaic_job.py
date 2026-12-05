@@ -8,6 +8,7 @@ from threading import Event
 from time import monotonic
 
 import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import QObject, QThread, Signal
 
 from astromosaic.alignment.graph import PanelGraph, build_panel_graph
@@ -16,7 +17,13 @@ from astromosaic.astrometry.solve_budget import SolveBudget
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.core.masks import MASK_EDGE, SKY, UNCLASSIFIED, SourceMask
-from astromosaic.display import DisplayFrame, normalize_preview, normalize_tile
+from astromosaic.display import (
+    DEFAULT_MIDTONES,
+    DisplayFrame,
+    normalize_preview,
+    normalize_tile,
+    stretch_rgba,
+)
 from astromosaic.geometry.image import CompositionSpec
 from astromosaic.io import open_panel
 from astromosaic.io.fits import open_fits_sky_mask
@@ -30,7 +37,6 @@ from astromosaic.pipeline.foreground import (
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, build_detail
 from astromosaic.pipeline.masking import (
     DETECTION_EDGE,
-    propose_mask,
     read_thumbnail,
     suggest_foreground,
 )
@@ -40,6 +46,11 @@ from astromosaic.pipeline.mosaic import (
     RenderSpec,
     SkyCalibrationError,
     SkyCalibrationRequirement,
+)
+from astromosaic.pipeline.sky_ground import (
+    apply_mask_estimates,
+    estimate_panel_masks,
+    panel_mask_estimate,
 )
 from astromosaic.storage.project import (
     FileReference,
@@ -94,9 +105,9 @@ class BackgroundJob[Result](QThread):
 
     def run(self) -> None:
         try:
-            self.result = self.perform(JobContext(
-                self._cancel.is_set, self._progress, on_stage=self.stage_changed.emit
-            ))
+            self.result = self.perform(
+                JobContext(self._cancel.is_set, self._progress, on_stage=self.stage_changed.emit)
+            )
         except MosaicCancelled:
             self.cancelled = True
         except (OSError, RuntimeError, ValueError) as error:
@@ -350,18 +361,26 @@ class PreviewJob(_ProjectJob[PreviewResult]):
         adaptive = self.request.adaptive_from
         if selection.layer == "sky":
             preview = preview_project(
-                self.project, context, self._publish_proxy if adaptive is None else None,
+                self.project,
+                context,
+                self._publish_proxy if adaptive is None else None,
                 band=selection.band,
                 allow_visual=True,
-                adaptive_edge=self.adaptive_edge, resolution_scale=self.resolution_scale,
+                adaptive_edge=self.adaptive_edge,
+                resolution_scale=self.resolution_scale,
                 grid=adaptive.grid if adaptive is not None else crop_grid,
                 inspect_crop=crop_grid is not None,
                 gpu_scene=self.gpu_scene,
             )
         else:
             preview = preview_project_layer(
-                self.project, selection.layer, context, self._publish_proxy, band=selection.band,
-                adaptive_edge=self.adaptive_edge, resolution_scale=self.resolution_scale,
+                self.project,
+                selection.layer,
+                context,
+                self._publish_proxy,
+                band=selection.band,
+                adaptive_edge=self.adaptive_edge,
+                resolution_scale=self.resolution_scale,
             )
         frame = normalize_preview(preview)
         context.check_cancelled()
@@ -391,11 +410,17 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
         assert levels is not None
         if selection.layer == "sky":
             frame = preview_project(
-                self.project, context, band=selection.band, grid=self.overview.grid,
-                window=self.window, allow_visual=True,
+                self.project,
+                context,
+                band=selection.band,
+                grid=self.overview.grid,
+                window=self.window,
+                allow_visual=True,
             )
         else:
-            frame = preview_project_layer(self.project, selection.layer, context, window=self.window)
+            frame = preview_project_layer(
+                self.project, selection.layer, context, window=self.window
+            )
         display = normalize_preview(frame, levels=levels)
         context.check_cancelled()
         return display
@@ -470,6 +495,40 @@ def _panel_thumbnail(
         return read_thumbnail(source, edge, budget, context), (descriptor.width, descriptor.height)
 
 
+def preview_display(thumb: Tile) -> NDArray[np.uint8]:
+    """A grayscale display stretch of a thumbnail for the panel list's mask preview."""
+    height, width = thumb.valid.shape
+    rgba = stretch_rgba(normalize_tile(thumb, (width, height)), DEFAULT_MIDTONES / 100)
+    return np.rint(rgba[..., :3].mean(axis=2)).astype(np.uint8)
+
+
+class MaskThumbnailJob(_ProjectJob[dict[int, NDArray[np.uint8]]]):
+    """Read small display images for the mask previews of a reopened project."""
+
+    label = "mask thumbnails"
+    progress_label = "Reading"
+    progress_units = "panels"
+
+    def __init__(self, project: MosaicProject, indices: tuple[int, ...], parent: QObject) -> None:
+        super().__init__(project, parent)
+        self.indices = indices
+
+    def perform(self, context: JobContext) -> dict[int, NDArray[np.uint8]]:
+        budget = self.project.render.working_bytes
+        displays: dict[int, NDArray[np.uint8]] = {}
+        for index in self.indices:
+            panel = self.project.panels[index]
+            try:
+                thumb, _ = _panel_thumbnail(
+                    panel, DETECTION_EDGE, budget, JobContext(context.is_cancelled)
+                )
+            except (OSError, ValueError):
+                continue  # the Link and Mask columns already report unreadable sources
+            displays[index] = preview_display(thumb)
+        context.check_cancelled()
+        return displays
+
+
 class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
     label = "foreground check"
     progress_label = "Checking"
@@ -486,6 +545,7 @@ class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
         super().__init__(project, parent)
         self.indices = indices
         self.after_add = after_add
+        self.displays: dict[int, NDArray[np.uint8]] = {}
 
     def perform(self, context: JobContext) -> tuple[MosaicProject, tuple[str, ...]]:
         panels = list(self.project.panels)
@@ -497,6 +557,7 @@ class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
                 thumb, _ = _panel_thumbnail(
                     panel, DETECTION_EDGE, budget, JobContext(context.is_cancelled)
                 )
+                self.displays[index] = preview_display(thumb)
                 panels[index] = replace(panel, foreground_suggestion=suggest_foreground(thumb))
             except (OSError, ValueError) as error:
                 problems.append(f"{panel.source.path.name}: {error}")
@@ -504,6 +565,29 @@ class ForegroundJob(_ProjectJob[tuple[MosaicProject, tuple[str, ...]]]):
                 context.on_progress(done, len(self.indices))
         context.check_cancelled()
         return replace(self.project, panels=tuple(panels)), tuple(problems)
+
+
+class AutoMaskJob(_ProjectJob[MosaicProject]):
+    """Estimate automatic sky masks; the window keeps the user's edited and attached masks."""
+
+    label = "automatic sky masks"
+    progress_label = "Estimated masks for"
+    progress_units = "panels"
+
+    def __init__(self, project: MosaicProject, indices: tuple[int, ...], parent: QObject) -> None:
+        super().__init__(project, parent)
+        self.indices = indices
+        self.problems: tuple[str, ...] = ()
+        self.displays: dict[int, NDArray[np.uint8]] = {}
+
+    def perform(self, context: JobContext) -> MosaicProject:
+        estimates, self.problems = estimate_panel_masks(
+            self.project, self.indices, context, self._keep_display
+        )
+        return apply_mask_estimates(self.project, estimates)
+
+    def _keep_display(self, index: int, thumb: Tile) -> None:
+        self.displays[index] = preview_display(thumb)
 
 
 class PanelLinksJob(_ProjectJob[PanelGraph]):
@@ -548,12 +632,14 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
         super().__init__(project, parent)
         self.index = index
         self.propose = propose
+        self.display: NDArray[np.uint8] | None = None
 
     def perform(self, context: JobContext) -> MaskEditorFrame:
         panel = self.project.panels[self.index]
         attached = panel.sky_mask
         budget = self.project.render.working_bytes
-        thumb, size = _panel_thumbnail(panel, MASK_EDGE, budget, context)
+        thumb, size, estimate = panel_mask_estimate(panel, budget, context)
+        self.display = preview_display(thumb)
         saved = panel.source_mask
         attachment_error = None
         if attached is not None:
@@ -574,7 +660,7 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
                 attachment_error = str(error)
         if saved is not None and saved.source_size != size:
             raise ValueError("The saved sky mask does not match the source dimensions.")
-        proposed = propose_mask(thumb, size, context)
+        proposed = estimate.mask
         image = normalize_tile(thumb, size)
         context.check_cancelled()
         return MaskEditorFrame(image, saved, proposed, attachment_error)

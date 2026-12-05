@@ -43,7 +43,11 @@ from astromosaic.core.masks import (
     SKY,
     ForegroundSuggestion,
     ForegroundTag,
+    MaskState,
+    MaskStatus,
+    PanelRole,
     SourceMask,
+    Workflow,
     bounded_grid,
 )
 from astromosaic.geometry import read_panel_geometry
@@ -122,6 +126,10 @@ _TOP_DOWN_SCHEMA_VERSION = 13
 _TONAL_SCHEMA_VERSION = 14
 # Preview guide lines at full-grid output positions.
 _GUIDES_SCHEMA_VERSION = 15
+# The Sky + Ground working mode and the automatic mask states.
+_WORKFLOW_SCHEMA_VERSION = 16
+_WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
+_MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
 _MAX_MANIFEST_BYTES = 4 * 1024**2
 type Layer = Literal["sky", "foreground", "composition"]
@@ -171,8 +179,11 @@ class ProjectPanel:
     band_override: str | None = None
     photo_profile: PhotoProfile | None = None
     photo_ev: float = 0.0
+    mask_state: MaskState | None = None  # None: no automatic state (edited or legacy)
 
     def __post_init__(self) -> None:
+        if self.mask_state is not None and self.mask_state not in _MASK_STATES:
+            raise ValueError("Unknown sky mask state.")
         if self.sky_mask is not None and self.source_mask is not None:
             raise ValueError("Choose either an attached FITS mask or an edited sky mask.")
         validate_photo_ev(self.photo_ev)
@@ -193,6 +204,45 @@ class ProjectPanel:
         if self.foreground_override is not None:
             return self.foreground_override
         return "mixed" if self.source_mask is not None else self.foreground_suggestion
+
+    @property
+    def role(self) -> PanelRole:
+        """The panel's part in the Sky + Ground workflow, derived from the sky flag and tag."""
+        if not self.include_sky:
+            return "ground"
+        return "sky" if self.foreground_tag in (None, "sky-only") else "sky-ground"
+
+    @property
+    def role_manual(self) -> bool:
+        return self.foreground_override is not None or not self.include_sky
+
+    def with_role(self, role: PanelRole) -> "ProjectPanel":
+        if role == "sky":
+            panel = replace(self, include_sky=True, foreground_override="sky-only")
+            if self.mask_state in ("auto", "review"):
+                # A Sky panel joins the sky whole; only a mask the user made stays.
+                panel = replace(panel, source_mask=None, mask_state=None)
+            return panel
+        if role == "sky-ground":
+            return replace(self, include_sky=True, foreground_override="mixed")
+        if role == "ground":
+            return replace(self, include_sky=False, foreground_override="mixed")
+        raise ValueError(f"Unknown panel role: {role}")
+
+    def with_automatic_role(self) -> "ProjectPanel":
+        """Let ground detection choose the role again; masks the panel has stay."""
+        return replace(self, include_sky=True, foreground_override=None)
+
+    @property
+    def mask_status(self) -> MaskStatus | None:
+        """The mask state the panel list shows; None when the role needs no mask."""
+        if self.role == "sky":
+            return None
+        if self.source_mask is None and self.sky_mask is None:
+            return "missing"
+        if self.sky_mask is not None or self.mask_state is None:
+            return "edited"
+        return self.mask_state
 
     def sky_input(self) -> SkyMask | None:
         if self.source_mask is not None:
@@ -264,8 +314,11 @@ class MosaicProject:
     photo_settings: PhotoSettings = PhotoSettings()
     alignment: AlignmentSolution | None = None
     guides: tuple[Guide, ...] = ()
+    workflow: Workflow = "simple"
 
     def validate(self) -> None:
+        if self.workflow not in _WORKFLOWS:
+            raise ValueError("Unknown working mode.")
         spec = self.render
         region = spec.output_region()
         spec.output_geometry()
@@ -1200,6 +1253,8 @@ def save_project(
         schema_version = _TONAL_SCHEMA_VERSION
     if project.guides:
         schema_version = _GUIDES_SCHEMA_VERSION
+    if project.workflow != "simple" or any(p.mask_state is not None for p in project.panels):
+        schema_version = _WORKFLOW_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1227,6 +1282,7 @@ def save_project(
             }
         } if schema_version >= _PHOTO_SCHEMA_VERSION else {}),
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
+        **({"workflow": project.workflow} if schema_version >= _WORKFLOW_SCHEMA_VERSION else {}),
         **({
             "guides": [
                 {"axis": guide.axis, "position": guide.position} for guide in project.guides
@@ -1248,6 +1304,7 @@ def save_project(
                     if panel.photo_profile is not None else {}
                 ),
                 **({"photo_ev": panel.photo_ev} if panel.photo_ev else {}),
+                **({"mask_state": panel.mask_state} if panel.mask_state is not None else {}),
                 **(
                     {"band_override": panel.band_override}
                     if schema_version >= _BAND_SCHEMA_VERSION
@@ -1571,6 +1628,11 @@ def _decode_panel(value: object, directory: Path, schema_version: int) -> Projec
         raise ValueError("Sky band overrides require project manifest version 6.")
     if schema_version < _PHOTO_SCHEMA_VERSION and ("photo_profile" in record or "photo_ev" in record):
         raise ValueError("Panel photo settings require project manifest version 10.")
+    mask_state = record.get("mask_state")
+    if mask_state is not None and schema_version < _WORKFLOW_SCHEMA_VERSION:
+        raise ValueError("Sky mask states require project manifest version 16.")
+    if mask_state is not None and mask_state not in _MASK_STATES:
+        raise ValueError("Unknown sky mask state.")
 
     def optical_value(key: str) -> float | None:
         value = optics.get(key)
@@ -1593,6 +1655,7 @@ def _decode_panel(value: object, directory: Path, schema_version: int) -> Projec
         band_override,
         _decode_profile(record["photo_profile"], directory) if "photo_profile" in record else None,
         _number(record.get("photo_ev", 0.0)),
+        mask_state,
     )
 
 
@@ -1604,7 +1667,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _GUIDES_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _WORKFLOW_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -1621,6 +1684,11 @@ def load_project(path: Path) -> MosaicProject:
             raise ValueError("Photo settings require project manifest version 10.")
         if schema_version < _ALIGNMENT_SCHEMA_VERSION and "alignment" in data:
             raise ValueError("An alignment solution requires project manifest version 11.")
+        workflow = data.get("workflow", "simple")
+        if "workflow" in data and schema_version < _WORKFLOW_SCHEMA_VERSION:
+            raise ValueError("A working mode requires project manifest version 16.")
+        if workflow not in _WORKFLOWS:
+            raise ValueError("Unknown working mode.")
         project = MosaicProject(
             tuple(
                 _decode_panel(record, directory, schema_version)
@@ -1643,6 +1711,7 @@ def load_project(path: Path) -> MosaicProject:
                 if "alignment" in data else None
             ),
             guides=_decode_guides(data.get("guides", []), schema_version),
+            workflow=workflow,
         )
         project.validate()
         return project

@@ -44,18 +44,25 @@ def _stars(
     structure: NDArray[np.float64],
     valid: NDArray[np.bool_],
     noise: float,
+    floor: float = 0.0,
+    glints: NDArray[np.bool_] | None = None,
 ) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
     """Structured pixels, and pixels without a star in a wide window around them."""
-    structured = structure > _STRUCTURE_LIMIT * noise
+    structured = structure > max(_STRUCTURE_LIMIT * noise, floor)
     # Stars count only where it is calm; edges and foliage also leave single-pixel peaks.
     peaks = (residual > _PEAK_SIGMA * noise) & valid & ~structured
+    if glints is not None:
+        peaks &= ~glints
     # A window mean below half a peak is empty; it absorbs the filter's rounding.
     density = uniform_filter(peaks.astype(np.float64), _EMPTY_WINDOW, mode="nearest")
     return structured, density < 0.5 / _EMPTY_WINDOW**2
 
 
-def _foreground(pixels: NDArray[np.floating], valid: NDArray[np.bool_]) -> NDArray[np.bool_] | None:
-    """Foreground cues before dilation; None when the level is too small to judge."""
+type _Measures = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], float]
+
+
+def _measures(pixels: NDArray[np.floating], valid: NDArray[np.bool_]) -> _Measures | None:
+    """Smoothed level, star residual, structure and sky noise; None when too small."""
     luma = np.asarray(pixels, dtype=np.float64)
     if luma.ndim == 3:
         luma = luma.mean(axis=2)
@@ -78,7 +85,55 @@ def _foreground(pixels: NDArray[np.floating], valid: NDArray[np.bool_]) -> NDArr
         _, starless = _stars(residual, structure, valid, noise)
         if np.any(calm & ~starless):
             noise = _spread(residual[calm & ~starless])
+    return smooth, residual, structure, noise
+
+
+def _contrast_floor(
+    measures: _Measures, valid: NDArray[np.bool_], min_contrast: float
+) -> float:
+    """``min_contrast`` of the open sky's level, in the units of the structure."""
+    if min_contrast <= 0:
+        return 0.0
+    smooth, residual, structure, noise = measures
     structured, empty = _stars(residual, structure, valid, noise)
+    open_sky = valid & ~structured & ~empty
+    return min_contrast * float(np.median(smooth[open_sky] if open_sky.any() else smooth[valid]))
+
+
+def star_peaks(
+    pixels: NDArray[np.floating], valid: NDArray[np.bool_], *, min_contrast: float = 0.0
+) -> NDArray[np.bool_]:
+    """Single-cell peaks that ``foreground_cells`` with the same ``min_contrast`` counts as stars."""
+    measures = _measures(pixels, valid)
+    if measures is None:
+        return np.zeros(valid.shape, dtype=np.bool_)
+    _, residual, structure, noise = measures
+    floor = _contrast_floor(measures, valid, min_contrast)
+    structured = structure > max(_STRUCTURE_LIMIT * noise, floor)
+    return np.asarray((residual > _PEAK_SIGMA * noise) & valid & ~structured, dtype=np.bool_)
+
+
+def foreground_cells(
+    pixels: NDArray[np.floating],
+    valid: NDArray[np.bool_],
+    *,
+    min_contrast: float = 0.0,
+    glints: NDArray[np.bool_] | None = None,
+) -> NDArray[np.bool_] | None:
+    """Foreground cues before dilation; None when the level is too small to judge.
+
+    ``min_contrast`` drops structure fainter than that share of the sky level: in a
+    denoised frame the Milky Way's texture rises above the low noise, while tree edges
+    and lit foliage stay well above a few percent of the sky. ``glints`` are peaks too
+    wide to be stars (lit foliage); they do not count as stars.
+    """
+    measures = _measures(pixels, valid)
+    if measures is None:
+        return None
+    smooth, residual, structure, noise = measures
+    # Stars on faint texture count again, so a faint glow is not taken for empty ground.
+    floor = _contrast_floor(measures, valid, min_contrast)
+    structured, empty = _stars(residual, structure, valid, noise, floor, glints=glints)
     foreground = structured | empty | ~valid
     # A star-free window places the edge of dark ground only to within half its width;
     # there, dark pixels belong to the ground too. Elsewhere darkness alone would also
@@ -114,7 +169,7 @@ def sky_estimate(
     terms fade out over a few reduced pixels instead of stepping at the edge.
     """
     valid = np.asarray(valid, dtype=np.bool_)
-    foreground = _foreground(pixels, valid)
+    foreground = foreground_cells(pixels, valid)
     if foreground is None:
         return valid.copy(), np.full(valid.shape, 255, dtype=np.uint8)
     mask = _open_sky(foreground, _DILATION) & valid

@@ -122,12 +122,12 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 
 **Storage**
 
-- One explicit field per panel: `role: "sky" | "sky-ground" | "ground"`, plus `role_source: "auto" | "manual"`.
-- It replaces the meaning now spread over `include_sky`, `foreground_override` and the presence of labels in `source_mask`.
-- Migration of older projects:
+- The role is derived from the existing panel fields rather than stored twice (decided in the S1 plan):
   - `include_sky = False` → *Ground*.
-  - A mask with both labels → *Sky + Ground*.
-  - Otherwise → *Sky*.
+  - Otherwise, a sky-only or unchecked tag → *Sky*.
+  - Otherwise → *Sky + Ground*.
+- A role is *manual* when the user set an override (`foreground_override`) or turned the panel into *Ground*. Choosing a role writes those two fields, so *Simple* mode reads the same meaning it reads today.
+- The only new panel field is the mask state (`auto`, `review`, or none for edited and legacy masks), together with the project's `workflow`. Both are saved in manifest version 16.
 
 **Colors**
 
@@ -145,9 +145,10 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 - **Two estimators already exist:**
   - The horizon column detector (`masking._horizon`) finds one sky/ground boundary per column.
   - The R5a sky estimate (`pipeline/tonal_sky.py`) finds star-free structure and dark ground, including trees and enclosed shapes.
-- **Combining them:**
-  - Where both agree, the label is set.
-  - Where they disagree, the cell stays *unclassified*, which belongs to neither stitch.
+- **Combining them (owner decision 2026-12-05: two labels only):**
+  - The structure estimate finds the sky: the starry part that reaches the top of the frame. Everything else is ground, so an automatic mask has no *unclassified* cells.
+  - The horizon detector is a cross-check: where the two disagree on too large a share of its confident cells, the mask is flagged *Review*.
+  - **Glints (2026-12-05):** on the thumbnail, a glint on lit foliage is a single bright cell like a star. Each peak is measured on the source pixels. A peak wider than 1.6 times the frame's typical star width is a glint and does not count as a star, but only where wide peaks are at least half of the peaks, and at least three, in the 31-cell star window. A lone wide peak among stars, such as a sky patch between dark branches, still counts. [`peak_shape.py`](../../../src/astromosaic/pipeline/peak_shape.py)
 - **Mask states:**
 
   | State | Meaning |
@@ -158,8 +159,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
   | Missing | Role needs a mask and has none |
 
 - **Review rule:** a mask is flagged *Review* when any of these hold:
-  - The two estimators disagree on more than a set share of the boundary.
-  - The boundary is incomplete across the frame width.
+  - The two estimators disagree on more than a set share of the horizon's confident cells.
   - The panel was detected *uncertain*.
   - *(Exact thresholds are left to the builder and are tuned on the regression sets.)*
 - **When it runs:** automatically after import in *Sky + Ground* mode, as a background job with progress. A user edit is never replaced: re-running the estimate on an edited mask asks first.
@@ -167,7 +167,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 ### 6.2 Resolution and the ridge edge
 
 - The editor grid is at most 384 cells on the long side, about 19 source pixels per cell on `pano16`. That is enough to choose features, but too coarse for the composed edge along a ridge or trees.
-- **The unclassified band:** the automatic mask leaves a band of *unclassified* cells between the sky and ground labels on purpose (`propose_mask` keeps a margin), and Section 6.1 can widen it.
+- **The edge band:** the automatic mask has only sky and ground cells (Section 6.1). The refinement band is the few cells on each side of the sky/ground boundary; the ground label already reaches one cell past the structure it found.
 - **Edge refinement (my call):** the render-time step is a small classifier, not only an edge filter. Inside the band it assigns every pixel to sky or ground on the decode-cache level the renderer reads anyway:
   - It uses an edge-aware fit seeded by the labeled cells on both sides: a guided filter, or a per-column brightness split, with the image's own brightness as the guide.
   - It runs only inside the band.
@@ -178,7 +178,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 ### 6.3 Thumbnail and editing
 
 - **Thumbnail:** each panel row shows a thumbnail of about 96 × 64 px from the existing reduced cache, stretched for display.
-  - The mask is drawn over it: sky tinted blue, ground tinted green, unclassified hatched.
+  - The mask is drawn over it: sky tinted blue, everything else tinted green. A *Sky* panel is all blue and a *Ground* panel all green.
   - The state icon sits beside it.
 - **Opening the editor:** double-clicking the thumbnail opens the existing mask editor.
 - **Editor additions:**
@@ -194,7 +194,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 - Unchanged from R2–R5, with two inputs:
   - *Sky* panels, whole frame.
   - The sky label of *Sky + Ground* panels. Star detection is limited to sky cells, which removes star-like false matches on lit terrain.
-- *Unclassified* cells give no features to either stitch. In rendering they are not a hole, as Section 6.2 describes.
+- *Unclassified* cells, which only older or hand-edited masks can hold, give no features to either stitch. In rendering they are not a hole, as Section 6.2 describes.
 
 ### 7.2 Ground layer
 

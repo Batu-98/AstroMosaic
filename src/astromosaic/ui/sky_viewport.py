@@ -187,6 +187,7 @@ class SkyViewport(QWidget):
         self._outline_paths: dict[Path, QPainterPath] = {}
         self._selected_outline: Path | None = None
         self._outlines_visible = False
+        self._outline_colors: dict[Path, QColor] = {}
         # The shown sky grid, a drag of its center or roll, and the dragged view frame.
         self._sky_grid: RenderSpec | None = None
         self._sky_drag: tuple[SkyDrag, Qt.MouseButton] | None = None
@@ -341,6 +342,14 @@ class SkyViewport(QWidget):
                 path.closeSubpath()
                 self._outline_paths[outline.source] = path
         self.canvas.update()
+
+    def set_outline_colors(self, colors: dict[Path, str]) -> None:
+        """Role colors of the unselected outlines, by panel source; empty for the default."""
+        self._outline_colors = {source: QColor(color) for source, color in colors.items()}
+        self.canvas.update()
+
+    def outline_color(self, source: Path) -> QColor:
+        return self._outline_colors.get(source, QColor(163, 237, 227))
 
     def show_outlines(self, visible: bool) -> None:
         self._outlines_visible = visible
@@ -1183,7 +1192,7 @@ class SkyViewport(QWidget):
                 edge = transform.map(path)
                 painter.setPen(QPen(QColor(0, 0, 0, 210), 4 if selected else 3))
                 painter.drawPath(edge)
-                painter.setPen(QPen(QColor(255, 225, 123) if selected else QColor(163, 237, 227),
+                painter.setPen(QPen(QColor(255, 225, 123) if selected else self.outline_color(source),
                                     2 if selected else 1.3,
                                     Qt.PenStyle.SolidLine if selected else Qt.PenStyle.DashLine))
                 painter.drawPath(edge)

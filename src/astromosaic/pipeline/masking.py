@@ -173,16 +173,24 @@ def suggest_foreground(thumb: Tile) -> ForegroundSuggestion:
     return _horizon(thumb)[0]
 
 
+def horizon_labels(thumb: Tile) -> tuple[ForegroundSuggestion, NDArray[np.uint8]]:
+    """Sky above and foreground below the horizon of each confident column, on the thumbnail grid."""
+    suggestion, levels, selected, margin = _horizon(thumb)
+    labels = np.zeros(thumb.valid.shape, dtype=np.uint8)
+    if suggestion == "sky-only":
+        return suggestion, labels
+    rows = np.arange(thumb.region.height)[:, None]
+    labels[(rows < levels - margin) & selected] = SKY
+    labels[(rows >= levels + margin) & selected] = FOREGROUND
+    return suggestion, labels
+
+
 def propose_mask(
     thumb: Tile, source_size: tuple[int, int], context: JobContext
 ) -> SourceMask | None:
     context.check_cancelled()
-    suggestion, levels, selected, margin = _horizon(thumb)
+    suggestion, labels = horizon_labels(thumb)
     context.check_cancelled()
     if suggestion == "sky-only":
         return None
-    rows = np.arange(thumb.region.height)[:, None]
-    labels = np.zeros(thumb.valid.shape, dtype=np.uint8)
-    labels[(rows < levels - margin) & selected] = SKY
-    labels[(rows >= levels + margin) & selected] = FOREGROUND
     return SourceMask(source_size, labels.tobytes())

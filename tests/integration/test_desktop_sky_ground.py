@@ -1,0 +1,388 @@
+"""Desktop Sky + Ground mode: panel roles, mask states and the mode banner (S1)."""
+
+import os
+from collections.abc import Callable
+from pathlib import Path
+from time import monotonic, sleep
+
+import numpy as np
+import pytest
+import tifffile
+from scipy.ndimage import gaussian_filter
+
+from astromosaic.core.masks import SourceMask
+from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
+
+_WIDTH, _HEIGHT = 384, 250
+
+
+def _write_scene(path: Path, *, ground: bool, seed: int = 21) -> Path:
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:_HEIGHT, 0:_WIDTH]
+    sky = 1000 + rng.normal(0, 25, (_HEIGHT, _WIDTH))
+    stars = rng.random((_HEIGHT, _WIDTH)) < 0.01
+    sky[stars] += rng.uniform(200, 3000, int(stars.sum()))
+    if ground:
+        below = y > 150 + 10 * np.sin(x / 25)
+        sky[below] = 150 + gaussian_filter(rng.normal(0, 8, (_HEIGHT, _WIDTH)), 0.5)[below]
+    pixels = np.repeat((sky / 4000)[..., None], 3, axis=2).astype(np.float32)
+    tifffile.imwrite(path, pixels, photometric="rgb")
+    return path
+
+
+@pytest.fixture
+def app(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    application = QApplication.instance()
+    if not isinstance(application, QApplication):
+        application = QApplication([])
+    application.setQuitOnLastWindowClosed(False)
+    return application
+
+
+def _window(app, tmp_path: Path):  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import QSettings
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    settings = QSettings(str(tmp_path / "workspace.ini"), QSettings.Format.IniFormat)
+    window = ProjectWindow(use_gpu=False, preferences=settings)
+    secondary = next((s for s in app.screens() if s != app.primaryScreen()), None)
+    if secondary is not None:
+        window.move(secondary.availableGeometry().center() - window.rect().center())
+    window.show()
+    return window
+
+
+def _until(window, condition: Callable[[], bool], seconds: float = 15) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtTest import QTest
+
+    deadline = monotonic() + seconds
+    while not condition() and monotonic() < deadline:
+        QTest.qWait(1)
+        sleep(0.012)  # qWait holds the GIL; job threads run meanwhile
+    assert condition(), window.status.text()
+
+
+def test_role_column_shows_label_and_color(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+
+    from astromosaic.ui.panel_table import PanelTable, panel_row
+    from astromosaic.ui.role_colors import ROLE_COLORS
+
+    source = _write_scene(tmp_path / "a.tiff", ground=False)
+    panel = ProjectPanel(FileReference.capture(source)).with_role("ground")
+    table = PanelTable()
+    table.properties.refresh([panel_row(panel, None, None, None)])
+    cell = table.cell(0, "Role")
+    assert cell.data() == "Ground (manual)"
+    assert cell.data(Qt.ItemDataRole.DecorationRole) == QColor(ROLE_COLORS["ground"])
+
+
+def test_sky_mask_column_shows_review_state(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+
+    from astromosaic.ui.panel_table import PanelTable, panel_row
+    from astromosaic.ui.role_colors import REVIEW_COLOR
+
+    source = _write_scene(tmp_path / "a.tiff", ground=True)
+    mask = SourceMask((_WIDTH, _HEIGHT), bytes([1]) * (_WIDTH * _HEIGHT))
+    panel = replace(
+        ProjectPanel(FileReference.capture(source)).with_role("sky-ground"),
+        source_mask=mask,
+        mask_state="review",
+    )
+    table = PanelTable()
+    table.properties.refresh([panel_row(panel, None, None, None)])
+    cell = table.cell(0, "Sky mask")
+    assert cell.data() == "Review"
+    assert cell.data(Qt.ItemDataRole.DecorationRole) == QColor(REVIEW_COLOR)
+
+
+def test_new_project_takes_the_detected_mode(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    window = _window(app, tmp_path)
+    try:
+        window._add_paths((_write_scene(tmp_path / "mixed.tiff", ground=True),))
+        _until(
+            window, lambda: window.job is None and window.project.panels[0].mask_status is not None
+        )
+        assert window.project.workflow == "sky-ground"
+        assert window.project.panels[0].role == "sky-ground"
+        assert window.project.panels[0].mask_status in ("auto", "review")
+        assert window.mode_box.currentText() == "Sky + Ground"
+        window.undo_action.trigger()  # the automatic masks
+        assert window.project.panels[0].source_mask is None
+        window.undo_action.trigger()  # the add, with the detected mode
+        assert window.project.panels == () and window.project.workflow == "simple"
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_banner_offers_the_mode_for_an_existing_simple_project(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    window = _window(app, tmp_path)
+    try:
+        sky = ProjectPanel(FileReference.capture(_write_scene(tmp_path / "s.tiff", ground=False)))
+        window._set_project(MosaicProject((sky,)), None)
+        window._add_paths((_write_scene(tmp_path / "mixed.tiff", ground=True),))
+        _until(window, lambda: window.job is None and window.project.panels[1].role == "sky-ground")
+        assert window.project.workflow == "simple"
+        assert window.mode_banner.isVisible()
+        assert "Ground found in 1 panel" in window.mode_banner_text.text()
+        window.mode_banner_use.click()
+        _until(
+            window, lambda: window.job is None and window.project.panels[1].mask_status != "missing"
+        )
+        assert window.project.workflow == "sky-ground"
+        assert window.project.panels[1].mask_status in ("auto", "review")
+        assert not window.mode_banner.isVisible()
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_set_role_from_the_context_menu_is_one_undo_step(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    window = _window(app, tmp_path)
+    try:
+        sky = ProjectPanel(FileReference.capture(_write_scene(tmp_path / "s.tiff", ground=False)))
+        window._set_project(MosaicProject((sky,)), None)
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        window.role_actions["ground"].trigger()
+        assert window.project.panels[0].role == "ground"
+        assert window.undo_action.text() == "&Undo Set Panel Role"
+        assert window.panels.cell(0, "Role").data() == "Ground (manual)"
+        window.undo_action.trigger()
+        assert window.project.panels[0].role == "sky"
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_preview_outlines_follow_the_role_colors_in_sky_ground_mode(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from PySide6.QtGui import QColor
+
+    from astromosaic.ui.role_colors import ROLE_COLORS
+
+    window = _window(app, tmp_path)
+    try:
+        ground = ProjectPanel(
+            FileReference.capture(_write_scene(tmp_path / "g.tiff", ground=True))
+        ).with_role("ground")
+        window._set_project(MosaicProject((ground,)), None)
+        path = ground.source.path
+        default = window.viewport.outline_color(path)
+        assert default != QColor(ROLE_COLORS["ground"])
+        window._set_project(replace(window.project, workflow="sky-ground"), None)
+        assert window.viewport.outline_color(path) == QColor(ROLE_COLORS["ground"])
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def _with_mask_editor(window, trigger: Callable[[], None], edit: Callable[[object], None]) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.ui.mask_editor import MaskEditor
+
+    timer = QTimer()
+    completed: list[Exception | None] = []
+
+    def interact() -> None:
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, MaskEditor):
+            timer.stop()
+            try:
+                edit(dialog)
+            except Exception as error:
+                completed.append(error)
+                dialog.reject()
+            else:
+                completed.append(None)
+
+    timer.timeout.connect(interact)
+    timer.start(10)
+    try:
+        trigger()
+        _until(window, lambda: bool(completed) and window.job is None)
+        if completed[0] is not None:
+            raise completed[0]
+    finally:
+        timer.stop()
+
+
+def _mixed_project_with_auto_mask(app, tmp_path: Path):  # type: ignore[no-untyped-def]
+    window = _window(app, tmp_path)
+    window._add_paths((_write_scene(tmp_path / "mixed.tiff", ground=True),))
+    _until(window, lambda: window.job is None and window.project.panels[0].mask_status is not None)
+    assert window.project.panels[0].mask_status in ("auto", "review")
+    return window
+
+
+def test_mask_cell_shows_the_preview_and_opens_the_editor(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    from PySide6.QtTest import QTest
+
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        cell = window.panels.cell(0, "Mask")
+        image = cell.data(Qt.ItemDataRole.DecorationRole)
+        assert isinstance(image, QImage)
+        assert (image.width(), image.height()) == (96, 64)
+        assert window.panels.rowHeight(0) >= 64
+        opened: list[str] = []
+
+        def close(dialog) -> None:  # type: ignore[no-untyped-def]
+            opened.append(dialog.windowTitle())
+            dialog.reject()
+
+        def double_click() -> None:
+            window.panels.scrollTo(cell)
+            center = window.panels.visualRect(cell).center()
+            # A real double-click presses first; the view only reports a pressed cell.
+            QTest.mouseClick(window.panels.viewport(), Qt.MouseButton.LeftButton, pos=center)
+            QTest.mouseDClick(window.panels.viewport(), Qt.MouseButton.LeftButton, pos=center)
+
+        _with_mask_editor(window, double_click, close)
+        assert opened == ["Sky mask — mixed.tiff"]
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_mask_cell_tints_a_whole_sky_panel_blue_and_a_ground_panel_green(
+    app, tmp_path: Path
+) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import Qt
+
+    def center_color(window) -> tuple[int, int, int]:  # type: ignore[no-untyped-def]
+        image = window.panels.cell(0, "Mask").data(Qt.ItemDataRole.DecorationRole)
+        color = image.pixelColor(image.width() // 2, image.height() // 4)
+        return color.red(), color.green(), color.blue()
+
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        window._set_role("sky")
+        assert window.project.panels[0].source_mask is None
+        red, green, blue = center_color(window)
+        assert blue > red + 10 and blue > green
+        window._set_role("ground")
+        red, green, blue = center_color(window)
+        assert green > red + 10 and green > blue
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_applying_an_edit_marks_the_mask_edited(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        before = window.project.panels[0]
+        preview = window.panels.cell(0, "Mask").data(1)
+
+        def grow_and_apply(dialog) -> None:  # type: ignore[no-untyped-def]
+            dialog.grow_sky_button.click()
+            assert dialog.canvas.history.undo_label == "Grow Sky"
+            dialog.apply_button.click()
+
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        _with_mask_editor(window, window.mask_action.trigger, grow_and_apply)
+        after = window.project.panels[0]
+        assert after.mask_status == "edited"
+        assert after.source_mask is not None and after.source_mask != before.source_mask
+        assert window.panels.cell(0, "Mask").data(1) != preview
+        window.undo_action.trigger()
+        assert window.project.panels[0] == before
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_accepting_an_unchanged_auto_mask_marks_it_edited(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        _with_mask_editor(window, window.mask_action.trigger, lambda d: d.apply_button.click())  # type: ignore[attr-defined]
+        assert window.project.panels[0].mask_status == "edited"
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_mode_switch_names_manual_sky_panels_and_automatic_role_estimates_them(
+    app, tmp_path: Path
+) -> None:  # type: ignore[no-untyped-def]
+    window = _window(app, tmp_path)
+    try:
+        mixed = ProjectPanel(
+            FileReference.capture(_write_scene(tmp_path / "mixed.tiff", ground=True))
+        ).with_role("sky")  # as `project create` saves panels
+        window._set_project(MosaicProject((mixed,)), None)
+        window.mode_box.setCurrentIndex(window.mode_box.findText("Sky + Ground"))
+        assert window.project.workflow == "sky-ground"
+        assert "set to Sky by hand" in window.status.text()
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        window.automatic_role_action.trigger()
+        assert window.undo_action.text() == "&Undo Set Panel Role"
+        _until(
+            window, lambda: window.job is None and window.project.panels[0].mask_status is not None
+        )
+        assert window.project.panels[0].role == "sky-ground"
+        assert window.project.panels[0].mask_status in ("auto", "review")
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_reopened_project_shows_mask_thumbnails(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    project = window.project
+    window._saved = project
+    window.close()
+    reopened = _window(app, tmp_path)
+    try:
+        reopened._set_project(replace(project), None)
+
+        def thumbnail() -> object:
+            return reopened.panels.cell(0, "Mask").data(Qt.ItemDataRole.DecorationRole)
+
+        _until(reopened, lambda: isinstance(thumbnail(), QImage))
+    finally:
+        reopened._saved = reopened.project
+        reopened.close()
+
+
+def test_editor_auto_mask_has_only_sky_and_ground(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from astromosaic.core.masks import FOREGROUND, SKY
+
+    window = _mixed_project_with_auto_mask(app, tmp_path)
+    try:
+        seen: list[set[int]] = []
+
+        def inspect(dialog) -> None:  # type: ignore[no-untyped-def]
+            seen.append({int(value) for value in np.unique(dialog.canvas.grid)})
+            dialog.reject()
+
+        window.panels.setCurrentIndex(window.panels.cell(0, "Panel"))
+        _with_mask_editor(window, window.propose_mask.trigger, inspect)
+        assert seen == [{SKY, FOREGROUND}]
+    finally:
+        window._saved = window.project
+        window.close()

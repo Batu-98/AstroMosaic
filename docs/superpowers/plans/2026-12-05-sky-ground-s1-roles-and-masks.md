@@ -484,7 +484,7 @@ git commit -m "Show panel roles in color and choose the workflow mode in the des
   - Input: a grayscale display image (H×W) and the mask labels on the same grid, or `None`.
   - Output: an RGBA image letter-boxed into `size`.
   - Tints at 35% opacity: sky with `ROLE_COLORS["sky"]`, foreground with `ROLE_COLORS["ground"]`.
-  - Unclassified cells get diagonal hatching: every 4th diagonal pixel set to `REVIEW_COLOR`.
+  - *(Superseded 2026-12-05: automatic masks have only sky and ground, and the preview tints sky blue and everything else green; see Q-056.)* Unclassified cells get diagonal hatching: every 4th diagonal pixel set to `REVIEW_COLOR`.
   - The hex values are passed in as constants, so the module stays Qt-free. Define `SKY_TINT`, `GROUND_TINT` and `HATCH` in `mask_preview.py` and import them into `role_colors.py`, so there is one source.
 - Produces `shift_boundary(mask: SourceMask, grow: Literal["sky", "ground"]) -> SourceMask` in `core/masks.py`.
   - Converts the cells of the other label and unclassified cells that are 4-adjacent to the grown label into the grown label.

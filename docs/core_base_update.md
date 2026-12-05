@@ -473,11 +473,12 @@ Requested by the owner on 2026-12-04, design approved on 2026-12-05.
 - **S1 — Modes, roles and masks:**
   - The *Simple* and *Sky + Ground* modes.
   - Colored panel roles (*Sky*, *Sky + Ground*, *Ground*).
-  - A combined automatic mask with *Auto*, *Review*, *Edited* and *Missing* states.
+  - A combined automatic mask with *Auto*, *Review*, *Edited* and *Missing* states. Glints on lit foliage, peaks wider than the frame's stars, do not count as stars.
   - Mask thumbnails in the panel list.
   - Manifest 16.
   - CLI `set-mode`, `set-role` and `auto-masks`.
   - [Implementation plan](superpowers/plans/2026-12-05-sky-ground-s1-roles-and-masks.md)
+  - **Status (2026-12-05):** Built on branch `sg1-roles-masks`; full suite, Ruff and mypy pass, and Simple-mode exports match beta 42 byte for byte apart from the version stamp. Automatic masks have two labels, sky and ground (owner decision; Q-056 closed): on `pano16-denoise`, `pano16` and `panaroma1` every panel with foreground is *Sky + Ground*, and only `panaroma1` panel 2 is *Review*. Waiting for the owner's merge approval.
 - **S2 — Ground stitch:** masked SIFT matches, rotation-only pair checks and the bundle adjustment with the lens held from the sky. Target: held-out ground residual ≤ 1.5 px P95 on `pano16-denoise`, reported rather than gating.
 - **S3 — Composition:**
   - Two-layer rendering in the CPU renderer and the GPU viewer.
@@ -492,6 +493,12 @@ Requested by the owner on 2026-12-04, design approved on 2026-12-05.
   - A real set with separate ground frames.
   - Retirement of the Phase 3E 2D foreground and composition path, with an ADR.
   - Packaged beta.
+- **Later note — mask training samples (owner idea, 2026-12-05, not scheduled):** Collect *Edited* masks as training data for a night-sky segmentation model ([research](sky-segmentation-research.md)).
+  - A sample is the 384-cell grayscale thumbnail plus its sky/ground mask and a little metadata (camera model, focal length, whether the frame is denoised). It holds no file paths, GPS or capture times. It is about 50–100 KB compressed.
+  - The sample needs the thumbnail: a mask alone cannot train a model.
+  - Nothing is collected or sent by default. The user turns on an *Export mask training samples* action. It writes a reviewable ZIP that the user may send to the developer on their own; the application uploads nothing ([AGENTS.md section 9](../AGENTS.md#9-workspace-care)).
+  - Include frames the user confirmed as all-sky, so the model learns that stars mean sky.
+  - Use: fine-tune the MIT U²-Net sky model once a few hundred samples exist; use it only as a second opinion on *Review* panels. Decide the redistribution under Q-005 before shipping a model.
 - **Effect on other stages:** R6 no longer carries the foreground layer or the horizon feather. R5b seams apply within each layer.
 
 ### R6 — Workflow and manual control points

@@ -815,7 +815,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QFileDialog
 
-    from astromosaic.ui import mosaic_job
+    from astromosaic.pipeline import sky_ground
     from astromosaic.ui.mask_editor import MaskEditor
     from astromosaic.ui.project_settings import PanelSettings
     from astromosaic.ui.project_window import ProjectWindow
@@ -942,6 +942,14 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         window.show()
         QTest.mouseClick(window.add_button, left)
         until(lambda: window.job is None)
+        # A new project with ground starts in Sky + Ground mode with an automatic mask;
+        # this test follows the manual mask workflow of Simple mode from there.
+        assert window.project.workflow == "sky-ground"
+        assert window.project.panels[0].mask_status in ("auto", "review")
+        assert window.undo_action.text() == "&Undo Auto Sky Masks"
+        window.undo_action.trigger()
+        window.mode_box.setCurrentIndex(0)
+        assert (window.project.workflow, window.project.panels[0].source_mask) == ("simple", None)
         assert window.project.panels[0].foreground_tag == "mixed"
         assert window.project.panels[1].foreground_tag == "sky-only"
         assert window.propose_mask.isEnabled()
@@ -955,7 +963,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         assert window.propose_mask.isEnabled()
         set_tag(0)
         assert not window.panels.isColumnHidden(window.panels.cell(0, "Sky mask").column())
-        assert window.panels.cell(0, "Sky mask").data() == "Needed"
+        assert window.panels.cell(0, "Sky mask").data() == "Missing"
 
         window.panels.selectRow(1)
         rect = window.panels.visualRect(window.panels.cell(0, "Sky mask"))
@@ -970,7 +978,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         window._panel_context_menu.close()
 
         with monkeypatch.context() as patch:
-            patch.setattr(mosaic_job, "read_thumbnail", pause)
+            patch.setattr(sky_ground, "read_thumbnail", pause)  # the editor's proposal job
             window.propose_mask.trigger()
             until(entered.is_set)
             QTest.mouseClick(window.cancel_button, left)
