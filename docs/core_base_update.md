@@ -480,6 +480,7 @@ Requested by the owner on 2026-12-04, design approved on 2026-12-05.
   - [Implementation plan](superpowers/plans/2026-12-05-sky-ground-s1-roles-and-masks.md)
   - **Status (2026-12-05):** Built on branch `sg1-roles-masks`; full suite, Ruff and mypy pass, and Simple-mode exports match beta 42 byte for byte apart from the version stamp. Automatic masks have two labels, sky and ground (owner decision; Q-056 closed): on `pano16-denoise`, `pano16` and `panaroma1` every panel with foreground is *Sky + Ground*, and only `panaroma1` panel 2 is *Review*. Waiting for the owner's merge approval.
 - **S2 — Ground stitch:** masked SIFT matches, rotation-only pair checks and the bundle adjustment with the lens held from the sky. Target: held-out ground residual ≤ 1.5 px P95 on `pano16-denoise`, reported rather than gating.
+  - **Status (2026-12-05):** Built on branch `sg2-ground-stitch`. On `pano16-denoise` all four adjacent pairs link on ground and all five panels form one ground group. The sky solution is unchanged. The held-out residual is 11.6 px P95, which misses the target. The likely cause, not yet proven, is feature precision from the 768 px matching view; link 3-4 at 14.9 px is unexplained ([Q-055](../questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)). Waiting for the owner's review of the numbers and merge approval.
 - **S3 — Composition:**
   - Two-layer rendering in the CPU renderer and the GPU viewer.
   - An edge-refined layer mask.

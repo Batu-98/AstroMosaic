@@ -794,6 +794,22 @@ class ProjectWindow(QMainWindow):
             return ["Outdated"] * count
         return [panel.status.capitalize() for panel in solution.panels]
 
+    def _ground_labels(self) -> list[str | None]:
+        """Ground stitch state of each ground-contributing panel; nothing before a ground run."""
+        count = len(self.project.panels)
+        if self.project.ground_solution is None:
+            return [None] * count
+        solution = self.project.current_ground_solution()
+        labels: list[str | None] = []
+        for index, panel in enumerate(self.project.panels):
+            if panel.role == "sky":
+                labels.append(None)
+            elif solution is None:
+                labels.append("Ground stale")
+            else:
+                labels.append(f"Ground {solution.panels[index].status}")
+        return labels
+
     def _refresh(self, selected: int = -1) -> None:
         self.viewport.set_guides(self.project.guides)
         self._refresh_mode()
@@ -808,6 +824,7 @@ class ProjectWindow(QMainWindow):
                 self._set_solve_summary("")
             self._solve_outcomes.clear()
         alignment = self._alignment_labels()
+        ground = self._ground_labels()
         rows = [
             panel_row(
                 panel,
@@ -816,6 +833,7 @@ class ProjectWindow(QMainWindow):
                 self.project.filter_name,
                 alignment[index],
                 self._mask_preview(panel),
+                ground[index],
             )
             for index, panel in enumerate(self.project.panels)
         ]
@@ -1994,7 +2012,10 @@ class ProjectWindow(QMainWindow):
             message = (
                 "Aligning sky panels without ASTAP; set it in Plate Solve Settings to anchor them…"
             )
-        self._launch_job(AlignJob(self.project, options, self), message)
+        ground = self.project.workflow == "sky-ground"
+        if ground:
+            message = message.replace("sky panels", "sky panels, then the ground")
+        self._launch_job(AlignJob(self.project, options, self, ground=ground), message)
 
     def _finish_align(self, job: AlignJob) -> None:
         if job.cancellation_requested or job.cancelled:
@@ -2007,9 +2028,19 @@ class ProjectWindow(QMainWindow):
             )
             return
         self.progress.setValue(100)
-        self._commit_project(replace(self.project, alignment=result.solution), "Align Sky Panels")
+        # A ground solution made for an older sky alignment must not stay beside the new one.
+        aligned = replace(self.project, alignment=result.solution, ground_solution=None)
+        summary = result.summary()
+        if job.ground_result is not None:
+            aligned = replace(aligned, ground_solution=job.ground_result.solution)
+            placed = sum(p.status == "placed" for p in job.ground_result.solution.panels)
+            total = sum(panel.role != "sky" for panel in aligned.panels)
+            summary += f" Ground: placed {placed} of {total} panel(s)."
+        elif job.ground_error is not None:
+            summary += f" Ground not aligned: {job.ground_error}"
+        self._commit_project(aligned, "Align Sky Panels")
         self._refresh(self.panels.currentIndex().row())
-        self._report_operation(result.summary() + " Build Preview to see the aligned mosaic.")
+        self._report_operation(summary + " Build Preview to see the aligned mosaic.")
 
     def _finish_panel_links(self, job: PanelLinksJob) -> None:
         if job.cancellation_requested or job.cancelled:

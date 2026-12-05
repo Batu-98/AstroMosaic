@@ -169,12 +169,31 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
     )
     report = result.report
     solution = result.solution
+    ground = None
+    if solution is not None and project.workflow == "sky-ground" and not arguments.no_ground:
+        from astromosaic.pipeline.ground_align import align_ground
+
+        # The ground stage reads the sky solution computed above, not the saved one.
+        aligned = replace(project, alignment=solution)
+        try:
+            ground = align_ground(aligned, default_working_bytes(), quiet)
+        except (ValueError, OSError) as error:
+            # The sky result stays valid; the ground stage reports why it did not run.
+            report["ground"] = {"error": str(error)}
+        else:
+            report["ground"] = ground.report
     if arguments.save and solution is not None:
         from astromosaic.storage.project import save_project
 
         # A cancellation-guarded publish needs a new path, so check before replacing.
         job.check_cancelled()
-        save_project(arguments.path, replace(project, alignment=solution), replace_existing=True)
+        # A ground solution made for an older sky alignment must not stay beside the new one.
+        saved = replace(
+            project,
+            alignment=solution,
+            ground_solution=ground.solution if ground is not None else None,
+        )
+        save_project(arguments.path, saved, replace_existing=True)
         report["saved"] = {
             "placed": sum(panel.status != "unplaced" for panel in solution.panels),
             "anchored_frames": sum(frame.status == "anchored" for frame in solution.frames),
@@ -281,6 +300,11 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
         "--no-catalog-match",
         action="store_true",
         help="Keep anchored frames at their anchor orientation; skip whole-field catalog matching.",
+    )
+    align.add_argument(
+        "--no-ground",
+        action="store_true",
+        help="In a Sky + Ground project, skip the ground stage after the sky alignment.",
     )
     add_project_commands(
         commands.add_parser(

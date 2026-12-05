@@ -207,6 +207,13 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
   - Candidate pairs come from predicted overlap: the sky rotations give a first guess for *Sky + Ground* panels, and for *Ground* panels all pairs are tried within the panel budget.
   - Matching uses the ratio test, then RANSAC on a pure rotation between the two panels' rays, with the lens from the sky solution.
   - A pair is accepted only above a minimum inlier count and spread, following the existing pair gates.
+  - Final values, measured on `pano16-denoise` in the S2 run (`alignment/ground_links.py`, `pipeline/ground_stitch_features.py`):
+    - Ratio test 0.85.
+    - Inlier radius 10 px at full resolution. Features come from the 768 px matching view, where one view pixel is about 9.6 px. Under a loose rotation the candidate matches scatter by up to about 20 px; the 10 px radius keeps the tighter part of that cluster as inliers.
+    - At least 12 inliers.
+    - Spread of at least 0.05 of the whole predicted overlap. Ground covers only its lower part, and true adjacent links measured 0.09–0.19.
+    - At most 32 features per cell of the 12 × 8 spread grid and 2,000 per panel.
+    - 20% of each link's inliers held out of the fit.
 - **Bundle adjustment:**
   - The existing adjuster (`alignment/bundle.py`) runs on ground matches, with the lens held fixed.
   - One ground panel is the gauge reference.
@@ -349,6 +356,11 @@ These become stages of the reorientation plan. Section 8 of that plan, which sti
   - The stage passes when the owner sees no doubled terrain in the S3 composition. A missed number is recorded with its cause, for example parallax for approach C.
   - The sky solution is unchanged by the ground stitch.
   - A mask edit makes the ground solution stale.
+- **Result (2026-12-05):**
+  - On `pano16-denoise` all four adjacent pairs link on ground, and the sky solution is unchanged.
+  - The held-out P95 is 11.6 px against the 1.5 px reported target, so the target is missed.
+  - The likely cause is the matching view resolution: one view pixel is about 9.6 px. The held-out matches also come from inliers accepted within the 10 px radius.
+  - The gates were tuned on this set. S3 will show whether the ridge still doubles. [Q-055](../../../questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)
 
 ### S3 — Composition in CPU and GPU, automatic placement
 
