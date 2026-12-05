@@ -266,6 +266,7 @@ class PreviewFrame:
     profile: RenderProfile | None = None
     gpu_scene: GpuScene | None = None
     tonal: TonalReport | None = None
+    layers: LayerReport | None = None
 
 
 class _RasterPanel(Protocol):
@@ -1798,6 +1799,7 @@ def _preview_frame(
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
+        layers=mosaic.layers,
     )
 
 

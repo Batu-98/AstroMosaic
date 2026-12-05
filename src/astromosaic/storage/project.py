@@ -1319,21 +1319,26 @@ def _layer_plan(
 
 @contextmanager
 def _project_layered(
-    project: MosaicProject, context: JobContext, view: LayerView
+    project: MosaicProject, context: JobContext, view: LayerView, *, photo: bool = False
 ) -> Iterator[_RasterPlan]:
-    with _layer_sets(project, context) as (sky, ground_set, ground):
+    with _layer_sets(project, context, photo=photo) as (sky, ground_set, ground):
         yield _layer_plan(sky, ground_set, ground, view)
 
 
 @contextmanager
 def _project_layer(
-    project: MosaicProject, layer: Layer, context: JobContext
+    project: MosaicProject,
+    layer: Layer,
+    context: JobContext,
+    *,
+    view: LayerView = "composite",
+    photo: bool = False,
 ) -> Iterator[_RasterPlan]:
     if layer == "ground" and project.workflow != "sky-ground":
         raise ValueError("The ground layer needs a Sky + Ground project.")
     if layer in ("ground", "composition") and project.workflow == "sky-ground":
         with _project_layered(
-            project, context, "ground" if layer == "ground" else "composite"
+            project, context, "ground" if layer == "ground" else view, photo=photo
         ) as plan:
             yield plan
         return
@@ -1362,6 +1367,7 @@ def preview_project_layer(
     adaptive_edge: int | None = None,
     resolution_scale: int = 100,
     window: Region | None = None,
+    view: LayerView = "composite",
 ) -> PreviewFrame:
     if layer == "sky":
         return preview_project(
@@ -1370,12 +1376,24 @@ def preview_project_layer(
         )
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
-    with _project_layer(project, layer, context) as raster:
-        if window is not None:
-            return _preview_detail(raster, window, context)
-        return _preview_raster(
-            raster, context, on_proxy, adaptive_edge=adaptive_edge, resolution_scale=resolution_scale
-        )
+    # sRGB photo panels have no linear scale; they preview as display-only (visual) data.
+    for photo in (False, True):
+        try:
+            with _project_layer(project, layer, context, view=view, photo=photo) as raster:
+                if window is not None:
+                    return _preview_detail(raster, window, context)
+                return _preview_raster(
+                    raster,
+                    context,
+                    on_proxy,
+                    visual_only=photo,
+                    adaptive_edge=adaptive_edge,
+                    resolution_scale=resolution_scale,
+                )
+        except ValueError as error:
+            if photo or "sRGB-encoded" not in str(error):
+                raise
+    raise AssertionError("unreachable")
 
 
 def render_project_layer(

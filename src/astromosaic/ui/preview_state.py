@@ -7,8 +7,9 @@ from dataclasses import dataclass, replace
 from astromosaic.core import Region
 from astromosaic.display import DisplayFrame
 from astromosaic.geometry.outline import DetectorOutline
+from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.framing import SkyPose
-from astromosaic.pipeline.mosaic import RenderSpec
+from astromosaic.pipeline.mosaic import LayerReport, RenderSpec
 from astromosaic.pipeline.photo_fit import PhotoReport
 from astromosaic.pipeline.tonal_fit import TonalReport
 from astromosaic.storage.project import Layer, MosaicProject
@@ -19,6 +20,7 @@ class PreviewSelection:
     project: MosaicProject
     layer: Layer
     band: str | None
+    view: LayerView = "composite"  # a Sky + Ground preview aid; exports never read it
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -40,6 +42,7 @@ class PreviewResult:
     overview_edge: int = 0
     tonal: TonalReport | None = None
     outlines: tuple[DetectorOutline, ...] = ()
+    layers: LayerReport | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -94,7 +97,9 @@ class PreviewState:
 
     def photo_overview(self, selection: PreviewSelection) -> PreviewOverview | None:
         overview = self.sky_overview(selection)
-        return overview if overview is not None and overview.frame.photo_levels is not None else None
+        return (
+            overview if overview is not None and overview.frame.photo_levels is not None else None
+        )
 
     def is_stale(self, selection: PreviewSelection, *, linked: bool) -> bool:
         if self._request is not None:
@@ -150,12 +155,12 @@ class PreviewState:
         self._proxy = None
         if request.adaptive_from is not None:
             previous = request.adaptive_from
-            self._overview = replace(previous, frame=result.frame, overview_edge=result.overview_edge)
+            self._overview = replace(
+                previous, frame=result.frame, overview_edge=result.overview_edge
+            )
             return self._overview
         fitted = (
-            result.fitted_grid
-            if request.crop_grid is None and result.frame.has_coverage
-            else None
+            result.fitted_grid if request.crop_grid is None and result.frame.has_coverage else None
         )
         if self.crop is not None:
             self.crop = replace(self.crop, suggested=result.suggested_crop)

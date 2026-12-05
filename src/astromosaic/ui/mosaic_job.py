@@ -382,6 +382,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
                 band=selection.band,
                 adaptive_edge=self.adaptive_edge,
                 resolution_scale=self.resolution_scale,
+                view=selection.view,
             )
         frame = normalize_preview(preview)
         context.check_cancelled()
@@ -396,6 +397,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
             overview_edge=self.adaptive_edge or 0,
             tonal=preview.tonal,
             outlines=preview.outlines,
+            layers=preview.layers,
         )
 
 
@@ -420,7 +422,7 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
             )
         else:
             frame = preview_project_layer(
-                self.project, selection.layer, context, window=self.window
+                self.project, selection.layer, context, window=self.window, view=selection.view
             )
         display = normalize_preview(frame, levels=levels)
         context.check_cancelled()
