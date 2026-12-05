@@ -158,7 +158,7 @@ def _scene_project(tmp_path: Path, drift_deg: float = 0.0) -> MosaicProject:
 
 @contextmanager
 def _prepared(
-    project: MosaicProject, gap_band_px: int = 0
+    project: MosaicProject, gap_band_px: int = 0, refine_edges: bool = False
 ) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic]]:
     context = JobContext()
     sky_inputs = _verified_inputs(project, context)
@@ -170,10 +170,16 @@ def _prepared(
             destination=None,
             context=context,
             gap_band_px=gap_band_px,
+            refine_edges=refine_edges,
             **sky_inputs,
         ) as sky,
         _prepare_mosaic(
-            spec=sky.spec, destination=None, context=context, fixed_grid=True, **ground.inputs
+            spec=sky.spec,
+            destination=None,
+            context=context,
+            fixed_grid=True,
+            refine_edges=refine_edges,
+            **ground.inputs,
         ) as ground_set,
     ):
         yield sky, ground_set
@@ -277,3 +283,17 @@ def _placement(project: MosaicProject) -> GroundLayerPlacement:
     ground = _verified_ground_inputs(project, JobContext(), project.sky_indices())
     assert ground is not None
     return ground.placement
+
+
+def test_refined_labels_keep_a_single_ridge_edge(tmp_path: Path) -> None:
+    project = _scene_project(tmp_path)
+    with _prepared(project, refine_edges=True) as prepared:
+        image, _ = _assemble(layered_raster(*prepared))
+    single = tested = 0
+    for column in image.T:
+        values = column[np.isfinite(column)]
+        if values.size < 100:
+            continue
+        tested += 1
+        single += int(np.count_nonzero(np.diff(np.sign(values - 15.0))) == 1)
+    assert tested > 100 and single / tested > 0.95

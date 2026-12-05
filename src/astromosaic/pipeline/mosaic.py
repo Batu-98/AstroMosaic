@@ -45,12 +45,20 @@ from astromosaic.geometry.footprint import (
 from astromosaic.geometry.node_grid import MISSING_LIMIT, PanelNodeGrid
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
 from astromosaic.geometry.warp import TileWarp
-from astromosaic.io import TIFF_SUFFIXES, XISF_SUFFIX, PanelSource, SkyMask, open_panel
+from astromosaic.io import (
+    TIFF_SUFFIXES,
+    XISF_SUFFIX,
+    PanelSource,
+    SkyMask,
+    open_panel,
+    select_content,
+)
 from astromosaic.io.decode_cache import CachedPanelSource, CacheLevel, default_decode_cache
 from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
+from astromosaic.pipeline.edge_refine import EdgeRefiner
 from astromosaic.pipeline.feather import feather_weight, feather_width
 from astromosaic.pipeline.framing import (
     FRAME_LOCKS,
@@ -1143,6 +1151,7 @@ def _open_sky_mosaic(
     cameras: Mapping[int, CameraGeometry] | None = None,
     ground_masks: Mapping[int, SourceMask] | None = None,
     gap_band_px: int = 0,
+    refine_edges: bool = False,
 ) -> Iterator[_OpenedSky]:
     if not paths:
         raise ValueError("Supply at least one FITS, TIFF, or XISF panel.")
@@ -1187,18 +1196,32 @@ def _open_sky_mosaic(
             rms_arcsec = None
             try:
                 sky_mask = sky_masks.get(index)
+                ground_mask = ground_masks.get(index)
+                content = sky_mask if isinstance(sky_mask, SourceMask) else ground_mask
+                both_labels = (
+                    content is not None and SKY in content.labels and FOREGROUND in content.labels
+                )
+                gap = gap_band_px > 0 and isinstance(sky_mask, SourceMask) and both_labels
                 source: PanelSource
-                if (
-                    gap_band_px > 0
-                    and isinstance(sky_mask, SourceMask)
-                    and FOREGROUND in sky_mask.labels
-                ):
-                    # A Sky + Ground panel: its sky pixels reach gap_band_px below the boundary.
+                if gap or (refine_edges and both_labels):
+                    # A Sky + Ground panel reads through its mask: refined edges for both
+                    # layers, and for the sky layer the gap fill below its boundary.
+                    assert content is not None
                     raw = inputs.enter_context(
                         open_panel(path, max_tile_bytes=spec.working_bytes, keep_icc=visual_allowed)
                     )
-                    model = fit_gap_model(raw, sky_mask, gap_band_px, spec.working_bytes, context)
-                    source = GapFilledSource(raw, sky_mask, model, gap_band_px, spec.working_bytes)
+                    refiner = EdgeRefiner.for_panel(raw, content) if refine_edges else None
+                    if gap:
+                        assert isinstance(sky_mask, SourceMask)
+                        model = fit_gap_model(
+                            raw, sky_mask, gap_band_px, spec.working_bytes, context
+                        )
+                        source = GapFilledSource(
+                            raw, sky_mask, model, gap_band_px, spec.working_bytes, refiner
+                        )
+                    else:
+                        label = SKY if isinstance(sky_mask, SourceMask) else FOREGROUND
+                        source = select_content(raw, content, label, spec.working_bytes, refiner)
                 else:
                     source = inputs.enter_context(
                         open_panel(
@@ -1338,6 +1361,7 @@ def _prepare_mosaic(
     ground_masks: Mapping[int, SourceMask] | None = None,
     fixed_grid: bool = False,
     gap_band_px: int = 0,
+    refine_edges: bool = False,
 ) -> Iterator[_PreparedMosaic]:
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -1360,6 +1384,7 @@ def _prepare_mosaic(
         cameras=cameras,
         ground_masks=ground_masks,
         gap_band_px=gap_band_px,
+        refine_edges=refine_edges,
     ) as sky:
         panels = sky.panels
         crop = sky.crop

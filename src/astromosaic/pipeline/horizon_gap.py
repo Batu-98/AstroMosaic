@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 from astromosaic.core import PanelDescriptor, Region, Tile
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import FOREGROUND, SKY, SourceMask, grid_cells
-from astromosaic.io import PanelSource
+from astromosaic.io import LabelRefiner, PanelSource
 
 MIN_SAMPLES = 400  # star-free samples needed to fit the 5-term surface (80 per term)
 _STRIP_MIN = 64  # source rows above the boundary that the fit reads
@@ -156,14 +156,17 @@ class GapFilledSource:
         model: GapModel | None,
         band_px: int,
         max_tile_bytes: int,
+        refiner: LabelRefiner | None = None,
     ) -> None:
         panel = source.descriptor
         if mask.source_size != (panel.width, panel.height):
             raise ValueError("The saved content mask does not match the source dimensions.")
         self._band = band_px if model is not None else 0
-        provenance = ("project-sky-mask",) + (
-            (f"horizon-gap-{self._band}",) if self._band > 0 else ()
-        )
+        provenance: tuple[str, ...] = ("project-sky-mask",)
+        if refiner is not None:
+            provenance += ("edge-refine-v1",)
+        if self._band > 0:
+            provenance += (f"horizon-gap-{self._band}",)
         self.descriptor: PanelDescriptor = replace(
             panel, mask_provenance=panel.mask_provenance + provenance
         )
@@ -172,6 +175,7 @@ class GapFilledSource:
         self._source = source
         self._mask = mask
         self._model = model
+        self._refiner = refiner
         self._max_tile_bytes = max_tile_bytes
 
     @property
@@ -186,22 +190,34 @@ class GapFilledSource:
     @property
     def plain(self) -> GapFilledSource:
         """The same panel's sky pixels without any fill."""
-        return GapFilledSource(self._source, self._mask, None, 0, self._max_tile_bytes)
+        return GapFilledSource(
+            self._source, self._mask, None, 0, self._max_tile_bytes, self._refiner
+        )
 
     def tile_bytes(self, region: Region) -> int:
-        taller = Region(region.x, region.y, region.width, region.height + self._band)
-        extra = 24 * region.width * (region.height + self._band)
-        return self._source.tile_bytes(taller) + extra
+        halo = self._refiner.halo if self._refiner is not None else 0
+        taller = Region(
+            region.x,
+            region.y,
+            region.width + 2 * halo,
+            region.height + max(self._band, halo) + halo,
+        )
+        return self._source.tile_bytes(taller) + 32 * taller.width * taller.height
 
     def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
         panel = self.descriptor
         actual = region.with_halo(panel.width, panel.height, halo)
         if self.tile_bytes(actual) > self._max_tile_bytes:
             raise ValueError("The gap-filled tile exceeds the configured byte budget.")
-        top = max(0, actual.y - self._band)
-        reach = Region(actual.x, top, actual.width, actual.y + actual.height - top)
+        halo = self._refiner.halo if self._refiner is not None else 0
+        wide = actual.with_halo(panel.width, panel.height, halo)
+        top = max(0, actual.y - max(self._band, halo))
+        reach = Region(wide.x, top, wide.width, wide.y + wide.height - top)
         tile = self._source.read_tile(reach)
-        sky = tile.valid & (self._mask.read_labels(reach) == SKY)
+        labels = self._mask.read_labels(reach)
+        if self._refiner is not None:
+            labels = self._refiner.refine(tile.pixels, tile.valid, labels)
+        sky = tile.valid & (labels == SKY)
         pixels = np.full_like(tile.pixels, np.nan)
         pixels[sky] = tile.pixels[sky]
         valid = sky
@@ -214,8 +230,9 @@ class GapFilledSource:
             if row.size:
                 pixels[row, column] = self._fill(tile.pixels, last[row, column], row, column, reach)
             valid = sky | fill
-        crop = slice(actual.y - top, actual.y - top + actual.height)
-        return Tile(actual, pixels[crop], valid[crop])
+        keep_rows = slice(actual.y - top, actual.y - top + actual.height)
+        keep_columns = slice(actual.x - reach.x, actual.x - reach.x + actual.width)
+        return Tile(actual, pixels[keep_rows, keep_columns], valid[keep_rows, keep_columns])
 
     def _fill(
         self,
