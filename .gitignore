@@ -29,3 +29,5 @@ panel-*.wcs.json
 .astromosaic-*.part
 .env
 .env.*
+
+/graphify-out/

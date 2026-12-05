@@ -1,0 +1,8 @@
+# Journals and logs add date-heading nodes that crowd out code (read progression.md "Current State" directly).
+progression.md
+questions_open_topics.md
+# Agent tooling, build recipes and lock files carry no code structure.
+.claude/
+.superpowers/
+packaging/
+poetry.lock

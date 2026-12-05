@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".venv/Scripts/python.exe .claude/hooks/graphify_update.py",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}
