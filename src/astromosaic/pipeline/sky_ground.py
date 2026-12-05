@@ -8,7 +8,7 @@ from astromosaic.core.job import JobContext
 from astromosaic.core.masks import MASK_EDGE, Workflow
 from astromosaic.io import open_panel
 from astromosaic.pipeline.masking import read_thumbnail
-from astromosaic.pipeline.peak_shape import wide_peaks
+from astromosaic.pipeline.peak_shape import glint_peaks
 from astromosaic.pipeline.sky_ground_mask import MaskEstimate, estimate_mask, peak_cells
 from astromosaic.storage.project import MosaicProject, ProjectPanel
 
@@ -39,9 +39,12 @@ def panel_mask_estimate(
         if descriptor.fingerprint != panel.source.fingerprint:
             raise ValueError(f"Source file changed: {panel.source.path.name}")
         thumb = read_thumbnail(source, MASK_EDGE, budget, context)
-        glints = wide_peaks(source, peak_cells(thumb.pixels, thumb.valid), budget, context)
+        glints, checked = glint_peaks(
+            source, peak_cells(thumb.pixels, thumb.valid), budget, context
+        )
     size = (descriptor.width, descriptor.height)
-    return thumb, size, estimate_mask(thumb, size, context, glints=glints)
+    estimate = estimate_mask(thumb, size, context, glints=glints)
+    return thumb, size, replace(estimate, glints_unchecked=not checked)
 
 
 def detect_workflow(project: MosaicProject) -> Workflow:
@@ -95,6 +98,11 @@ def estimate_panel_masks(
             thumb, _, estimates[index] = panel_mask_estimate(panel, budget, quiet)
             if on_thumbnail is not None:
                 on_thumbnail(index, thumb)
+            if estimates[index].glints_unchecked and estimates[index].mask is not None:
+                problems.append(
+                    f"{panel.source.path.name}: too few measurable stars to tell glints "
+                    "from stars; check the mask."
+                )
         except (OSError, ValueError) as error:
             problems.append(f"{panel.source.path.name}: {error}")
         if context.on_progress is not None:

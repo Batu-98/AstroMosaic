@@ -6,7 +6,7 @@ from astropy.io.fits import Header
 
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
-from astromosaic.pipeline.peak_shape import wide_peaks
+from astromosaic.pipeline.peak_shape import glint_peaks, wide_peaks
 
 _WIDTH, _HEIGHT = 1920, 1250  # a 384 x 250 mask grid of 5-pixel cells
 _COLUMNS, _ROWS = 384, 250
@@ -104,3 +104,14 @@ def test_a_lone_wide_peak_among_stars_is_not_a_glint() -> None:
     lone = _add_spots(image, rng, 1, 3.5, (900, 600, 940, 640))
     wide = wide_peaks(_ArraySource(image), stars | lone, 64 * 1024**2, JobContext())
     assert not wide[lone].any()
+
+
+def test_glint_peaks_say_whether_glints_could_be_looked_for() -> None:
+    source, stars, glints = _scene()
+    found, checked = glint_peaks(source, stars | glints, 64 * 1024**2, JobContext())
+    assert checked and found.any()
+    # Too few measurable peaks to know the typical star: no glints, and the caller is told.
+    few = np.zeros(stars.shape, dtype=np.bool_)
+    few[np.argwhere(stars)[:5, 0], np.argwhere(stars)[:5, 1]] = True
+    none, checked = glint_peaks(source, few, 64 * 1024**2, JobContext())
+    assert not checked and not none.any()

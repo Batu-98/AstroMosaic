@@ -36,6 +36,7 @@ class MaskEstimate:
     mask: SourceMask | None  # None when the frame shows only sky, or nothing was found
     state: Literal["auto", "review"]
     disagreement: float  # share of the horizon's confident cells labeled the other way
+    glints_unchecked: bool = False  # too few measurable peaks to look for glints
 
 
 def _touching(mask: NDArray[np.bool_], seeds: NDArray[np.bool_]) -> NDArray[np.bool_]:

@@ -145,15 +145,20 @@ def peak_widths(
     return widths
 
 
-def wide_peaks(
+def glint_peaks(
     source: PanelSource, peaks: NDArray[np.bool_], budget: int, context: JobContext
-) -> NDArray[np.bool_]:
-    """Glints: peak cells wider than ``_WIDE_FACTOR`` times the frame's typical star,
-    where wide peaks are most of the peaks around them."""
+) -> tuple[NDArray[np.bool_], bool]:
+    """Glints and whether they could be looked for.
+
+    Glints are peak cells wider than ``_WIDE_FACTOR`` times the frame's typical star, where
+    wide peaks are most of the peaks around them. With fewer than ``_MIN_STARS`` measurable
+    peaks the typical star is unknown: no glint is found and the flag is False, so the
+    caller can tell that apart from a frame without glints.
+    """
     widths = peak_widths(source, peaks, budget, context)
     measured = np.isfinite(widths)
     if measured.sum() < _MIN_STARS:
-        return np.zeros(peaks.shape, dtype=np.bool_)
+        return np.zeros(peaks.shape, dtype=np.bool_), False
     top = measured.copy()
     top[int(np.ceil(peaks.shape[0] * _REFERENCE_ROWS)) :] = False
     reference = float(np.median(widths[top if top.sum() >= _MIN_STARS else measured]))
@@ -163,4 +168,11 @@ def wide_peaks(
     near_peaks = uniform_filter(peaks.astype(np.float64), _CLUSTER_WINDOW, mode="constant") * area
     # The filter's rounding stays well below half a peak.
     cluster = (near_wide > _CLUSTER_COUNT - 0.5) & (near_wide > _CLUSTER_SHARE * near_peaks - 0.5)
-    return np.asarray(wide & cluster, dtype=np.bool_)
+    return np.asarray(wide & cluster, dtype=np.bool_), True
+
+
+def wide_peaks(
+    source: PanelSource, peaks: NDArray[np.bool_], budget: int, context: JobContext
+) -> NDArray[np.bool_]:
+    """The glint cells of ``glint_peaks``."""
+    return glint_peaks(source, peaks, budget, context)[0]

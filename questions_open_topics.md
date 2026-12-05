@@ -21,7 +21,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Affected phase:** S1 of the nightscape reorientation (modes, roles, two-label automatic masks) and later S stages.
 - **Impact and evidence:** The [review report](docs/roles-masks-2026-12-05-qwen4.md) at `52de6b0` found no correctness defects in the tested paths; the findings are maintainability and clarity items: `ui/project_window.py` has grown to 3310 lines (S1 added ~493), the `disagreement` double equality in `sky_ground_mask.estimate_mask` reads like agreement, `peak_shape._tile_step` can exceed the working budget at its 64-pixel floor, glint suppression falls back silently below 20 measurable peaks, and the automatic-mask policy is restated in the CLI, the desktop window and the pipeline predicate.
 - **Current assumption:** The S1 glint rule and manifest 16 are sound; the findings do not block the merged stage.
-- **Next action / responsibility:** F2, F3, F5 and F6 are fixed (2026-12-05); F4 (glint fallback flag) and F1 remain. Plan the `project_window.py` split before S3 adds more to it.
+- **Next action / responsibility:** F2-F6 are fixed (2026-12-05); only F1 (the window split) remains. Plan the `project_window.py` split before S3 adds more to it.
 - **Closure condition:** F2/F3 fixed or documented; the window split done before S3 lands; the policy predicate unified when S3 changes the mask policy.
 
 ### Q-058 - Ground-stitch review findings (S2 code quality)

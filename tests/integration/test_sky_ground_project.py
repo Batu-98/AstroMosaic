@@ -80,7 +80,10 @@ def test_auto_masks_fill_mixed_panels_and_keep_edited_ones(tmp_path: Path) -> No
     assert [needs_auto_mask(p) for p in project.panels] == [True, False, False]
     estimates, problems = estimate_panel_masks(project, range(3), JobContext())
     updated = apply_mask_estimates(project, estimates)
-    assert problems == ()
+    # The sparse synthetic stars cannot set the typical star width: the panel says so.
+    assert [line.split(":")[0] for line in problems] == ["a.tiff", "b.tiff"]
+    assert all("too few measurable stars" in line for line in problems)
+    assert estimates[0].glints_unchecked
     assert updated.panels[0].mask_status in ("auto", "review")
     assert updated.panels[0].source_mask is not None
     assert updated.panels[1].source_mask == edited_mask
@@ -167,7 +170,8 @@ def test_unreadable_panel_is_reported_and_others_continue(tmp_path: Path) -> Non
     gone.unlink()
     estimates, problems = estimate_panel_masks(project, range(2), JobContext())
     assert list(estimates) == [1]
-    assert len(problems) == 1 and problems[0].startswith("gone.tiff:")
+    assert problems[0].startswith("gone.tiff:")
+    assert all(line.startswith("kept.tiff:") for line in problems[1:])
     updated = apply_mask_estimates(project, estimates)
     assert updated.panels[0].mask_status == "missing"
     assert updated.panels[1].mask_status in ("auto", "review")

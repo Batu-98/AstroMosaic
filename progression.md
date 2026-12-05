@@ -3157,3 +3157,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** `sky_ground_mask.estimate_mask` names the horizon/ground mismatch and computes the ground fraction once (F2, F6); `peak_shape._tile_step` documents its 64 px floor, `WIDE_FACTOR` is private and the Gaussian FWHM factor is a named constant (F3, F6); new `sky_ground.is_manual_sky` replaces the restated predicate in `cli/project.py` (F5); `foreground_cells` docstring says the glint filter belongs to the mask estimate (F6). No behaviour change.
 - **Checked:** 65 S1 and tonal-sky tests pass; Ruff clean; mypy unchanged at 26 errors.
 - **Next:** F4 (flag when glint suppression falls back) with the next mask-tuning pass; plan the `project_window.py` split (F1) before S3.
+
+### 2026-12-05 - S1 review fix F4 (glint fallback visible)
+
+- **Changed:** `peak_shape.glint_peaks` returns the glints and whether they could be looked for (at least 20 measurable peaks); `MaskEstimate.glints_unchecked` carries it and `estimate_panel_masks` adds a "too few measurable stars to tell glints from stars; check the mask." line to `problems` for panels with a mask. `wide_peaks` is unchanged.
+- **Checked:** New `glint_peaks` test; three existing tests now expect the note on small synthetic frames. Full suite: 2 failures before the `test_project.py` fix (one new, one known `tools` import), now only the known one; 7 known collection errors. Ruff clean; mypy unchanged at 26.
+- **Next:** Plan the `project_window.py` split (F1) before S3.

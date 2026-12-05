@@ -386,7 +386,9 @@ def test_cli_auto_masks_reports_roles_and_states(
     assert main(["project", "auto-masks", str(path), "-o", str(out), "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["panels"] == [{"panel": 1, "role": "sky-ground", "mask": "auto"}]
-    assert report["problems"] == []
+    # A frame this small has no measurable star width: the report says glints were not checked.
+    assert [line.split(":")[0] for line in report["problems"]] == ["mixed.tiff"]
+    assert "too few measurable stars" in report["problems"][0]
     assert load_project(out).panels[0].mask_status == "auto"
 
 
