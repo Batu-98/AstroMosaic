@@ -364,6 +364,7 @@ These become stages of the reorientation plan. Section 8 of that plan, which sti
 
 ### S3 — Composition in CPU and GPU, automatic placement
 
+- **Result (2026-12-05, branch `sg3-composition`):** Built. On `pano16-denoise` the composition renders with five ground panels, none left out, and the owner accepted the second render after two fixes (a gap at the tree: the fill is now omni-directional; a colour difference: the ground takes the sky's tone corrections). The GPU compositor matches the CPU composition offscreen, and the layer views (Composite, Sky only, Ground only, Horizon check) work in the desktop preview. Decisions: `G` is derived at each render and not stored (S4 stores the offset); one `G` per ground group; panels of other sky frames are left out and reported; `α` is the ground validity smoothed with sigma 1.5 px; gap noise is hashed from the source pixel position; photo (sRGB) projects render through the photo intent. Open: the composition takes far longer than the 1.6× sky target (Q-060 timing note), the interactive GPU viewport does not show layered scenes yet, the gap statistics read 0 in photo mode, and S4 adds the drag target, typed offset and *Ground exposure*.
 - **Scope:**
   - Two-layer CPU rendering and the GPU compositor.
   - The edge-refined `α`.
