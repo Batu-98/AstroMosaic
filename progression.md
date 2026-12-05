@@ -3145,3 +3145,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** Review report [ground-stitch-2026-12-05-qwen4.md](docs/ground-stitch-2026-12-05-qwen4.md) covering `ground_links.py`, `ground_solution.py`, `ground_solve.py`, `ground_stitch_features.py` and `ground_align.py` at `a557a35`. No code changes.
 - **Checked:** 25 numerical ground tests and 58 ground integration tests pass (18 real-data tests skipped). Findings F1-F8 recorded: private cross-module imports (`_batch_rotations`, `_spread`), undocumented magic numbers (272 bytes/view pixel, `contrastThreshold=0.018`), `GroundPlacement.matches` counts inliers not fit matches, mixed-size projects cannot ground-stitch, `_SIFT_LOCK` serializes detection (accepted), silent empty features, O(n^2) ground pairs, minor style items.
 - **Next:** Small follow-up commit for the private imports and the `matches` meaning; register entry Q-058 tracks the findings.
+
+### 2026-12-05 - S1 roles/masks code review (agent)
+
+- **Changed:** Review report [roles-masks-2026-12-05-qwen4.md](docs/roles-masks-2026-12-05-qwen4.md) covering the S1 section (commits `37275c3`..`52de6b0`): `peak_shape.py`, `sky_ground_mask.py`, `sky_ground.py`, the `tonal_sky` glint split, `core/masks.py`, manifest 16 in `storage/project.py`, the `set-mode`/`set-role`/`auto-masks` CLI commands and the S1 UI changes. No code changes.
+- **Checked:** 63 S1-specific tests pass (peak shape, sky/ground mask, mask preview, sky-ground project, 18 desktop tests); Ruff clean on the touched modules. Findings F1-F6: `project_window.py` at 3310 lines, the disagreement double-equality reading like agreement, `_tile_step` exceeding the budget at its floor, silent glint fallback below 20 measurable peaks, the auto-mask policy restated in CLI/UI/pipeline, minor style items.
+- **Next:** One-line fixes for F2/F3 when convenient; plan the `project_window.py` split before S3; register entry Q-059 tracks the findings.
