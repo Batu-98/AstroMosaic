@@ -2028,7 +2028,8 @@ class ProjectWindow(QMainWindow):
             )
             return
         self.progress.setValue(100)
-        aligned = replace(self.project, alignment=result.solution)
+        # A ground solution made for an older sky alignment must not stay beside the new one.
+        aligned = replace(self.project, alignment=result.solution, ground_solution=None)
         summary = result.summary()
         if job.ground_result is not None:
             aligned = replace(aligned, ground_solution=job.ground_result.solution)

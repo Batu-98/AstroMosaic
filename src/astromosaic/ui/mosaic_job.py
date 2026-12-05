@@ -631,7 +631,7 @@ class AlignJob(_ProjectJob[AlignResult]):
             aligned = replace(self.project, alignment=result.solution)
             try:
                 self.ground_result = align_ground(aligned, budget, context)
-            except ValueError as error:
+            except (ValueError, OSError) as error:
                 self.ground_error = str(error)
         return result
 

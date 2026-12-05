@@ -4,6 +4,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 from time import monotonic, sleep
+from typing import Any
 
 import numpy as np
 import pytest
@@ -501,6 +502,121 @@ def test_align_runs_the_ground_stage_in_sky_ground_mode(  # type: ignore[no-unty
         window.align_button.click()
         _until(window, lambda: window.job is None and bool(stages))
         assert stages == ["sky"]
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def _patched_stages(monkeypatch: pytest.MonkeyPatch, sky_for: Any, ground: Any = None) -> list[str]:
+    from astromosaic.pipeline.alignment import AlignResult
+    from astromosaic.ui import mosaic_job
+
+    stages: list[str] = []
+
+    def fake_sky(project, options, budget, context):  # type: ignore[no-untyped-def]
+        stages.append("sky")
+        return AlignResult(None, sky_for(project), {})  # type: ignore[arg-type]
+
+    monkeypatch.setattr(mosaic_job, "align_project", fake_sky)
+    if ground is not None:
+
+        def fake_ground(project, budget, context):  # type: ignore[no-untyped-def]
+            stages.append("ground")
+            return ground(project, budget, context)
+
+        monkeypatch.setattr(mosaic_job, "align_ground", fake_ground)
+    return stages
+
+
+def _unplaced_sky(project):  # type: ignore[no-untyped-def]
+    from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement
+
+    placements = tuple(PanelPlacement("unplaced") for _ in project.panels)
+    return AlignmentSolution(project.alignment_sources_key(), (), placements, "0.0.0")
+
+
+def _with_stored_ground(project: MosaicProject) -> MosaicProject:
+    from dataclasses import replace
+
+    from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
+
+    placements = (
+        GroundPlacement("unplaced", reason="sky panel"),
+        GroundPlacement("placed", 0, (0.0, 0.1, 0.0), 30),
+        GroundPlacement("unplaced", reason="no overlap"),
+    )
+    solution = GroundSolution(project.ground_sources_key(), placements, (), None, "0.0.0")
+    return replace(project, ground_solution=solution)
+
+
+@pytest.mark.parametrize("error", [ValueError("No panel has a ground label."), OSError("gone")])
+def test_failed_ground_stage_keeps_the_sky_result_and_drops_the_older_ground_solution(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def failing(project, budget, context):  # type: ignore[no-untyped-def]
+        raise error
+
+    stages = _patched_stages(monkeypatch, _unplaced_sky, failing)
+    window = _window(app, tmp_path)
+    try:
+        project = _with_stored_ground(_three_panel_project(tmp_path))
+        window._set_project(project, None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        window.align_button.click()
+        _until(window, lambda: window.job is None and bool(stages))
+        assert stages == ["sky", "ground"]
+        assert window.project.current_alignment() is not None
+        assert window.project.ground_solution is None
+        assert _ground_cells(window) == ["—", "—", "—"]
+        assert f"Ground not aligned: {error}" in window.status.text()
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_sky_stage_without_a_solution_skips_the_ground_stage(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(project, budget, context):  # type: ignore[no-untyped-def]
+        raise AssertionError("the ground stage must not run")
+
+    stages = _patched_stages(monkeypatch, lambda project: None, never)
+    window = _window(app, tmp_path)
+    try:
+        project = _with_stored_ground(_three_panel_project(tmp_path))
+        window._set_project(project, None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        window.align_button.click()
+        _until(window, lambda: window.job is None and bool(stages))
+        assert stages == ["sky"]
+        assert window.project.ground_solution == project.ground_solution
+        assert "Could not align" in window.status.text()
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_align_runs_the_real_ground_stage(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("cv2")
+    from dataclasses import replace
+
+    from test_ground_align import _project as synthetic_ground_project
+
+    aligned, _ = synthetic_ground_project(tmp_path)
+    sky = aligned.alignment
+    stages = _patched_stages(monkeypatch, lambda project: sky)
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(replace(aligned, alignment=None), None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        window.align_button.click()
+        _until(window, lambda: window.job is None and bool(stages))
+        solution = window.project.current_ground_solution()
+        assert solution is not None
+        assert [p.status for p in solution.panels] == ["unplaced", "placed", "placed", "placed"]
+        assert _ground_cells(window) == ["—", "Ground placed", "Ground placed", "Ground placed"]
     finally:
         window._saved = window.project
         window.close()

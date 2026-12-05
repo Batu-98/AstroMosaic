@@ -412,3 +412,96 @@ def test_align_keeps_the_sky_result_when_the_ground_stage_cannot_run(
     assert report["ground"] == {"error": "No panel has a ground label."}
     saved = load_project(path)
     assert saved.current_alignment() is not None and saved.ground_solution is None
+
+
+def _saved_with_ground(tmp_path: Path) -> tuple[MosaicProject, Path]:
+    project = _with_ground_solution(_ground_project(tmp_path))
+    path = tmp_path / "sg.astromosaic"
+    save_project(path, project)
+    assert json.loads(path.read_bytes())["version"] == 17
+    return project, path
+
+
+def test_no_ground_save_drops_the_older_ground_solution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project, path = _saved_with_ground(tmp_path)
+    _cli_align(monkeypatch, project)
+    status, _ = _cli_report(capsys, str(path), "--save", "--no-ground")
+    assert status == 0
+    assert json.loads(path.read_bytes())["version"] == 16
+    saved = load_project(path)
+    assert saved.ground_solution is None and saved.current_alignment() is not None
+
+
+def test_ground_error_save_drops_the_older_ground_solution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project, path = _saved_with_ground(tmp_path)
+    _cli_align(monkeypatch, project, ground_error="disk error")
+    status, report = _cli_report(capsys, str(path), "--save")
+    assert status == 0 and report["ground"] == {"error": "disk error"}
+    assert load_project(path).ground_solution is None
+    assert json.loads(path.read_bytes())["version"] == 16
+
+
+def test_ground_oserror_is_reported_like_a_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _ground_project(tmp_path)
+    path = tmp_path / "sg.astromosaic"
+    save_project(path, project)
+    seen = _cli_align(monkeypatch, project)
+    from astromosaic.pipeline import ground_align as ground_module
+
+    def failing(project, budget, context):  # type: ignore[no-untyped-def]
+        seen.append(project)
+        raise OSError("cannot read panel")
+
+    monkeypatch.setattr(ground_module, "align_ground", failing)
+    status, report = _cli_report(capsys, str(path), "--save")
+    assert status == 0 and report["ground"] == {"error": "cannot read panel"}
+    assert load_project(path).current_alignment() is not None
+
+
+def test_successful_ground_run_replaces_the_stored_solution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project, path = _saved_with_ground(tmp_path)
+    _cli_align(monkeypatch, project)
+    status, _ = _cli_report(capsys, str(path), "--save")
+    assert status == 0
+    assert json.loads(path.read_bytes())["version"] == 17
+    assert load_project(path).current_ground_solution() is not None
+
+
+def test_align_runs_the_real_ground_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pytest.importorskip("cv2")
+    from test_ground_align import _project as synthetic_ground_project
+
+    from astromosaic.pipeline import alignment as alignment_module
+
+    aligned, _ = synthetic_ground_project(tmp_path)
+    sky = aligned.alignment
+    assert sky is not None
+    path = tmp_path / "real.astromosaic"
+    save_project(path, replace(aligned, alignment=None))
+    monkeypatch.setattr(
+        alignment_module,
+        "align_project",
+        lambda project, options, budget, context, links_only=False: alignment_module.AlignResult(
+            None,  # type: ignore[arg-type]
+            sky,
+            {},
+        ),
+    )
+    status, report = _cli_report(capsys, str(path), "--save")
+    assert status == 0
+    json.dumps(report["ground"])
+    rows = report["ground"]["panels"]  # type: ignore[index]
+    assert [row["panel"] for row in rows] == [1, 2, 3, 4]
+    assert [row["status"] for row in rows] == ["unplaced", "placed", "placed", "placed"]
+    assert json.loads(path.read_bytes())["version"] == 17
+    assert load_project(path).current_ground_solution() is not None

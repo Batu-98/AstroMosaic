@@ -177,7 +177,7 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
         aligned = replace(project, alignment=solution)
         try:
             ground = align_ground(aligned, default_working_bytes(), quiet)
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             # The sky result stays valid; the ground stage reports why it did not run.
             report["ground"] = {"error": str(error)}
         else:
@@ -187,9 +187,12 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
 
         # A cancellation-guarded publish needs a new path, so check before replacing.
         job.check_cancelled()
-        saved = replace(project, alignment=solution)
-        if ground is not None:
-            saved = replace(saved, ground_solution=ground.solution)
+        # A ground solution made for an older sky alignment must not stay beside the new one.
+        saved = replace(
+            project,
+            alignment=solution,
+            ground_solution=ground.solution if ground is not None else None,
+        )
         save_project(arguments.path, saved, replace_existing=True)
         report["saved"] = {
             "placed": sum(panel.status != "unplaced" for panel in solution.panels),
