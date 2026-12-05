@@ -34,8 +34,9 @@ from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.geometry.node_grid import MISSING, MISSING_LIMIT, PanelNodeGrid
 from astromosaic.photometry import PanelCorrection, TonalTerms
+from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.feather import FEATHER_FLOOR
-from astromosaic.pipeline.gpu_scene import GpuDetail, GpuLevel, GpuPanel
+from astromosaic.pipeline.gpu_scene import ALPHA_SIGMA_PX, GpuDetail, GpuLevel, GpuPanel
 from astromosaic.ui.analytic_glsl import ANALYTIC_GLSL, set_analytic_uniforms
 
 __all__ = [
@@ -56,6 +57,9 @@ _GL_COLOR_BUFFER_BIT = 0x4000
 _GL_UNPACK_ALIGNMENT = 0x0CF5
 _GL_PACK_ALIGNMENT = 0x0D05
 _GL_RENDERER = 0x1F01
+_GL_TEXTURE0 = 0x84C0
+_GL_TEXTURE_2D = 0x0DE1
+_ALPHA_TRUNCATE = 3.0  # as pipeline.composition: the Gaussian reaches int(3 sigma + 0.5)
 _GL_MAX_TEXTURE_SIZE = 0x0D33
 _SOFTWARE_RENDERERS = ("llvmpipe", "softpipe", "software", "gdi generic", "swiftshader")
 _ATLAS_EDGE = 4096  # override atlas width in texels
@@ -64,6 +68,66 @@ _VERTEX = """#version 330 core
 void main() {
     vec2 uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
     gl_Position = vec4(2.0 * uv - 1.0, 0.0, 1.0);
+}
+"""
+
+_BLEND = """#version 330 core
+// Final pass of a Sky + Ground scene: alpha is the Gaussian-smoothed ground coverage and the
+// layers blend as pipeline.composition.blend_layers does. Inputs are the two accumulation
+// targets (weight x value in RGB, weight in A); the output holds value in RGB, 1 where covered.
+uniform sampler2D skyLayer;
+uniform sampler2D groundLayer;
+uniform int view;       // 0 composite, 1 sky, 2 ground, 3 horizon-check, 4 alpha
+uniform float sigma;    // framebuffer pixels
+uniform int radius;
+out vec4 result;
+
+vec3 valueOf(vec4 sample) {
+    return sample.a > 0.0 ? sample.rgb / sample.a : vec3(0.0);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 above = texelFetch(skyLayer, p, 0);
+    vec4 below = texelFetch(groundLayer, p, 0);
+    bool hasSky = above.a > 0.0;
+    bool hasGround = below.a > 0.0;
+    float alpha = 0.5;
+    if (view == 0 || view == 4) {
+        ivec2 size = textureSize(groundLayer, 0);
+        float covered = 0.0;
+        float total = 0.0;
+        for (int dy = -radius; dy <= radius; ++dy) {
+            for (int dx = -radius; dx <= radius; ++dx) {
+                float w = exp(-0.5 * float(dx * dx + dy * dy) / (sigma * sigma));
+                ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), size - 1);
+                covered += w * (texelFetch(groundLayer, q, 0).a > 0.0 ? 1.0 : 0.0);
+                total += w;
+            }
+        }
+        alpha = clamp(covered / total, 0.0, 1.0);
+    }
+    if (view == 4) {
+        result = vec4(vec3(alpha), 1.0);
+        return;
+    }
+    if (view == 1) {
+        if (!hasSky) { discard; }
+        result = vec4(valueOf(above), 1.0);
+        return;
+    }
+    if (view == 2) {
+        if (!hasGround) { discard; }
+        result = vec4(valueOf(below), 1.0);
+        return;
+    }
+    if (!hasSky && !hasGround) {
+        discard;
+    }
+    vec3 mixed = hasSky && hasGround
+        ? alpha * valueOf(below) + (1.0 - alpha) * valueOf(above)
+        : (hasGround ? valueOf(below) : valueOf(above));
+    result = vec4(mixed, 1.0);
 }
 """
 
@@ -520,6 +584,13 @@ class GpuMosaicCompositor:
             and program.link()
         ):
             raise GpuMosaicUnavailable(f"GPU mosaic shader build failed. {program.log()}")
+        blend = self._blend = QOpenGLShaderProgram()
+        if not (
+            blend.addShaderFromSourceCode(shader.Vertex, _VERTEX)
+            and blend.addShaderFromSourceCode(shader.Fragment, _BLEND)
+            and blend.link()
+        ):
+            raise GpuMosaicUnavailable(f"GPU layer blend shader build failed. {blend.log()}")
         self._vao = QOpenGLVertexArrayObject()
         if not self._vao.create():
             raise GpuMosaicUnavailable("OpenGL could not create the mosaic vertex array.")
@@ -1076,11 +1147,21 @@ class GpuMosaicCompositor:
         mode: Literal["color", "coordinates"] = "color",
         panels: Sequence[int] | None = None,
         refine: bool = False,
+        view: LayerView = "composite",
+        alpha_sigma: float = ALPHA_SIGMA_PX,
     ) -> NDArray[np.float32]:
         """Render a view offscreen and read it back as YX4 float32 (row 0 = framebuffer row 0).
 
-        ``refine`` repeats the draw until every wanted page is resident.
+        ``refine`` repeats the draw until every wanted page is resident. A scene with ground
+        panels (layer 1) renders its sky and ground panels into two targets and blends them
+        in a final pass, returning value in RGB and 1 in A where covered; ``view`` picks the
+        composite, either layer alone, the 50/50 check or the alpha raster, and
+        ``alpha_sigma`` is the blend edge in framebuffer pixels. Other scenes ignore both.
         """
+        if mode == "color" and any(item.panel.layer for item in self._panels):
+            return self._render_layers(
+                size, view_origin, view_step, panels, refine, view, alpha_sigma
+            )
         width, height = size
         fbo = accumulation_target(size)
         gl = self._gl
@@ -1112,6 +1193,83 @@ class GpuMosaicCompositor:
         finally:
             fbo.release()
             del fbo
+
+    def _render_layers(
+        self,
+        size: tuple[int, int],
+        view_origin: tuple[float, float],
+        view_step: tuple[float, float],
+        panels: Sequence[int] | None,
+        refine: bool,
+        view: LayerView,
+        alpha_sigma: float,
+    ) -> NDArray[np.float32]:
+        width, height = size
+        gl = self._gl
+        wanted = set(range(len(self._panels))) if panels is None else set(panels)
+        targets: list[QOpenGLFramebufferObject] = []
+        complete = True
+        try:
+            for layer in (0, 1):
+                fbo = accumulation_target(size)
+                targets.append(fbo)
+                chosen = [
+                    i for i, item in enumerate(self._panels)
+                    if item.panel.layer == layer and i in wanted
+                ]
+                if not fbo.bind():
+                    raise GpuMosaicUnavailable("OpenGL could not bind a layer target.")
+                gl.glViewport(0, 0, width, height)
+                while True:
+                    gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+                    gl.glClear(_GL_COLOR_BUFFER_BIT)
+                    if chosen:
+                        self.accumulate(size, view_origin, view_step, panels=chosen)
+                    if not refine or self.complete or not chosen:
+                        break
+                complete = complete and (self.complete or not chosen)
+                fbo.release()
+            self.complete = complete
+            out = accumulation_target(size)
+            targets.append(out)
+            if not out.bind():
+                raise GpuMosaicUnavailable("OpenGL could not bind the layer blend target.")
+            gl.glViewport(0, 0, width, height)
+            gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+            gl.glClear(_GL_COLOR_BUFFER_BIT)
+            program = self._blend
+            if not program.bind():
+                raise GpuMosaicUnavailable("OpenGL could not bind the layer blend shader.")
+            self._vao.bind()
+            for unit, (name, fbo) in enumerate((("skyLayer", targets[0]), ("groundLayer", targets[1]))):
+                gl.glActiveTexture(_GL_TEXTURE0 + unit)
+                gl.glBindTexture(_GL_TEXTURE_2D, fbo.texture())
+                gl.glUniform1i(program.uniformLocation(name.encode()), unit)
+            choices = {"composite": 0, "sky": 1, "ground": 2, "horizon-check": 3, "alpha": 4}
+            sigma = max(float(alpha_sigma), 1e-3)
+            gl.glUniform1i(program.uniformLocation(b"view"), choices[view])
+            gl.glUniform1f(program.uniformLocation(b"sigma"), sigma)
+            gl.glUniform1i(
+                program.uniformLocation(b"radius"), int(_ALPHA_TRUNCATE * sigma + 0.5)
+            )
+            gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
+            self._vao.release()
+            program.release()
+            gl.glActiveTexture(_GL_TEXTURE0)
+            pixels = np.empty((height, width, 4), dtype=np.float32)
+            gl.glPixelStorei(_GL_PACK_ALIGNMENT, 1)
+            gl.glReadPixels(
+                0, 0, width, height, _GL_RGBA, _GL_FLOAT,
+                cast(int, VoidPtr(pixels.data)),  # type: ignore[arg-type]
+            )
+            error = gl.glGetError()
+            if error:
+                raise GpuMosaicUnavailable(f"OpenGL layer blend failed (0x{error:04x}).")
+            return pixels
+        finally:
+            for fbo in targets:
+                fbo.release()
+            del targets
 
     def _draw(
         self,

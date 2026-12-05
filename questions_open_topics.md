@@ -334,7 +334,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-055 - Ground ghosting from the sidereal drift between panels
 
-- **Status / priority** Open / P1
+- **Status / priority** Open / P1 (S3 composition built; owner accepted the second render 2026-12-05, closure still needs the held-out residual or a waiver)
 - **Opened / updated** 2026-12-05
 - **Affected workflow** Every nightscape mosaic with terrain, in previews and exports. Seen on the ridge of the master set `pano16-denoise`.
 - **Impact and evidence** Panels are placed by their stars, so the terrain moves against them by the Earth's rotation between captures. `pano16` panels were taken 77–97 s apart (04:56:15 to 05:01:54), which is 0.32°–0.79° from the reference panel. With a focal length of 5068 px the terrain of overlapping panels lands 15–32 px apart (SIFT ground matches, pairs 1-2, 2-3, 3-4 and 4-5), and the feathered overlap shows a doubled ridge. A two-parameter model with the ground rotated from the sky about one fixed pole axis by the sidereal angle of each capture time removes the doubled ridge in a 1/4-scale render; free per-panel ground rotations leave part of it. [Measurement entry](progression.md#2026-12-04---ground-ghosting-measured-on-pano16-denoise)
@@ -747,3 +747,13 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Closure condition:** Observable evidence needed to close the topic.
 - **Resolution:** Add the date, outcome, and evidence/ADR when resolved.
 ```
+
+### Q-060 - S3 open items (composition)
+
+- **Status / priority** Open / P2
+- **Opened / updated** 2026-12-05
+- **Affected workflow** Sky + Ground composition exports and previews.
+- **Impact and evidence** (1) Columns without a sky/ground boundary keep the hard labels; flagging such masks *Review* (spec 6.2) is not built. (2) The composition took 7x (166 s against 24 s) to 58x (rerun with a cache rebuild) the sky export time on `pano16-denoise`, against a 1.6x target. (3) `LayerReport.filled_px` and `max_gap_px` read 0 in photo mode because the cached photo source has no plain sky render. (4) The interactive GPU viewport does not show layered scenes; the GPU compositor is verified offscreen only, and the desktop preview uses the CPU path. (5) The alpha export has no desktop checkbox and the CLI has no flag for a photo composition export. (6) `G` is derived at render time and not saved (manifest unchanged).
+- **Current assumption** Product first (owner decision: product over scientific gates): the owner accepted the visual result; speed and the items above follow.
+- **Next action / responsibility** S4 (drag target, typed offset, *Ground exposure*) first; profile the composition time after it; wire the layered GPU scene into the viewport.
+- **Closure condition** Composition within 2x of the sky export time, GPU viewport shows the layer views, statistics correct in photo mode.

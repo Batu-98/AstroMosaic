@@ -1,0 +1,92 @@
+"""A synthetic Sky + Ground scene shared by the composition tests: three panels, one ridge."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import tifffile
+from astropy.io import fits
+from numpy.typing import NDArray
+from scipy.ndimage import map_coordinates
+from scipy.spatial.transform import Rotation
+
+from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
+from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
+from astromosaic.geometry.camera import LensIntrinsics
+from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
+
+FloatArray = NDArray[np.float64]
+LENS = LensIntrinsics(480, 320, 500.0)
+SIZE = (LENS.width, LENS.height)
+WORLD = LensIntrinsics(2400, 1400, 1000.0)
+SKY_LEVEL, GROUND_LEVEL, RIDGE_ROW = 10.0, 20.0, 760
+DRIFT_DEG = 1.375  # about 12 output pixels at 0.1144 degrees per pixel
+
+
+def rotation_at(yaw_deg: float) -> FloatArray:
+    angles = [np.radians(yaw_deg - 10.0), np.radians(0.5 * yaw_deg / 12.0)]
+    return np.asarray(Rotation.from_euler("yx", angles).as_matrix())
+
+
+def view_of(world: NDArray[np.float32], rotation: FloatArray) -> NDArray[np.float32]:
+    y, x = np.mgrid[0 : LENS.height, 0 : LENS.width].astype(np.float64)
+    rays, _ = LENS.pixels_to_rays(x.ravel(), y.ravel())
+    wx, wy, _ = WORLD.rays_to_pixels(rays @ rotation.T)
+    sampled = map_coordinates(world, [wy, wx], order=1, mode="nearest")
+    return np.asarray(sampled.reshape(LENS.height, LENS.width), dtype=np.float32)
+
+
+def rotvec(matrix: FloatArray) -> tuple[float, float, float]:
+    values = Rotation.from_matrix(matrix).as_rotvec()
+    return float(values[0]), float(values[1]), float(values[2])
+
+
+def scene_project(
+    tmp_path: Path, drift_deg: float = 0.0, *, photo: bool = False
+) -> MosaicProject:
+    rows = np.arange(WORLD.height, dtype=np.float32)[:, None] * np.ones((1, WORLD.width))
+    ridge = (rows >= RIDGE_ROW).astype(np.float32)
+    world = np.where(ridge > 0, GROUND_LEVEL, SKY_LEVEL).astype(np.float32)
+    columns, grid_rows = bounded_grid(SIZE, MASK_EDGE)
+    panels = []
+    truth = [rotation_at(yaw) for yaw in (0.0, 10.0, 20.0)]
+    for i, rotation in enumerate(truth):
+        view = view_of(world, rotation)
+        if photo:  # an RGB UInt16 TIFF, the input of the photo path
+            path = tmp_path / f"p{i}.tif"
+            levels = np.clip(view * 2000.0, 0, 65535).astype(np.uint16)
+            tifffile.imwrite(path, np.stack([levels] * 3, axis=-1), photometric="rgb")
+        else:
+            path = tmp_path / f"p{i}.fits"
+            fits.writeto(path, view, overwrite=True)
+        below = view_of(ridge, rotation)[
+            ((np.arange(grid_rows) + 0.5) * LENS.height / grid_rows).astype(int)
+        ][:, ((np.arange(columns) + 0.5) * LENS.width / columns).astype(int)]
+        labels = np.where(below > 0.5, FOREGROUND, SKY).astype(np.uint8)
+        panel = replace(
+            ProjectPanel(FileReference.capture(path)),
+            source_mask=SourceMask(SIZE, labels.tobytes()),
+            mask_state="edited",
+        )
+        panels.append(panel.with_role("sky-ground"))
+    project = MosaicProject(tuple(panels), workflow="sky-ground", assume_surface_brightness=True)
+    project = replace(project, render=replace(project.render, scale_arcsec=412.0))
+    frame = SolvedFrame(0, "unanchored", LENS, (), 0, 0, None, None)
+    placements = tuple(PanelPlacement("unanchored", 0, rotvec(r)) for r in truth)
+    alignment = AlignmentSolution(project.alignment_sources_key(), (frame,), placements, "0.0.0")
+    project = replace(project, alignment=alignment)
+    true_g = np.asarray(Rotation.from_euler("xyz", [0.01, -0.02, 0.005], degrees=True).as_matrix())
+    # The ground stitch of the last panel is off by ``drift_deg`` (the sky turned between exposures).
+    drift = [np.eye(3), np.eye(3), Rotation.from_euler("x", drift_deg, degrees=True).as_matrix()]
+    ground = GroundSolution(
+        project.ground_sources_key(),
+        tuple(
+            GroundPlacement("placed", 0, rotvec(true_g.T @ d @ r), 30)
+            for d, r in zip(drift, truth, strict=True)
+        ),
+        (),
+        None,
+        "test",
+    )
+    return replace(project, ground_solution=ground)

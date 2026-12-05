@@ -85,3 +85,11 @@ def test_tonal_terms_keep_the_foreground_free_of_sky_terms() -> None:
     values = np.ones((2, 3))
     terms.apply(values, np.array([3.5, 11.5]), np.array([3.5, 3.5]), 16, 8)
     np.testing.assert_allclose(values, [[2.0] * 3, [2.1] * 3])
+
+
+def test_tonal_terms_leave_an_empty_sample_set_alone() -> None:
+    """A tile that holds no sample of a panel (a ground panel above its ridge) is a no-op."""
+    terms = TonalTerms(gain=(1.1, 1.1, 1.1), offset=(0.01, 0.01, 0.01))
+    values = np.empty((0, 3))
+    terms.apply(values, np.empty(0), np.empty(0), 100, 100)
+    assert values.shape == (0, 3)

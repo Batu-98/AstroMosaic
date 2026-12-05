@@ -3,7 +3,7 @@
 import json
 import os
 from base64 import b64decode, b64encode
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -16,7 +16,14 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 import numpy as np
+from numpy.typing import NDArray
+from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.ground_placement import (
+    GroundLayerPlacement,
+    gap_band_px,
+    place_ground_layer,
+)
 from astromosaic.alignment.ground_solution import GroundSolution
 from astromosaic.alignment.solution import AlignmentSolution
 from astromosaic.astrometry.hints import (
@@ -52,12 +59,14 @@ from astromosaic.core.masks import (
     bounded_grid,
 )
 from astromosaic.geometry import read_panel_geometry
+from astromosaic.geometry.camera import PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.geometry.footprint import MAX_FOOTPRINT_COORDINATE
 from astromosaic.geometry.image import CompositionSpec, LayerPlacement
 from astromosaic.io import PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
 from astromosaic.io.fits import optional_header_text
+from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.photometry.photo_settings import (
     BrightnessMode,
@@ -67,6 +76,7 @@ from astromosaic.photometry.photo_settings import (
     ProfileMode,
     validate_photo_ev,
 )
+from astromosaic.pipeline.composition import LayerView, layered_raster
 from astromosaic.pipeline.control_points import (
     ControlPointFit,
     GroundControlPoint,
@@ -98,9 +108,11 @@ from astromosaic.pipeline.mosaic import (
     PreviewFrame,
     RenderSpec,
     _prepare_mosaic,
+    _PreparedMosaic,
     _preview_detail,
     _preview_raster,
     _RasterPlan,
+    _resolve_photo,
     _write_raster,
     preflight_sky_mosaic,
     preview_mosaic,
@@ -108,6 +120,7 @@ from astromosaic.pipeline.mosaic import (
     sky_band_label,
 )
 from astromosaic.pipeline.mosaic import SkyPreflight as SkyPreflight
+from astromosaic.pipeline.photo_preparation import SkyRenderIntent
 from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.tonal_fit import TonalSettings
@@ -135,7 +148,7 @@ _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
 _MAX_MANIFEST_BYTES = 4 * 1024**2
-type Layer = Literal["sky", "foreground", "composition"]
+type Layer = Literal["sky", "foreground", "composition", "ground"]
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
 
 
@@ -491,6 +504,10 @@ class _PanelInputs(TypedDict):
     tonal: NotRequired[TonalSettings]
 
 
+class _GroundPanelInputs(_PanelInputs):
+    ground_masks: dict[int, SourceMask]
+
+
 def _check_reference(role: str, reference: FileReference, context: JobContext) -> None:
     context.check_cancelled()
     status = reference.status()
@@ -803,6 +820,87 @@ def _verified_inputs(
     return inputs
 
 
+@dataclass(frozen=True, slots=True)
+class _GroundRender:
+    """Render inputs of the ground contributors and how they were placed."""
+
+    inputs: _GroundPanelInputs
+    placement: GroundLayerPlacement
+    left_out: tuple[int, ...]  # placed panels of other sky frames, as project indices
+    focal_px: float
+    project_indices: tuple[int, ...]  # project index of each ground panel, in input order
+
+
+def _verified_ground_inputs(
+    project: MosaicProject,
+    context: JobContext,
+    sky_indices: Sequence[int],
+    *,
+    use_photo: bool = False,
+) -> _GroundRender | None:
+    """Ground contributors in the frame of the sky layer, or None without a current ground solution."""
+    solution = project.current_ground_solution()
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(sky_indices) if alignment is not None else None
+    if solution is None or alignment is None or frame is None:
+        return None
+    sky = alignment.render_cameras(frame)
+    if not sky:
+        return None
+    roles = {index: panel.role for index, panel in enumerate(project.panels)}
+    placement = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
+    candidates = [
+        index
+        for index in sorted(placement.rotations)
+        if (mask := project.panels[index].source_mask) is not None and FOREGROUND in mask.labels
+    ]
+    left_out = tuple(i for i in candidates if alignment.panels[i].frame not in (None, frame))
+    indices = [i for i in candidates if i not in left_out]
+    if not indices:
+        return None
+    for index in indices:
+        _check_reference("Source", project.panels[index].source, context)
+    lens = alignment.frames[frame].lens
+    mirrored = next(iter(sky.values())).mirrored
+    anchored = alignment.frames[frame].status != "unanchored"
+    panels = [project.panels[i] for i in indices]
+    ground_masks: dict[int, SourceMask] = {}
+    for local, panel in enumerate(panels):
+        mask = panel.source_mask
+        assert mask is not None
+        if mask.source_size != (lens.width, lens.height):
+            raise ValueError(
+                f"{panel.source.path.name}: the image size differs from the aligned lens."
+            )
+        ground_masks[local] = mask
+    inputs: _GroundPanelInputs = {
+        "paths": [panel.source.path for panel in panels],
+        "weights": [panel.weight for panel in panels],
+        "filter_name": project.filter_name,
+        "assume_surface_brightness": project.assume_surface_brightness,
+        "sky_masks": {},
+        "wcs_sidecars": {},
+        "filter_overrides": {},
+        "refinement": None,
+        "cameras": {
+            local: CameraGeometry(PanelCamera(lens, placement.rotations[index], mirrored), anchored)
+            for local, index in enumerate(indices)
+        },
+        "ground_masks": ground_masks,
+    }
+    if use_photo:
+        inputs["photo_inputs"] = PhotoInputs(
+            project.photo_settings,
+            {
+                local: panel.photo_profile
+                for local, panel in enumerate(panels)
+                if panel.photo_profile is not None
+            },
+            {local: panel.photo_ev for local, panel in enumerate(panels) if panel.photo_ev},
+        )
+    return _GroundRender(inputs, placement, left_out, lens.focal_px, tuple(indices))
+
+
 def validate_project_sky(
     project: MosaicProject,
     context: JobContext,
@@ -1109,10 +1207,141 @@ def propose_project_composition(project: MosaicProject, context: JobContext) -> 
         )
 
 
+def ground_corrections(
+    sky: Mapping[int, PanelCorrection | None],
+    ground_indices: Sequence[int],
+    ground_rotations: Mapping[int, tuple[float, float, float]],
+    sky_rotations: Mapping[int, NDArray[np.float64]],
+) -> list[PanelCorrection | None]:
+    """The sky set's correction for each ground panel, so both layers share one tone.
+
+    A Sky + Ground panel takes its own correction. A Ground-only panel takes that of the
+    Sky + Ground panel whose camera is nearest to its placed one.
+    """
+    twins = [i for i in ground_indices if i in sky]
+
+    def turn(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
+        return float(np.arccos(np.clip((np.trace(a.T @ b) - 1.0) / 2.0, -1.0, 1.0)))
+
+    def placed(index: int) -> NDArray[np.float64]:
+        return np.asarray(Rotation.from_rotvec(ground_rotations[index]).as_matrix())
+
+    result: list[PanelCorrection | None] = []
+    for index in ground_indices:
+        if index in sky:
+            result.append(sky[index])
+        elif twins:
+            nearest = min(twins, key=lambda t: turn(sky_rotations[t], placed(index)))
+            result.append(sky[nearest])
+        else:
+            result.append(None)
+    return result
+
+
+GROUND_STALE = "The ground solution is missing or stale; run Align."
+
+
+@contextmanager
+def _layer_sets(
+    project: MosaicProject, context: JobContext, *, photo: bool = False
+) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic, _GroundRender]]:
+    """The prepared sky and ground sets of a Sky + Ground project on one output grid."""
+    sky_inputs = _verified_inputs(project, context, use_photo=photo)
+    ground = _verified_ground_inputs(project, context, project.sky_indices(), use_photo=photo)
+    if ground is None:
+        raise ValueError(GROUND_STALE)
+    band = gap_band_px(ground.placement, ground.focal_px)
+    intent: SkyRenderIntent = "photo" if photo else "scientific"
+    with (
+        _prepare_mosaic(
+            spec=project.render,
+            destination=None,
+            context=context,
+            gap_band_px=band,
+            refine_edges=True,
+            intent=intent,
+            **sky_inputs,
+        ) as sky,
+        _prepare_mosaic(
+            spec=sky.spec,
+            destination=None,
+            context=context,
+            fixed_grid=True,
+            refine_edges=True,
+            intent=intent,
+            **ground.inputs,
+        ) as ground_set,
+    ):
+        yield sky, _share_tone(project, sky, ground_set, ground), ground
+
+
+def _share_tone(
+    project: MosaicProject,
+    sky: _PreparedMosaic,
+    ground_set: _PreparedMosaic,
+    ground: _GroundRender,
+) -> _PreparedMosaic:
+    """The ground set with the sky set's brightness and colour corrections on its panels."""
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    if alignment is None or frame is None:
+        return ground_set
+    cameras = alignment.render_cameras(frame)
+    sky_indices = [i for i in project.sky_indices() if i in cameras]
+    corrections = ground_corrections(
+        {index: panel.correction for index, panel in zip(sky_indices, sky.panels, strict=True)},
+        ground.project_indices,
+        ground.placement.rotations,
+        {i: camera.matrix for i, camera in cameras.items()},
+    )
+    return replace(
+        ground_set,
+        panels=[
+            replace(panel, correction=correction) if correction is not None else panel
+            for panel, correction in zip(ground_set.panels, corrections, strict=True)
+        ],
+    )
+
+
+def _layer_plan(
+    sky: _PreparedMosaic, ground_set: _PreparedMosaic, ground: _GroundRender, view: LayerView
+) -> _RasterPlan:
+    plan = layered_raster(sky, ground_set, view=view)
+    if plan.layers is None:
+        return plan
+    report = replace(
+        plan.layers,
+        left_out=ground.left_out,
+        fallback_groups=tuple(sorted(ground.placement.fallback_groups)),
+    )
+    return replace(plan, layers=report)
+
+
+@contextmanager
+def _project_layered(
+    project: MosaicProject, context: JobContext, view: LayerView, *, photo: bool = False
+) -> Iterator[_RasterPlan]:
+    with _layer_sets(project, context, photo=photo) as (sky, ground_set, ground):
+        yield _layer_plan(sky, ground_set, ground, view)
+
+
 @contextmanager
 def _project_layer(
-    project: MosaicProject, layer: Layer, context: JobContext
+    project: MosaicProject,
+    layer: Layer,
+    context: JobContext,
+    *,
+    view: LayerView = "composite",
+    photo: bool = False,
 ) -> Iterator[_RasterPlan]:
+    if layer == "ground" and project.workflow != "sky-ground":
+        raise ValueError("The ground layer needs a Sky + Ground project.")
+    if layer in ("ground", "composition") and project.workflow == "sky-ground":
+        with _project_layered(
+            project, context, "ground" if layer == "ground" else view, photo=photo
+        ) as plan:
+            yield plan
+        return
     with _project_foreground(project, context) as ground:
         if layer == "foreground":
             yield ground.raster()
@@ -1138,6 +1367,7 @@ def preview_project_layer(
     adaptive_edge: int | None = None,
     resolution_scale: int = 100,
     window: Region | None = None,
+    view: LayerView = "composite",
 ) -> PreviewFrame:
     if layer == "sky":
         return preview_project(
@@ -1146,12 +1376,24 @@ def preview_project_layer(
         )
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
-    with _project_layer(project, layer, context) as raster:
-        if window is not None:
-            return _preview_detail(raster, window, context)
-        return _preview_raster(
-            raster, context, on_proxy, adaptive_edge=adaptive_edge, resolution_scale=resolution_scale
-        )
+    # sRGB photo panels have no linear scale; they preview as display-only (visual) data.
+    for photo in (False, True):
+        try:
+            with _project_layer(project, layer, context, view=view, photo=photo) as raster:
+                if window is not None:
+                    return _preview_detail(raster, window, context)
+                return _preview_raster(
+                    raster,
+                    context,
+                    on_proxy,
+                    visual_only=photo,
+                    adaptive_edge=adaptive_edge,
+                    resolution_scale=resolution_scale,
+                )
+        except ValueError as error:
+            if photo or "sRGB-encoded" not in str(error):
+                raise
+    raise AssertionError("unreachable")
 
 
 def render_project_layer(
@@ -1161,15 +1403,47 @@ def render_project_layer(
     context: JobContext,
     *,
     band: str | None = None,
+    alpha_destination: Path | None = None,
 ) -> MosaicResult:
+    if alpha_destination is not None and not (
+        layer == "composition" and project.workflow == "sky-ground"
+    ):
+        raise ValueError("An alpha output needs the composition layer of a Sky + Ground project.")
     if layer == "sky":
         return render_project(project, destination, context, band=band)
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
-    if destination.exists() or destination.is_symlink():
-        raise FileExistsError(f"The output file already exists: {destination}")
+    for path in (destination, alpha_destination):
+        if path is not None and (path.exists() or path.is_symlink()):
+            raise FileExistsError(f"The output file already exists: {path}")
+    if alpha_destination is not None:
+        with _layer_sets(project, context) as (sky, ground_set, ground):
+            result = _write_raster(_layer_plan(sky, ground_set, ground, "composite"), destination, context)
+            _write_raster(_layer_plan(sky, ground_set, ground, "alpha"), alpha_destination, context)
+            return result
     with _project_layer(project, layer, context) as raster:
         return _write_raster(raster, destination, context)
+
+
+def render_project_composition_photo(
+    project: MosaicProject,
+    destination: Path,
+    context: JobContext,
+    *,
+    tone: PhotoTone | None,
+    layer: Layer = "composition",
+) -> MosaicResult:
+    """Render the Sky + Ground composition (or its ground layer) of sRGB photo panels."""
+    if project.workflow != "sky-ground" or layer not in ("composition", "ground"):
+        raise ValueError("A photo composition needs a Sky + Ground project.")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"The output file already exists: {destination}")
+    with _layer_sets(project, context, photo=True) as (sky, ground_set, ground):
+        raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
+        # A photo TIFF holds the picture only; the contribution raster is not written.
+        raster = replace(raster, seam_width=None)
+        photo = _resolve_photo(raster, PhotoExport(tone), context)
+        return _write_raster(raster, destination, context, photo=photo)
 
 
 def inspect_project_export(

@@ -85,6 +85,7 @@ from astromosaic.ui.export_review import (
     OutputFormat,
 )
 from astromosaic.ui.foreground_details import ForegroundAlignmentDetails
+from astromosaic.ui.layer_view import LayerViewBar
 from astromosaic.ui.mask_editor import MaskEditor
 from astromosaic.ui.mosaic_job import (
     AlignJob,
@@ -147,7 +148,7 @@ _Job = (
     | PanelLinksJob
     | AlignJob
 )
-_LAYERS: tuple[Layer, ...] = ("sky", "foreground", "composition")
+_LAYERS: tuple[Layer, ...] = ("sky", "foreground", "composition", "ground")
 _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _ROLES: tuple[PanelRole, ...] = ("sky", "sky-ground", "ground")
 _CALIBRATION_GUIDANCE: dict[SkyCalibrationRequirement, str] = {
@@ -586,7 +587,7 @@ class ProjectWindow(QMainWindow):
         self.cancel_button.hide()
         self.cancel_button.clicked.connect(self._cancel)
         self.layer_box = QComboBox()
-        self.layer_box.addItems(["Sky", "Foreground", "Composition"])
+        self.layer_box.addItems(["Sky", "Foreground", "Composition", "Ground"])
         self.layer_box.setAccessibleName("Mosaic layer")
         self.layer_box.setToolTip("Choose the layer to preview and export.")
         self.layer_box.currentIndexChanged.connect(self._layer_changed)
@@ -600,6 +601,10 @@ class ProjectWindow(QMainWindow):
         self.show_panels_button = QPushButton("Show Panels")
         self.show_panels_button.clicked.connect(self._show_preview_panel)
         left_layout.addWidget(self.show_panels_button)
+        self.layer_view_bar = LayerViewBar()
+        self.layer_view_bar.hide()
+        self.layer_view_bar.view_changed.connect(self._layer_view_changed)
+        left_layout.addWidget(self.layer_view_bar)
         actions.addStretch()
         actions.addWidget(self.layer_box)
         actions.addWidget(self.preview_button)
@@ -1008,7 +1013,9 @@ class ProjectWindow(QMainWindow):
         return self._selected_sky_band if self._layer() == "sky" else None
 
     def _preview_selection(self) -> PreviewSelection:
-        return PreviewSelection(self.project, self._layer(), self._sky_band())
+        return PreviewSelection(
+            self.project, self._layer(), self._sky_band(), self.layer_view_bar.view
+        )
 
     def _refresh_bands(self) -> None:
         bands: dict[str, None] = {}
@@ -1073,6 +1080,11 @@ class ProjectWindow(QMainWindow):
         )
         self.composition_action.setEnabled(idle and ground is not None and sky)
         self.layer_box.setEnabled(idle and bool(self.project.panels))
+        layered = layer == "composition" and self.project.workflow == "sky-ground"
+        self.layer_view_bar.setVisible(layered)
+        self.layer_view_bar.setEnabled(
+            idle and layered and self.project.current_ground_solution() is not None
+        )
         show_band = layer == "sky" and self.band_box.count() > 2
         self.band_label.setVisible(show_band)
         self.band_box.setVisible(show_band)
@@ -1211,6 +1223,10 @@ class ProjectWindow(QMainWindow):
         if self.job is None:
             self._show_job_progress(False)
         self.status.setText("")
+
+    def _layer_view_changed(self) -> None:
+        self.layer_view_bar.set_report(None)
+        self._layer_changed()
 
     def _selection_changed(self) -> None:
         index = self.panels.currentIndex().row()
@@ -3063,6 +3079,7 @@ class ProjectWindow(QMainWindow):
         overview = self._preview_state.complete(request, selection, result)
         if overview is None:
             return
+        self.layer_view_bar.set_report(result.layers)
         if request.crop_grid is not None:
             self.preview_title.setText("Crop Preview")
             self._update_preview_view()

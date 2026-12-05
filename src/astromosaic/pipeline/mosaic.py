@@ -23,7 +23,7 @@ from astromosaic.core import Region, SourceFingerprint, Tile
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT
 from astromosaic.core.job import JobContext as JobContext
 from astromosaic.core.job import MosaicCancelled as MosaicCancelled
-from astromosaic.core.masks import SKY, SourceMask
+from astromosaic.core.masks import FOREGROUND, SKY, SourceMask
 from astromosaic.core.resources import cpu_workers, default_working_bytes
 from astromosaic.geometry import (
     PanelGeometry,
@@ -45,12 +45,20 @@ from astromosaic.geometry.footprint import (
 from astromosaic.geometry.node_grid import MISSING_LIMIT, PanelNodeGrid
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
 from astromosaic.geometry.warp import TileWarp
-from astromosaic.io import TIFF_SUFFIXES, XISF_SUFFIX, PanelSource, SkyMask, open_panel
+from astromosaic.io import (
+    TIFF_SUFFIXES,
+    XISF_SUFFIX,
+    PanelSource,
+    SkyMask,
+    open_panel,
+    select_content,
+)
 from astromosaic.io.decode_cache import CachedPanelSource, CacheLevel, default_decode_cache
 from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
+from astromosaic.pipeline.edge_refine import EdgeRefiner
 from astromosaic.pipeline.feather import feather_weight, feather_width
 from astromosaic.pipeline.framing import (
     FRAME_LOCKS,
@@ -66,6 +74,7 @@ from astromosaic.pipeline.gpu_scene import (
     GpuScene,
     PanelWarp,
 )
+from astromosaic.pipeline.horizon_gap import GapFilledSource, fit_gap_model
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport
 from astromosaic.pipeline.photo_preparation import PhotoInputs as PhotoInputs
 from astromosaic.pipeline.photo_preparation import PhotoPreparation, SkyRenderIntent
@@ -201,6 +210,18 @@ class RenderProfile:
 
 
 @dataclass(frozen=True, slots=True)
+class LayerReport:
+    """What a layered (sky + ground) render used: panels, left-out panels and the horizon gap."""
+
+    ground_panels: int
+    left_out: tuple[int, ...] = ()  # project panel indices of other sky frames
+    fallback_groups: tuple[int, ...] = ()
+    max_gap_px: int = 0  # widest filled gap in one tile column, output pixels
+    filled_px: int = 0  # output pixels the sky layer's gap fill supplies
+    gap_fit_fallback: int = 0  # sky panels whose gap fill copies the nearest row (too few samples)
+
+
+@dataclass(frozen=True, slots=True)
 class MosaicResult:
     width: int
     height: int
@@ -215,6 +236,7 @@ class MosaicResult:
     photo: PhotoReport | None = None
     profile: RenderProfile | None = None
     tonal: TonalReport | None = None
+    layers: LayerReport | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +267,7 @@ class PreviewFrame:
     profile: RenderProfile | None = None
     gpu_scene: GpuScene | None = None
     tonal: TonalReport | None = None
+    layers: LayerReport | None = None
 
 
 class _RasterPanel(Protocol):
@@ -458,6 +481,10 @@ def _export_header(
     return header
 
 
+# Contribution code bit of a sky pixel supplied by the horizon gap fill (the codes 1 sky,
+# 2 ground and 3 both are the existing layer codes).
+GAP_FILL_CODE = 4
+
 type _StageSeconds = tuple[float, float, float, float]  # map, read, sample, blend
 _NO_SECONDS: _StageSeconds = (0.0, 0.0, 0.0, 0.0)
 
@@ -494,7 +521,10 @@ _SOURCE_LOCKS = _SourceLocks()
 
 def _read_lock(source: PanelSource) -> AbstractContextManager[object]:
     # Decode cache entries are memory maps, which concurrent readers may slice freely.
-    return nullcontext() if isinstance(source, CachedPanelSource) else _SOURCE_LOCKS(source)
+    if isinstance(source, CachedPanelSource):
+        return nullcontext()
+    # A wrapper that shares a file with another reader names the file's reader to lock.
+    return _SOURCE_LOCKS(getattr(source, "lock_key", source))
 
 
 @dataclass(slots=True)
@@ -617,8 +647,22 @@ def _decode_settings(source: PanelSource) -> str | None:
     if isinstance(source, CachedPanelSource):
         return None
     descriptor = source.descriptor
+    content_key = getattr(source, "content_key", None)
     return "|".join(
-        ("linear-v1", str(source.sky_mask_fingerprint), ",".join(descriptor.mask_provenance))
+        (
+            "linear-v1",
+            str(source.sky_mask_fingerprint),
+            ",".join(descriptor.mask_provenance),
+            *((content_key,) if content_key is not None else ()),
+        )
+    )
+
+
+def _cacheable(source: PanelSource) -> bool:
+    """False for legacy foreground sources, whose cache key would not name their mask."""
+    return (
+        "project-foreground-mask" not in source.descriptor.mask_provenance
+        or getattr(source, "content_key", None) is not None
     )
 
 
@@ -640,7 +684,7 @@ def _decoded_panels(
     for path, panel in zip(paths, panels, strict=True):
         source = panel.source
         settings = _decode_settings(source)
-        if settings is None or "project-foreground-mask" in source.descriptor.mask_provenance:
+        if settings is None or not _cacheable(source):
             result.append(panel)
             continue
         context.check_cancelled()
@@ -691,9 +735,7 @@ def _apply_tonal(
         source = panel.source
         if not isinstance(source, CachedPanelSource):
             settings_text = _decode_settings(source)
-            if settings_text is None or (
-                "project-foreground-mask" in source.descriptor.mask_provenance
-            ):
+            if settings_text is None or not _cacheable(source):
                 return panels, None
             try:
                 source = inputs.enter_context(
@@ -929,6 +971,7 @@ class _RasterPlan:
     profile_bytes: int = 0
     photo: PhotoReport | None = None
     tonal: TonalReport | None = None
+    layers: LayerReport | None = None
 
     def peak_reserved_bytes(self, raster_peak: int) -> int:
         if self.photo is not None:
@@ -993,6 +1036,8 @@ class _PreparedMosaic:
     preview: bool = False
     tonal: TonalSolution | None = None
     level: SkyPose | None = None
+    gap_band_px: int = 0  # rows the sky pixels reach below a Sky + Ground panel's boundary
+    gap_fit_fallback: int = 0  # panels whose gap fill could not fit a surface
 
     def try_tile(
         self,
@@ -1003,8 +1048,17 @@ class _PreparedMosaic:
         *,
         origin: tuple[int, int] = (0, 0),
         sky_height: int | None = None,
+        plain: bool = False,
     ) -> _RenderedTile | None:
         candidates: Iterable[_Panel] = self.panels
+        if plain:  # the sky pixels without the horizon gap fill
+            candidates = tuple(
+                replace(panel, source=panel.source.plain)
+                if isinstance(panel.source, GapFilledSource)
+                else panel
+                for panel in self.panels
+            )
+        base = candidates
         if self.footprint_bytes or sky_height is not None:
             tile_bounds = raster_bounds(region, scale, origin)
             if sky_height is not None and not tile_bounds.intersects(
@@ -1014,7 +1068,7 @@ class _PreparedMosaic:
             elif self.footprint_bytes:
                 candidates = (
                     panel
-                    for panel in self.panels
+                    for panel in base
                     if panel.footprint is None or panel.footprint.intersects(tile_bounds)
                 )
 
@@ -1110,6 +1164,9 @@ def _open_sky_mosaic(
     intent: SkyRenderIntent = "scientific",
     photo_inputs: PhotoInputs | None = None,
     cameras: Mapping[int, CameraGeometry] | None = None,
+    ground_masks: Mapping[int, SourceMask] | None = None,
+    gap_band_px: int = 0,
+    refine_edges: bool = False,
 ) -> Iterator[_OpenedSky]:
     if not paths:
         raise ValueError("Supply at least one FITS, TIFF, or XISF panel.")
@@ -1117,11 +1174,17 @@ def _open_sky_mosaic(
     if len(weights) != len(paths) or any(not isfinite(w) or w <= 0 for w in weights):
         raise ValueError("Supply one positive finite weight per input panel.")
     sky_masks = {} if sky_masks is None else sky_masks
+    ground_masks = {} if ground_masks is None else ground_masks
     wcs_sidecars = {} if wcs_sidecars is None else wcs_sidecars
     cameras = {} if cameras is None else cameras
     filter_overrides = {} if filter_overrides is None else filter_overrides
-    if any(index not in range(len(paths)) for index in (*sky_masks, *wcs_sidecars, *cameras)):
-        raise ValueError("Sky mask, WCS sidecar and camera indices must refer to input panels.")
+    if any(
+        index not in range(len(paths))
+        for index in (*sky_masks, *ground_masks, *wcs_sidecars, *cameras)
+    ):
+        raise ValueError(
+            "Sky mask, ground mask, WCS sidecar and camera indices must refer to input panels."
+        )
     if any(index not in range(len(paths)) for index in filter_overrides):
         raise ValueError("Filter override indices must refer to input panels.")
 
@@ -1147,14 +1210,43 @@ def _open_sky_mosaic(
             detail = ""
             rms_arcsec = None
             try:
-                source = inputs.enter_context(
-                    open_panel(
-                        path,
-                        max_tile_bytes=spec.working_bytes,
-                        sky_mask=sky_masks.get(index),
-                        keep_icc=visual_allowed,
-                    )
+                sky_mask = sky_masks.get(index)
+                ground_mask = ground_masks.get(index)
+                content = sky_mask if isinstance(sky_mask, SourceMask) else ground_mask
+                both_labels = (
+                    content is not None and SKY in content.labels and FOREGROUND in content.labels
                 )
+                gap = gap_band_px > 0 and isinstance(sky_mask, SourceMask) and both_labels
+                source: PanelSource
+                if gap or (refine_edges and both_labels):
+                    # A Sky + Ground panel reads through its mask: refined edges for both
+                    # layers, and for the sky layer the gap fill below its boundary.
+                    assert content is not None
+                    raw = inputs.enter_context(
+                        open_panel(path, max_tile_bytes=spec.working_bytes, keep_icc=visual_allowed)
+                    )
+                    refiner = EdgeRefiner.for_panel(raw, content) if refine_edges else None
+                    if gap:
+                        assert isinstance(sky_mask, SourceMask)
+                        model = fit_gap_model(
+                            raw, sky_mask, gap_band_px, spec.working_bytes, context
+                        )
+                        source = GapFilledSource(
+                            raw, sky_mask, model, gap_band_px, spec.working_bytes, refiner
+                        )
+                    else:
+                        label = SKY if isinstance(sky_mask, SourceMask) else FOREGROUND
+                        source = select_content(raw, content, label, spec.working_bytes, refiner)
+                else:
+                    source = inputs.enter_context(
+                        open_panel(
+                            path,
+                            max_tile_bytes=spec.working_bytes,
+                            sky_mask=sky_mask,
+                            foreground_mask=ground_masks.get(index),
+                            keep_icc=visual_allowed,
+                        )
+                    )
                 descriptor = source.descriptor
                 photo_preparation.reserve_embedded_profile(source)
                 provenance = {
@@ -1281,6 +1373,10 @@ def _prepare_mosaic(
     photo_inputs: PhotoInputs | None = None,
     cameras: Mapping[int, CameraGeometry] | None = None,
     tonal: TonalSettings | None = None,
+    ground_masks: Mapping[int, SourceMask] | None = None,
+    fixed_grid: bool = False,
+    gap_band_px: int = 0,
+    refine_edges: bool = False,
 ) -> Iterator[_PreparedMosaic]:
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -1301,6 +1397,9 @@ def _prepare_mosaic(
         intent=intent,
         photo_inputs=photo_inputs,
         cameras=cameras,
+        ground_masks=ground_masks,
+        gap_band_px=gap_band_px,
+        refine_edges=refine_edges,
     ) as sky:
         panels = sky.panels
         crop = sky.crop
@@ -1311,7 +1410,7 @@ def _prepare_mosaic(
         photo_report = None
         framing = None
         unanchored = any(not camera.anchored for camera in (cameras or {}).values())
-        if unanchored:
+        if unanchored and not fixed_grid:
             # A saved sky grid has no meaning in a relative frame; fit one at the saved scale.
             # A locked center (a sky drag in the viewer) keeps its center and roll, which
             # refer to the saved alignment's frame.
@@ -1460,7 +1559,8 @@ def _prepare_mosaic(
             framing.suggested_crop if framing is not None else None,
             framing.suggested_rotation if framing is not None else None,
             photo_preparation.profile_bytes, photo_report, preview=intent == "preview",
-            tonal=tonal_solution, level=level,
+            tonal=tonal_solution, level=level, gap_band_px=gap_band_px,
+            gap_fit_fallback=sum(bool(getattr(p.source, "fit_fallback", False)) for p in panels),
         )
 
 
@@ -1543,6 +1643,7 @@ def _write_raster(
     max_bytes = mosaic.spec.max_output_bytes
     budget = _WorkingBudget(mosaic.spec.working_bytes)
     covered = completed = tiles = rejected = common = 0
+    gap_filled = gap_widest = 0
     context.check_cancelled()
     format_name = _output_format(destination)
     if format_name == "TIFF":
@@ -1591,11 +1692,15 @@ def _write_raster(
             started = perf_counter()
             if photo is not None:
                 encode_photo_tile(rendered.tile, photo.tone)
-            writer.write(rendered.tile, rendered.contributions)
+            writer.write(rendered.tile, rendered.contributions if layers else None)
             profile.write_seconds += perf_counter() - started
             covered += int(np.count_nonzero(rendered.tile.valid))
             if rendered.common_coverage is not None:
                 common += int(np.count_nonzero(rendered.common_coverage))
+            if mosaic.layers is not None and rendered.contributions is not None:
+                gap = (rendered.contributions & GAP_FILL_CODE) != 0
+                gap_filled += int(np.count_nonzero(gap))
+                gap_widest = max(gap_widest, int(gap.sum(axis=0).max(initial=0)))
             completed += rendered.tile.region.width * rendered.tile.region.height
             rejected += rendered.rejected_coordinates
             tiles += 1
@@ -1619,6 +1724,11 @@ def _write_raster(
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
+        layers=(
+            replace(mosaic.layers, max_gap_px=gap_widest, filled_px=gap_filled)
+            if mosaic.layers is not None
+            else None
+        ),
     )
 
 
@@ -1647,10 +1757,15 @@ def _preview_frame(
     common = np.zeros(shape, np.bool_) if has_layers else None
     origin = window or Region(0, 0, width, height)
     profile = _ProfileTotals()
+    gap_filled = gap_widest = 0
     for rendered in mosaic.tiles(
         width * samples, height * samples, budget, context, window=window, profile=profile
     ):
         profile.add(rendered)
+        if mosaic.layers is not None and rendered.contributions is not None:
+            gap = (rendered.contributions & GAP_FILL_CODE) != 0
+            gap_filled += int(np.count_nonzero(gap)) // samples**2
+            gap_widest = max(gap_widest, int(gap.sum(axis=0).max(initial=0)) // samples)
         tile = rendered.tile
         region = tile.region
         if counts is None:
@@ -1692,6 +1807,11 @@ def _preview_frame(
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
+        layers=(
+            replace(mosaic.layers, max_gap_px=gap_widest, filled_px=gap_filled)
+            if mosaic.layers is not None
+            else None
+        ),
     )
 
 
@@ -1854,18 +1974,27 @@ def _source_spacing(grid: PanelNodeGrid) -> float | None:
 def _gpu_scene(
     mosaic: _PreparedMosaic, raster: tuple[int, int], context: JobContext,
     byte_limit: int = DEFAULT_SCENE_BYTES,
+    *,
+    ground: _PreparedMosaic | None = None,
 ) -> GpuScene | None:
     """Build the GPU viewer scene for a sky preview, or None to keep the CPU display.
 
     Every panel needs a decode cache pyramid, so the viewer reads the level that the CPU
-    preview of the same raster would read.
+    preview of the same raster would read. ``ground`` is the ground layer of a Sky + Ground
+    project on the same grid; its panels follow the sky panels with layer id 1.
     """
     if not mosaic.preview or mosaic.channels not in (1, 3):
+        return None
+    if ground is not None and (
+        not ground.preview or ground.channels != mosaic.channels or ground.size != mosaic.size
+    ):
         return None
     scale = (mosaic.size[0] / raster[0], mosaic.size[1] / raster[1])
     panels: list[GpuPanel] = []
     total = 0
-    for panel in mosaic.panels:
+    sets = [(0, mosaic)] if ground is None else [(0, mosaic), (1, ground)]
+    members = [(layer, owner, panel) for layer, owner in sets for panel in owner.panels]
+    for layer, owner, panel in members:
         context.check_cancelled()
         source = panel.source
         if not isinstance(source, CachedPanelSource) or not source.pyramid:
@@ -1875,7 +2004,7 @@ def _gpu_scene(
             continue
         shift = panel.correction.shift if panel.correction else (0.0, 0.0)
         grid = PanelNodeGrid.build(
-            mosaic.target, panel.geometry, region, scale, shift=shift, spacing=SCENE_NODE_SPACING
+            owner.target, panel.geometry, region, scale, shift=shift, spacing=SCENE_NODE_SPACING
         )
         if not (grid.cells >= 0).any():
             continue
@@ -1906,6 +2035,7 @@ def _gpu_scene(
                 finer,
                 PanelWarp(panel.geometry, shift, panel.footprint),
                 feather=panel.feather,
+                layer=layer,
             )
         )
     return GpuScene(raster, mosaic.size, tuple(panels), mosaic.target) if panels else None

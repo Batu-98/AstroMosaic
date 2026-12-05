@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from astropy.io.fits import Header
+from numpy.typing import NDArray
 
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
 from astromosaic.core.masks import FOREGROUND, SKY, SourceMask
@@ -34,20 +35,39 @@ class PanelSource(Protocol):
     def read_tile(self, region: Region, *, halo: int = 0) -> Tile: ...
 
 
+class LabelRefiner(Protocol):
+    """Sharpens a mask's labels on the pixels they cover; needs ``halo`` pixels around a tile."""
+
+    @property
+    def halo(self) -> int: ...
+    def refine(
+        self, pixels: NDArray[np.floating], valid: NDArray[np.bool_], labels: NDArray[np.uint8]
+    ) -> NDArray[np.uint8]: ...
+
+
 class _ContentSelectedSource:
     def __init__(
-        self, source: PanelSource, mask: SourceMask, label: int, max_tile_bytes: int
+        self,
+        source: PanelSource,
+        mask: SourceMask,
+        label: int,
+        max_tile_bytes: int,
+        refiner: LabelRefiner | None = None,
     ) -> None:
         panel = source.descriptor
         if mask.source_size != (panel.width, panel.height):
             raise ValueError("The saved content mask does not match the source dimensions.")
         provenance = "project-sky-mask" if label == SKY else "project-foreground-mask"
-        self.descriptor = replace(panel, mask_provenance=panel.mask_provenance + (provenance,))
+        marks = (provenance, "edge-refine-v1") if refiner is not None else (provenance,)
+        self.descriptor = replace(panel, mask_provenance=panel.mask_provenance + marks)
         self.sky_mask_fingerprint = mask.sky_fingerprint if label == SKY else None
+        # Ground content has no sky fingerprint; its identity keeps the decode cache apart.
+        self.content_key = mask.foreground_fingerprint if label == FOREGROUND else None
         self.photo_metadata = source.photo_metadata
         self._source = source
         self._mask = mask
         self._label = label
+        self._refiner = refiner
         self._max_tile_bytes = max_tile_bytes
 
     @property
@@ -55,17 +75,43 @@ class _ContentSelectedSource:
         return self._source.header
 
     def tile_bytes(self, region: Region) -> int:
-        mask_bytes = 2 * region.width * region.height + 32 * (region.width + region.height)
-        return self._source.tile_bytes(region) + mask_bytes
+        halo = self._refiner.halo if self._refiner is not None else 0
+        grown = Region(region.x, region.y, region.width + 2 * halo, region.height + 2 * halo)
+        per_pixel = 2 if self._refiner is None else 6
+        mask_bytes = per_pixel * grown.width * grown.height + 32 * (grown.width + grown.height)
+        return self._source.tile_bytes(grown) + mask_bytes
 
     def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
         actual = region.with_halo(self.descriptor.width, self.descriptor.height, halo)
         if self.tile_bytes(actual) > self._max_tile_bytes:
             raise ValueError("The content-selected tile exceeds the configured byte budget.")
-        tile = self._source.read_tile(actual)
-        np.logical_and(tile.valid, self._mask.read_labels(actual) == self._label, out=tile.valid)
-        tile.pixels[~tile.valid] = np.nan
-        return tile
+        if self._refiner is None:
+            tile = self._source.read_tile(actual)
+            np.logical_and(tile.valid, self._mask.read_labels(actual) == self._label, out=tile.valid)
+            tile.pixels[~tile.valid] = np.nan
+            return tile
+        grown = actual.with_halo(
+            self.descriptor.width, self.descriptor.height, self._refiner.halo
+        )
+        wide = self._source.read_tile(grown)
+        labels = self._refiner.refine(wide.pixels, wide.valid, self._mask.read_labels(grown))
+        rows = slice(actual.y - grown.y, actual.y - grown.y + actual.height)
+        columns = slice(actual.x - grown.x, actual.x - grown.x + actual.width)
+        valid = wide.valid[rows, columns] & (labels[rows, columns] == self._label)
+        pixels = wide.pixels[rows, columns].copy()
+        pixels[~valid] = np.nan
+        return Tile(actual, pixels, valid)
+
+
+def select_content(
+    source: PanelSource,
+    mask: SourceMask,
+    label: int,
+    max_tile_bytes: int,
+    refiner: LabelRefiner | None = None,
+) -> PanelSource:
+    """The pixels of ``source`` that ``mask`` gives ``label``, optionally with refined edges."""
+    return _ContentSelectedSource(source, mask, label, max_tile_bytes, refiner)
 
 
 @contextmanager

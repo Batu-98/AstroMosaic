@@ -1,0 +1,106 @@
+"""Guided-filter refinement of the sky/ground labels along a ridge or tree line (S3)."""
+
+import numpy as np
+from numpy.typing import NDArray
+
+from astromosaic.core.masks import FOREGROUND, SKY
+from astromosaic.pipeline.edge_refine import refine_labels, refinement_halo
+
+HEIGHT, WIDTH, CELL = 400, 600, 19
+BAND, RADIUS = 2 * CELL, CELL
+
+
+def _image(ground: NDArray[np.bool_], seed: int = 0) -> NDArray[np.float32]:
+    rng = np.random.default_rng(seed)
+    return np.asarray(np.where(ground, 30.0, 100.0) + rng.normal(0, 2.0, ground.shape), np.float32)
+
+
+def _coarse(ground: NDArray[np.bool_]) -> NDArray[np.uint8]:
+    """Labels from the cell centers of a CELL-pixel grid, like the editor's saved mask."""
+    rows = np.minimum((np.arange(HEIGHT) // CELL) * CELL + CELL // 2, HEIGHT - 1)
+    columns = np.minimum((np.arange(WIDTH) // CELL) * CELL + CELL // 2, WIDTH - 1)
+    cells = ground[rows[:, None], columns[None, :]]
+    return np.where(cells, FOREGROUND, SKY).astype(np.uint8)
+
+
+def _ridge() -> NDArray[np.bool_]:
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH]
+    return np.asarray(y >= 200 + 30 * np.sin(x / 40.0))
+
+
+def _eps(image: NDArray[np.float32]) -> float:
+    return float(1e-3 * np.var(image))
+
+
+def _first_ground(labels: NDArray[np.uint8]) -> NDArray[np.int64]:
+    return np.argmax(labels == FOREGROUND, axis=0).astype(np.int64)
+
+
+def test_refined_ridge_is_within_two_pixels_of_a_known_ridge() -> None:
+    truth = _ridge()
+    image = _image(truth)
+    coarse = _coarse(truth)
+    refined = refine_labels(image, coarse, BAND, RADIUS, _eps(image))
+    wanted = _first_ground(np.where(truth, FOREGROUND, SKY).astype(np.uint8))
+    before = np.abs(_first_ground(coarse) - wanted)
+    after = np.abs(_first_ground(refined) - wanted)
+    assert before.max() > 6  # the coarse grid is visibly off
+    assert np.mean(after <= 2) >= 0.95
+
+
+def test_labels_outside_the_band_are_unchanged() -> None:
+    truth = _ridge()
+    image = _image(truth)
+    coarse = _coarse(truth)
+    refined = refine_labels(image, coarse, BAND, RADIUS, _eps(image))
+    rows = np.arange(HEIGHT)[:, None]
+    edge = _first_ground(coarse)[None, :]
+    far = np.abs(rows - edge) > BAND + 1
+    assert np.array_equal(refined[far], coarse[far])
+
+
+def test_columns_without_a_boundary_are_unchanged() -> None:
+    truth = _ridge()
+    truth[:, 304:342] = True  # a trunk of two cells that reaches the top: no sky in its columns
+    image = _image(truth)
+    coarse = _coarse(truth)
+    refined = refine_labels(image, coarse, BAND, RADIUS, _eps(image))
+    assert np.array_equal(refined[:, 304:342], coarse[:, 304:342])
+    assert not (coarse[:, 304:342] == SKY).any()
+
+
+def test_result_is_independent_of_tiling() -> None:
+    truth = _ridge()
+    image = _image(truth)
+    coarse = _coarse(truth)
+    eps = _eps(image)
+    whole = refine_labels(image, coarse, BAND, RADIUS, eps)
+    halo = refinement_halo(BAND, RADIUS)
+    tiled = np.zeros_like(whole)
+    for top in range(0, HEIGHT, 150):
+        for left in range(0, WIDTH, 200):
+            y0, y1 = max(0, top - halo), min(HEIGHT, top + 150 + halo)
+            x0, x1 = max(0, left - halo), min(WIDTH, left + 200 + halo)
+            part = refine_labels(image[y0:y1, x0:x1], coarse[y0:y1, x0:x1], BAND, RADIUS, eps)
+            tiled[top : top + 150, left : left + 200] = part[
+                top - y0 : top - y0 + min(150, HEIGHT - top),
+                left - x0 : left - x0 + min(200, WIDTH - left),
+            ]
+    assert np.mean(whole != tiled) < 1e-5
+
+
+def test_crown_line_has_less_area_error_after_refinement() -> None:
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH]
+    truth = np.asarray(y >= 250 + 22 * np.sin(x / 9.0) + 8 * np.sin(x / 3.1))  # bumpy tree crowns
+    image = _image(truth, seed=3)
+    coarse = _coarse(truth)
+    refined = refine_labels(image, coarse, BAND, RADIUS, _eps(image))
+    wanted = np.where(truth, FOREGROUND, SKY)
+    assert np.sum(refined != wanted) < 0.6 * np.sum(coarse != wanted)
+
+
+def test_all_ground_and_all_sky_tiles_come_back_unchanged() -> None:
+    for label in (SKY, FOREGROUND):
+        labels = np.full((60, 80), label, dtype=np.uint8)
+        image = np.full((60, 80), 50.0, dtype=np.float32)
+        assert np.array_equal(refine_labels(image, labels, BAND, RADIUS, 1.0), labels)
