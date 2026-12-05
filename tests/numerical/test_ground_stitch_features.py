@@ -19,6 +19,7 @@ from astromosaic.core.masks import (
 )
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import open_panel
+from astromosaic.pipeline import ground_stitch_features
 from astromosaic.pipeline.ground_stitch_features import GroundFeatures, detect_ground_features
 
 pytest.importorskip("cv2")
@@ -166,7 +167,8 @@ def test_per_cell_cap_spreads_features_when_strong_ones_cluster(tmp_path: Path) 
     cy = np.minimum((found.y * grid_h / _SIZE[1]).astype(int), grid_h - 1)
     counts = np.bincount(cy * grid_w + cx, minlength=grid_w * grid_h)
 
-    assert counts.max() == 12  # the corner cells are saturated, never above the cap
+    # The corner cells are saturated, never above the cap.
+    assert counts.max() == ground_stitch_features._MAX_PER_CELL
     assert np.count_nonzero(counts) >= 20
 
 

@@ -16,7 +16,9 @@ from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import PanelSource
 from astromosaic.pipeline.masking import MATCHING_EDGE, read_thumbnail
 
-_MAX_PER_CELL = 12
+# Ground fills only part of a frame; 12 per cell kept 268-455 features on pano16-denoise
+# and too few pair matches. 32 keeps 643-1147 (S2 real-data run, 2026-12-05).
+_MAX_PER_CELL = 32
 _SPREAD_EDGE = 12
 _MIB = 1024**2
 _SIFT_LOCK = Lock()
@@ -109,7 +111,7 @@ def detect_ground_features(
 
     The margin is the chessboard distance, in mask cells, to the nearest cell whose
     label is not FOREGROUND (sky or unclassified). The image border is not a
-    boundary. At most 12 features are kept per cell of a coarse grid over the
+    boundary. At most ``_MAX_PER_CELL`` features are kept per cell of a coarse grid over the
     matching view, then the strongest ``max_features`` overall.
     """
     context.check_cancelled()
