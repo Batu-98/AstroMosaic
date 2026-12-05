@@ -12,6 +12,7 @@ from astromosaic.alignment.ground_solution import (
     GroundPlacement,
     GroundSolution,
 )
+from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import SourceMask
 from astromosaic.pipeline.sky_ground import (
@@ -59,9 +60,10 @@ def test_detect_workflow_follows_roles(tmp_path: Path) -> None:
 
 
 def test_auto_masks_fill_mixed_panels_and_keep_edited_ones(tmp_path: Path) -> None:
-    edited_mask = SourceMask((_WIDTH, _HEIGHT), bytes([1]) * (_WIDTH * _HEIGHT // 2) + bytes(
-        [2]
-    ) * (_WIDTH * _HEIGHT // 2))
+    edited_mask = SourceMask(
+        (_WIDTH, _HEIGHT),
+        bytes([1]) * (_WIDTH * _HEIGHT // 2) + bytes([2]) * (_WIDTH * _HEIGHT // 2),
+    )
     project = MosaicProject(
         (
             _panel(_write_scene(tmp_path / "a.tiff", ground=True), foreground_suggestion="mixed"),
@@ -70,7 +72,9 @@ def test_auto_masks_fill_mixed_panels_and_keep_edited_ones(tmp_path: Path) -> No
                 foreground_suggestion="mixed",
                 source_mask=edited_mask,
             ),
-            _panel(_write_scene(tmp_path / "c.tiff", ground=False), foreground_suggestion="sky-only"),
+            _panel(
+                _write_scene(tmp_path / "c.tiff", ground=False), foreground_suggestion="sky-only"
+            ),
         )
     )
     assert [needs_auto_mask(p) for p in project.panels] == [True, False, False]
@@ -144,7 +148,10 @@ def test_attached_fits_mask_is_never_replaced(tmp_path: Path) -> None:
     estimates, _ = estimate_panel_masks(project, [0], JobContext())
     updated = apply_mask_estimates(project, estimates).panels[0]
     assert (updated.sky_mask, updated.source_mask, updated.mask_state, updated.role) == (
-        panel.sky_mask, None, None, "sky-ground"
+        panel.sky_mask,
+        None,
+        None,
+        "sky-ground",
     )
 
 
@@ -175,6 +182,7 @@ def test_cancellation_stops_the_estimates(tmp_path: Path) -> None:
     with pytest.raises(MosaicCancelled):
         estimate_panel_masks(project, [0], JobContext(lambda: True))
 
+
 def _ground_project(tmp_path: Path) -> MosaicProject:
     mask = SourceMask((_WIDTH, _HEIGHT), bytes([1]) * (_WIDTH * _HEIGHT))
     sky = _panel(_write_scene(tmp_path / "sky.tiff", ground=False)).with_role("sky")
@@ -182,7 +190,8 @@ def _ground_project(tmp_path: Path) -> MosaicProject:
         _write_scene(tmp_path / "a.tiff", ground=True), source_mask=mask, mask_state="edited"
     ).with_role("sky-ground")
     ground_b = _panel(
-        _write_scene(tmp_path / "b.tiff", ground=True, seed=12), source_mask=mask,
+        _write_scene(tmp_path / "b.tiff", ground=True, seed=12),
+        source_mask=mask,
         mask_state="edited",
     ).with_role("ground")
     return MosaicProject((sky, ground_a, ground_b), workflow="sky-ground")
@@ -217,22 +226,84 @@ def test_project_without_ground_solution_stays_version_16(tmp_path: Path) -> Non
     assert json.loads(path.read_bytes())["version"] == 16
 
 
-def test_mask_edit_makes_ground_solution_stale(tmp_path: Path) -> None:
-    project = _with_ground_solution(_ground_project(tmp_path))
+def _with_sky_alignment(project: MosaicProject) -> MosaicProject:
+    alignment = AlignmentSolution(
+        project.alignment_sources_key(),
+        (),
+        tuple(PanelPlacement("unplaced") for _ in project.panels),
+        "0.0.0",
+    )
+    return replace(project, alignment=alignment)
+
+
+def _stale_but_sky_unchanged(project: MosaicProject, changed: MosaicProject) -> None:
+    assert project.current_alignment() is not None
     assert project.current_ground_solution() is project.ground_solution
+    assert changed.current_alignment() == project.current_alignment()
+    assert changed.current_ground_solution() is None
+
+
+def test_mask_edit_makes_ground_solution_stale(tmp_path: Path) -> None:
+    project = _with_sky_alignment(_with_ground_solution(_ground_project(tmp_path)))
     edited = SourceMask((_WIDTH, _HEIGHT), bytes([2]) * (_WIDTH * _HEIGHT))
     panels = list(project.panels)
     panels[1] = replace(panels[1], source_mask=edited)
-    changed = replace(project, panels=tuple(panels))
-    assert changed.current_ground_solution() is None
-    assert changed.current_alignment() == project.current_alignment()
+    _stale_but_sky_unchanged(project, replace(project, panels=tuple(panels)))
 
 
 def test_role_change_makes_ground_solution_stale(tmp_path: Path) -> None:
-    project = _with_ground_solution(_ground_project(tmp_path))
+    project = _with_sky_alignment(_with_ground_solution(_ground_project(tmp_path)))
     panels = list(project.panels)
     panels[2] = panels[2].with_role("sky-ground")
-    assert replace(project, panels=tuple(panels)).current_ground_solution() is None
+    _stale_but_sky_unchanged(project, replace(project, panels=tuple(panels)))
+
+
+def test_attached_sky_mask_reference_makes_ground_solution_stale(tmp_path: Path) -> None:
+    project = _with_ground_solution(_ground_project(tmp_path))
+    first = tmp_path / "mask_a.fits"
+    first.write_bytes(b"a" * 100)
+    attached = replace(
+        project,
+        panels=(
+            project.panels[0],
+            replace(
+                project.panels[1],
+                source_mask=None,
+                mask_state=None,
+                sky_mask=FileReference.capture(first),
+            ),
+            project.panels[2],
+        ),
+    )
+    attached = replace(
+        attached,
+        ground_solution=replace(project.ground_solution, sources_key=attached.ground_sources_key()),
+    )
+    assert attached.current_ground_solution() is attached.ground_solution
+    assert project.current_ground_solution() is project.ground_solution
+    other = tmp_path / "mask_b.fits"
+    other.write_bytes(b"b" * 150)
+    swapped = replace(
+        attached,
+        panels=(
+            attached.panels[0],
+            replace(attached.panels[1], sky_mask=FileReference.capture(other)),
+            attached.panels[2],
+        ),
+    )
+    assert swapped.current_ground_solution() is None
+
+
+def test_sky_role_panel_mask_edit_keeps_ground_solution(tmp_path: Path) -> None:
+    project = _ground_project(tmp_path)
+    mask = SourceMask((_WIDTH, _HEIGHT), bytes([1]) * (_WIDTH * _HEIGHT))
+    sky = replace(project.panels[0].with_role("sky"), source_mask=mask, mask_state="edited")
+    assert sky.role == "sky"
+    project = _with_ground_solution(replace(project, panels=(sky, *project.panels[1:])))
+    edited = SourceMask((_WIDTH, _HEIGHT), bytes([2]) * (_WIDTH * _HEIGHT))
+    changed = replace(project, panels=(replace(sky, source_mask=edited), *project.panels[1:]))
+    assert changed.panels[0].role == "sky"
+    assert changed.current_ground_solution() is project.ground_solution
 
 
 def test_ground_solution_needs_manifest_17(tmp_path: Path) -> None:
