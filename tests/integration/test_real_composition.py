@@ -130,7 +130,11 @@ def test_pano16_denoise_composition(tmp_path: Path) -> None:
     started = perf_counter()
     result = render_project_composition_photo(project, folder / "composition.tif", job, tone=None)
     composition_seconds = perf_counter() - started
-    for view, name in (("horizon-check", "horizon-check.tif"), ("alpha", "alpha.tif")):
+    views: tuple[tuple[LayerView, str], ...] = (
+        ("horizon-check", "horizon-check.tif"),
+        ("alpha", "alpha.tif"),
+    )
+    for view, name in views:
         with _layer_views(project, job, view) as plan:
             photo = _resolve_photo(plan, PhotoExport(None), job) if view != "alpha" else None
             _write_raster(plan, folder / name, job, photo=photo)
