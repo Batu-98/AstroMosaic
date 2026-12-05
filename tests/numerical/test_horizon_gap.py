@@ -109,7 +109,7 @@ def test_plain_source_has_no_fill_and_a_distinct_cache_provenance(tmp_path: Path
         region = Region(0, 0, WIDTH, HEIGHT)
         assert not plain.read_tile(region).valid[RIDGE:].any()
         assert source.read_tile(region).valid[RIDGE : RIDGE + BAND].all()
-        assert f"horizon-gap-{BAND}" in source.descriptor.mask_provenance
+        assert f"horizon-gap-v2-{BAND}" in source.descriptor.mask_provenance
         assert not any("horizon-gap" in item for item in plain.descriptor.mask_provenance)
 
 
@@ -121,3 +121,40 @@ def test_width_beyond_the_frame_is_clipped(tmp_path: Path) -> None:
             Region(0, 0, WIDTH, HEIGHT)
         )
     assert tile.valid.all()
+
+
+def _block_mask(left: int, right: int, top: int = RIDGE) -> SourceMask:
+    """Ground in a block of columns from ``top`` down (a trunk); sky elsewhere."""
+    columns, rows = bounded_grid((WIDTH, HEIGHT), MASK_EDGE)
+    labels = np.full((rows, columns), SKY, dtype=np.uint8)
+    labels[top * rows // HEIGHT :, left * columns // WIDTH : right * columns // WIDTH] = FOREGROUND
+    return SourceMask((WIDTH, HEIGHT), labels.tobytes())
+
+
+def _filled(tmp_path: Path, image: np.ndarray, mask: SourceMask) -> np.ndarray:
+    with open_panel(_write(tmp_path, image), max_tile_bytes=BUDGET) as raw:
+        model = fit_gap_model(raw, mask, BAND, BUDGET, JobContext())
+        tile = GapFilledSource(raw, mask, model, BAND, BUDGET).read_tile(
+            Region(0, 0, WIDTH, HEIGHT)
+        )
+    return np.where(tile.valid, tile.pixels, np.nan)
+
+
+def test_fill_reaches_sideways_into_a_trunk(tmp_path: Path) -> None:
+    mask = _block_mask(240, 320)
+    image = _filled(tmp_path, _noisy(), mask)
+    side = image[RIDGE + 40 : RIDGE + 100, 240 : 240 + BAND - 2]
+    assert np.isfinite(side).all()
+    error = side - _truth()[RIDGE + 40 : RIDGE + 100, 240 : 240 + BAND - 2]
+    assert abs(error.mean()) < NOISE
+    assert np.isnan(image[RIDGE + 40 : RIDGE + 100, 240 + 2 * BAND : 320 - 2 * BAND]).all()
+
+
+def test_fill_follows_the_local_sky_level_beside_it(tmp_path: Path) -> None:
+    step = np.where(np.arange(WIDTH) < 150, 60.0, 0.0)[None, :]
+    image = _noisy() + step
+    filled = _filled(tmp_path, image, _mask())
+    for columns in (slice(100, 140), slice(160, 200)):
+        band = filled[RIDGE + 2 : RIDGE + 8, columns]
+        reference = (_truth() + step)[RIDGE + 2 : RIDGE + 8, columns]
+        assert abs((band - reference).mean()) < 0.5 * NOISE + 4.0

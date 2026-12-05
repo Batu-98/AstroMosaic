@@ -123,3 +123,27 @@ def test_ground_masks_make_only_ground_pixels_valid(tmp_path: Path) -> None:
         tile = mosaic.panels[0].source.read_tile(Region(0, 0, 480, 320))
     assert not tile.valid[:20].any()
     assert tile.valid[40:].all()
+
+
+def test_ground_panels_take_the_correction_of_their_sky_twin(tmp_path: Path) -> None:
+    from astromosaic.photometry import PanelCorrection
+    from astromosaic.storage.project import ground_corrections
+
+    project = _project(tmp_path)
+    prepared = _verified_ground_inputs(project, JobContext(), project.sky_indices())
+    assert prepared is not None
+    alignment = project.current_alignment()
+    assert alignment is not None
+    frame = alignment.largest_frame(project.sky_indices())
+    assert frame is not None
+    sky = alignment.render_cameras(frame)
+    corrections = {i: PanelCorrection(gain=1.0 + i) for i in sky}
+    result = ground_corrections(
+        corrections,
+        prepared.project_indices,
+        prepared.placement.rotations,
+        {i: camera.matrix for i, camera in sky.items()},
+    )
+    # Panels 1 and 2 are in both layers; the Ground-only panel 3 follows its nearest twin.
+    assert prepared.project_indices == (1, 2, 3)
+    assert [c.gain for c in result if c is not None] == [2.0, 3.0, 3.0]

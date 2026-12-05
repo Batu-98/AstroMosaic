@@ -3,7 +3,7 @@
 import json
 import os
 from base64 import b64decode, b64encode
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -16,6 +16,8 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 import numpy as np
+from numpy.typing import NDArray
+from scipy.spatial.transform import Rotation
 
 from astromosaic.alignment.ground_placement import (
     GroundLayerPlacement,
@@ -64,6 +66,7 @@ from astromosaic.geometry.image import CompositionSpec, LayerPlacement
 from astromosaic.io import PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
 from astromosaic.io.fits import optional_header_text
+from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.photometry.photo_settings import (
     BrightnessMode,
@@ -825,6 +828,7 @@ class _GroundRender:
     placement: GroundLayerPlacement
     left_out: tuple[int, ...]  # placed panels of other sky frames, as project indices
     focal_px: float
+    project_indices: tuple[int, ...]  # project index of each ground panel, in input order
 
 
 def _verified_ground_inputs(
@@ -894,7 +898,7 @@ def _verified_ground_inputs(
             },
             {local: panel.photo_ev for local, panel in enumerate(panels) if panel.photo_ev},
         )
-    return _GroundRender(inputs, placement, left_out, lens.focal_px)
+    return _GroundRender(inputs, placement, left_out, lens.focal_px, tuple(indices))
 
 
 def validate_project_sky(
@@ -1203,6 +1207,37 @@ def propose_project_composition(project: MosaicProject, context: JobContext) -> 
         )
 
 
+def ground_corrections(
+    sky: Mapping[int, PanelCorrection | None],
+    ground_indices: Sequence[int],
+    ground_rotations: Mapping[int, tuple[float, float, float]],
+    sky_rotations: Mapping[int, NDArray[np.float64]],
+) -> list[PanelCorrection | None]:
+    """The sky set's correction for each ground panel, so both layers share one tone.
+
+    A Sky + Ground panel takes its own correction. A Ground-only panel takes that of the
+    Sky + Ground panel whose camera is nearest to its placed one.
+    """
+    twins = [i for i in ground_indices if i in sky]
+
+    def turn(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
+        return float(np.arccos(np.clip((np.trace(a.T @ b) - 1.0) / 2.0, -1.0, 1.0)))
+
+    def placed(index: int) -> NDArray[np.float64]:
+        return np.asarray(Rotation.from_rotvec(ground_rotations[index]).as_matrix())
+
+    result: list[PanelCorrection | None] = []
+    for index in ground_indices:
+        if index in sky:
+            result.append(sky[index])
+        elif twins:
+            nearest = min(twins, key=lambda t: turn(sky_rotations[t], placed(index)))
+            result.append(sky[nearest])
+        else:
+            result.append(None)
+    return result
+
+
 GROUND_STALE = "The ground solution is missing or stale; run Align."
 
 
@@ -1237,7 +1272,35 @@ def _layer_sets(
             **ground.inputs,
         ) as ground_set,
     ):
-        yield sky, ground_set, ground
+        yield sky, _share_tone(project, sky, ground_set, ground), ground
+
+
+def _share_tone(
+    project: MosaicProject,
+    sky: _PreparedMosaic,
+    ground_set: _PreparedMosaic,
+    ground: _GroundRender,
+) -> _PreparedMosaic:
+    """The ground set with the sky set's brightness and colour corrections on its panels."""
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    if alignment is None or frame is None:
+        return ground_set
+    cameras = alignment.render_cameras(frame)
+    sky_indices = [i for i in project.sky_indices() if i in cameras]
+    corrections = ground_corrections(
+        {index: panel.correction for index, panel in zip(sky_indices, sky.panels, strict=True)},
+        ground.project_indices,
+        ground.placement.rotations,
+        {i: camera.matrix for i, camera in cameras.items()},
+    )
+    return replace(
+        ground_set,
+        panels=[
+            replace(panel, correction=correction) if correction is not None else panel
+            for panel, correction in zip(ground_set.panels, corrections, strict=True)
+        ],
+    )
 
 
 def _layer_plan(

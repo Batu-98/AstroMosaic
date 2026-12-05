@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from astropy.io.fits import Header
 from numpy.typing import NDArray
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 from astromosaic.core import PanelDescriptor, Region, Tile
 from astromosaic.core.job import JobContext
@@ -30,6 +31,8 @@ MIN_SAMPLES = 400  # star-free samples needed to fit the 5-term surface (80 per 
 _STRIP_MIN = 64  # source rows above the boundary that the fit reads
 _SAMPLES_PER_TILE = 4000
 _STEP = 256
+_SMOOTH_SIGMA = 12.0  # source pixels; the local colour the fill takes from the sky beside it
+_SMOOTH_HALO = 36  # three sigma: the smoothing reaches this far
 _SEED = 0x5EED
 _MASK64 = np.uint64(0xFFFFFFFFFFFFFFFF)
 
@@ -166,7 +169,7 @@ class GapFilledSource:
         if refiner is not None:
             provenance += ("edge-refine-v1",)
         if self._band > 0:
-            provenance += (f"horizon-gap-{self._band}",)
+            provenance += (f"horizon-gap-v2-{self._band}",)
         self.descriptor: PanelDescriptor = replace(
             panel, mask_provenance=panel.mask_provenance + provenance
         )
@@ -194,25 +197,23 @@ class GapFilledSource:
             self._source, self._mask, None, 0, self._max_tile_bytes, self._refiner
         )
 
-    def tile_bytes(self, region: Region) -> int:
+    @property
+    def _margin(self) -> int:
+        """Source pixels read around a tile: the edge refiner's halo, or the fill's reach."""
         halo = self._refiner.halo if self._refiner is not None else 0
-        taller = Region(
-            region.x,
-            region.y,
-            region.width + 2 * halo,
-            region.height + max(self._band, halo) + halo,
-        )
-        return self._source.tile_bytes(taller) + 32 * taller.width * taller.height
+        return halo + (self._band + _SMOOTH_HALO if self._band > 0 else 0)
+
+    def tile_bytes(self, region: Region) -> int:
+        margin = self._margin
+        grown = Region(region.x, region.y, region.width + 2 * margin, region.height + 2 * margin)
+        return self._source.tile_bytes(grown) + 40 * grown.width * grown.height
 
     def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
         panel = self.descriptor
         actual = region.with_halo(panel.width, panel.height, halo)
         if self.tile_bytes(actual) > self._max_tile_bytes:
             raise ValueError("The gap-filled tile exceeds the configured byte budget.")
-        halo = self._refiner.halo if self._refiner is not None else 0
-        wide = actual.with_halo(panel.width, panel.height, halo)
-        top = max(0, actual.y - max(self._band, halo))
-        reach = Region(wide.x, top, wide.width, wide.y + wide.height - top)
+        reach = actual.with_halo(panel.width, panel.height, self._margin)
         tile = self._source.read_tile(reach)
         labels = self._mask.read_labels(reach)
         if self._refiner is not None:
@@ -221,39 +222,53 @@ class GapFilledSource:
         pixels = np.full_like(tile.pixels, np.nan)
         pixels[sky] = tile.pixels[sky]
         valid = sky
-        if self._band > 0 and self._model is not None:
-            rows = np.arange(reach.height)[:, None]
-            last = np.maximum.accumulate(np.where(sky, rows, -(10**9)), axis=0)
-            distance = rows - last
-            fill = tile.valid & ~sky & (distance >= 1) & (distance <= self._band)
+        if self._band > 0 and self._model is not None and sky.any():
+            distance, (near_y, near_x) = distance_transform_edt(~sky, return_indices=True)
+            fill = tile.valid & ~sky & (distance <= self._band)
             row, column = np.nonzero(fill)
             if row.size:
-                pixels[row, column] = self._fill(tile.pixels, last[row, column], row, column, reach)
+                pixels[row, column] = self._fill(
+                    tile.pixels, sky, near_y[row, column], near_x[row, column], row, column, reach
+                )
             valid = sky | fill
-        keep_rows = slice(actual.y - top, actual.y - top + actual.height)
+        keep_rows = slice(actual.y - reach.y, actual.y - reach.y + actual.height)
         keep_columns = slice(actual.x - reach.x, actual.x - reach.x + actual.width)
         return Tile(actual, pixels[keep_rows, keep_columns], valid[keep_rows, keep_columns])
 
     def _fill(
         self,
         source: NDArray[np.floating],
-        nearest: NDArray[np.int64],
+        sky: NDArray[np.bool_],
+        near_y: NDArray[np.int64],
+        near_x: NDArray[np.int64],
         row: NDArray[np.int64],
         column: NDArray[np.int64],
         reach: Region,
     ) -> NDArray[np.floating]:
+        """The surface plus the local residual of the nearest sky, plus position-hashed noise."""
         model = self._model
         assert model is not None
         if model.coefficients is None:
-            return np.asarray(source[nearest, column], dtype=source.dtype)
-        x = (column + reach.x).astype(np.float64)
-        y = (row + reach.y).astype(np.float64)
-        level = _design(x, y, model.size) @ model.coefficients
+            return np.asarray(source[near_y, near_x], dtype=source.dtype)
+        samples = source.reshape(source.shape[0], source.shape[1], -1).astype(np.float64)
+        rows, columns = np.mgrid[0 : source.shape[0], 0 : source.shape[1]]
+        x_all = (columns + reach.x).astype(np.float64).ravel()
+        y_all = (rows + reach.y).astype(np.float64).ravel()
+        surface = (_design(x_all, y_all, model.size) @ model.coefficients).reshape(samples.shape)
+        spread = np.maximum(model.sigma, 1e-12)
+        residual = np.clip(samples - surface, -4.0 * spread, 4.0 * spread)
+        weight = sky.astype(np.float64)
+        total = gaussian_filter(weight, _SMOOTH_SIGMA, mode="constant", truncate=3.0)
+        local = np.zeros_like(residual)
+        for channel in range(residual.shape[2]):
+            local[..., channel] = gaussian_filter(
+                residual[..., channel] * weight, _SMOOTH_SIGMA, mode="constant", truncate=3.0
+            ) / np.maximum(total, 1e-6)
+        x = (column + reach.x).astype(np.int64)
+        y = (row + reach.y).astype(np.int64)
+        level = surface[row, column] + local[near_y, near_x]
         noise = np.stack(
-            [
-                model.sigma[c] * _hash_normal(x.astype(np.int64), y.astype(np.int64), c)
-                for c in range(level.shape[1])
-            ],
+            [model.sigma[c] * _hash_normal(x, y, c) for c in range(level.shape[1])],
             axis=1,
         )
         values = level + noise
