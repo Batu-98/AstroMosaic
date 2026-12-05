@@ -326,3 +326,89 @@ def test_ground_placement_validates() -> None:
         GroundPlacement("placed", 0, (0.0, float("nan"), 0.0))
     with pytest.raises(ValueError):
         GroundSolution("xyz", (), (), None, "0")
+
+
+def _cli_align(
+    monkeypatch: pytest.MonkeyPatch,
+    project: MosaicProject,
+    *,
+    ground_error: str | None = None,
+) -> list[MosaicProject]:
+    """Replace both stages with fakes; return the projects the ground stage received."""
+    from astromosaic.pipeline import alignment as alignment_module
+    from astromosaic.pipeline import ground_align as ground_module
+
+    sky = _with_sky_alignment(project).alignment
+    assert sky is not None
+    seen: list[MosaicProject] = []
+
+    def fake_sky(project, options, budget, context, links_only=False):  # type: ignore[no-untyped-def]
+        return alignment_module.AlignResult(None, sky, {"links": 0})  # type: ignore[arg-type]
+
+    def fake_ground(project, budget, context):  # type: ignore[no-untyped-def]
+        seen.append(project)
+        if ground_error is not None:
+            raise ValueError(ground_error)
+        solution = _with_ground_solution(project).ground_solution
+        assert solution is not None
+        return ground_module.GroundAlignResult(solution, {"placed": 2})
+
+    monkeypatch.setattr(alignment_module, "align_project", fake_sky)
+    monkeypatch.setattr(ground_module, "align_ground", fake_ground)
+    return seen
+
+
+def _cli_report(
+    capsys: pytest.CaptureFixture[str], *arguments: str
+) -> tuple[int, dict[str, object]]:
+    from astromosaic.cli import main
+
+    status = main(["align", *arguments])
+    return status, json.loads(capsys.readouterr().out)
+
+
+def test_align_reports_ground_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _ground_project(tmp_path)
+    path = tmp_path / "sg.astromosaic"
+    save_project(path, project)
+    seen = _cli_align(monkeypatch, project)
+    status, report = _cli_report(capsys, str(path), "--save")
+    assert status == 0
+    assert report["ground"] == {"placed": 2}
+    assert len(seen) == 1 and seen[0].current_alignment() is not None  # the fresh sky solution
+    saved = load_project(path)
+    assert saved.current_alignment() is not None
+    assert saved.current_ground_solution() is not None
+
+
+def test_align_no_ground_matches_simple_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _ground_project(tmp_path)
+    path = tmp_path / "sg.astromosaic"
+    save_project(path, project)
+    seen = _cli_align(monkeypatch, project)
+    status, report = _cli_report(capsys, str(path), "--save", "--no-ground")
+    assert status == 0 and "ground" not in report and not seen
+    assert load_project(path).ground_solution is None
+    simple = replace(project, workflow="simple")
+    save_project(path, simple, replace_existing=True)
+    status, plain = _cli_report(capsys, str(path))
+    assert status == 0 and "ground" not in plain and not seen
+    assert {k: v for k, v in report.items() if k != "saved"} == plain
+
+
+def test_align_keeps_the_sky_result_when_the_ground_stage_cannot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _ground_project(tmp_path)
+    path = tmp_path / "sg.astromosaic"
+    save_project(path, project)
+    _cli_align(monkeypatch, project, ground_error="No panel has a ground label.")
+    status, report = _cli_report(capsys, str(path), "--save")
+    assert status == 0
+    assert report["ground"] == {"error": "No panel has a ground label."}
+    saved = load_project(path)
+    assert saved.current_alignment() is not None and saved.ground_solution is None

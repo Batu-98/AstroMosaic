@@ -386,3 +386,121 @@ def test_editor_auto_mask_has_only_sky_and_ground(app, tmp_path: Path) -> None: 
     finally:
         window._saved = window.project
         window.close()
+
+
+def _ground_cells(window) -> list[object]:  # type: ignore[no-untyped-def]
+    table = window.panels
+    return [
+        table.properties.data(table.cell(r, "Ground")) for r in range(len(window.project.panels))
+    ]
+
+
+def _three_panel_project(tmp_path: Path) -> MosaicProject:
+    panels = tuple(
+        ProjectPanel(
+            FileReference.capture(_write_scene(tmp_path / f"p{i}.tiff", ground=True, seed=i))
+        )
+        for i in range(3)
+    )
+    return MosaicProject(
+        (
+            panels[0].with_role("sky"),
+            panels[1].with_role("sky-ground"),
+            panels[2].with_role("ground"),
+        ),
+        workflow="sky-ground",
+    )
+
+
+def test_panel_table_shows_ground_states(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
+
+    window = _window(app, tmp_path)
+    try:
+        project = _three_panel_project(tmp_path)
+        window._set_project(project, None)
+        assert _ground_cells(window) == ["—", "—", "—"]  # nothing before a ground run
+        solution = GroundSolution(
+            project.ground_sources_key(),
+            (
+                GroundPlacement("unplaced", reason="sky panel"),
+                GroundPlacement("placed", 0, (0.0, 0.1, 0.0), 30),
+                GroundPlacement("unplaced", reason="no overlap"),
+            ),
+            (),
+            None,
+            "0.0.0",
+        )
+        window._set_project(replace(project, ground_solution=solution), None)
+        assert _ground_cells(window) == ["—", "Ground placed", "Ground unplaced"]
+        # Editing the mask of a ground panel makes the solution stale; there is no silent re-run.
+        edited = SourceMask((_WIDTH, _HEIGHT), bytes([2]) * (_WIDTH * _HEIGHT))
+        panels = list(window.project.panels)
+        panels[1] = replace(panels[1], source_mask=edited, mask_state="edited")
+        window._set_project(replace(window.project, panels=tuple(panels)), None)
+        assert window.project.current_ground_solution() is None
+        assert _ground_cells(window) == ["—", "Ground stale", "Ground stale"]
+        assert window.job is None
+        tip = window.panels.properties.data(window.panels.cell(1, "Ground"), 3)  # ToolTipRole
+        assert "Align" in tip
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_align_runs_the_ground_stage_in_sky_ground_mode(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
+    from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement
+    from astromosaic.pipeline.alignment import AlignResult
+    from astromosaic.pipeline.ground_align import GroundAlignResult
+    from astromosaic.ui import mosaic_job
+
+    stages: list[str] = []
+
+    def fake_sky(project, options, budget, context):  # type: ignore[no-untyped-def]
+        stages.append("sky")
+        placements = tuple(PanelPlacement("unplaced") for _ in project.panels)
+        solution = AlignmentSolution(project.alignment_sources_key(), (), placements, "0.0.0")
+        return AlignResult(None, solution, {})  # type: ignore[arg-type]
+
+    def fake_ground(project, budget, context):  # type: ignore[no-untyped-def]
+        stages.append("ground")
+        assert project.current_alignment() is not None  # the fresh sky solution
+        placements = (
+            GroundPlacement("unplaced", reason="sky panel"),
+            GroundPlacement("placed", 0, (0.0, 0.1, 0.0), 30),
+            GroundPlacement("unplaced", reason="no overlap"),
+        )
+        solution = GroundSolution(project.ground_sources_key(), placements, (), None, "0.0.0")
+        return GroundAlignResult(solution, {})
+
+    monkeypatch.setattr(mosaic_job, "align_project", fake_sky)
+    monkeypatch.setattr(mosaic_job, "align_ground", fake_ground)
+    window = _window(app, tmp_path)
+    try:
+        project = _three_panel_project(tmp_path)
+        window._set_project(project, None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        window.align_button.click()
+        _until(window, lambda: window.job is None and bool(stages))
+        assert stages == ["sky", "ground"]
+        assert window.project.current_ground_solution() is not None
+        assert _ground_cells(window) == ["—", "Ground placed", "Ground unplaced"]
+        assert "Ground: placed 1 of 2" in window.status.text()
+
+        # A Simple project does not run the ground stage.
+        stages.clear()
+        window._set_project(replace(project, workflow="simple", ground_solution=None), None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        window.align_button.click()
+        _until(window, lambda: window.job is None and bool(stages))
+        assert stages == ["sky"]
+    finally:
+        window._saved = window.project
+        window.close()

@@ -35,6 +35,7 @@ from astromosaic.pipeline.foreground import (
     ForegroundPairDiagnostic,
 )
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, build_detail
+from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
 from astromosaic.pipeline.masking import (
     DETECTION_EDGE,
     read_thumbnail,
@@ -608,12 +609,31 @@ class AlignJob(_ProjectJob[AlignResult]):
     progress_label = "Detected stars in"
     progress_units = "panels"
 
-    def __init__(self, project: MosaicProject, options: AlignOptions, parent: QObject) -> None:
+    def __init__(
+        self,
+        project: MosaicProject,
+        options: AlignOptions,
+        parent: QObject,
+        *,
+        ground: bool = False,
+    ) -> None:
         super().__init__(project, parent)
         self.options = options
+        self.ground = ground
+        self.ground_result: GroundAlignResult | None = None
+        self.ground_error: str | None = None
 
     def perform(self, context: JobContext) -> AlignResult:
-        return align_project(self.project, self.options, self.project.render.working_bytes, context)
+        budget = self.project.render.working_bytes
+        result = align_project(self.project, self.options, budget, context)
+        if self.ground and result.solution is not None:
+            # The ground stage reads the sky solution computed above.
+            aligned = replace(self.project, alignment=result.solution)
+            try:
+                self.ground_result = align_ground(aligned, budget, context)
+            except ValueError as error:
+                self.ground_error = str(error)
+        return result
 
 
 @dataclass(frozen=True, slots=True)

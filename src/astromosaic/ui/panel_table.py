@@ -56,6 +56,7 @@ _WIDTHS = {
     "Alignment": 100,
     "Weight": 64,
     "Band": 65,
+    "Ground": 104,
     _PIXEL_SIZE: 120,
     _FOCAL_LENGTH: 133,
     "Camera": 146,
@@ -98,6 +99,7 @@ VIEWS = {
         "Alignment",
         "Weight",
         "Band",
+        "Ground",
         _PIXEL_SIZE,
         _FOCAL_LENGTH,
         "Camera",
@@ -160,6 +162,7 @@ def panel_row(
     project_band: str | None,
     alignment: str | None = None,
     preview: tuple[bytes, int, int] | None = None,
+    ground: str | None = None,
 ) -> PanelRow:
     references = panel.references()
     statuses = {role: ref.status() for role, ref in references}
@@ -221,6 +224,7 @@ def panel_row(
         "Link": ", ".join(attention) or "Linked",
         "Solve result": result,
         "Alignment": alignment,
+        "Ground": ground,
         _FOCAL_LENGTH: optics.focal_length_mm,
         _PIXEL_SIZE: (optics.pixel_size_x_um, optics.pixel_size_y_um),
         "Optical scale (″/px)": optics.scales_arcsec(),
@@ -348,6 +352,11 @@ class PanelTableModel(QAbstractTableModel):
                 return "Estimated from the camera catalog."
             if key == "Sky":
                 return "Include this panel in the sky layer"
+            if key == "Ground" and value == "Ground stale":
+                return (
+                    "A mask or role changed after the ground alignment. "
+                    "Choose Align to stitch the ground again."
+                )
             return str(value) if value is not None else None
         if role == _Role.TextAlignmentRole and isinstance(value, int | float):
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -509,6 +518,7 @@ class PanelTable(QTableView):
             "WCS": ("Unavailable", "Checking…"),
             "Solve result": tuple(_STAGES.values()),
             "Alignment": ("Unanchored", "Unplaced", "Outdated"),
+            "Ground": ("Ground placed", "Ground unplaced", "Ground stale"),
             "Sky mask": ("FITS attached", "FITS changed", "FITS missing", "FITS unavailable"),
         }
         for column, (name, width) in enumerate(_WIDTHS.items()):
