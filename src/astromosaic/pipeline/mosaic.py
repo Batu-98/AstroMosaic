@@ -218,6 +218,7 @@ class LayerReport:
     fallback_groups: tuple[int, ...] = ()
     max_gap_px: int = 0  # widest filled gap in one tile column, output pixels
     filled_px: int = 0  # output pixels the sky layer's gap fill supplies
+    gap_fit_fallback: int = 0  # sky panels whose gap fill copies the nearest row (too few samples)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1036,6 +1037,7 @@ class _PreparedMosaic:
     tonal: TonalSolution | None = None
     level: SkyPose | None = None
     gap_band_px: int = 0  # rows the sky pixels reach below a Sky + Ground panel's boundary
+    gap_fit_fallback: int = 0  # panels whose gap fill could not fit a surface
 
     def try_tile(
         self,
@@ -1558,6 +1560,7 @@ def _prepare_mosaic(
             framing.suggested_rotation if framing is not None else None,
             photo_preparation.profile_bytes, photo_report, preview=intent == "preview",
             tonal=tonal_solution, level=level, gap_band_px=gap_band_px,
+            gap_fit_fallback=sum(bool(getattr(p.source, "fit_fallback", False)) for p in panels),
         )
 
 
@@ -1754,10 +1757,15 @@ def _preview_frame(
     common = np.zeros(shape, np.bool_) if has_layers else None
     origin = window or Region(0, 0, width, height)
     profile = _ProfileTotals()
+    gap_filled = gap_widest = 0
     for rendered in mosaic.tiles(
         width * samples, height * samples, budget, context, window=window, profile=profile
     ):
         profile.add(rendered)
+        if mosaic.layers is not None and rendered.contributions is not None:
+            gap = (rendered.contributions & GAP_FILL_CODE) != 0
+            gap_filled += int(np.count_nonzero(gap)) // samples**2
+            gap_widest = max(gap_widest, int(gap.sum(axis=0).max(initial=0)) // samples)
         tile = rendered.tile
         region = tile.region
         if counts is None:
@@ -1799,7 +1807,11 @@ def _preview_frame(
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
-        layers=mosaic.layers,
+        layers=(
+            replace(mosaic.layers, max_gap_px=gap_widest, filled_px=gap_filled)
+            if mosaic.layers is not None
+            else None
+        ),
     )
 
 

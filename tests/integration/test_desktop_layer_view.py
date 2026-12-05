@@ -99,3 +99,14 @@ def test_gap_report_label_shows_the_widest_gap_and_filled_area(app) -> None:  # 
     assert "14 px" in text and "2,300" in text
     bar.set_report(LayerReport(5, left_out=(2,)))
     assert "panel 3" in bar.report_label.text()
+
+
+def test_preview_reports_the_gap_fill(tmp_path: Path) -> None:
+    from astromosaic.core.job import JobContext
+    from astromosaic.storage.project import preview_project_layer
+
+    frame = preview_project_layer(
+        scene_project(tmp_path), "composition", JobContext(), resolution_scale=100
+    )
+    assert frame.layers is not None and frame.layers.ground_panels == 3
+    assert frame.layers.filled_px > 0 and frame.layers.max_gap_px > 0

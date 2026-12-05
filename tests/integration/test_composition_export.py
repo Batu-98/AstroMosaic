@@ -23,7 +23,14 @@ from astromosaic.storage.project import (
     save_project,
 )
 
-LAYER_KEYS = {"ground_panels", "left_out", "fallback_groups", "max_gap_px", "filled_px"}
+LAYER_KEYS = {
+    "ground_panels",
+    "left_out",
+    "fallback_groups",
+    "max_gap_px",
+    "filled_px",
+    "gap_fit_fallback",
+}
 STALE = "The ground solution is missing or stale; run Align."
 
 
@@ -188,3 +195,18 @@ def test_simple_mode_export_is_unchanged(
     status, report = _export(capsys, saved, ground, "ground")
     assert status == 1 and "Sky + Ground" in str(report["message"])
     assert not ground.exists()
+
+
+def test_photo_export_of_the_composition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    saved = _saved(scene_project(tmp_path, photo=True), tmp_path)
+    output = tmp_path / "composition.tif"
+    status = main(["project", "export-photo", str(saved), "-o", str(output),
+                   "--layer", "composition", "--panel-profile", "1=srgb",
+                   "--panel-profile", "2=srgb", "--panel-profile", "3=srgb", "--json"])
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    report = json.loads(lines[-1])
+    assert status == 0 and output.exists(), report
+    assert report["layers"]["ground_panels"] == 3
+    assert tifffile.imread(output).shape[:2] == (report["height"], report["width"])

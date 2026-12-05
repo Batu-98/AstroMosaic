@@ -82,3 +82,16 @@ def test_unplaced_panels_have_no_rotation() -> None:
 def test_gap_band_px_covers_the_drift_plus_margin() -> None:
     placement = GroundLayerPlacement({}, {}, frozenset(), 0.8)
     assert gap_band_px(placement, 3000.0) == ceil(3000 * radians(0.8)) + 8
+
+
+def test_fallback_group_is_levelled_to_the_sky_up_direction() -> None:
+    tilt = np.asarray(Rotation.from_euler("x", 30.0, degrees=True).as_matrix())
+    sky = {3: tilt @ _yaw(-10.0), 4: tilt @ _yaw(10.0)}
+    roll = np.asarray(Rotation.from_euler("z", 70.0, degrees=True).as_matrix())  # a different roll
+    ground = {i: roll @ _yaw(40.0 + 10.0 * i) for i in range(3)}
+    roles: dict[int, PanelRole] = {0: "ground", 1: "ground", 2: "ground", 3: "sky", 4: "sky"}
+    placement = place_ground_layer(sky, _solution(ground, 5), roles)
+    sky_up = -np.mean([m[:, 1] for m in sky.values()], axis=0)
+    ground_up = -np.mean([_rotation(placement, i)[:, 1] for i in range(3)], axis=0)
+    cosine = float(sky_up @ ground_up / np.linalg.norm(sky_up) / np.linalg.norm(ground_up))
+    assert cosine > 0.99

@@ -175,7 +175,9 @@ def layered_raster(
                 blended.contributions[gap] |= GAP_FILL_CODE
         return blended
 
-    report = LayerReport(len(ground.panels)) if composite else None
+    report = (
+        LayerReport(len(ground.panels), gap_fit_fallback=sky.gap_fit_fallback) if composite else None
+    )
     return _RasterPlan(
         render,
         len(sky.panels) + len(ground.panels),

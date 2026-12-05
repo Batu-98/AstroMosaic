@@ -64,6 +64,10 @@ class LayerViewBar(QWidget):
         if report.left_out:
             names = ", ".join(str(index + 1) for index in report.left_out)
             parts.append(f"Left out (another sky frame): panel {names}")
+        if report.fallback_groups:
+            parts.append("Ground placed at the sky view centre (no Sky + Ground panel)")
+        if report.gap_fit_fallback:
+            parts.append(f"Gap fill copied the nearest row on {report.gap_fit_fallback} panel(s)")
         if report.filled_px:
             parts.append(
                 f"Horizon gap filled: widest {report.max_gap_px} px, {report.filled_px:,} px"

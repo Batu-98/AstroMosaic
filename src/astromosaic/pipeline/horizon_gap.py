@@ -191,6 +191,11 @@ class GapFilledSource:
         return self._source
 
     @property
+    def fit_fallback(self) -> bool:
+        """True when too few star-free samples left the fill a nearest-row copy."""
+        return self._model is not None and self._model.fallback
+
+    @property
     def plain(self) -> GapFilledSource:
         """The same panel's sky pixels without any fill."""
         return GapFilledSource(

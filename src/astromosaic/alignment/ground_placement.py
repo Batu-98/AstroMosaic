@@ -56,6 +56,24 @@ def _turn(source: FloatArray, target: FloatArray) -> FloatArray:
     return np.asarray(Rotation.from_rotvec(axis / sine * angle).as_matrix(), dtype=np.float64)
 
 
+def _level(
+    seen: FloatArray, middle: FloatArray, ground: list[FloatArray], sky: list[FloatArray]
+) -> FloatArray:
+    """Turn the group's view onto the sky view centre, then level it to the sky's image up.
+
+    A fallback group has no sky panel to fix its roll, so the roll follows the mean image up
+    of the sky panels (spec 8.1: levelled by the pan axis).
+    """
+    up_ground = -np.sum([matrix[:, 1] for matrix in ground], axis=0)
+    up_sky = -np.sum([matrix[:, 1] for matrix in sky], axis=0)
+    if np.linalg.norm(up_ground) < 1e-9 or np.linalg.norm(up_sky) < 1e-9:
+        return _turn(seen, middle)
+    rotation, _ = Rotation.align_vectors(
+        [middle, _unit(up_sky)], [seen, _unit(up_ground)], weights=[np.inf, 1.0]
+    )
+    return np.asarray(rotation.as_matrix(), dtype=np.float64)
+
+
 def _rotvec(matrix: FloatArray) -> tuple[float, float, float]:
     x, y, z = (float(v) for v in Rotation.from_matrix(matrix).as_rotvec())
     return x, y, z
@@ -102,7 +120,7 @@ def place_ground_layer(
         else:
             fallback.add(group)
             seen = _unit(np.sum([group_matrix[index][:, 2] for index in members], axis=0))
-            shift = _turn(seen, middle)
+            shift = _level(seen, middle, [group_matrix[i] for i in members], list(sky.values()))
         for index in members:
             rotations[index] = _rotvec(shift @ group_matrix[index])
     return GroundLayerPlacement(rotations, references, frozenset(fallback), drift)

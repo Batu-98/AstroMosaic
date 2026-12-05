@@ -132,6 +132,12 @@ def add_project_commands(parser: ArgumentParser) -> None:
     photo.add_argument("-o", "--output", required=True, type=Path, help="A new TIFF path.")
     photo.add_argument("--grid", choices=("auto", "saved"), help="Override the project grid mode.")
     photo.add_argument(
+        "--layer",
+        choices=("sky", "composition", "ground"),
+        default="sky",
+        help="Layer to export (composition and ground need a Sky + Ground project).",
+    )
+    photo.add_argument(
         "--tone", choices=("preview", "preserve"), help="Photo tone (default: preserve)."
     )
     photo.add_argument(
@@ -676,10 +682,15 @@ def _interruptible_context() -> Iterator[JobContext]:
 def _export(arguments: Namespace, result: dict[str, object], context: JobContext) -> str:
     from astromosaic.photometry.photo import DEFAULT_MIDTONES, PhotoTone
     from astromosaic.pipeline.refinement import RefinementRejected
-    from astromosaic.storage.project import load_project, render_project_layer, render_project_photo
+    from astromosaic.storage.project import (
+        load_project,
+        render_project_composition_photo,
+        render_project_layer,
+        render_project_photo,
+    )
 
     photo = arguments.project_command == "export-photo"
-    layer = "sky" if photo else arguments.layer
+    layer = arguments.layer
     result.update(layer=layer, output=str(arguments.output))
     band = arguments.band.strip() if arguments.band is not None else None
     if band is not None:
@@ -717,12 +728,19 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         result.update(
             intent="photo", tone=tone_choice, grid="auto" if project.auto_frame_preview else "saved"
         )
-        mosaic = render_project_photo(project, arguments.output, job, tone=tone, band=band)
+        if layer == "sky":
+            mosaic = render_project_photo(project, arguments.output, job, tone=tone, band=band)
+        elif band is not None:
+            raise ValueError("A band selection requires the sky layer.")
+        else:
+            mosaic = render_project_composition_photo(
+                project, arguments.output, job, tone=tone, layer=layer
+            )
         result.update(_mosaic_fields(mosaic))
-        summary = f"Exported sky photo with {mosaic.width} x {mosaic.height} pixels."
+        summary = f"Exported {layer} photo with {mosaic.width} x {mosaic.height} pixels."
         photo_lines = mosaic.photo.lines() if mosaic.photo is not None else []
         tonal_lines = mosaic.tonal.lines() if mosaic.tonal is not None else []
-        return "\n".join([summary, *photo_lines, *tonal_lines])
+        return "\n".join([summary, *_layer_lines(mosaic), *photo_lines, *tonal_lines])
     try:
         mosaic = render_project_layer(
             project,
@@ -751,6 +769,17 @@ def _layer_lines(mosaic: MosaicResult) -> list[str]:
     if layers.left_out:
         names = ", ".join(str(index + 1) for index in layers.left_out)
         lines.append(f"Left out (another sky frame): panel {names}.")
+    if layers.fallback_groups:
+        names = ", ".join(str(group + 1) for group in layers.fallback_groups)
+        lines.append(
+            f"Ground group {names} has no Sky + Ground panel: placed at the sky view centre "
+            "and levelled to the sky; check its position."
+        )
+    if layers.gap_fit_fallback:
+        lines.append(
+            f"Horizon gap fill copied the nearest sky row on {layers.gap_fit_fallback} panel(s) "
+            "(too few star-free samples)."
+        )
     if layers.filled_px:
         lines.append(
             f"Horizon gap filled: {layers.filled_px} pixels, up to {layers.max_gap_px} rows wide."

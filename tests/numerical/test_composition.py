@@ -227,3 +227,14 @@ def test_refined_labels_keep_a_single_ridge_edge(tmp_path: Path) -> None:
         tested += 1
         single += int(np.count_nonzero(np.diff(np.sign(values - 15.0))) == 1)
     assert tested > 100 and single / tested > 0.95
+
+
+def test_gap_fit_fallback_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.pipeline import horizon_gap
+
+    monkeypatch.setattr(horizon_gap, "MIN_SAMPLES", 10**9)
+    with _prepared(scene_project(tmp_path), gap_band_px=12) as (sky, ground_set):
+        report = layered_raster(sky, ground_set).layers
+        assert report is not None and report.gap_fit_fallback == 3

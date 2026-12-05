@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import tifffile
 from astropy.io import fits
 from numpy.typing import NDArray
 from scipy.ndimage import map_coordinates
@@ -41,7 +42,9 @@ def rotvec(matrix: FloatArray) -> tuple[float, float, float]:
     return float(values[0]), float(values[1]), float(values[2])
 
 
-def scene_project(tmp_path: Path, drift_deg: float = 0.0) -> MosaicProject:
+def scene_project(
+    tmp_path: Path, drift_deg: float = 0.0, *, photo: bool = False
+) -> MosaicProject:
     rows = np.arange(WORLD.height, dtype=np.float32)[:, None] * np.ones((1, WORLD.width))
     ridge = (rows >= RIDGE_ROW).astype(np.float32)
     world = np.where(ridge > 0, GROUND_LEVEL, SKY_LEVEL).astype(np.float32)
@@ -49,8 +52,14 @@ def scene_project(tmp_path: Path, drift_deg: float = 0.0) -> MosaicProject:
     panels = []
     truth = [rotation_at(yaw) for yaw in (0.0, 10.0, 20.0)]
     for i, rotation in enumerate(truth):
-        path = tmp_path / f"p{i}.fits"
-        fits.writeto(path, view_of(world, rotation), overwrite=True)
+        view = view_of(world, rotation)
+        if photo:  # an RGB UInt16 TIFF, the input of the photo path
+            path = tmp_path / f"p{i}.tif"
+            levels = np.clip(view * 2000.0, 0, 65535).astype(np.uint16)
+            tifffile.imwrite(path, np.stack([levels] * 3, axis=-1), photometric="rgb")
+        else:
+            path = tmp_path / f"p{i}.fits"
+            fits.writeto(path, view, overwrite=True)
         below = view_of(ridge, rotation)[
             ((np.arange(grid_rows) + 0.5) * LENS.height / grid_rows).astype(int)
         ][:, ((np.arange(columns) + 0.5) * LENS.width / columns).astype(int)]
