@@ -2246,7 +2246,9 @@ The table is a status summary, not a replacement for the full exit gates in Sect
     - Inlier radius: 3 → 10 px.
     - Ratio test: 0.8 → 0.85.
     - Minimum spread: 0.15 → 0.05.
-    - Before tuning, no ground link was accepted on `pano16-denoise` or `pano16`.
+    - Accepted links before and after tuning: `pano16-denoise` 0 → 4 of 7 candidate pairs, `pano16` 0 → 2 of 7, `panaroma1` 4 → 15 of 31.
+    - A scratch ablation over all 16 gate combinations at both caps ran the matching only. On `pano16-denoise` all four adjacent links need the cap, radius and spread changes together: dropping any one of them leaves at most 2 links. The ratio change is not needed there; it raises pair 1-2 from 12 to 15 inliers and adds link 3-4 on `pano16`.
+    - The gates were tuned on `pano16-denoise`, the acceptance set itself, so its numbers below are not an independent measurement.
   - New real-data test: [`test_real_ground_align.py`](tests/integration/test_real_ground_align.py).
 - **Verified:**
   - Runs used copies of the projects with the manual *Sky* tags cleared, then `auto-masks` and `align --save`, unanchored. Residuals are at full resolution.
@@ -2265,11 +2267,12 @@ The table is a status summary, not a replacement for the full exit gates in Sect
     - Held-out P95 per link 4.8–11.3 px. Pooled P95 9.3 px.
     - Ground 24.8 s of a 182 s align.
     - Every accepted link differs from the sky rotation by 0.1–2.1°, which matches the sidereal rotation over the NEF capture intervals. For example, panels 1 and 9 are 467 s apart, which is 1.95°, and the link measures 1.94–2.08°. Rejected cross pairs disagree by 56–110°.
+    - `panaroma1` serves as the independent control for the tuned gates: the accepted links agree with the sidereal rotation, and the false cross pairs are rejected. This check was a manual scratch run, not a repository test.
   - The 1.5 px target is missed on every set; it is a reported target, not a gate.
-    - The residual is dominated by feature precision. Features come from the 768 px matching view, where one view pixel is about 9.6 px on `pano16-denoise`, so true matches scatter by up to about 20 px. The 1/4-scale Q-055 fit (3.4 px) scales to about 8 px at this view, as links 1-2, 2-3 and 4-5 show. The cause for link 3-4 (14.9 px) is not confirmed.
-    - Per-link P95 values come from 3–6 held-out matches and include both features' localization noise, so they are a noise floor, not the stitch error. Under the sky rotations the same terrain was 15–32 px apart ([Q-055](questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)).
+    - Likely cause, not yet proven: feature precision in the 768 px matching view, where one view pixel is about 9.6 px on `pano16-denoise`. Under a loose rotation the candidate matches scatter by up to about 20 px, and the gate keeps those within 10 px. The 1/4-scale Q-055 fit (3.4 px) would scale to about 8 px at this view; links 1-2, 2-3 and 4-5 measure 7.5–8.0 px. Link 3-4 (14.9 px) is unexplained.
+    - The held-out matches are drawn from inliers already accepted within the 10 px radius, so the gate partly bounds the P95. The four links hold out 3, 4, 6 and 13 matches (26 pooled), so a per-link P95 is close to that link's maximum. The residuals include both features' localization noise, so they are a noise floor, not the stitch error. Under the sky rotations the same terrain was 15–32 px apart ([Q-055](questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)).
   - `test_real_ground_align.py` passes in 65 s. It asserts that every adjacent pair of `pano16-denoise` links and that the sky solution is unchanged after a save and reload, and it records the numbers.
-  - Full suite: 641 passed and 39 skipped. One known failure and 7 collection errors come from the missing `tools` module and predate this branch. Ruff clean; mypy at the 27-error baseline of this tree.
+  - Full suite: 641 passed and 39 skipped. One known failure and 7 collection errors come from the missing `tools` module and predate this branch. Ruff clean. mypy reports 27 errors against 26 on `main` at `3237953` (the plan's 22 was out of date). The added error is in `tests/integration/test_sky_ground_project.py:280`, where `replace` gets a `GroundSolution | None`; it came from commit `250c400` and is not fixed here.
 - **Related:** [Q-055](questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels), [Q-057](questions_open_topics.md#q-057---ground-solution-staleness-does-not-follow-the-sky-solution), [design Section 7.2](docs/superpowers/specs/2026-12-04-sky-ground-workflow-design.md#72-ground-layer).
 - **Next:** Owner: review the numbers and approve the merge of `sg2-ground-stitch`. Then S3 (two-layer composition), which will show whether 8–15 px of held-out residual leaves a visible ridge. If it does, refine the matches at full resolution.
 
