@@ -3187,3 +3187,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** `ground_stitch_features.py` documents the 272 bytes per view pixel reserve and the SIFT contrast threshold; `GroundFeatures.empty_reason` names why no features were found (no ground label, margin removed every cell, too few valid pixels, cells outside the valid image, SIFT found nothing) and `solve_ground` shows it as the unplaced reason.
 - **Checked:** Two new tests (RED then GREEN) and 37 ground tests pass; Ruff clean; mypy unchanged at 26.
 - **Next:** Document the mixed-size limitation (F4) in the workflow docs.
+
+### 2026-12-06 - S2 review follow-up F4
+
+- **Changed:** [workflows.md](docs/workflows.md) gains "Ground stitch in Sky + Ground mode", stating that the stage uses one lens and leaves panels of other source sizes unplaced (`no lens group`). Q-058 updated; F1-F4 and F6 are done, F5, F7 and F8 stay notes.
+- **Checked:** Documentation only; content and link review. Not run: application tests.
+- **Next:** Decide in a later phase whether multi-size projects need per-size-group solving.
