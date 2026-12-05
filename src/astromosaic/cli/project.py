@@ -110,9 +110,16 @@ def add_project_commands(parser: ArgumentParser) -> None:
     )
     export.add_argument(
         "--layer",
-        choices=("sky", "foreground", "composition"),
+        choices=("sky", "foreground", "composition", "ground"),
         default="sky",
-        help="Saved layer to render (default: sky).",
+        help="Saved layer to render (default: sky). A Sky + Ground project renders "
+        "composition and ground from its ground solution.",
+    )
+    export.add_argument(
+        "--alpha-output",
+        type=Path,
+        metavar="ALPHA.tif",
+        help="Also write the ground blend weight (Sky + Ground composition only).",
     )
     export.add_argument("--progress", action="store_true", help="Report tile progress to stderr.")
     derived = commands.add_parser(
@@ -717,7 +724,14 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         tonal_lines = mosaic.tonal.lines() if mosaic.tonal is not None else []
         return "\n".join([summary, *photo_lines, *tonal_lines])
     try:
-        mosaic = render_project_layer(project, arguments.layer, arguments.output, job, band=band)
+        mosaic = render_project_layer(
+            project,
+            arguments.layer,
+            arguments.output,
+            job,
+            band=band,
+            alpha_destination=arguments.alpha_output,
+        )
     except RefinementRejected as error:
         result["refinement"] = asdict(error.report)
         raise
@@ -725,7 +739,23 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     del result["photo"]
     label = f"sky band {band!r}" if band is not None else f"{arguments.layer} layer"
     summary = f"Exported {label} with {mosaic.width} x {mosaic.height} pixels."
-    return "\n".join([summary, *(mosaic.tonal.lines() if mosaic.tonal is not None else [])])
+    tonal_lines = mosaic.tonal.lines() if mosaic.tonal is not None else []
+    return "\n".join([summary, *_layer_lines(mosaic), *tonal_lines])
+
+
+def _layer_lines(mosaic: MosaicResult) -> list[str]:
+    layers = mosaic.layers
+    if layers is None:
+        return []
+    lines = [f"Ground layer: {layers.ground_panels} panels."]
+    if layers.left_out:
+        names = ", ".join(str(index + 1) for index in layers.left_out)
+        lines.append(f"Left out (another sky frame): panel {names}.")
+    if layers.filled_px:
+        lines.append(
+            f"Horizon gap filled: {layers.filled_px} pixels, up to {layers.max_gap_px} rows wide."
+        )
+    return lines
 
 
 def _export_wcs(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:

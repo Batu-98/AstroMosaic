@@ -147,7 +147,7 @@ _Job = (
     | PanelLinksJob
     | AlignJob
 )
-_LAYERS: tuple[Layer, ...] = ("sky", "foreground", "composition")
+_LAYERS: tuple[Layer, ...] = ("sky", "foreground", "composition", "ground")
 _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _ROLES: tuple[PanelRole, ...] = ("sky", "sky-ground", "ground")
 _CALIBRATION_GUIDANCE: dict[SkyCalibrationRequirement, str] = {
@@ -586,7 +586,7 @@ class ProjectWindow(QMainWindow):
         self.cancel_button.hide()
         self.cancel_button.clicked.connect(self._cancel)
         self.layer_box = QComboBox()
-        self.layer_box.addItems(["Sky", "Foreground", "Composition"])
+        self.layer_box.addItems(["Sky", "Foreground", "Composition", "Ground"])
         self.layer_box.setAccessibleName("Mosaic layer")
         self.layer_box.setToolTip("Choose the layer to preview and export.")
         self.layer_box.currentIndexChanged.connect(self._layer_changed)

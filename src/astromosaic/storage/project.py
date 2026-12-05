@@ -17,7 +17,11 @@ from uuid import uuid4
 
 import numpy as np
 
-from astromosaic.alignment.ground_placement import GroundLayerPlacement, place_ground_layer
+from astromosaic.alignment.ground_placement import (
+    GroundLayerPlacement,
+    gap_band_px,
+    place_ground_layer,
+)
 from astromosaic.alignment.ground_solution import GroundSolution
 from astromosaic.alignment.solution import AlignmentSolution
 from astromosaic.astrometry.hints import (
@@ -69,6 +73,7 @@ from astromosaic.photometry.photo_settings import (
     ProfileMode,
     validate_photo_ev,
 )
+from astromosaic.pipeline.composition import LayerView, layered_raster
 from astromosaic.pipeline.control_points import (
     ControlPointFit,
     GroundControlPoint,
@@ -100,6 +105,7 @@ from astromosaic.pipeline.mosaic import (
     PreviewFrame,
     RenderSpec,
     _prepare_mosaic,
+    _PreparedMosaic,
     _preview_detail,
     _preview_raster,
     _RasterPlan,
@@ -137,7 +143,7 @@ _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
 _MAX_MANIFEST_BYTES = 4 * 1024**2
-type Layer = Literal["sky", "foreground", "composition"]
+type Layer = Literal["sky", "foreground", "composition", "ground"]
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
 
 
@@ -1181,10 +1187,74 @@ def propose_project_composition(project: MosaicProject, context: JobContext) -> 
         )
 
 
+GROUND_STALE = "The ground solution is missing or stale; run Align."
+
+
+@contextmanager
+def _layer_sets(
+    project: MosaicProject, context: JobContext
+) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic, _GroundRender]]:
+    """The prepared sky and ground sets of a Sky + Ground project on one output grid."""
+    sky_inputs = _verified_inputs(project, context)
+    ground = _verified_ground_inputs(project, context, project.sky_indices())
+    if ground is None:
+        raise ValueError(GROUND_STALE)
+    band = gap_band_px(ground.placement, ground.focal_px)
+    with (
+        _prepare_mosaic(
+            spec=project.render,
+            destination=None,
+            context=context,
+            gap_band_px=band,
+            refine_edges=True,
+            **sky_inputs,
+        ) as sky,
+        _prepare_mosaic(
+            spec=sky.spec,
+            destination=None,
+            context=context,
+            fixed_grid=True,
+            refine_edges=True,
+            **ground.inputs,
+        ) as ground_set,
+    ):
+        yield sky, ground_set, ground
+
+
+def _layer_plan(
+    sky: _PreparedMosaic, ground_set: _PreparedMosaic, ground: _GroundRender, view: LayerView
+) -> _RasterPlan:
+    plan = layered_raster(sky, ground_set, view=view)
+    if plan.layers is None:
+        return plan
+    report = replace(
+        plan.layers,
+        left_out=ground.left_out,
+        fallback_groups=tuple(sorted(ground.placement.fallback_groups)),
+    )
+    return replace(plan, layers=report)
+
+
+@contextmanager
+def _project_layered(
+    project: MosaicProject, context: JobContext, view: LayerView
+) -> Iterator[_RasterPlan]:
+    with _layer_sets(project, context) as (sky, ground_set, ground):
+        yield _layer_plan(sky, ground_set, ground, view)
+
+
 @contextmanager
 def _project_layer(
     project: MosaicProject, layer: Layer, context: JobContext
 ) -> Iterator[_RasterPlan]:
+    if layer == "ground" and project.workflow != "sky-ground":
+        raise ValueError("The ground layer needs a Sky + Ground project.")
+    if layer in ("ground", "composition") and project.workflow == "sky-ground":
+        with _project_layered(
+            project, context, "ground" if layer == "ground" else "composite"
+        ) as plan:
+            yield plan
+        return
     with _project_foreground(project, context) as ground:
         if layer == "foreground":
             yield ground.raster()
@@ -1233,13 +1303,24 @@ def render_project_layer(
     context: JobContext,
     *,
     band: str | None = None,
+    alpha_destination: Path | None = None,
 ) -> MosaicResult:
+    if alpha_destination is not None and not (
+        layer == "composition" and project.workflow == "sky-ground"
+    ):
+        raise ValueError("An alpha output needs the composition layer of a Sky + Ground project.")
     if layer == "sky":
         return render_project(project, destination, context, band=band)
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
-    if destination.exists() or destination.is_symlink():
-        raise FileExistsError(f"The output file already exists: {destination}")
+    for path in (destination, alpha_destination):
+        if path is not None and (path.exists() or path.is_symlink()):
+            raise FileExistsError(f"The output file already exists: {path}")
+    if alpha_destination is not None:
+        with _layer_sets(project, context) as (sky, ground_set, ground):
+            result = _write_raster(_layer_plan(sky, ground_set, ground, "composite"), destination, context)
+            _write_raster(_layer_plan(sky, ground_set, ground, "alpha"), alpha_destination, context)
+            return result
     with _project_layer(project, layer, context) as raster:
         return _write_raster(raster, destination, context)
 

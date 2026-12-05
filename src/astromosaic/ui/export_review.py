@@ -73,6 +73,16 @@ class ExportRequest:
                     else f"{crop.x}, {crop.y} · {crop.width} × {crop.height} px",
                 )
             )
+        elif self.project.workflow == "sky-ground" and self.layer in ("composition", "ground"):
+            ra, dec = grid.center
+            fields.append(
+                (
+                    "Grid",
+                    f"Sky grid · {grid.projection} · RA {ra:.7g}°, Dec {dec:.7g}°\n"
+                    f"{grid.scale_arcsec:g} arcsec/px · Rotation {grid.rotation_deg:g}°",
+                )
+            )
+            fields.append(("Ground", "Placed on the sky grid by the saved ground solution"))
         elif self.layer == "composition":
             assert self.project.composition is not None
             offset = self.project.composition.placement.offset
