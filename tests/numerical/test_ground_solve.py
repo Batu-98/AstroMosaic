@@ -210,7 +210,62 @@ def test_two_groups_are_solved_separately() -> None:
     assert groups[0] == groups[1] == groups[2]
     assert groups[3] == groups[4]
     assert groups[0] != groups[3] and {groups[0], groups[3]} == {0, 1}
+    assert groups[0] == 0  # group 0 holds the lowest panel number
     assert solution.panels[5].status == "unplaced"
+    truth = scene.truth
+    solved = _matrix(solution.panels[4].rotation_vector).T @ _matrix(
+        solution.panels[3].rotation_vector
+    )
+    assert _angle_deg(solved, truth[4].T @ truth[3]) < 0.01
+
+
+def test_unmeasurable_held_out_match_gets_the_diagonal_penalty() -> None:
+    scene = _chain(3)
+    features = scene.features()
+    bad = scene.links[0]
+    held = held_out_mask(bad, 0.2, 0)
+    assert bad.left_indices is not None
+    # Every held-out left feature of the first link leaves the lens field.
+    left = features[bad.left]
+    x = left.x.copy()
+    x[bad.left_indices[held]] = -1e7
+    features[bad.left] = replace(left, x=x)
+    solution = solve_ground(features, scene.links, LENS, 3, KEY, "0.1")
+
+    penalty = float(np.hypot(LENS.width, LENS.height))
+    first, second = solution.links
+    assert first.held_out == int(held.sum()) > 0
+    assert first.held_out_p50_px is not None and first.held_out_p95_px is not None
+    assert first.held_out_p95_px >= penalty
+    assert first.held_out_p50_px == pytest.approx(penalty)  # the penalty, not a raw distance
+    assert second.held_out_p95_px is not None and second.held_out_p95_px < 0.5
+    assert solution.held_out_p95_px is not None and solution.held_out_p95_px >= penalty
+    for link in solution.links:
+        assert (link.held_out > 0) == (link.held_out_p95_px is not None)
+
+
+def test_failed_component_is_unplaced_and_others_still_solve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scene = _Scene(5)
+    scene.link(0, 1)
+    scene.link(1, 2)
+    scene.link(3, 4)
+
+    def failing(panels, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if 0 in panels:
+            raise ValueError("ill-conditioned component")
+        return adjust_component(panels, *args, **kwargs)
+
+    monkeypatch.setattr("astromosaic.alignment.ground_solve.adjust_component", failing)
+    solution = solve_ground(scene.features(), scene.links, LENS, 5, KEY, "0.1")
+
+    for panel in solution.panels[:3]:
+        assert panel.status == "unplaced"
+        assert panel.reason == "ground adjustment failed: ill-conditioned component"
+    assert [panel.status for panel in solution.panels[3:]] == ["placed", "placed"]
+    assert solution.panels[3].group == 0
+    assert [(link.left, link.right) for link in solution.links] == [(3, 4)]
     truth = scene.truth
     solved = _matrix(solution.panels[4].rotation_vector).T @ _matrix(
         solution.panels[3].rotation_vector

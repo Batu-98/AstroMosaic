@@ -89,7 +89,13 @@ def _held_out_distances(
     poses: Mapping[int, FloatArray],
     lens: LensIntrinsics,
 ) -> FloatArray:
-    """Pixel distance of each held-out match from its predicted position in the right panel."""
+    """Pixel distance of each held-out match from its predicted position in the right panel.
+
+    A match that cannot be measured (the left pixel has no valid ray, or the
+    rotated ray falls outside the lens field) gets a penalty residual equal to the
+    image diagonal in pixels. It stays in the percentiles, so a badly wrong link
+    is never reported as better than it is, and the value stays finite for JSON.
+    """
     assert link.left_indices is not None and link.right_indices is not None
     left, right = features[link.left], features[link.right]
     li, ri = link.left_indices[held], link.right_indices[held]
@@ -97,9 +103,12 @@ def _held_out_distances(
     rays, valid = lens.pixels_to_rays(left.x[li], left.y[li])
     relative = poses[link.right].T @ poses[link.left]
     x, y, mapped = lens.rays_to_pixels(np.where(valid[:, None], rays, 0.0) @ relative.T)
-    distance: FloatArray = np.hypot(x - right.x[ri], y - right.y[ri])
-    # A held-out ray that leaves the lens field cannot be measured.
-    return distance[valid & mapped & np.isfinite(distance)]
+    with np.errstate(invalid="ignore"):
+        distance = np.hypot(x - right.x[ri], y - right.y[ri])
+    measured = valid & mapped & np.isfinite(distance)
+    penalty = float(np.hypot(lens.width, lens.height))
+    result: FloatArray = np.where(measured, distance, penalty)
+    return result
 
 
 def _percentiles(values: FloatArray) -> tuple[float | None, float | None]:
@@ -154,8 +163,16 @@ def solve_ground(
         assert link.left_indices is not None
         matches[link.left] += int(link.left_indices.size)
         matches[link.right] += int(link.left_indices.size)
-    for group, members in enumerate(graph_components(used)):
-        adjusted = adjust_component(members, fit, stars, lens, lens_terms=(), extended_terms=())
+    group = 0
+    failed: dict[int, str] = {}
+    # Group 0 holds the lowest panel number; groups are numbered by their lowest panel.
+    for members in sorted(graph_components(used), key=min):
+        try:
+            adjusted = adjust_component(members, fit, stars, lens, lens_terms=(), extended_terms=())
+        except (ValueError, np.linalg.LinAlgError) as error:
+            # A degenerate component leaves its panels unplaced; the others still solve.
+            failed.update({panel: f"ground adjustment failed: {error}" for panel in members})
+            continue
         for panel in members:
             vector = Rotation.from_matrix(adjusted.poses[panel]).as_rotvec()
             placements[panel] = GroundPlacement(
@@ -176,11 +193,14 @@ def solve_ground(
                     link.left, link.right, int(mask.size), int(np.count_nonzero(mask)), p50, p95
                 )
             )
+        group += 1
 
     panels = []
     for panel in range(panel_count):
         if panel in placements:
             panels.append(placements[panel])
+        elif panel in failed:
+            panels.append(GroundPlacement("unplaced", reason=failed[panel]))
         else:
             reason = "no accepted ground link" if has_features(panel) else "no ground features"
             panels.append(GroundPlacement("unplaced", reason=reason))
