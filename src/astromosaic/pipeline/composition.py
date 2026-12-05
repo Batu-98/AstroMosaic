@@ -21,6 +21,7 @@ from scipy.ndimage import gaussian_filter
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
 from astromosaic.pipeline.mosaic import (
+    GAP_FILL_CODE,
     LayerReport,
     _add_seconds,
     _PreparedMosaic,
@@ -159,7 +160,20 @@ def layered_raster(
         rows = slice(region.y - grown.y, region.y - grown.y + region.height)
         columns = slice(region.x - grown.x, region.x - grown.x + region.width)
         weight = np.full_like(alpha, 0.5) if view == "horizon-check" else alpha
-        return blend_layers(above, _crop(below, region), weight[rows, columns])
+        cropped = _crop(below, region)
+        blended = blend_layers(above, cropped, weight[rows, columns])
+        horizon = cropped.tile.valid.any() and not cropped.tile.valid.all()
+        if horizon and sky.gap_band_px > 0 and blended.contributions is not None:
+            # Fill pixels are sky pixels that the plain sky layer does not have and the
+            # ground layer does not cover; resampling cannot tag them, so the tile is
+            # rendered once more without the fill.
+            local = _WorkingBudget(budget.limit)
+            plain = sky.try_tile(region, scale, local, context, plain=True)
+            budget.reserve(local.peak)
+            if plain is not None:
+                gap = above.tile.valid & ~plain.tile.valid & ~cropped.tile.valid
+                blended.contributions[gap] |= GAP_FILL_CODE
+        return blended
 
     report = LayerReport(len(ground.panels)) if composite else None
     return _RasterPlan(

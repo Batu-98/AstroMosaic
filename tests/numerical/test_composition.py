@@ -1,6 +1,7 @@
 """Two-layer composition of a Sky + Ground project: alpha, blending and the layered raster (S3)."""
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from numpy.typing import NDArray
 from scipy.ndimage import map_coordinates
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.ground_placement import GroundLayerPlacement, gap_band_px
 from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
 from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
 from astromosaic.core import Region, Tile
@@ -43,6 +45,7 @@ LENS = LensIntrinsics(480, 320, 500.0)
 SIZE = (LENS.width, LENS.height)
 _WORLD = LensIntrinsics(2400, 1400, 1000.0)
 _SKY_LEVEL, _GROUND_LEVEL, _RIDGE_ROW = 10.0, 20.0, 760
+DRIFT_DEG = 1.375  # about 12 output pixels at 0.1144 degrees per pixel
 
 
 def _tile(values: NDArray[np.float32], valid: NDArray[np.bool_]) -> _RenderedTile:
@@ -111,7 +114,7 @@ def _rotvec(matrix: FloatArray) -> tuple[float, float, float]:
     return float(values[0]), float(values[1]), float(values[2])
 
 
-def _scene_project(tmp_path: Path) -> MosaicProject:
+def _scene_project(tmp_path: Path, drift_deg: float = 0.0) -> MosaicProject:
     rows = np.arange(_WORLD.height, dtype=np.float32)[:, None] * np.ones((1, _WORLD.width))
     ridge = (rows >= _RIDGE_ROW).astype(np.float32)
     world = np.where(ridge > 0, _GROUND_LEVEL, _SKY_LEVEL).astype(np.float32)
@@ -137,10 +140,15 @@ def _scene_project(tmp_path: Path) -> MosaicProject:
     placements = tuple(PanelPlacement("unanchored", 0, _rotvec(r)) for r in truth)
     alignment = AlignmentSolution(project.alignment_sources_key(), (frame,), placements, "0.0.0")
     project = replace(project, alignment=alignment)
-    true_g = np.asarray(Rotation.from_euler("xyz", [0.01, -0.02, 0.005]).as_matrix())
+    true_g = np.asarray(Rotation.from_euler("xyz", [0.01, -0.02, 0.005], degrees=True).as_matrix())
+    # The ground stitch of the last panel is off by ``drift_deg`` (the sky turned between exposures).
+    drift = [np.eye(3), np.eye(3), Rotation.from_euler("x", drift_deg, degrees=True).as_matrix()]
     ground = GroundSolution(
         project.ground_sources_key(),
-        tuple(GroundPlacement("placed", 0, _rotvec(true_g.T @ r), 30) for r in truth),
+        tuple(
+            GroundPlacement("placed", 0, _rotvec(true_g.T @ d @ r), 30)
+            for d, r in zip(drift, truth, strict=True)
+        ),
         (),
         None,
         "test",
@@ -148,24 +156,35 @@ def _scene_project(tmp_path: Path) -> MosaicProject:
     return replace(project, ground_solution=ground)
 
 
-@pytest.fixture(scope="module")
-def sets(
-    tmp_path_factory: pytest.TempPathFactory,
+@contextmanager
+def _prepared(
+    project: MosaicProject, gap_band_px: int = 0
 ) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic]]:
-    project = _scene_project(tmp_path_factory.mktemp("scene"))
     context = JobContext()
     sky_inputs = _verified_inputs(project, context)
     ground = _verified_ground_inputs(project, context, project.sky_indices())
     assert ground is not None
     with (
         _prepare_mosaic(
-            spec=project.render, destination=None, context=context, **sky_inputs
+            spec=project.render,
+            destination=None,
+            context=context,
+            gap_band_px=gap_band_px,
+            **sky_inputs,
         ) as sky,
         _prepare_mosaic(
             spec=sky.spec, destination=None, context=context, fixed_grid=True, **ground.inputs
         ) as ground_set,
     ):
         yield sky, ground_set
+
+
+@pytest.fixture(scope="module")
+def sets(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic]]:
+    with _prepared(_scene_project(tmp_path_factory.mktemp("scene"))) as prepared:
+        yield prepared
 
 
 def _assemble(raster: _RasterPlan, context: JobContext | None = None) -> tuple[FloatArray, int]:
@@ -218,3 +237,43 @@ def test_tiles_and_cancellation_and_memory(sets: tuple[_PreparedMosaic, _Prepare
     assert np.allclose(whole[both], tiled[both], atol=1e-2)
     with pytest.raises(MosaicCancelled):
         _assemble(plan, JobContext(lambda: True))
+
+
+def _codes(raster: _RasterPlan) -> tuple[FloatArray, NDArray[np.uint8]]:
+    width, height = raster.size
+    image = np.full((height, width), np.nan)
+    codes = np.zeros((height, width), dtype=np.uint8)
+    budget = _WorkingBudget(raster.spec.working_bytes)
+    for rendered in raster.tiles(width, height, budget, JobContext()):
+        tile = rendered.tile
+        image[tile.region.slices] = np.where(tile.valid, tile.pixels, np.nan)
+        assert rendered.contributions is not None
+        codes[tile.region.slices] = rendered.contributions
+    return image, codes
+
+
+def test_gap_is_filled_and_reported_where_the_ground_layer_does_not_cover(
+    tmp_path: Path,
+) -> None:
+    project = _scene_project(tmp_path, drift_deg=DRIFT_DEG)
+    with _prepared(project, gap_band_px=0) as prepared:
+        bare, _ = _codes(layered_raster(*prepared))
+        band = gap_band_px(_placement(project), LENS.focal_px)
+    assert 18 <= band <= 24  # 1.375 deg is about 12 pixels, plus the margin
+    with _prepared(project, gap_band_px=band) as prepared:
+        filled, codes = _codes(layered_raster(*prepared))
+    gap = (codes & 4) != 0
+    holes = ~np.isfinite(bare) & np.isfinite(filled)
+    assert holes.any() and np.isnan(filled[(codes & 3) == 0]).all()
+    assert abs(int(gap.sum()) - int(holes.sum())) <= 0.05 * holes.sum()
+    # The ridge pixel of each panel blurs a little into its neighbours.
+    assert np.allclose(np.median(filled[gap]), _SKY_LEVEL, atol=0.1)
+    assert np.mean(np.abs(filled[gap] - _SKY_LEVEL) < 1.0) > 0.9
+    assert 8 <= int(gap.sum(axis=0).max()) <= 14
+    assert not (gap & ((codes & 2) != 0)).any()  # never where the ground layer covers
+
+
+def _placement(project: MosaicProject) -> GroundLayerPlacement:
+    ground = _verified_ground_inputs(project, JobContext(), project.sky_indices())
+    assert ground is not None
+    return ground.placement
