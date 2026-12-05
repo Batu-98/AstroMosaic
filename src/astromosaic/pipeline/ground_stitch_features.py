@@ -35,6 +35,7 @@ class GroundFeatures:
     rays: NDArray[np.float64]
     source_size: tuple[int, int]
     ground_cells: int
+    empty_reason: str | None = None  # why no features were found, when none were
 
 
 def require_backend() -> ModuleType:
@@ -51,7 +52,10 @@ def _view(source: PanelSource, available: int) -> tuple[int, tuple[int, int], in
     panel_size = source.descriptor.width, source.descriptor.height
     for edge in range(MATCHING_EDGE, 255, -16):
         width, height = bounded_grid(panel_size, edge)
-        # One SIFT worker: pyramids, native buffers and capped descriptors.
+        # One SIFT worker: pyramids, native buffers and capped descriptors. The 272 bytes per
+        # view pixel is a conservative round-up of the peak resident bytes measured on the
+        # 768 px view of pano16-denoise (S2 real-data run, 2026-12-05); re-measure before
+        # lowering it. 8 MiB covers the fixed OpenCV overhead.
         reserve = 272 * width * height + 8 * _MIB
         if reserve <= available:
             return edge, (width, height), reserve
@@ -66,7 +70,7 @@ def _source_coordinate(
     return np.interp(value, np.arange(view_span), (edges[:-1] + edges[1:] - 1) / 2)
 
 
-def _empty(panel: int, size: tuple[int, int], ground_cells: int) -> GroundFeatures:
+def _empty(panel: int, size: tuple[int, int], ground_cells: int, reason: str) -> GroundFeatures:
     return GroundFeatures(
         panel,
         np.empty(0, np.float64),
@@ -75,6 +79,7 @@ def _empty(panel: int, size: tuple[int, int], ground_cells: int) -> GroundFeatur
         np.empty((0, 3), np.float64),
         size,
         ground_cells,
+        reason,
     )
 
 
@@ -129,13 +134,18 @@ def detect_ground_features(
     allowed = ground & (distance >= margin_cells)
     ground_cells = int(allowed.sum())
     if not ground_cells:
-        return _empty(panel, size, 0)
+        reason = (
+            "The mask has no ground label."
+            if not ground.any()
+            else "No ground cell is far enough from the sky edge; lower the margin or widen the ground."
+        )
+        return _empty(panel, size, 0, reason)
 
     cv = require_backend()
     edge, (width, height), reserve = _view(source, budget)
     thumb = read_thumbnail(source, edge, reserve, context, complete_support=True)
     if int(thumb.valid.sum()) < 64:
-        return _empty(panel, size, ground_cells)
+        return _empty(panel, size, ground_cells, "The matching view has too few valid pixels.")
 
     # Cell centers of the matching view, looked up in the (coarser) mask grid.
     grid_width, grid_height = mask.size
@@ -145,7 +155,7 @@ def detect_ground_features(
     rows = grid_cells(0, size[1], size[1], grid_height)[np.rint(cy).astype(np.int64)]
     detect_mask = (allowed[rows[:, None], columns] & thumb.valid).astype(np.uint8)
     if not detect_mask.any():
-        return _empty(panel, size, ground_cells)
+        return _empty(panel, size, ground_cells, "The ground cells lie outside the valid image.")
 
     context.check_cancelled()
     with _SIFT_LOCK:
@@ -153,6 +163,8 @@ def detect_ground_features(
         cv.setNumThreads(1)
         try:
             view = _enhanced(thumb.pixels, thumb.valid, cv, clahe)
+            # OpenCV's default is 0.04. 0.018 was chosen in the S2 run on pano16-denoise, where
+            # it kept the 643-1147 features per panel noted at _MAX_PER_CELL.
             sift = cv.SIFT_create(contrastThreshold=0.018, enable_precise_upscale=True)
             found = sift.detect(view, detect_mask)
             xs = np.array([key.pt[0] for key in found], dtype=np.float64)
@@ -185,7 +197,7 @@ def detect_ground_features(
                 if len(chosen) == max_features:
                     break
             if not chosen:
-                return _empty(panel, size, ground_cells)
+                return _empty(panel, size, ground_cells, "SIFT found no features on the ground.")
             keys, descriptors = sift.compute(view, [found[i] for i in chosen])
             if len(keys) != len(chosen) or descriptors.shape != (len(chosen), 128):
                 raise ValueError("The SIFT backend returned an unexpected descriptor shape.")

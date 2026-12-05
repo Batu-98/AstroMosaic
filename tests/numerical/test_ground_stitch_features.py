@@ -181,3 +181,15 @@ def test_rays_are_unit_vectors(tmp_path: Path) -> None:
     assert found.x.size > 0
     np.testing.assert_allclose(np.linalg.norm(found.rays, axis=1), 1.0, atol=1e-12)
     assert np.all(found.rays[:, 2] > 0)
+
+
+def test_empty_result_names_its_cause(tmp_path: Path) -> None:
+    width, height = _grid_size()
+    labels = np.full((height, width), SKY, dtype=np.uint8)
+    labels[100:103] = FOREGROUND
+    thin = _detect(tmp_path, SourceMask(_SIZE, labels.tobytes()), margin_cells=3)
+    assert thin.empty_reason is not None and "margin" in thin.empty_reason
+    sky_only = _detect(
+        tmp_path, SourceMask(_SIZE, np.full((height, width), SKY, np.uint8).tobytes())
+    )
+    assert sky_only.empty_reason is not None and "no ground" in sky_only.empty_reason.lower()

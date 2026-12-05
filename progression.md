@@ -3181,3 +3181,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** `alignment/links.py` exposes `batch_rotations` and `coverage_spread` as public names, and `ground_links.py` imports them; `GroundPlacement` documents that `matches` counts accepted inliers including held-out ones. Q-058 updated.
 - **Checked:** 39 ground and panel-link tests pass (the known `tools` import failure remains); Ruff clean; mypy unchanged at 26.
 - **Next:** F2/F6 when those files next change; document the mixed-size limitation (F4) in the workflow docs.
+
+### 2026-12-06 - S2 review follow-up F2 and F6
+
+- **Changed:** `ground_stitch_features.py` documents the 272 bytes per view pixel reserve and the SIFT contrast threshold; `GroundFeatures.empty_reason` names why no features were found (no ground label, margin removed every cell, too few valid pixels, cells outside the valid image, SIFT found nothing) and `solve_ground` shows it as the unplaced reason.
+- **Checked:** Two new tests (RED then GREEN) and 37 ground tests pass; Ruff clean; mypy unchanged at 26.
+- **Next:** Document the mixed-size limitation (F4) in the workflow docs.

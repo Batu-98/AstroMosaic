@@ -298,3 +298,11 @@ def test_lens_is_kept() -> None:
     adjusted = adjust_component(panels, fitted, stars, LENS, lens_terms=(), extended_terms=())
     assert adjusted.lens == LENS
     assert adjusted.lens_terms == ()
+
+
+def test_unplaced_panel_keeps_the_reason_its_features_were_empty() -> None:
+    scene = _chain(3)
+    features = scene.features()
+    features[3] = replace(features[1], panel=3, x=features[1].x[:0], empty_reason="mask too sparse")
+    solution = solve_ground(features, scene.links, LENS, 4, KEY, "0.1")
+    assert solution.panels[3].reason == "mask too sparse"

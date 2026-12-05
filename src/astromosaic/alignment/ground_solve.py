@@ -118,6 +118,10 @@ def _percentiles(values: FloatArray) -> tuple[float | None, float | None]:
     return float(p50), float(p95)
 
 
+def _empty_reason(found: GroundFeatures | None) -> str:
+    return found.empty_reason if found is not None and found.empty_reason else "no ground features"
+
+
 def solve_ground(
     features: Mapping[int, GroundFeatures],
     links: Sequence[PairLink],
@@ -202,7 +206,11 @@ def solve_ground(
         elif panel in failed:
             panels.append(GroundPlacement("unplaced", reason=failed[panel]))
         else:
-            reason = "no accepted ground link" if has_features(panel) else "no ground features"
+            reason = (
+                "no accepted ground link"
+                if has_features(panel)
+                else _empty_reason(features.get(panel))
+            )
             panels.append(GroundPlacement("unplaced", reason=reason))
     stats.sort(key=lambda stat: (stat.left, stat.right))
     pooled = np.concatenate(every) if every else np.empty(0)
