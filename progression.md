@@ -2224,6 +2224,13 @@ The table is a status summary, not a replacement for the full exit gates in Sect
 - **Related:** [Q-056](questions_open_topics.md#q-056---automatic-sky-masks-miss-lit-foreground-and-leave-open-columns-unclassified) (closed), [design Section 6](docs/superpowers/specs/2026-12-04-sky-ground-workflow-design.md#6-masks).
 - **Next:** Owner: approve the merge of `sg1-roles-masks` into `main`; then plan S2 (ground stitch).
 
+### 2026-12-05 - SG S1 - Researched: sky segmentation methods and a U²-Net trial
+
+- **Changed:** [Sky segmentation research](docs/sky-segmentation-research.md): Photoshop's closed Sensei model, the night-landscape stackers, open-source sky models with their licenses, and a scratch-only trial of the MIT U²-Net sky model on all 33 panels of the three sets. No application code changed.
+- **Verified:** The model file matches its published SHA-256. U²-Net agrees with our masks on 93–99.7% of cells on frames with a visible horizon and fixes `panaroma1` panel 2, but labels brightly lit crowns sky and calls the starry sky of star-only frames ground (0–80% agreement). 0.16 s per frame on the CPU.
+- **Related:** [Q-056](questions_open_topics.md#q-056---automatic-sky-masks-miss-lit-foreground-and-leave-open-columns-unclassified), [Q-005](questions_open_topics.md#q-005---application-licensing-and-distribution-model).
+- **Next:** Keep our estimator. Reconsider U²-Net as an optional second opinion for *Review* panels when S3 edge refinement is planned. Owner: approve the merge of `sg1-roles-masks`.
+
 ## Entry Template
 
 Copy this format into a new entry immediately above this template, preserving chronological order:
