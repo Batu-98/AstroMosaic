@@ -201,6 +201,17 @@ class RenderProfile:
 
 
 @dataclass(frozen=True, slots=True)
+class LayerReport:
+    """What a layered (sky + ground) render used: panels, left-out panels and the horizon gap."""
+
+    ground_panels: int
+    left_out: tuple[int, ...] = ()  # project panel indices of other sky frames
+    fallback_groups: tuple[int, ...] = ()
+    max_gap_px: int = 0  # widest filled gap in one tile column, output pixels
+    filled_px: int = 0  # output pixels the sky layer's gap fill supplies
+
+
+@dataclass(frozen=True, slots=True)
 class MosaicResult:
     width: int
     height: int
@@ -215,6 +226,7 @@ class MosaicResult:
     photo: PhotoReport | None = None
     profile: RenderProfile | None = None
     tonal: TonalReport | None = None
+    layers: LayerReport | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,6 +469,10 @@ def _export_header(
             )
     return header
 
+
+# Contribution code bit of a sky pixel supplied by the horizon gap fill (the codes 1 sky,
+# 2 ground and 3 both are the existing layer codes).
+GAP_FILL_CODE = 4
 
 type _StageSeconds = tuple[float, float, float, float]  # map, read, sample, blend
 _NO_SECONDS: _StageSeconds = (0.0, 0.0, 0.0, 0.0)
@@ -929,6 +945,7 @@ class _RasterPlan:
     profile_bytes: int = 0
     photo: PhotoReport | None = None
     tonal: TonalReport | None = None
+    layers: LayerReport | None = None
 
     def peak_reserved_bytes(self, raster_peak: int) -> int:
         if self.photo is not None:
@@ -1290,6 +1307,7 @@ def _prepare_mosaic(
     cameras: Mapping[int, CameraGeometry] | None = None,
     tonal: TonalSettings | None = None,
     ground_masks: Mapping[int, SourceMask] | None = None,
+    fixed_grid: bool = False,
 ) -> Iterator[_PreparedMosaic]:
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -1321,7 +1339,7 @@ def _prepare_mosaic(
         photo_report = None
         framing = None
         unanchored = any(not camera.anchored for camera in (cameras or {}).values())
-        if unanchored:
+        if unanchored and not fixed_grid:
             # A saved sky grid has no meaning in a relative frame; fit one at the saved scale.
             # A locked center (a sky drag in the viewer) keeps its center and roll, which
             # refer to the saved alignment's frame.
@@ -1553,6 +1571,7 @@ def _write_raster(
     max_bytes = mosaic.spec.max_output_bytes
     budget = _WorkingBudget(mosaic.spec.working_bytes)
     covered = completed = tiles = rejected = common = 0
+    gap_filled = gap_widest = 0
     context.check_cancelled()
     format_name = _output_format(destination)
     if format_name == "TIFF":
@@ -1606,6 +1625,10 @@ def _write_raster(
             covered += int(np.count_nonzero(rendered.tile.valid))
             if rendered.common_coverage is not None:
                 common += int(np.count_nonzero(rendered.common_coverage))
+            if mosaic.layers is not None and rendered.contributions is not None:
+                gap = (rendered.contributions & GAP_FILL_CODE) != 0
+                gap_filled += int(np.count_nonzero(gap))
+                gap_widest = max(gap_widest, int(gap.sum(axis=0).max(initial=0)))
             completed += rendered.tile.region.width * rendered.tile.region.height
             rejected += rendered.rejected_coordinates
             tiles += 1
@@ -1629,6 +1652,11 @@ def _write_raster(
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
+        layers=(
+            replace(mosaic.layers, max_gap_px=gap_widest, filled_px=gap_filled)
+            if mosaic.layers is not None
+            else None
+        ),
     )
 
 
