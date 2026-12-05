@@ -50,8 +50,8 @@ from astromosaic.pipeline.mosaic import (
 from astromosaic.pipeline.sky_ground import (
     apply_mask_estimates,
     estimate_panel_masks,
+    panel_mask_estimate,
 )
-from astromosaic.pipeline.sky_ground_mask import estimate_mask
 from astromosaic.storage.project import (
     FileReference,
     Layer,
@@ -638,7 +638,7 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
         panel = self.project.panels[self.index]
         attached = panel.sky_mask
         budget = self.project.render.working_bytes
-        thumb, size = _panel_thumbnail(panel, MASK_EDGE, budget, context)
+        thumb, size, estimate = panel_mask_estimate(panel, budget, context)
         self.display = preview_display(thumb)
         saved = panel.source_mask
         attachment_error = None
@@ -660,7 +660,7 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
                 attachment_error = str(error)
         if saved is not None and saved.source_size != size:
             raise ValueError("The saved sky mask does not match the source dimensions.")
-        proposed = estimate_mask(thumb, size, context).mask
+        proposed = estimate.mask
         image = normalize_tile(thumb, size)
         context.check_cancelled()
         return MaskEditorFrame(image, saved, proposed, attachment_error)

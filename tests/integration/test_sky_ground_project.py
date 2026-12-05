@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import tifffile
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import SourceMask
@@ -72,6 +72,44 @@ def test_auto_masks_fill_mixed_panels_and_keep_edited_ones(tmp_path: Path) -> No
     assert updated.panels[2].source_mask is None and updated.panels[2].role == "sky"
     assert [p.include_sky for p in updated.panels] == [True, True, True]
     assert [p.foreground_override for p in updated.panels] == [None, None, None]
+
+
+def _write_lit_tree(path: Path) -> tuple[Path, np.ndarray]:
+    """A starry sky over lit foliage at the sky's level whose glints are wide spots."""
+    width, height = 1920, 1250  # a 384 x 250 mask grid
+    rng = np.random.default_rng(77)
+    image = 1000 + rng.normal(0, 6, (height, width))
+    y, x = np.mgrid[0:height, 0:width]
+    tree = (x - 300) ** 2 / 750**2 + (y - 1250) ** 2 / 850**2 < 1
+    spot_y, spot_x = np.mgrid[-12:13, -12:13]
+    for count, sigma, inside, brightness in ((3000, 1.2, False, 1.0), (600, 3.5, True, 2.0)):
+        placed = 0
+        while placed < count:
+            sx, sy = rng.uniform(12, width - 13), rng.uniform(12, height - 13)
+            if tree[int(sy), int(sx)] != inside:
+                continue
+            cx, cy = int(sx), int(sy)
+            flux = brightness * rng.uniform(3000, 12000)
+            spot = np.exp(-((spot_x + cx - sx) ** 2 + (spot_y + cy - sy) ** 2) / (2 * sigma**2))
+            image[cy - 12 : cy + 13, cx - 12 : cx + 13] += flux / (2 * np.pi * sigma**2) * spot
+            placed += 1
+    pixels = np.repeat((image / 4000)[..., None], 3, axis=2).astype(np.float32)
+    tifffile.imwrite(path, pixels, photometric="rgb")
+    cells = tree[2::5, 2::5]  # cell centers of the 384 x 250 grid
+    return path, cells
+
+
+def test_auto_masks_take_wide_glints_on_lit_foliage_for_ground(tmp_path: Path) -> None:
+    path, tree = _write_lit_tree(tmp_path / "lit.tiff")
+    project = MosaicProject((_panel(path, foreground_suggestion="mixed"),))
+    estimates, problems = estimate_panel_masks(project, [0], JobContext())
+    assert problems == ()
+    mask = estimates[0].mask
+    assert mask is not None
+    labels = mask.grid()
+    inside = distance_transform_edt(tree) > 16  # the star-free window places the edge
+    assert np.mean(labels[inside] == 2) > 0.98
+    assert np.mean(labels[~tree][: 50 * 384] == 1) > 0.95
 
 
 def test_auto_masks_follow_the_detected_suggestion(tmp_path: Path) -> None:

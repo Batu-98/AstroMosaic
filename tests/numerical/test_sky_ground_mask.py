@@ -154,6 +154,28 @@ def test_thin_dark_branches_of_a_tree_are_ground() -> None:
     assert np.mean(labels[branches] == FOREGROUND) > 0.95
 
 
+def test_glints_do_not_count_as_stars() -> None:
+    rng = np.random.default_rng(1313)
+    sky = _starry_sky(rng)
+    height, width = sky.shape
+    y, x = np.mgrid[0:height, 0:width]
+    # Lit foliage at the sky's level whose glints look like stars on the thumbnail.
+    tree = (x - 60) ** 2 / 150**2 + (y - 250) ** 2 / 170**2 < 1
+    glints = tree & (rng.random((height, width)) < 0.01)
+    sky[tree] = 1000 + rng.normal(0, 25, int(tree.sum()))
+    sky[glints] += rng.uniform(200, 3000, int(glints.sum()))
+    thumb = _tile(sky)
+    assert estimate_mask(thumb, _SIZE, JobContext()).suggestion != "mixed"  # starry everywhere
+    estimate = estimate_mask(thumb, _SIZE, JobContext(), glints=glints)
+    assert estimate.mask is not None
+    labels = estimate.mask.grid()
+    # A textureless crown is told from sky only by its missing stars, so its edge is
+    # placed to within half the star-free window.
+    inside = distance_transform_edt(tree) > 16
+    assert np.mean(labels[inside] == FOREGROUND) > 0.98
+    assert np.mean(labels[~tree & (y < 150)] == SKY) > 0.95
+
+
 def test_estimates_that_disagree_with_the_horizon_are_flagged_for_review(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

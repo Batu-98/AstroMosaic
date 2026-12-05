@@ -20,7 +20,7 @@ from astromosaic.core import Tile
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import FOREGROUND, SKY, ForegroundSuggestion, SourceMask
 from astromosaic.pipeline.masking import horizon_labels
-from astromosaic.pipeline.tonal_sky import foreground_cells
+from astromosaic.pipeline.tonal_sky import foreground_cells, star_peaks
 
 # Tuned on pano16, pano16-denoise and panaroma1 (2026-12-05).
 REVIEW_DISAGREEMENT = 0.10  # share of the horizon's confident cells labeled the other way
@@ -57,11 +57,21 @@ def _edge(shape: tuple[int, int], *, bottom: bool) -> NDArray[np.bool_]:
     return edge
 
 
+def peak_cells(pixels: NDArray[np.floating], valid: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """The thumbnail peaks ``ground_cells`` counts as stars; candidates for glints."""
+    return star_peaks(pixels, valid, min_contrast=_MIN_CONTRAST)
+
+
 def ground_cells(
-    pixels: NDArray[np.floating], valid: NDArray[np.bool_]
+    pixels: NDArray[np.floating],
+    valid: NDArray[np.bool_],
+    glints: NDArray[np.bool_] | None = None,
 ) -> NDArray[np.bool_] | None:
-    """Ground cells of a thumbnail; None when it is too small to judge."""
-    cue = foreground_cells(pixels, valid, min_contrast=_MIN_CONTRAST)
+    """Ground cells of a thumbnail; None when it is too small to judge.
+
+    ``glints`` are thumbnail peaks too wide to be stars (``peak_shape.wide_peaks``).
+    """
+    cue = foreground_cells(pixels, valid, min_contrast=_MIN_CONTRAST, glints=glints)
     if cue is None:
         return None
     ground = _touching(cue, _edge(cue.shape, bottom=True))
@@ -78,11 +88,17 @@ def ground_cells(
     return np.asarray(~sky, dtype=np.bool_)
 
 
-def estimate_mask(thumb: Tile, source_size: tuple[int, int], context: JobContext) -> MaskEstimate:
+def estimate_mask(
+    thumb: Tile,
+    source_size: tuple[int, int],
+    context: JobContext,
+    *,
+    glints: NDArray[np.bool_] | None = None,
+) -> MaskEstimate:
     context.check_cancelled()
     horizon_suggestion, horizon = horizon_labels(thumb)
     context.check_cancelled()
-    ground = ground_cells(thumb.pixels, thumb.valid)
+    ground = ground_cells(thumb.pixels, thumb.valid, glints)
     if ground is None or np.mean(ground) < MIN_GROUND:
         if horizon_suggestion == "sky-only":
             return MaskEstimate("sky-only", None, "auto", 0.0)

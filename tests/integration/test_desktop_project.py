@@ -815,7 +815,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QFileDialog
 
-    from astromosaic.ui import mosaic_job
+    from astromosaic.pipeline import sky_ground
     from astromosaic.ui.mask_editor import MaskEditor
     from astromosaic.ui.project_settings import PanelSettings
     from astromosaic.ui.project_window import ProjectWindow
@@ -978,7 +978,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         window._panel_context_menu.close()
 
         with monkeypatch.context() as patch:
-            patch.setattr(mosaic_job, "read_thumbnail", pause)
+            patch.setattr(sky_ground, "read_thumbnail", pause)  # the editor's proposal job
             window.propose_mask.trigger()
             until(entered.is_set)
             QTest.mouseClick(window.cancel_button, left)

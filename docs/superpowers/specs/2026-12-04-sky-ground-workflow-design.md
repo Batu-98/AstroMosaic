@@ -148,6 +148,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
 - **Combining them (owner decision 2026-12-05: two labels only):**
   - The structure estimate finds the sky: the starry part that reaches the top of the frame. Everything else is ground, so an automatic mask has no *unclassified* cells.
   - The horizon detector is a cross-check: where the two disagree on too large a share of its confident cells, the mask is flagged *Review*.
+  - **Glints (2026-12-05):** on the thumbnail, a glint on lit foliage is a single bright cell like a star. Each peak is measured on the source pixels. A peak wider than 1.6 times the frame's typical star width is a glint and does not count as a star, but only where wide peaks are at least half of the peaks, and at least three, in the 31-cell star window. A lone wide peak among stars, such as a sky patch between dark branches, still counts. [`peak_shape.py`](../../../src/astromosaic/pipeline/peak_shape.py)
 - **Mask states:**
 
   | State | Meaning |

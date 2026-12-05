@@ -65,3 +65,13 @@ No open-source tool was found for foreground masks in starry landscape photos.
 Not needed for S1: one panel in 33 needs review, and the editor fixes it.
 
 The comparison images stay in the session scratchpad, not in the repository, because they show the owner's images.
+
+## Follow-up: improving our estimator
+
+Date: 2026-12-05. With the Milky Way floor (structure below 7% of the sky level stays sky), lit foliage was the main source of missed ground: its glints are single bright cells on the thumbnail and counted as stars. Three ideas were tried in the scratchpad:
+
+- **Edge sharpness** (foliage edges are sharp, the Milky Way's are soft): no separation; a dark-fringe variant turned the sky between branches into ground. Dropped.
+- **Verified stars** (peaks that match a star in the overlapping panel): matches exist only in the overlaps, and the sky near the horizon has none. Dropped.
+- **Star shape** (adopted): a glint is about twice as wide as a star on the source pixels. Peaks wider than 1.6 times the median width of the peaks in the top quarter of the frame are glints when they form a cluster (at least half of the peaks, and at least three, in the 31-cell star window). A lone wide peak, such as a noise maximum on a sky patch between dark branches, is kept as a star: removing it emptied sparse star windows and turned sky around the `pano16-denoise` tree into ground.
+
+Result on all 33 panels: `panaroma1` panel 2 changes from *Review* (ground 31%) to *Auto* (ground 75%, the lit pines included), and the lit crown on `panaroma1` panel 6 becomes ground. `pano16-denoise` and `pano16` change by at most 0.2 points. Every panel is *Auto*. The measurement reads the source once per panel in tiles.

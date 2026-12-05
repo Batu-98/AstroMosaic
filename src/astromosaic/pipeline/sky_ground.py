@@ -8,7 +8,8 @@ from astromosaic.core.job import JobContext
 from astromosaic.core.masks import MASK_EDGE, Workflow
 from astromosaic.io import open_panel
 from astromosaic.pipeline.masking import read_thumbnail
-from astromosaic.pipeline.sky_ground_mask import MaskEstimate, estimate_mask
+from astromosaic.pipeline.peak_shape import wide_peaks
+from astromosaic.pipeline.sky_ground_mask import MaskEstimate, estimate_mask, peak_cells
 from astromosaic.storage.project import MosaicProject, ProjectPanel
 
 
@@ -22,6 +23,25 @@ def panel_thumbnail(
         if descriptor.fingerprint != panel.source.fingerprint:
             raise ValueError(f"Source file changed: {panel.source.path.name}")
         return read_thumbnail(source, edge, budget, context), (descriptor.width, descriptor.height)
+
+
+def panel_mask_estimate(
+    panel: ProjectPanel, budget: int, context: JobContext
+) -> tuple[Tile, tuple[int, int], MaskEstimate]:
+    """The panel's mask thumbnail, source size and automatic mask estimate.
+
+    Peaks of the thumbnail that are too wide on the source to be stars (glints on lit
+    foliage) do not count as stars.
+    """
+    context.check_cancelled()
+    with open_panel(panel.source.path, max_tile_bytes=budget) as source:
+        descriptor = source.descriptor
+        if descriptor.fingerprint != panel.source.fingerprint:
+            raise ValueError(f"Source file changed: {panel.source.path.name}")
+        thumb = read_thumbnail(source, MASK_EDGE, budget, context)
+        glints = wide_peaks(source, peak_cells(thumb.pixels, thumb.valid), budget, context)
+    size = (descriptor.width, descriptor.height)
+    return thumb, size, estimate_mask(thumb, size, context, glints=glints)
 
 
 def detect_workflow(project: MosaicProject) -> Workflow:
@@ -67,10 +87,9 @@ def estimate_panel_masks(
     for done, index in enumerate(selected, start=1):
         panel = project.panels[index]
         try:
-            thumb, size = panel_thumbnail(panel, MASK_EDGE, budget, quiet)
+            thumb, _, estimates[index] = panel_mask_estimate(panel, budget, quiet)
             if on_thumbnail is not None:
                 on_thumbnail(index, thumb)
-            estimates[index] = estimate_mask(thumb, size, quiet)
         except (OSError, ValueError) as error:
             problems.append(f"{panel.source.path.name}: {error}")
         if context.on_progress is not None:
