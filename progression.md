@@ -2264,8 +2264,10 @@ The table is a status summary, not a replacement for the full exit gates in Sect
     - Ground panels 6 and 16 are unplaced; 9 panels are *Sky*.
     - Held-out P95 per link 4.8–11.3 px. Pooled P95 9.3 px.
     - Ground 24.8 s of a 182 s align.
-    - Every accepted link agrees with the sky rotation within 0.1–2.1°. Rejected cross pairs disagree by 56–110°.
-  - The 1.5 px target is missed on every set; it is a reported target, not a gate. The cause is feature precision: features come from the 768 px matching view, where one view pixel is about 9.6 px on `pano16-denoise`, so true matches scatter by up to about 20 px. It is not parallax. Under the sky rotations the same terrain was 15–32 px apart ([Q-055](questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)).
+    - Every accepted link differs from the sky rotation by 0.1–2.1°, which matches the sidereal rotation over the NEF capture intervals. For example, panels 1 and 9 are 467 s apart, which is 1.95°, and the link measures 1.94–2.08°. Rejected cross pairs disagree by 56–110°.
+  - The 1.5 px target is missed on every set; it is a reported target, not a gate.
+    - The residual is dominated by feature precision. Features come from the 768 px matching view, where one view pixel is about 9.6 px on `pano16-denoise`, so true matches scatter by up to about 20 px. The 1/4-scale Q-055 fit (3.4 px) scales to about 8 px at this view, as links 1-2, 2-3 and 4-5 show. The cause for link 3-4 (14.9 px) is not confirmed.
+    - Per-link P95 values come from 3–6 held-out matches and include both features' localization noise, so they are a noise floor, not the stitch error. Under the sky rotations the same terrain was 15–32 px apart ([Q-055](questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)).
   - `test_real_ground_align.py` passes in 65 s. It asserts that every adjacent pair of `pano16-denoise` links and that the sky solution is unchanged after a save and reload, and it records the numbers.
   - Full suite: 641 passed and 39 skipped. One known failure and 7 collection errors come from the missing `tools` module and predate this branch. Ruff clean; mypy at the 27-error baseline of this tree.
 - **Related:** [Q-055](questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels), [Q-057](questions_open_topics.md#q-057---ground-solution-staleness-does-not-follow-the-sky-solution), [design Section 7.2](docs/superpowers/specs/2026-12-04-sky-ground-workflow-design.md#72-ground-layer).
