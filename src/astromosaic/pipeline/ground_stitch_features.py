@@ -1,4 +1,4 @@
-"""Detect SIFT features on the ground label of one panel, away from the sky edge."""
+"""Detect SIFT features on the ground label of one panel, away from other labels."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -11,13 +11,13 @@ from numpy.typing import NDArray
 from scipy.ndimage import distance_transform_cdt
 
 from astromosaic.core.job import JobContext
-from astromosaic.core.masks import FOREGROUND, SKY, SourceMask, bounded_grid, grid_cells
+from astromosaic.core.masks import FOREGROUND, SourceMask, bounded_grid, grid_cells
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import PanelSource
 from astromosaic.pipeline.masking import MATCHING_EDGE, read_thumbnail
 
 _MAX_PER_CELL = 12
-_CELL = 64
+_SPREAD_EDGE = 12
 _MIB = 1024**2
 _SIFT_LOCK = Lock()
 
@@ -77,7 +77,7 @@ def _empty(panel: int, size: tuple[int, int], ground_cells: int) -> GroundFeatur
 
 
 def _enhanced(
-    pixels: NDArray[np.float32], valid: NDArray[np.bool_], cv: ModuleType
+    pixels: NDArray[np.float32], valid: NDArray[np.bool_], cv: ModuleType, clahe: bool
 ) -> NDArray[np.uint8]:
     samples = pixels[valid].astype(np.float64)
     low, high = np.percentile(samples, (1, 99.5))
@@ -86,7 +86,9 @@ def _enhanced(
     unit = np.clip((np.where(valid, pixels, low) - low) / (high - low), 0.0, 1.0)
     # Log compression lifts dark terrain; CLAHE then evens the local contrast.
     stretched = np.log1p(1000.0 * unit) / np.log1p(1000.0)
-    view = np.rint(stretched * 255).astype(np.uint8)
+    view: NDArray[np.uint8] = np.rint(stretched * 255).astype(np.uint8)
+    if not clahe:
+        return view
     enhanced: NDArray[np.uint8] = cv.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(view)
     return enhanced
 
@@ -101,8 +103,15 @@ def detect_ground_features(
     *,
     margin_cells: int = 2,
     max_features: int = 2000,
+    clahe: bool = True,
 ) -> GroundFeatures:
-    """Return SIFT features whose location is ground, at least ``margin_cells`` from sky."""
+    """Return SIFT features on ground cells, at least ``margin_cells`` from non-ground.
+
+    The margin is the chessboard distance, in mask cells, to the nearest cell whose
+    label is not FOREGROUND (sky or unclassified). The image border is not a
+    boundary. At most 12 features are kept per cell of a coarse grid over the
+    matching view, then the strongest ``max_features`` overall.
+    """
     context.check_cancelled()
     size = source.descriptor.width, source.descriptor.height
     if mask.source_size != size:
@@ -110,12 +119,12 @@ def detect_ground_features(
     if margin_cells < 0 or max_features < 1:
         raise ValueError("Expected a non-negative margin and a positive feature limit.")
     grid = mask.grid()
-    sky = grid == SKY
-    if sky.any():
-        distance = distance_transform_cdt(~sky, metric="chessboard")
-    else:
+    ground = grid == FOREGROUND
+    if ground.all():
         distance = np.full(grid.shape, np.iinfo(np.int32).max, dtype=np.int64)
-    allowed = (grid == FOREGROUND) & (distance >= margin_cells)
+    else:
+        distance = distance_transform_cdt(ground, metric="chessboard")
+    allowed = ground & (distance >= margin_cells)
     ground_cells = int(allowed.sum())
     if not ground_cells:
         return _empty(panel, size, 0)
@@ -141,7 +150,7 @@ def detect_ground_features(
         threads = cv.getNumThreads()
         cv.setNumThreads(1)
         try:
-            view = _enhanced(thumb.pixels, thumb.valid, cv)
+            view = _enhanced(thumb.pixels, thumb.valid, cv, clahe)
             sift = cv.SIFT_create(contrastThreshold=0.018, enable_precise_upscale=True)
             found = sift.detect(view, detect_mask)
             xs = np.array([key.pt[0] for key in found], dtype=np.float64)
@@ -155,6 +164,7 @@ def detect_ground_features(
                 grid_cells(0, size[1], size[1], grid_height)[py],
                 grid_cells(0, size[0], size[0], grid_width)[px],
             ]
+            spread_w, spread_h = bounded_grid((width, height), _SPREAD_EDGE)
             chosen: list[int] = []
             cells: Counter[tuple[int, int]] = Counter()
             order = sorted(
@@ -162,7 +172,10 @@ def detect_ground_features(
                 key=lambda i: (-found[i].response, ys[i], xs[i], found[i].size, found[i].angle),
             )
             for i in order:
-                cell = int(xs[i]) // _CELL, int(ys[i]) // _CELL
+                cell = (
+                    min(int(xs[i] * spread_w / width), spread_w - 1),
+                    min(int(ys[i] * spread_h / height), spread_h - 1),
+                )
                 if cells[cell] >= _MAX_PER_CELL:
                     continue
                 cells[cell] += 1
