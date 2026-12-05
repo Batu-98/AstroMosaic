@@ -3163,3 +3163,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** `peak_shape.glint_peaks` returns the glints and whether they could be looked for (at least 20 measurable peaks); `MaskEstimate.glints_unchecked` carries it and `estimate_panel_masks` adds a "too few measurable stars to tell glints from stars; check the mask." line to `problems` for panels with a mask. `wide_peaks` is unchanged.
 - **Checked:** New `glint_peaks` test; three existing tests now expect the note on small synthetic frames. Full suite: 2 failures before the `test_project.py` fix (one new, one known `tools` import), now only the known one; 7 known collection errors. Ruff clean; mypy unchanged at 26.
 - **Next:** Plan the `project_window.py` split (F1) before S3.
+
+### 2026-12-05 - S3 plan (two-layer composition)
+
+- **Changed:** Wrote [the S3 plan](docs/superpowers/plans/2026-12-05-sky-ground-s3-composition.md): 11 tasks in two parts. Part A is the CPU path (automatic ground placement `G`, ground render inputs, two-layer tile composition with `alpha`, horizon gap fill, guided-filter edge refinement, project/CLI/export wiring, real-data acceptance with an owner gate). Part B is the GPU scene and compositor and the layer views. No code changed.
+- **Checked:** Plan checked against spec sections 6.2, 8, 9, 10 and 11 and against `mosaic.py`, `layers.py`, `gpu_scene.py`, `storage/project.py` and the S2 ground solution; no tests run.
+- **Next:** Choose the execution method, then run Part A and stop at the owner gate (Task 7) before Part B. Decisions to confirm: `G` derived at render time and not stored until S4; Q-060 for flagging masks with columns that have no boundary.
