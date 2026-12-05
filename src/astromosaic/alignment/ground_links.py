@@ -26,10 +26,15 @@ from astromosaic.pipeline.ground_stitch_features import GroundFeatures
 FloatArray = NDArray[np.float64]
 IndexArray = NDArray[np.intp]
 
-_RATIO = 0.8
-_INLIER_RADIUS_PX = 3.0
+# Gates measured on pano16-denoise (S2 real-data run, 2026-12-05). Features come from
+# a 768 px matching view, where one view pixel is about 9.6 full-resolution pixels,
+# so true ground matches spread up to about 20 px and 3 px kept too few of them.
+_RATIO = 0.85
+_INLIER_RADIUS_PX = 10.0
 _MIN_INLIERS = 12
-_MIN_SPREAD = 0.15  # of the overlap area, inside the inlier hull
+# Of the whole predicted overlap, inside the inlier hull. Ground covers only the lower
+# part of the overlap, so true adjacent links measured 0.09-0.19.
+_MIN_SPREAD = 0.05
 _MIN_HYPOTHESES = 500
 _MAX_HYPOTHESES = 20000
 _CONFIDENCE = 0.999
