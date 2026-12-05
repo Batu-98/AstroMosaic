@@ -1,0 +1,249 @@
+"""Ground alignment entry point on synthetic panels of one viewpoint with known rotations."""
+
+import copy
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+from astropy.io import fits
+from numpy.typing import NDArray
+from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.spatial.transform import Rotation
+
+from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+from astromosaic.core.job import JobContext, MosaicCancelled
+from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
+from astromosaic.geometry.camera import LensIntrinsics
+from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
+from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
+
+pytest.importorskip("cv2")
+
+LENS = LensIntrinsics(480, 320, 500.0)
+SIZE = (LENS.width, LENS.height)
+BUDGET = 256 * 1024**2
+YAWS = (0.0, 12.0, 24.0)
+
+FloatArray = NDArray[np.float64]
+
+
+def _world() -> NDArray[np.float32]:
+    """A two-scale random texture over a wide rectilinear 'world' view."""
+    rng = np.random.default_rng(5)
+    fine = gaussian_filter(rng.random((1400, 2400)), 1.5)
+    coarse = gaussian_filter(rng.random((1400, 2400)), 8.0)
+    texture = (fine - fine.min()) / np.ptp(fine) + 2 * (coarse - coarse.min()) / np.ptp(coarse)
+    result: NDArray[np.float32] = texture.astype(np.float32)
+    return result
+
+
+_WORLD_LENS = LensIntrinsics(2400, 1400, 1000.0)
+
+
+def _rotation(yaw_deg: float) -> FloatArray:
+    """Camera-to-world rotation of a horizontal pan with a slight tilt."""
+    angles = [np.radians(yaw_deg - 12.0), np.radians(0.5 * yaw_deg / 12.0)]
+    matrix: FloatArray = Rotation.from_euler("yx", angles).as_matrix()
+    return matrix
+
+
+def _render(world: NDArray[np.float32], rotation: FloatArray) -> NDArray[np.float32]:
+    y, x = np.mgrid[0 : LENS.height, 0 : LENS.width].astype(np.float64)
+    rays, valid = LENS.pixels_to_rays(x.ravel(), y.ravel())
+    wx, wy, mapped = _WORLD_LENS.rays_to_pixels(rays @ rotation.T)
+    assert valid.all() and mapped.all()
+    sampled = map_coordinates(world, [wy, wx], order=1, mode="nearest")
+    image: NDArray[np.float32] = sampled.reshape(LENS.height, LENS.width).astype(np.float32)
+    return image
+
+
+def _ground_mask(sky_rows: int = 0) -> SourceMask:
+    width, height = bounded_grid(SIZE, MASK_EDGE)
+    labels = np.full((height, width), FOREGROUND, dtype=np.uint8)
+    labels[:sky_rows] = SKY
+    return SourceMask(SIZE, labels.tobytes())
+
+
+def _write(path: Path, image: NDArray[np.float32]) -> ProjectPanel:
+    fits.writeto(path, image, overwrite=True)
+    return ProjectPanel(FileReference.capture(path))
+
+
+def _rotvec(matrix: FloatArray) -> tuple[float, float, float]:
+    values = Rotation.from_matrix(matrix).as_rotvec()
+    return float(values[0]), float(values[1]), float(values[2])
+
+
+def _aligned(project: MosaicProject, placed: dict[int, FloatArray]) -> MosaicProject:
+    """The project with an unanchored sky alignment placing ``placed`` panels in one frame."""
+    reference = min(placed)
+    frame = SolvedFrame(reference, "unanchored", LENS, (), 0, 0, None, None)
+    panels = tuple(
+        PanelPlacement("unanchored", 0, _rotvec(placed[i]))
+        if i in placed
+        else PanelPlacement("unplaced")
+        for i in range(len(project.panels))
+    )
+    solution = AlignmentSolution(project.alignment_sources_key(), (frame,), panels, "0.0.0")
+    return replace(project, alignment=solution)
+
+
+def _project(tmp_path: Path) -> tuple[MosaicProject, list[FloatArray]]:
+    """A sky panel and three ground panels; the sky alignment places panels 0 to 2."""
+    world = _world()
+    truth = [_rotation(yaw) for yaw in YAWS]
+    mask = _ground_mask(sky_rows=20)
+    sky = _write(tmp_path / "sky.fits", _render(world, truth[0])).with_role("sky")
+    ground = [
+        replace(
+            _write(tmp_path / f"ground{i}.fits", _render(world, rotation)),
+            source_mask=mask,
+            mask_state="edited",
+        )
+        for i, rotation in enumerate(truth)
+    ]
+    panels = (
+        sky,
+        ground[0].with_role("sky-ground"),
+        ground[1].with_role("sky-ground"),
+        ground[2].with_role("ground"),
+    )
+    project = MosaicProject(panels, workflow="sky-ground")
+    # The sky placed the sky panel and the two Sky + Ground panels; the Ground panel has none.
+    project = _aligned(project, {0: truth[0], 1: truth[0], 2: truth[1]})
+    return project, truth
+
+
+def _relative_deg(first: FloatArray, second: FloatArray) -> float:
+    return float(np.degrees(Rotation.from_matrix(first.T @ second).magnitude()))
+
+
+def test_ground_align_places_all_panels(tmp_path: Path) -> None:
+    project, truth = _project(tmp_path)
+    result = align_ground(project, BUDGET, JobContext())
+
+    assert isinstance(result, GroundAlignResult)
+    panels = result.solution.panels
+    assert [panel.status for panel in panels] == ["unplaced", "placed", "placed", "placed"]
+    assert panels[0].reason == "sky panel"
+    assert {panels[i].group for i in (1, 2, 3)} == {0}
+    poses = {i: Rotation.from_rotvec(panels[i].rotation_vector).as_matrix() for i in (1, 2, 3)}
+    # Relative rotations between panels match the truth (the group gauge is free).
+    for a, b in ((1, 2), (1, 3), (2, 3)):
+        solved = poses[a].T @ poses[b]
+        expected = truth[a - 1].T @ truth[b - 1]
+        assert _relative_deg(solved, expected) < 0.02
+    assert result.solution.held_out_p95_px is not None
+    assert result.solution.held_out_p95_px < 1.5
+
+    report = result.report
+    assert set(report) == {"panels", "links", "groups", "held_out_p95_px", "seconds"}
+    rows = report["panels"]
+    assert isinstance(rows, list)
+    assert [row["panel"] for row in rows] == [1, 2, 3, 4]
+    assert report["groups"] == [[2, 3, 4]]
+    links = report["links"]
+    assert isinstance(links, list) and len(links) == 3
+    assert {tuple(link["panels"]) for link in links} == {(2, 3), (2, 4), (3, 4)}
+    assert all(link["held_out"] > 0 and link["inliers"] >= 12 for link in links)
+    assert isinstance(report["seconds"], float)
+
+
+def test_sky_alignment_is_unchanged(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    snapshot = copy.deepcopy(project.alignment)
+    result = align_ground(project, BUDGET, JobContext())
+
+    assert project.alignment == snapshot
+    assert project.ground_solution is None
+    stored = replace(project, ground_solution=result.solution)
+    assert stored.current_alignment() == snapshot
+    assert stored.current_ground_solution() is result.solution
+
+
+def test_requires_a_current_sky_alignment(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    message = "Ground alignment needs a current sky alignment; align the sky first."
+    with pytest.raises(ValueError, match=message):
+        align_ground(replace(project, alignment=None), BUDGET, JobContext())
+
+    # Reordering the panels makes the saved sky alignment stale.
+    panels = project.panels
+    stale = replace(project, panels=(panels[0], panels[2], panels[1], panels[3]))
+    assert stale.alignment is not None and stale.current_alignment() is None
+    with pytest.raises(ValueError, match=message):
+        align_ground(stale, BUDGET, JobContext())
+
+
+def test_no_ground_label_is_an_error(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    sky_only = SourceMask(SIZE, bytes([SKY]) * len(_ground_mask().labels))
+    panels = tuple(
+        panel if panel.role == "sky" else replace(panel, source_mask=sky_only)
+        for panel in project.panels
+    )
+    with pytest.raises(ValueError, match="ground label"):
+        align_ground(replace(project, panels=panels), BUDGET, JobContext())
+
+
+def test_progress_and_cancellation(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    progress: list[tuple[int, int]] = []
+    job = JobContext(
+        is_cancelled=lambda: bool(progress),
+        on_progress=lambda done, total: progress.append((done, total)),
+    )
+    with pytest.raises(MosaicCancelled):
+        align_ground(project, BUDGET, job)
+    assert progress == [(1, 6)]  # three panels to detect, three pairs to match
+    assert project.ground_solution is None
+
+    progress.clear()
+    full = JobContext(on_progress=lambda done, total: progress.append((done, total)))
+    align_ground(project, BUDGET, full)
+    assert progress == [(n, 6) for n in range(1, 7)]
+
+
+def test_excluded_panels_get_their_reasons_and_the_others_place(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    world = _world()
+    attached = tmp_path / "mask.fits"
+    attached.write_bytes(b"mask placeholder")
+    fits_only = replace(
+        _write(tmp_path / "fits_only.fits", _render(world, _rotation(6.0))),
+        sky_mask=FileReference.capture(attached),
+    ).with_role("sky-ground")
+    small = LensIntrinsics(240, 160, 250.0)
+    other_size = replace(
+        _write(tmp_path / "small.fits", np.zeros((small.height, small.width), np.float32)),
+        source_mask=SourceMask(
+            (small.width, small.height), bytes([FOREGROUND]) * (small.width * small.height)
+        ),
+        mask_state="edited",
+    ).with_role("ground")
+    gone_path = tmp_path / "gone.fits"
+    gone = replace(
+        _write(gone_path, _render(world, _rotation(18.0))),
+        source_mask=_ground_mask(),
+        mask_state="edited",
+    ).with_role("ground")
+    panels = (*project.panels, fits_only, other_size, gone)
+    widened = MosaicProject(panels, workflow="sky-ground")
+    assert project.alignment is not None
+    placed = {
+        i: Rotation.from_rotvec(project.alignment.panels[i].rotation_vector).as_matrix()
+        for i in (0, 1, 2)
+    }
+    widened = _aligned(widened, placed)
+    gone_path.unlink()
+
+    result = align_ground(widened, BUDGET, JobContext())
+    rows = result.solution.panels
+    assert [row.status for row in rows[:4]] == ["unplaced", "placed", "placed", "placed"]
+    assert rows[4].status == "unplaced" and "ground label" in (rows[4].reason or "")
+    assert rows[5].status == "unplaced" and rows[5].reason == "no lens group"
+    assert rows[6].status == "unplaced" and "gone.fits" in (rows[6].reason or "")
+    report_rows = result.report["panels"]
+    assert isinstance(report_rows, list)
+    assert [row["reason"] for row in report_rows] == [row.reason for row in rows]
