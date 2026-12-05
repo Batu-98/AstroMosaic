@@ -17,6 +17,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from astromosaic.alignment.ground_solution import GroundSolution
 from astromosaic.alignment.solution import AlignmentSolution
 from astromosaic.astrometry.hints import (
     PanelOptics,
@@ -128,6 +129,8 @@ _TONAL_SCHEMA_VERSION = 14
 _GUIDES_SCHEMA_VERSION = 15
 # The Sky + Ground working mode and the automatic mask states.
 _WORKFLOW_SCHEMA_VERSION = 16
+# The ground stitch solution of the Sky + Ground workflow.
+_GROUND_SCHEMA_VERSION = 17
 _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
@@ -315,6 +318,7 @@ class MosaicProject:
     alignment: AlignmentSolution | None = None
     guides: tuple[Guide, ...] = ()
     workflow: Workflow = "simple"
+    ground_solution: GroundSolution | None = None
 
     def validate(self) -> None:
         if self.workflow not in _WORKFLOWS:
@@ -410,6 +414,41 @@ class MosaicProject:
             solution is not None
             and len(solution.panels) == len(self.panels)
             and solution.sources_key == self.alignment_sources_key()
+        ):
+            return solution
+        return None
+
+    def ground_sources_key(self) -> str:
+        """Bind a ground solution to the panel sources, roles and masks it was computed from.
+
+        Panels of the sky role contribute only their role. Other panels add their
+        mask raster (or the name and size of an attached FITS mask), so editing a
+        mask or changing a role makes the solution stale.
+        """
+        digest = sha256(b"astromosaic-ground-sources-v1\n")
+        digest.update(self.alignment_sources_key().encode())
+        for index, panel in enumerate(self.panels):
+            digest.update(f"\n{index}:{panel.role}".encode())
+            if panel.role == "sky":
+                continue
+            mask = panel.source_mask
+            if mask is not None:
+                width, height = mask.source_size
+                digest.update(f":mask:{width}x{height}:".encode())
+                digest.update(mask.labels)
+            sky_mask = panel.sky_mask
+            if sky_mask is not None:
+                name = json.dumps(sky_mask.path.name)
+                digest.update(f":fits:{name}:{sky_mask.fingerprint.size_bytes}".encode())
+        return digest.hexdigest()
+
+    def current_ground_solution(self) -> GroundSolution | None:
+        """The saved ground solution while its sources, roles and masks are unchanged."""
+        solution = self.ground_solution
+        if (
+            solution is not None
+            and len(solution.panels) == len(self.panels)
+            and solution.sources_key == self.ground_sources_key()
         ):
             return solution
         return None
@@ -1255,6 +1294,9 @@ def save_project(
         schema_version = _GUIDES_SCHEMA_VERSION
     if project.workflow != "simple" or any(p.mask_state is not None for p in project.panels):
         schema_version = _WORKFLOW_SCHEMA_VERSION
+    ground = project.current_ground_solution()
+    if ground is not None:
+        schema_version = _GROUND_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1283,6 +1325,7 @@ def save_project(
         } if schema_version >= _PHOTO_SCHEMA_VERSION else {}),
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
         **({"workflow": project.workflow} if schema_version >= _WORKFLOW_SCHEMA_VERSION else {}),
+        **({"ground_solution": ground.to_json()} if ground is not None else {}),
         **({
             "guides": [
                 {"axis": guide.axis, "position": guide.position} for guide in project.guides
@@ -1667,7 +1710,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _WORKFLOW_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _GROUND_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -1689,6 +1732,8 @@ def load_project(path: Path) -> MosaicProject:
             raise ValueError("A working mode requires project manifest version 16.")
         if workflow not in _WORKFLOWS:
             raise ValueError("Unknown working mode.")
+        if "ground_solution" in data and schema_version < _GROUND_SCHEMA_VERSION:
+            raise ValueError("A ground solution requires project manifest version 17.")
         project = MosaicProject(
             tuple(
                 _decode_panel(record, directory, schema_version)
@@ -1712,6 +1757,10 @@ def load_project(path: Path) -> MosaicProject:
             ),
             guides=_decode_guides(data.get("guides", []), schema_version),
             workflow=workflow,
+            ground_solution=(
+                GroundSolution.from_json(data["ground_solution"], len(data["panels"]))
+                if "ground_solution" in data else None
+            ),
         )
         project.validate()
         return project

@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -6,6 +7,11 @@ import pytest
 import tifffile
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 
+from astromosaic.alignment.ground_solution import (
+    GroundLinkStat,
+    GroundPlacement,
+    GroundSolution,
+)
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import SourceMask
 from astromosaic.pipeline.sky_ground import (
@@ -14,7 +20,13 @@ from astromosaic.pipeline.sky_ground import (
     estimate_panel_masks,
     needs_auto_mask,
 )
-from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
+from astromosaic.storage.project import (
+    FileReference,
+    MosaicProject,
+    ProjectPanel,
+    load_project,
+    save_project,
+)
 
 _WIDTH, _HEIGHT = 384, 250
 
@@ -162,3 +174,84 @@ def test_cancellation_stops_the_estimates(tmp_path: Path) -> None:
     )
     with pytest.raises(MosaicCancelled):
         estimate_panel_masks(project, [0], JobContext(lambda: True))
+
+def _ground_project(tmp_path: Path) -> MosaicProject:
+    mask = SourceMask((_WIDTH, _HEIGHT), bytes([1]) * (_WIDTH * _HEIGHT))
+    sky = _panel(_write_scene(tmp_path / "sky.tiff", ground=False)).with_role("sky")
+    ground_a = _panel(
+        _write_scene(tmp_path / "a.tiff", ground=True), source_mask=mask, mask_state="edited"
+    ).with_role("sky-ground")
+    ground_b = _panel(
+        _write_scene(tmp_path / "b.tiff", ground=True, seed=12), source_mask=mask,
+        mask_state="edited",
+    ).with_role("ground")
+    return MosaicProject((sky, ground_a, ground_b), workflow="sky-ground")
+
+
+def _with_ground_solution(project: MosaicProject) -> MosaicProject:
+    solution = GroundSolution(
+        project.ground_sources_key(),
+        (
+            GroundPlacement("unplaced", reason="Sky panel"),
+            GroundPlacement("placed", 0, (0.0, 0.1, -0.2), 40),
+            GroundPlacement("placed", 0, (0.01, 0.0, 0.3), 55),
+        ),
+        (GroundLinkStat(1, 2, 40, 12, 0.4, 1.1),),
+        1.1,
+        "0.0.0",
+    )
+    return replace(project, ground_solution=solution)
+
+
+def test_ground_solution_round_trips(tmp_path: Path) -> None:
+    project = _with_ground_solution(_ground_project(tmp_path))
+    path = tmp_path / "ground.astromosaic"
+    save_project(path, project)
+    assert json.loads(path.read_bytes())["version"] == 17
+    assert load_project(path).ground_solution == project.ground_solution
+
+
+def test_project_without_ground_solution_stays_version_16(tmp_path: Path) -> None:
+    path = tmp_path / "plain.astromosaic"
+    save_project(path, _ground_project(tmp_path))
+    assert json.loads(path.read_bytes())["version"] == 16
+
+
+def test_mask_edit_makes_ground_solution_stale(tmp_path: Path) -> None:
+    project = _with_ground_solution(_ground_project(tmp_path))
+    assert project.current_ground_solution() is project.ground_solution
+    edited = SourceMask((_WIDTH, _HEIGHT), bytes([2]) * (_WIDTH * _HEIGHT))
+    panels = list(project.panels)
+    panels[1] = replace(panels[1], source_mask=edited)
+    changed = replace(project, panels=tuple(panels))
+    assert changed.current_ground_solution() is None
+    assert changed.current_alignment() == project.current_alignment()
+
+
+def test_role_change_makes_ground_solution_stale(tmp_path: Path) -> None:
+    project = _with_ground_solution(_ground_project(tmp_path))
+    panels = list(project.panels)
+    panels[2] = panels[2].with_role("sky-ground")
+    assert replace(project, panels=tuple(panels)).current_ground_solution() is None
+
+
+def test_ground_solution_needs_manifest_17(tmp_path: Path) -> None:
+    project = _with_ground_solution(_ground_project(tmp_path))
+    path = tmp_path / "ground.astromosaic"
+    save_project(path, project)
+    data = json.loads(path.read_bytes())
+    data["version"] = 16
+    path.write_bytes(json.dumps(data).encode())
+    with pytest.raises(ValueError, match="version 17"):
+        load_project(path)
+
+
+def test_ground_placement_validates() -> None:
+    with pytest.raises(ValueError):
+        GroundPlacement("placed", 0, None)
+    with pytest.raises(ValueError):
+        GroundPlacement("unplaced")
+    with pytest.raises(ValueError):
+        GroundPlacement("placed", 0, (0.0, float("nan"), 0.0))
+    with pytest.raises(ValueError):
+        GroundSolution("xyz", (), (), None, "0")
