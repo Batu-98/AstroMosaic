@@ -11,11 +11,16 @@ from numpy.typing import NDArray
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.ground_links import candidate_pairs, match_ground_pair
+from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
+from astromosaic.alignment.links import PairLink
 from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
 from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
 from astromosaic.geometry.camera import LensIntrinsics
+from astromosaic.pipeline import ground_align
 from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
+from astromosaic.pipeline.ground_stitch_features import GroundFeatures, detect_ground_features
 from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
 
 pytest.importorskip("cv2")
@@ -247,3 +252,169 @@ def test_excluded_panels_get_their_reasons_and_the_others_place(tmp_path: Path) 
     report_rows = result.report["panels"]
     assert isinstance(report_rows, list)
     assert [row["reason"] for row in report_rows] == [row.reason for row in rows]
+
+
+def _euler(axes: str, *degrees: float) -> FloatArray:
+    matrix: FloatArray = Rotation.from_euler(axes, degrees, degrees=True).as_matrix()
+    return matrix
+
+
+def _sky_ground_project(
+    tmp_path: Path, placements: list[tuple[int, FloatArray]], images: list[FloatArray]
+) -> MosaicProject:
+    """A sky panel and Sky + Ground panels placed by ``placements`` as (frame, rotation).
+
+    Panel 0 is the sky panel; ``images`` gives the true rotation each panel is
+    rendered with. Each frame's reference is its lowest panel.
+    """
+    world = _world()
+    mask = _ground_mask(sky_rows=20)
+    panels = [_write(tmp_path / "sky.fits", _render(world, images[0])).with_role("sky")]
+    for i, rotation in enumerate(images[1:], start=1):
+        panel = replace(
+            _write(tmp_path / f"ground{i}.fits", _render(world, rotation)),
+            source_mask=mask,
+            mask_state="edited",
+        )
+        panels.append(panel.with_role("sky-ground"))
+    project = MosaicProject(tuple(panels), workflow="sky-ground")
+    frames = sorted({frame for frame, _ in placements})
+    solved = tuple(
+        SolvedFrame(
+            min(i for i, (f, _) in enumerate(placements) if f == frame),
+            "unanchored",
+            LENS,
+            (),
+            0,
+            0,
+            None,
+            None,
+        )
+        for frame in frames
+    )
+    rows = tuple(
+        PanelPlacement("unanchored", frame, _rotvec(rotation)) for frame, rotation in placements
+    )
+    alignment = AlignmentSolution(project.alignment_sources_key(), solved, rows, "0.0.0")
+    return replace(project, alignment=alignment)
+
+
+def _record_pairs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    tried: list[tuple[int, int]] = []
+    original = match_ground_pair
+
+    def counting(
+        left: GroundFeatures, right: GroundFeatures, *, lens: LensIntrinsics | None = None
+    ) -> PairLink:
+        tried.append((left.panel, right.panel))
+        return original(left, right, lens=lens)
+
+    monkeypatch.setattr(ground_align, "match_ground_pair", counting)
+    return tried
+
+
+def test_sky_rotations_decide_which_sky_ground_pairs_are_tried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Camera-to-frame rotations: panel 2 looks 90 degrees away from panel 1, and
+    # panel 3 looks the same way as panel 1 rolled 90 degrees about the view axis.
+    first = _euler("y", 90.0)
+    away = np.eye(3)
+    rolled = first @ _euler("z", 90.0)
+    placements = [(0, first), (0, first), (0, away), (0, rolled)]
+    images = [_rotation(0.0), _rotation(0.0), _rotation(12.0), _rotation(24.0)]
+    project = _sky_ground_project(tmp_path, placements, images)
+    tried = _record_pairs(monkeypatch)
+
+    result = align_ground(project, BUDGET, JobContext())
+
+    # Only the rolled pair overlaps (two thirds of the frame); 90 degrees apart is never tried.
+    assert tried == [(1, 3)]
+    pairs = {(link.left, link.right) for link in result.solution.links}
+    assert (1, 2) not in pairs and (2, 3) not in pairs
+    assert result.solution.panels[2].status == "unplaced"
+    # Inverted matrices (frame to camera) would turn the roll into a 90-degree
+    # tilt about the frame x axis and drop the pair, so this test catches them.
+    roles = dict.fromkeys((1, 2, 3), "sky-ground")
+    inverted = {1: first.T, 2: away.T, 3: rolled.T}
+    assert candidate_pairs([1, 2, 3], roles, inverted, LENS) == []  # type: ignore[arg-type]
+
+
+def test_panels_of_another_sky_frame_are_paired_with_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    truth = [_rotation(yaw) for yaw in YAWS]
+    # Panel 2 sits in its own sky frame; its rotation there means nothing in frame 0.
+    placements = [(0, truth[0]), (0, truth[0]), (1, _euler("y", 90.0)), (0, truth[2])]
+    project = _sky_ground_project(tmp_path, placements, [truth[0], *truth])
+    tried = _record_pairs(monkeypatch)
+
+    result = align_ground(project, BUDGET, JobContext())
+
+    assert sorted(tried) == [(1, 2), (1, 3), (2, 3)]
+    panels = result.solution.panels
+    assert [panel.status for panel in panels] == ["unplaced", "placed", "placed", "placed"]
+    assert {panels[i].group for i in (1, 2, 3)} == {0}
+    poses = {i: Rotation.from_rotvec(panels[i].rotation_vector).as_matrix() for i in (1, 2, 3)}
+    for a, b in ((1, 2), (2, 3)):
+        assert _relative_deg(poses[a].T @ poses[b], truth[a - 1].T @ truth[b - 1]) < 0.02
+
+
+def _with_prior_solution(project: MosaicProject) -> MosaicProject:
+    prior = GroundSolution(
+        project.ground_sources_key(),
+        tuple(GroundPlacement("unplaced", reason="earlier run") for _ in project.panels),
+        (),
+        None,
+        "0.0.0",
+    )
+    return replace(project, ground_solution=prior)
+
+
+def _files(root: Path) -> dict[Path, tuple[int, int]]:
+    return {
+        path: (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_cancellation_inside_detection_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _with_prior_solution(_project(tmp_path)[0])
+    before, prior, files = copy.deepcopy(project), project.ground_solution, _files(tmp_path)
+    original = detect_ground_features
+    calls: list[int] = []
+
+    def cancelling(*args: object, **kwargs: object) -> GroundFeatures:
+        calls.append(1)
+        if len(calls) == 2:
+            raise MosaicCancelled("The job was cancelled.")
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ground_align, "detect_ground_features", cancelling)
+    with pytest.raises(MosaicCancelled):
+        align_ground(project, BUDGET, JobContext())
+    assert len(calls) == 2
+    assert project.ground_solution is prior and project == before
+    assert _files(tmp_path) == files
+
+
+def test_cancellation_inside_the_pair_loop_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _with_prior_solution(_project(tmp_path)[0])
+    before, prior, files = copy.deepcopy(project), project.ground_solution, _files(tmp_path)
+    calls: list[int] = []
+
+    def cancelling(*args: object, **kwargs: object) -> PairLink:
+        calls.append(1)
+        raise MosaicCancelled("The job was cancelled.")
+
+    monkeypatch.setattr(ground_align, "match_ground_pair", cancelling)
+    with pytest.raises(MosaicCancelled):
+        align_ground(project, BUDGET, JobContext())
+    assert calls == [1]
+    assert project.ground_solution is prior and project == before
+    assert _files(tmp_path) == files
