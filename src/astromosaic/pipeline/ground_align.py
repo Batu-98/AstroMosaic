@@ -129,7 +129,7 @@ def _report(solution: GroundSolution, seconds: float) -> dict[str, object]:
             {
                 "panel": index + 1,
                 "status": placement.status,
-                "group": placement.group,
+                "group": None if placement.group is None else placement.group + 1,
                 "matches": placement.matches,
                 "reason": placement.reason,
             }
@@ -173,7 +173,7 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
     if not labelled:
         raise ValueError(NEEDS_GROUND)
     # A missing OpenCV backend fails the stage, not each panel.
-    ground_stitch_features._backend()
+    ground_stitch_features.require_backend()
 
     # One lens for the stage: that of the first labelled panel with a sky lens of its size.
     chosen: tuple[int, LensIntrinsics] | None = None

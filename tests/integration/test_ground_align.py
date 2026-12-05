@@ -148,6 +148,7 @@ def test_ground_align_places_all_panels(tmp_path: Path) -> None:
     assert isinstance(rows, list)
     assert [row["panel"] for row in rows] == [1, 2, 3, 4]
     assert report["groups"] == [[2, 3, 4]]
+    assert [row["group"] for row in rows] == [None, 1, 1, 1]
     links = report["links"]
     assert isinstance(links, list) and len(links) == 3
     assert {tuple(link["panels"]) for link in links} == {(2, 3), (2, 4), (3, 4)}

@@ -37,7 +37,7 @@ class GroundFeatures:
     ground_cells: int
 
 
-def _backend() -> ModuleType:
+def require_backend() -> ModuleType:
     try:
         backend = import_module("cv2")
         if not hasattr(backend, "SIFT_create"):
@@ -131,7 +131,7 @@ def detect_ground_features(
     if not ground_cells:
         return _empty(panel, size, 0)
 
-    cv = _backend()
+    cv = require_backend()
     edge, (width, height), reserve = _view(source, budget)
     thumb = read_thumbnail(source, edge, reserve, context, complete_support=True)
     if int(thumb.valid.sum()) < 64:

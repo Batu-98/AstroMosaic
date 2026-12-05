@@ -172,6 +172,13 @@ def _optional_number(value: object) -> float | None:
     return float(value)
 
 
+def _number(value: object) -> float:
+    number = _optional_number(value)
+    if number is None:
+        raise ValueError("Expected a number.")
+    return number
+
+
 def _decode_placement(value: object) -> GroundPlacement:
     data = _object(value)
     status, vector, reason = data["status"], data["rotation_vector"], data["reason"]
@@ -183,9 +190,9 @@ def _decode_placement(value: object) -> GroundPlacement:
         if not isinstance(vector, list) or len(vector) != 3:
             raise ValueError("The rotation vector must have three values.")
         rotation = (
-            cast(float, _optional_number(vector[0])),
-            cast(float, _optional_number(vector[1])),
-            cast(float, _optional_number(vector[2])),
+            _number(vector[0]),
+            _number(vector[1]),
+            _number(vector[2]),
         )
     return GroundPlacement(
         cast(GroundStatus, status),

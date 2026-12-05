@@ -275,6 +275,7 @@ def test_attached_sky_mask_reference_makes_ground_solution_stale(tmp_path: Path)
             project.panels[2],
         ),
     )
+    assert project.ground_solution is not None
     attached = replace(
         attached,
         ground_solution=replace(project.ground_solution, sources_key=attached.ground_sources_key()),
@@ -304,6 +305,17 @@ def test_sky_role_panel_mask_edit_keeps_ground_solution(tmp_path: Path) -> None:
     changed = replace(project, panels=(replace(sky, source_mask=edited), *project.panels[1:]))
     assert changed.panels[0].role == "sky"
     assert changed.current_ground_solution() is project.ground_solution
+
+
+def test_ground_solution_with_null_rotation_element_is_invalid(tmp_path: Path) -> None:
+    project = _with_ground_solution(_ground_project(tmp_path))
+    path = tmp_path / "ground.astromosaic"
+    save_project(path, project)
+    data = json.loads(path.read_bytes())
+    data["ground_solution"]["panels"][1]["rotation_vector"] = [None, 0, 0]
+    path.write_bytes(json.dumps(data).encode())
+    with pytest.raises(ValueError):
+        load_project(path)
 
 
 def test_ground_solution_needs_manifest_17(tmp_path: Path) -> None:
