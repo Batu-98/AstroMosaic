@@ -1,12 +1,10 @@
 """Star-shaped and wide peaks of a mask thumbnail, measured on the source pixels."""
 
-from dataclasses import dataclass
-
 import numpy as np
 import pytest
 from astropy.io.fits import Header
 
-from astromosaic.core import Region, Tile
+from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.pipeline.peak_shape import wide_peaks
 
@@ -14,16 +12,23 @@ _WIDTH, _HEIGHT = 1920, 1250  # a 384 x 250 mask grid of 5-pixel cells
 _COLUMNS, _ROWS = 384, 250
 
 
-@dataclass
-class _Descriptor:
-    width: int
-    height: int
-
-
 class _ArraySource:
     def __init__(self, pixels: np.ndarray) -> None:
         self.pixels = pixels.astype(np.float32)
-        self.descriptor = _Descriptor(pixels.shape[1], pixels.shape[0])
+        self.descriptor = PanelDescriptor(
+            fingerprint=SourceFingerprint(1, 1),
+            width=pixels.shape[1],
+            height=pixels.shape[0],
+            channel_layout="mono",
+            filter_name=None,
+            unit=None,
+            bitpix=-32,
+            bscale=1.0,
+            bzero=0.0,
+            wcs_provenance=None,
+            blank=None,
+            mask_provenance=(),
+        )
         self.header = Header()
         self.sky_mask_fingerprint = None
         self.photo_metadata = None
