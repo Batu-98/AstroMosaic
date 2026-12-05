@@ -207,6 +207,13 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
   - Candidate pairs come from predicted overlap: the sky rotations give a first guess for *Sky + Ground* panels, and for *Ground* panels all pairs are tried within the panel budget.
   - Matching uses the ratio test, then RANSAC on a pure rotation between the two panels' rays, with the lens from the sky solution.
   - A pair is accepted only above a minimum inlier count and spread, following the existing pair gates.
+  - Final values, measured on `pano16-denoise` in the S2 run (`alignment/ground_links.py`, `pipeline/ground_stitch_features.py`):
+    - Ratio test 0.85.
+    - Inlier radius 10 px at full resolution. Features come from the 768 px matching view, where one view pixel is about 9.6 px, and true matches spread up to about 20 px.
+    - At least 12 inliers.
+    - Spread of at least 0.05 of the whole predicted overlap. Ground covers only its lower part, and true adjacent links measured 0.09–0.19.
+    - At most 32 features per cell of the 12 × 8 spread grid and 2,000 per panel.
+    - 20% of each link's inliers held out of the fit.
 - **Bundle adjustment:**
   - The existing adjuster (`alignment/bundle.py`) runs on ground matches, with the lens held fixed.
   - One ground panel is the gauge reference.
