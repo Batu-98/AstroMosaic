@@ -499,7 +499,11 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
     from typing import cast
 
     from astromosaic.core.masks import PanelRole
-    from astromosaic.pipeline.sky_ground import apply_mask_estimates, estimate_panel_masks
+    from astromosaic.pipeline.sky_ground import (
+        apply_mask_estimates,
+        estimate_panel_masks,
+        is_manual_sky,
+    )
     from astromosaic.storage.project import load_project, save_project
 
     destination: Path = arguments.output
@@ -533,7 +537,7 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
         indices = [
             index
             for index, panel in enumerate(project.panels)
-            if not (panel.role == "sky" and panel.role_manual)
+            if not is_manual_sky(panel)
         ]
         estimate_job = with_render_reporting(
             job,
@@ -547,7 +551,7 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
         manual = [
             number
             for number, panel in enumerate(project.panels, start=1)
-            if panel.role == "sky" and panel.role_manual
+            if is_manual_sky(panel)
         ]
         result["problems"] = list(problems)
         result["manual_sky"] = manual

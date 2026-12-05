@@ -48,6 +48,11 @@ def detect_workflow(project: MosaicProject) -> Workflow:
     return "sky-ground" if any(panel.role != "sky" for panel in project.panels) else "simple"
 
 
+def is_manual_sky(panel: ProjectPanel) -> bool:
+    """True for a panel the user set to Sky by hand; it keeps no automatic mask."""
+    return panel.role == "sky" and panel.role_manual
+
+
 def needs_auto_mask(panel: ProjectPanel) -> bool:
     """True when the panel needs a mask and has none the user made or attached."""
     return (

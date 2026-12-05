@@ -122,6 +122,9 @@ def foreground_cells(
 ) -> NDArray[np.bool_] | None:
     """Foreground cues before dilation; None when the level is too small to judge.
 
+    The glint filter is a choice of the mask estimate; the tonal sky estimate calls this
+    without ``glints`` and counts every peak as a star.
+
     ``min_contrast`` drops structure fainter than that share of the sky level: in a
     denoised frame the Milky Way's texture rises above the low noise, while tree edges
     and lit foliage stay well above a few percent of the sky. ``glints`` are peaks too

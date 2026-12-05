@@ -3151,3 +3151,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** Review report [roles-masks-2026-12-05-qwen4.md](docs/roles-masks-2026-12-05-qwen4.md) covering the S1 section (commits `37275c3`..`52de6b0`): `peak_shape.py`, `sky_ground_mask.py`, `sky_ground.py`, the `tonal_sky` glint split, `core/masks.py`, manifest 16 in `storage/project.py`, the `set-mode`/`set-role`/`auto-masks` CLI commands and the S1 UI changes. No code changes.
 - **Checked:** 63 S1-specific tests pass (peak shape, sky/ground mask, mask preview, sky-ground project, 18 desktop tests); Ruff clean on the touched modules. Findings F1-F6: `project_window.py` at 3310 lines, the disagreement double-equality reading like agreement, `_tile_step` exceeding the budget at its floor, silent glint fallback below 20 measurable peaks, the auto-mask policy restated in CLI/UI/pipeline, minor style items.
 - **Next:** One-line fixes for F2/F3 when convenient; plan the `project_window.py` split before S3; register entry Q-059 tracks the findings.
+
+### 2026-12-05 - S1 review fixes F2/F3/F5/F6
+
+- **Changed:** `sky_ground_mask.estimate_mask` names the horizon/ground mismatch and computes the ground fraction once (F2, F6); `peak_shape._tile_step` documents its 64 px floor, `WIDE_FACTOR` is private and the Gaussian FWHM factor is a named constant (F3, F6); new `sky_ground.is_manual_sky` replaces the restated predicate in `cli/project.py` (F5); `foreground_cells` docstring says the glint filter belongs to the mask estimate (F6). No behaviour change.
+- **Checked:** 65 S1 and tonal-sky tests pass; Ruff clean; mypy unchanged at 26 errors.
+- **Next:** F4 (flag when glint suppression falls back) with the next mask-tuning pass; plan the `project_window.py` split (F1) before S3.

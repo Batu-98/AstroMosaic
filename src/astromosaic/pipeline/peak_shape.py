@@ -19,11 +19,12 @@ from astromosaic.core.job import JobContext
 from astromosaic.io import PanelSource
 
 # Tuned on pano16-denoise and panaroma1 (2026-12-05): glints are two to three times as wide as stars.
-WIDE_FACTOR = 1.6  # of the frame's typical star width
+_WIDE_FACTOR = 1.6  # of the frame's typical star width
 _MIN_CELL = 3.0  # source pixels per cell; below this a glint fits in one cell like a star
 _RADIUS = 7  # half side of the measuring window, source pixels
 _RECENTER = 4  # source pixels; how far the window may move onto a brighter pixel
 _CORE = 0.1  # share of the peak; fainter pixels are left out of the moments
+_FWHM_PER_SIGMA = 2.3548  # 2 * sqrt(2 * ln 2), the Gaussian FWHM over its sigma
 _MIN_STARS = 20  # measured peaks needed to know the frame's star width
 _REFERENCE_ROWS = 0.25  # the top of the frame, mostly sky, sets the star width
 _CLUSTER_WINDOW = 31  # cells; the sky estimate's star-free window
@@ -53,7 +54,7 @@ def _width(window: NDArray[np.float64]) -> float:
     yy = float((values * (y - my) ** 2).sum()) / total
     xy = float((values * (x - mx) * (y - my)).sum()) / total
     variance = float(np.linalg.eigvalsh(np.array([[xx, xy], [xy, yy]])).mean())
-    return 2.3548 * float(np.sqrt(max(variance, 0.0)))
+    return _FWHM_PER_SIGMA * float(np.sqrt(max(variance, 0.0)))
 
 
 def _window(pixels: NDArray[np.float64], y: int, x: int) -> NDArray[np.float64] | None:
@@ -84,6 +85,11 @@ def _centered(pixels: NDArray[np.floating], y: int, x: int) -> NDArray[np.float6
 
 
 def _tile_step(source: PanelSource, halo: int, budget: int) -> int:
+    """Tile side that fits the budget, halved from 1024 down to a floor of 64.
+
+    The floor holds whatever the budget: a smaller tile would be mostly halo, so a budget
+    too small for a 64 pixel tile is exceeded rather than refused.
+    """
     width, height = source.descriptor.width, source.descriptor.height
     step = 1024
     while step > 64:
@@ -142,7 +148,7 @@ def peak_widths(
 def wide_peaks(
     source: PanelSource, peaks: NDArray[np.bool_], budget: int, context: JobContext
 ) -> NDArray[np.bool_]:
-    """Glints: peak cells wider than ``WIDE_FACTOR`` times the frame's typical star,
+    """Glints: peak cells wider than ``_WIDE_FACTOR`` times the frame's typical star,
     where wide peaks are most of the peaks around them."""
     widths = peak_widths(source, peaks, budget, context)
     measured = np.isfinite(widths)
@@ -151,7 +157,7 @@ def wide_peaks(
     top = measured.copy()
     top[int(np.ceil(peaks.shape[0] * _REFERENCE_ROWS)) :] = False
     reference = float(np.median(widths[top if top.sum() >= _MIN_STARS else measured]))
-    wide = measured & (widths > WIDE_FACTOR * reference)
+    wide = measured & (widths > _WIDE_FACTOR * reference)
     area = float(_CLUSTER_WINDOW**2)
     near_wide = uniform_filter(wide.astype(np.float64), _CLUSTER_WINDOW, mode="constant") * area
     near_peaks = uniform_filter(peaks.astype(np.float64), _CLUSTER_WINDOW, mode="constant") * area

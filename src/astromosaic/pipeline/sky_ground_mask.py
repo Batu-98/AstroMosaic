@@ -99,7 +99,8 @@ def estimate_mask(
     horizon_suggestion, horizon = horizon_labels(thumb)
     context.check_cancelled()
     ground = ground_cells(thumb.pixels, thumb.valid, glints)
-    if ground is None or np.mean(ground) < MIN_GROUND:
+    ground_fraction = float(np.mean(ground)) if ground is not None else 0.0
+    if ground is None or ground_fraction < MIN_GROUND:
         if horizon_suggestion == "sky-only":
             return MaskEstimate("sky-only", None, "auto", 0.0)
         # The horizon sees ground the sky estimate does not: the user decides.
@@ -109,9 +110,9 @@ def estimate_mask(
         labels = np.where(horizon == SKY, SKY, FOREGROUND).astype(np.uint8)
         return MaskEstimate("mixed", SourceMask(source_size, labels.tobytes()), "review", 0.0)
     confident = horizon != 0
-    disagreement = (
-        float(np.mean((horizon[confident] == SKY) == ground[confident])) if confident.any() else 0.0
-    )
+    # Where the horizon's sky label and the ground label coincide, the two methods disagree.
+    mismatch = (horizon[confident] == SKY) == ground[confident]
+    disagreement = float(np.mean(mismatch)) if confident.any() else 0.0
     labels = np.where(ground, FOREGROUND, SKY).astype(np.uint8)
     return MaskEstimate(
         "mixed",
