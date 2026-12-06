@@ -1671,6 +1671,12 @@ def inspect_project_export(
     photo_grid: RenderSpec | None, context: JobContext,
 ) -> SkyPreflight:
     """Resolve the dimensions and channel layout without opening an output file."""
+    if photo_grid is not None and layer in ("composition", "ground") and (
+        project.workflow == "sky-ground"
+    ):
+        with _project_layer(project, layer, context, photo=True) as raster:
+            context.check_cancelled()
+            return SkyPreflight(raster.panel_count, *raster.size, raster.channels)
     if photo_grid is not None:
         return preflight_sky_mosaic(
             spec=photo_grid, context=context, intent="photo",

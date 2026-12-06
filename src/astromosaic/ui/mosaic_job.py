@@ -67,6 +67,7 @@ from astromosaic.storage.project import (
     preview_project_layer,
     propose_project_composition,
     render_project,
+    render_project_composition_photo,
     render_project_layer,
     render_project_photo,
     solve_project_panels,
@@ -319,6 +320,15 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         self.alpha_destination = alpha_destination
 
     def perform(self, context: JobContext) -> MosaicResult:
+        if self.photo_grid is not None and self.layer in ("composition", "ground"):
+            return render_project_composition_photo(
+                self.project,
+                self.destination,
+                context,
+                tone=self.photo_tone,
+                layer=self.layer,
+                alpha_destination=self.alpha_destination,
+            )
         if self.photo_grid is not None:
             return render_project_photo(
                 self.project,

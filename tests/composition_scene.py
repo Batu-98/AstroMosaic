@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+from struct import pack
 
 import numpy as np
 import tifffile
@@ -90,3 +91,35 @@ def scene_project(
         "test",
     )
     return replace(project, ground_solution=ground)
+
+
+def srgb_icc() -> bytes:
+    """A minimal matrix/TRC ICC profile with the sRGB tone curve."""
+
+    def fixed(values: tuple[float, ...]) -> bytes:
+        return pack(f">{len(values)}i", *(round(value * 65536) for value in values))
+
+    colorants = (
+        (0.43607, 0.22249, 0.01392),
+        (0.38506, 0.71689, 0.09708),
+        (0.14308, 0.06062, 0.71410),
+    )
+    curve = (
+        b"para"
+        + bytes(4)
+        + pack(">HH", 4, 0)
+        + fixed((2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045, 0, 0))
+    )
+    header = bytearray(128)
+    header[8] = 4
+    header[12:24] = b"mntrRGB XYZ "
+    header[36:40] = b"acsp"
+    tags = bytearray(pack(">I", 6))
+    offset = 128 + 4 + 6 * 12
+    payload = bytearray()
+    for channel, xyz in zip((b"r", b"g", b"b"), colorants, strict=True):
+        for tag, data in ((b"XYZ", b"XYZ " + bytes(4) + fixed(xyz)), (b"TRC", curve)):
+            tags.extend(pack(">4sII", channel + tag, offset + len(payload), len(data)))
+            payload.extend(data)
+    header[:4] = pack(">I", offset + len(payload))
+    return bytes(header + tags + payload)
