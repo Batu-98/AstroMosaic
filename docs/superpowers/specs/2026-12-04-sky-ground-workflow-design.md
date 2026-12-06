@@ -358,7 +358,7 @@ These become stages of the reorientation plan. Section 8 of that plan, which sti
   - A mask edit makes the ground solution stale.
 - **Result (2026-12-05):**
   - On `pano16-denoise` all four adjacent pairs link on ground, and the sky solution is unchanged.
-  - The held-out P95 is 11.6 px against the 1.5 px reported target, so the target is missed.
+  - The held-out P95 is 11.6 px against the 1.5 px reported target, so the target is missed. Q-055 closed on 2026-12-06 with the target dropped; the number stays reported.
   - The likely cause is the matching view resolution: one view pixel is about 9.6 px. The held-out matches also come from inliers accepted within the 10 px radius.
   - The gates were tuned on this set. S3 will show whether the ridge still doubles. [Q-055](../../../questions_open_topics.md#q-055---ground-ghosting-from-the-sidereal-drift-between-panels)
 
