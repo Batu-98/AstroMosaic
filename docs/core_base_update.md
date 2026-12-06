@@ -490,6 +490,11 @@ Requested by the owner on 2026-12-04, design approved on 2026-12-05.
   - Layer views.
   - Composition and mask exports.
 - **S4 — Fine adjustment:** dragging the ground layer, typed offsets, *Reset to automatic*, *Ground exposure*, and the CLI `set-ground-offset`.
+  - **Status (2026-12-06):** Built on branch `sg-s4-fine-adjustment` (beta 43); waiting for the owner's check and merge approval.
+  - The viewport draws the layered GPU scene; the drag runs at P95 5.7 ms on `pano16-denoise`.
+  - The offset is saved in manifest 18.
+  - The composition export is 2.6× the sky export, against the 2.0× target ([Q-060](../questions_open_topics.md#q-060---s3-open-items-composition)).
+  - Next: S5.
 - **S5 — Wrap-up:**
   - The ground tonal solve.
   - A real set with separate ground frames.

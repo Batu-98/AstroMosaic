@@ -468,3 +468,114 @@ def test_rulers_create_move_and_remove_guides(monkeypatch: pytest.MonkeyPatch) -
         assert not viewport.top_ruler.isVisible()
     finally:
         viewport.close()
+
+
+class _LayeredScene:
+    """The parts of a layered GPU scene the ground drag reads."""
+
+    layers = (0, 1)
+    ground_offset = None
+    # Level frame columns right, down and forward for a view toward RA 0, Dec 0.
+    ground_level = np.column_stack(((0.0, -1.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0)))
+    panels = ()
+
+
+def _ground_viewport(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.pipeline.mosaic import RenderSpec
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = cast(QApplication | None, QApplication.instance()) or QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    # The analytic GPU view is not needed to follow the drag state.
+    monkeypatch.setattr(SkyViewport, "can_drag_sky", property(lambda self: True))
+    viewport = SkyViewport(use_gpu=False)
+    viewport.resize(400, 320)
+    spec = RenderSpec((0.0, 0.0), (301, 201), 360.0, 0.0)
+    rgba = np.ones((201, 301, 4), dtype=np.float32)
+    rgba.setflags(write=False)
+    scene = _LayeredScene()
+    scene.ground_offset = GroundOffset()  # type: ignore[assignment]
+    frame = replace(DisplayFrame((301, 201), rgba, True), gpu_scene=scene)  # type: ignore[arg-type]
+    viewport.show()
+    viewport.set_frame(frame)
+    viewport.set_sky_grid(spec)
+    app.processEvents()
+    return viewport, spec
+
+
+def test_target_switch_routes_drag_to_ground_not_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.pipeline.ground_drag import GroundDrag
+
+    viewport, spec = _ground_viewport(monkeypatch)
+    grids: list[object] = []
+    grounds: list[GroundOffset] = []
+    viewport.grid_dragged.connect(grids.append)
+    viewport.ground_dragged.connect(grounds.append)
+    try:
+        canvas = viewport.canvas
+        start = viewport.image_rect().center().toPoint()
+        end = start + QPoint(30, -12)
+        viewport.set_drag_target("ground")
+        assert viewport.can_drag_ground
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+        QTest.mouseMove(canvas, end)
+        assert viewport.ground_dragging
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+        assert grids == [] and len(grounds) == 1
+        press = viewport._output_pixel(start.toPointF())
+        pointer = viewport._output_pixel(end.toPointF())
+        expected = GroundDrag.begin(
+            GroundOffset(), "move", press, spec, _LayeredScene.ground_level
+        )
+        assert expected is not None
+        expected.update(pointer)
+        assert grounds[0] == expected.finish()
+        assert not viewport.ground_dragging
+        # The panorama target drags the grid again.
+        viewport.set_drag_target("panorama")
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+        QTest.mouseMove(canvas, end)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+        assert len(grids) == 1 and len(grounds) == 1
+    finally:
+        viewport.close()
+
+
+def test_escape_cancels_a_ground_drag(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+
+    viewport, _ = _ground_viewport(monkeypatch)
+    grounds: list[GroundOffset] = []
+    viewport.ground_dragged.connect(grounds.append)
+    saved = GroundOffset(yaw=2.0, ev=0.5)
+    try:
+        viewport.set_ground_offset(saved)
+        viewport.set_drag_target("ground")
+        canvas = viewport.canvas
+        start = viewport.image_rect().center().toPoint()
+        QTest.mousePress(canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, start + QPoint(40, 0))
+        QTest.mouseMove(canvas, start + QPoint(0, -40))
+        assert viewport.ground_dragging
+        surface = viewport._surface
+        surface.setFocus()
+        QTest.keyPress(surface, Qt.Key.Key_Escape)
+        assert not viewport.ground_dragging
+        QTest.mouseRelease(canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, start)
+        assert grounds == []
+        assert viewport._ground_offset == saved
+    finally:
+        viewport.close()

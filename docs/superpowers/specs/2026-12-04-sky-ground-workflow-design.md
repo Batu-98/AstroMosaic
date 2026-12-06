@@ -390,6 +390,15 @@ These become stages of the reorientation plan. Section 8 of that plan, which sti
   - P95 frame time ≤ 33 ms while dragging the ground layer on `pano16-denoise`.
   - Typed and dragged offsets reproduce each other within 1e-6°.
   - CLI and desktop exports match.
+- **Result (2026-12-06, branch `sg-s4-fine-adjustment`, beta 43):** Built; waiting for the owner's check.
+  - The desktop viewport draws layered GPU scenes, and the four layer views switch without a new job.
+  - The ground offset (yaw, pitch, roll, EV) is saved in manifest 18 and turns in the panorama's level frame.
+  - On `pano16-denoise`:
+    - Ground drag P95 5.7 ms (move) and 5.8 ms (roll); panorama drag 5.1 ms.
+    - Typed and dragged offsets agree within 3.6e-14°.
+    - CLI and in-process exports of one offset are byte-identical.
+    - *Reset to automatic* gives the S3 bytes.
+  - Open: the composition takes 2.6× the sky export (target 2.0×, [Q-060](../../../questions_open_topics.md#q-060---s3-open-items-composition)).
 
 ### S5 — Ground brightness, separate ground frames and the beta
 

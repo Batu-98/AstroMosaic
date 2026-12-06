@@ -19,6 +19,12 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.ground_offset import (
+    GroundOffset,
+    apply_offset,
+    ev_gain,
+    level_frame,
+)
 from astromosaic.alignment.ground_placement import (
     GroundLayerPlacement,
     gap_band_px,
@@ -93,6 +99,7 @@ from astromosaic.pipeline.foreground import (
     align_foreground,
 )
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock
+from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_features import GroundFeatureFit, fit_ground_features
 from astromosaic.pipeline.layers import (
     ForegroundLayer,
@@ -108,12 +115,14 @@ from astromosaic.pipeline.mosaic import (
     PhotoInputs,
     PreviewFrame,
     RenderSpec,
+    _gpu_scene,
     _prepare_mosaic,
     _PreparedMosaic,
     _preview_detail,
     _preview_raster,
     _RasterPlan,
     _resolve_photo,
+    _scene_raster,
     _write_raster,
     preflight_sky_mosaic,
     preview_mosaic,
@@ -145,6 +154,10 @@ _GUIDES_SCHEMA_VERSION = 15
 _WORKFLOW_SCHEMA_VERSION = 16
 # The ground stitch solution of the Sky + Ground workflow.
 _GROUND_SCHEMA_VERSION = 17
+# The user's offset of the ground layer (S4).
+_GROUND_OFFSET_SCHEMA_VERSION = 18
+
+FloatArray = NDArray[np.float64]
 _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
@@ -333,6 +346,7 @@ class MosaicProject:
     guides: tuple[Guide, ...] = ()
     workflow: Workflow = "simple"
     ground_solution: GroundSolution | None = None
+    ground_offset: GroundOffset = GroundOffset()
 
     def validate(self) -> None:
         if self.workflow not in _WORKFLOWS:
@@ -832,6 +846,19 @@ class _GroundRender:
     project_indices: tuple[int, ...]  # project index of each ground panel, in input order
 
 
+def ground_level_frame(project: MosaicProject) -> FloatArray | None:
+    """The level frame the ground offset turns in, from the sky cameras of the largest frame.
+
+    The CPU render and the viewer's ground drag both use it, so a drag matches the export.
+    """
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    if alignment is None or frame is None:
+        return None
+    sky = alignment.render_cameras(frame)
+    return level_frame([camera.matrix for camera in sky.values()]) if sky else None
+
+
 def _verified_ground_inputs(
     project: MosaicProject,
     context: JobContext,
@@ -850,6 +877,8 @@ def _verified_ground_inputs(
         return None
     roles = {index: panel.role for index, panel in enumerate(project.panels)}
     placement = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
+    if project.ground_offset.turns:
+        placement = apply_offset(placement, project.ground_offset, ground_level_frame(project))
     candidates = [
         index
         for index in sorted(placement.rotations)
@@ -1244,15 +1273,19 @@ GROUND_STALE = "The ground solution is missing or stale; run Align."
 
 @contextmanager
 def _layer_sets(
-    project: MosaicProject, context: JobContext, *, photo: bool = False
+    project: MosaicProject, context: JobContext, *, photo: bool = False, preview: bool = False
 ) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic, _GroundRender]]:
-    """The prepared sky and ground sets of a Sky + Ground project on one output grid."""
+    """The prepared sky and ground sets of a Sky + Ground project on one output grid.
+
+    ``preview`` prepares them as the desktop sky preview does (decode cache pyramids, visual
+    photo panels), which the GPU viewer scene needs.
+    """
     sky_inputs = _verified_inputs(project, context, use_photo=photo)
     ground = _verified_ground_inputs(project, context, project.sky_indices(), use_photo=photo)
     if ground is None:
         raise ValueError(GROUND_STALE)
     band = _capped_gap_band(ground, sky_inputs["sky_masks"])
-    intent: SkyRenderIntent = "photo" if photo else "scientific"
+    intent: SkyRenderIntent = "preview" if preview else "photo" if photo else "scientific"
     with ExitStack() as stack:
         # Both sets open each Sky + Ground panel; its edge refiner is measured only once.
         with shared_refiners(context):
@@ -1278,7 +1311,8 @@ def _layer_sets(
                     **ground.inputs,
                 )
             )
-        yield sky, _share_tone(project, sky, ground_set, ground), ground
+        toned = _share_tone(project, sky, ground_set, ground)
+        yield sky, _exposed(toned, project.ground_offset), ground
 
 
 def _capped_gap_band(ground: _GroundRender, sky_masks: Mapping[int, SkyMask]) -> int:
@@ -1318,6 +1352,28 @@ def _share_tone(
         panels=[
             replace(panel, correction=correction) if correction is not None else panel
             for panel, correction in zip(ground_set.panels, corrections, strict=True)
+        ],
+    )
+
+
+def _offset_scene(
+    build: Callable[[], GpuScene | None], offset: GroundOffset, level: FloatArray | None
+) -> GpuScene | None:
+    """The layered scene tagged with the ground offset it was built with."""
+    scene = build()
+    return None if scene is None else replace(scene, ground_offset=offset, ground_level=level)
+
+
+def _exposed(ground_set: _PreparedMosaic, offset: GroundOffset) -> _PreparedMosaic:
+    """The ground set with the user's exposure change on every panel's correction."""
+    if offset.ev == 0.0:
+        return ground_set
+    gain = ev_gain(offset.ev)
+    return replace(
+        ground_set,
+        panels=[
+            replace(panel, correction=(panel.correction or PanelCorrection()).scaled(gain))
+            for panel in ground_set.panels
         ],
     )
 
@@ -1387,7 +1443,14 @@ def preview_project_layer(
     resolution_scale: int = 100,
     window: Region | None = None,
     view: LayerView = "composite",
+    gpu_scene: bool = False,
 ) -> PreviewFrame:
+    """Preview a project layer; ``gpu_scene`` also prepares the composition's GPU scene.
+
+    The scene holds both layers, so the viewer switches between layer views without a new
+    job. Other layers, detail windows and projects whose scene cannot be built keep the CPU
+    display.
+    """
     if layer == "sky":
         return preview_project(
             project, context, on_proxy, band=band, adaptive_edge=adaptive_edge,
@@ -1395,6 +1458,30 @@ def preview_project_layer(
         )
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
+
+    if gpu_scene and layer == "composition" and project.workflow == "sky-ground" and window is None:
+        with _layer_sets(project, context, photo=True, preview=True) as (sky, ground_set, ground):
+            return _preview_raster(
+                _layer_plan(sky, ground_set, ground, view),
+                context,
+                on_proxy,
+                fitted_grid=sky.spec,  # the grid the scene's analytic drags draw through
+                visual_only=sky.visual_only,
+                adaptive_edge=adaptive_edge,
+                resolution_scale=resolution_scale,
+                make_scene=partial(
+                    _offset_scene,
+                    partial(
+                        _gpu_scene,
+                        sky,
+                        _scene_raster(sky.size, adaptive_edge),
+                        context,
+                        ground=ground_set,
+                    ),
+                    project.ground_offset,
+                    ground_level_frame(project),
+                ),
+            )
 
     def preview(photo: bool) -> PreviewFrame:
         with _project_layer(project, layer, context, view=view, photo=photo) as raster:
@@ -1491,6 +1578,8 @@ def _write_composition_pair(
     destination: Path,
     alpha_destination: Path,
     context: JobContext,
+    *,
+    photo: PhotoExport | None = None,
 ) -> MosaicResult:
     """Write the composition and its alpha mask so that either both appear or neither.
 
@@ -1500,7 +1589,11 @@ def _write_composition_pair(
     destination = destination.absolute()
     staged = destination.with_name(f".astromosaic-pair-{uuid4().hex}{destination.suffix}")
     try:
-        result = _write_raster(composite, staged, context)
+        if photo is None:
+            result = _write_raster(composite, staged, context)
+        else:
+            resolved = _resolve_photo(composite, photo, context)
+            result = _write_raster(composite, staged, context, photo=resolved)
         _write_raster(alpha, alpha_destination, context)
         written = alpha_destination.stat()
         try:
@@ -1525,16 +1618,33 @@ def render_project_composition_photo(
     *,
     tone: PhotoTone | None,
     layer: Layer = "composition",
+    alpha_destination: Path | None = None,
 ) -> MosaicResult:
-    """Render the Sky + Ground composition (or its ground layer) of sRGB photo panels."""
+    """Render the Sky + Ground composition (or its ground layer) of sRGB photo panels.
+
+    ``alpha_destination`` also writes the linear ground blend weight of the composition;
+    both files appear together or neither does.
+    """
     if project.workflow != "sky-ground" or layer not in ("composition", "ground"):
         raise ValueError("A photo composition needs a Sky + Ground project.")
-    if destination.exists() or destination.is_symlink():
-        raise FileExistsError(f"The output file already exists: {destination}")
+    if alpha_destination is not None and layer != "composition":
+        raise ValueError("An alpha output needs the composition layer of a Sky + Ground project.")
+    for path in (destination, alpha_destination):
+        if path is not None and (path.exists() or path.is_symlink()):
+            raise FileExistsError(f"The output file already exists: {path}")
     with _layer_sets(project, context, photo=True) as (sky, ground_set, ground):
         raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
         # A photo TIFF holds the picture only; the contribution raster is not written.
         raster = replace(raster, seam_width=None)
+        if alpha_destination is not None:
+            return _write_composition_pair(
+                raster,
+                _layer_plan(sky, ground_set, ground, "alpha"),
+                destination,
+                alpha_destination,
+                context,
+                photo=PhotoExport(tone),
+            )
         photo = _resolve_photo(raster, PhotoExport(tone), context)
         return _write_raster(raster, destination, context, photo=photo)
 
@@ -1664,6 +1774,9 @@ def save_project(
     ground = project.current_ground_solution()
     if ground is not None:
         schema_version = _GROUND_SCHEMA_VERSION
+    offset = project.ground_offset
+    if not offset.is_zero:
+        schema_version = _GROUND_OFFSET_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1693,6 +1806,11 @@ def save_project(
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
         **({"workflow": project.workflow} if schema_version >= _WORKFLOW_SCHEMA_VERSION else {}),
         **({"ground_solution": ground.to_json()} if ground is not None else {}),
+        **({
+            "ground_offset": {
+                "yaw": offset.yaw, "pitch": offset.pitch, "roll": offset.roll, "ev": offset.ev
+            }
+        } if not offset.is_zero else {}),
         **({
             "guides": [
                 {"axis": guide.axis, "position": guide.position} for guide in project.guides
@@ -1752,6 +1870,20 @@ def _number(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(value):
         raise ValueError("Expected a finite number.")
     return float(value)
+
+
+def _decode_ground_offset(value: object) -> GroundOffset:
+    if value is None:
+        return GroundOffset()
+    record = _object(value)
+    if set(record) != {"yaw", "pitch", "roll", "ev"}:
+        raise ValueError("Invalid ground offset.")
+    return GroundOffset(
+        _number(record["yaw"]),
+        _number(record["pitch"]),
+        _number(record["roll"]),
+        _number(record["ev"]),
+    )
 
 
 def _pair(value: object) -> tuple[object, object]:
@@ -2077,7 +2209,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _GROUND_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _GROUND_OFFSET_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -2101,6 +2233,8 @@ def load_project(path: Path) -> MosaicProject:
             raise ValueError("Unknown working mode.")
         if "ground_solution" in data and schema_version < _GROUND_SCHEMA_VERSION:
             raise ValueError("A ground solution requires project manifest version 17.")
+        if "ground_offset" in data and schema_version < _GROUND_OFFSET_SCHEMA_VERSION:
+            raise ValueError("A ground offset requires project manifest version 18.")
         project = MosaicProject(
             tuple(
                 _decode_panel(record, directory, schema_version)
@@ -2128,6 +2262,7 @@ def load_project(path: Path) -> MosaicProject:
                 GroundSolution.from_json(data["ground_solution"], len(data["panels"]))
                 if "ground_solution" in data else None
             ),
+            ground_offset=_decode_ground_offset(data.get("ground_offset")),
         )
         project.validate()
         return project

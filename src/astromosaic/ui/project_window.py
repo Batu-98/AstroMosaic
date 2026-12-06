@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import read_solution_diagnostics
 from astromosaic.core import Region, SourceFingerprint
@@ -83,6 +84,7 @@ from astromosaic.ui.export_review import (
     ExportRequest,
     ExportReview,
     OutputFormat,
+    alpha_path,
 )
 from astromosaic.ui.foreground_details import ForegroundAlignmentDetails
 from astromosaic.ui.layer_view import LayerViewBar
@@ -195,6 +197,7 @@ class ProjectWindow(QMainWindow):
         beta_label = " (Beta)" if re.match(r"(?:\d+!)?[\d.]+b\d+", app_version) else ""
         self._app_title = f"AstroMosaic {app_version}{beta_label}"
         self._history = EditHistory(MosaicProject(auto_frame_preview=True))
+        self._export_alpha = False  # the last export review asked for the alpha raster
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
         self._saved = self.project
         self.project_path: Path | None = None
@@ -231,6 +234,7 @@ class ProjectWindow(QMainWindow):
         self._adaptive_timer.timeout.connect(self._refresh_adaptive_preview)
         self._close_after_job = False
         self._pending_grid: RenderSpec | None = None  # a sky drag waiting for a preview to stop
+        self._pending_ground: GroundOffset | None = None  # a ground drag waiting likewise
         self.resize(1140, 780)
         self.setMinimumWidth(630)
         self.setAcceptDrops(True)
@@ -346,6 +350,7 @@ class ProjectWindow(QMainWindow):
         self.viewport.crop_cancelled.connect(self._restore_crop_preview)
         self.viewport.outline_selected.connect(self._select_preview_panel)
         self.viewport.grid_dragged.connect(self._apply_dragged_grid)
+        self.viewport.ground_dragged.connect(self._apply_dragged_ground)
         self.viewport.guides_changed.connect(self._apply_guides)
         self._editor = QWidget(body)
         controls = QVBoxLayout(self._editor)
@@ -604,6 +609,7 @@ class ProjectWindow(QMainWindow):
         self.layer_view_bar = LayerViewBar()
         self.layer_view_bar.hide()
         self.layer_view_bar.view_changed.connect(self._layer_view_changed)
+        self.layer_view_bar.drag_target_changed.connect(self.viewport.set_drag_target)
         left_layout.addWidget(self.layer_view_bar)
         actions.addStretch()
         actions.addWidget(self.layer_box)
@@ -817,6 +823,7 @@ class ProjectWindow(QMainWindow):
 
     def _refresh(self, selected: int = -1) -> None:
         self.viewport.set_guides(self.project.guides)
+        self.viewport.set_ground_offset(self.project.ground_offset)
         self._refresh_mode()
         self.viewport.set_outline_colors(
             {panel.source.path: ROLE_COLORS[panel.role] for panel in self.project.panels}
@@ -1055,6 +1062,14 @@ class ProjectWindow(QMainWindow):
                     return False
         return True
 
+    def _update_ground_drag(self) -> None:
+        """Offer the ground drag target only on a layered GPU scene of a current solution."""
+        self.layer_view_bar.set_ground_drag_available(
+            self._layer() == "composition"
+            and self.project.current_ground_solution() is not None
+            and self.viewport.shows_layered_scene()
+        )
+
     def _layer_controls(self) -> None:
         draft = self._preview_state.crop
         cropping = draft is not None
@@ -1085,6 +1100,7 @@ class ProjectWindow(QMainWindow):
         self.layer_view_bar.setEnabled(
             idle and layered and self.project.current_ground_solution() is not None
         )
+        self._update_ground_drag()
         show_band = layer == "sky" and self.band_box.count() > 2
         self.band_label.setVisible(show_band)
         self.band_box.setVisible(show_band)
@@ -1225,6 +1241,10 @@ class ProjectWindow(QMainWindow):
         self.status.setText("")
 
     def _layer_view_changed(self) -> None:
+        view = self.layer_view_bar.view
+        self.viewport.set_layer_view(view)
+        if self._layer() == "composition" and self.viewport.shows_layered_scene():
+            return  # the GPU scene holds both layers; the view is a shader uniform
         self.layer_view_bar.set_report(None)
         self._layer_changed()
 
@@ -1890,7 +1910,10 @@ class ProjectWindow(QMainWindow):
         dialog = ProjectSettings(
             self.project,
             self,
-            preview_grid=overview.fitted_grid if overview is not None else None,
+            # A composition preview reports its grid for viewer drags, not for editing.
+            preview_grid=(
+                overview.fitted_grid if overview is not None and self._layer() == "sky" else None
+            ),
             suggested_rotation=overview.suggested_rotation if overview is not None else None,
             level=overview.level if overview is not None else None,
             input_metadata=", ".join(sorted(inputs)),
@@ -1903,9 +1926,19 @@ class ProjectWindow(QMainWindow):
                 except (OSError, ValueError, OverflowError) as error:
                     self._error("Invalid mosaic settings", error)
                     continue
-                self._commit_project(settings, "Change Mosaic Settings")
+                ground_only = settings != previous and settings == replace(
+                    previous, ground_offset=settings.ground_offset
+                )
+                label = "Adjust ground layer" if ground_only else "Change Mosaic Settings"
+                self._commit_project(settings, label)
                 self._refresh(self.panels.currentIndex().row())
-                summary = "Mosaic settings applied."
+                summary = "Ground layer adjusted." if ground_only else "Mosaic settings applied."
+                if (
+                    settings.ground_offset != previous.ground_offset
+                    and self._layer() != "sky"
+                    and not self._is_running()
+                ):
+                    self._start_preview()
                 if previous.composition is not None and self.project.composition is None:
                     summary += " Set the composition placement for the new sky grid."
                 self._report_operation(summary)
@@ -2150,7 +2183,9 @@ class ProjectWindow(QMainWindow):
     def _confirm_export_review(self, description: ExportDescription) -> OutputFormat | None:
         dialog = ExportReview(description, self)
         try:
-            return dialog.output if dialog.exec() else None
+            accepted = dialog.exec()
+            self._export_alpha = bool(accepted) and dialog.write_alpha
+            return dialog.output if accepted else None
         finally:
             dialog.deleteLater()
 
@@ -2163,6 +2198,7 @@ class ProjectWindow(QMainWindow):
             return
         revision = self._revision
         photo = job.request.photo_grid is not None
+        self._export_alpha = False
         output = self._confirm_export_review(job.result)
         if output is None:
             self._report_operation("Export review cancelled.")
@@ -2188,7 +2224,8 @@ class ProjectWindow(QMainWindow):
         if photo:
             self._export_photo_to(path)
         else:
-            self._export_to(path, job.request.layer, job.request.band)
+            alpha = alpha_path(path) if self._export_alpha and job.result.alpha else None
+            self._export_to(path, job.request.layer, job.request.band, alpha=alpha)
 
     def _export_photo_to(self, path: Path) -> None:
         overview = self._preview_state.photo_overview(self._preview_selection())
@@ -2206,9 +2243,11 @@ class ProjectWindow(QMainWindow):
             f"Preparing photo mosaic export to {path.name}…",
         )
 
-    def _export_to(self, path: Path, layer: Layer, band: str | None) -> None:
+    def _export_to(
+        self, path: Path, layer: Layer, band: str | None, *, alpha: Path | None = None
+    ) -> None:
         self._launch_job(
-            MosaicJob(self.project, path, self, layer, band=band),
+            MosaicJob(self.project, path, self, layer, band=band, alpha_destination=alpha),
             f"Preparing {layer} mosaic export to {path.name}…",
         )
 
@@ -2444,6 +2483,25 @@ class ProjectWindow(QMainWindow):
         if self._commit_project(replace(self.project, guides=guides), "Edit Guides"):
             self._refresh_history_actions()
 
+    def _apply_dragged_ground(self, offset: GroundOffset) -> None:
+        """Save the ground offset of a ground drag in the viewer and rebuild the preview."""
+        if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
+            # A preview of the old offset is outdated; apply the drag once it stops.
+            self._pending_ground = offset
+            self._cancel()
+            return
+        if self._is_running() or self._preview_state.crop is not None:
+            self.viewport.set_ground_offset(self.project.ground_offset)
+            self._report_operation("Wait for the running task to finish before moving the ground.")
+            return
+        self._commit_project(replace(self.project, ground_offset=offset), "Adjust ground layer")
+        self._refresh(self.panels.currentIndex().row())
+        self._start_preview()
+        self._report_operation(
+            f"Moved the ground layer to yaw {offset.yaw:+.2f}°, pitch {offset.pitch:+.2f}°, "
+            f"roll {offset.roll:+.2f}°."
+        )
+
     def _apply_dragged_grid(self, grid: RenderSpec) -> None:
         """Save the center and roll of a sky drag in the viewer and rebuild the preview."""
         if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
@@ -2613,7 +2671,10 @@ class ProjectWindow(QMainWindow):
             self.viewport.set_crop(crop, editing=draft is not None and self.job is None)
             if draft is None and overview is not None:
                 sky_grid = overview.fitted_grid or self.project.render
+        elif self.viewport.shows_layered_scene() and overview is not None:
+            sky_grid = overview.fitted_grid  # the GPU scene's grid, for panorama and ground drags
         self.viewport.set_sky_grid(sky_grid, overview.level if overview is not None else None)
+        self._update_ground_drag()
 
     @Slot()
     def _paint_display(self) -> None:
@@ -2952,6 +3013,14 @@ class ProjectWindow(QMainWindow):
         ):
             grid, self._pending_grid = self._pending_grid, None
             self._apply_dragged_grid(grid)
+            return
+        if (
+            self._pending_ground is not None
+            and isinstance(job, PreviewJob)
+            and not self._close_after_job
+        ):
+            offset, self._pending_ground = self._pending_ground, None
+            self._apply_dragged_ground(offset)
             return
         if self._job_revision != self._revision:
             if isinstance(job, PlateSolveJob):

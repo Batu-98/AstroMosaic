@@ -308,6 +308,7 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         band: str | None = None,
         photo_grid: RenderSpec | None = None,
         photo_tone: PhotoTone | None = None,
+        alpha_destination: Path | None = None,
     ) -> None:
         super().__init__(project, parent)
         self.destination = destination
@@ -315,6 +316,7 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         self.band = band
         self.photo_grid = photo_grid
         self.photo_tone = photo_tone
+        self.alpha_destination = alpha_destination
 
     def perform(self, context: JobContext) -> MosaicResult:
         if self.photo_grid is not None:
@@ -329,7 +331,12 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         if self.layer == "sky" and self.band is None:
             return render_project(self.project, self.destination, context)
         return render_project_layer(
-            self.project, self.layer, self.destination, context, band=self.band
+            self.project,
+            self.layer,
+            self.destination,
+            context,
+            band=self.band,
+            alpha_destination=self.alpha_destination,
         )
 
 
@@ -383,6 +390,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
                 adaptive_edge=self.adaptive_edge,
                 resolution_scale=self.resolution_scale,
                 view=selection.view,
+                gpu_scene=self.gpu_scene,
             )
         frame = normalize_preview(preview)
         context.check_cancelled()

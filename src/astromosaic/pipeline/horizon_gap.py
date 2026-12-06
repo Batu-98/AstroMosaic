@@ -24,7 +24,7 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 from astromosaic.core import PanelDescriptor, Region, Tile
 from astromosaic.core.job import JobContext
-from astromosaic.core.masks import FOREGROUND, SKY, SourceMask, grid_cells
+from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask, grid_cells
 from astromosaic.io import LabelRefiner, PanelSource
 
 MIN_SAMPLES = 400  # star-free samples needed to fit the 5-term surface (80 per term)
@@ -234,6 +234,11 @@ class GapFilledSource:
         return GapFilledSource(
             self._source, self._mask, None, 0, self._max_tile_bytes, self._refiner
         )
+
+    @property
+    def content_reach(self) -> ContentReach:
+        """The sky cells, plus the fill's reach below them and the refiner's halo."""
+        return ContentReach(self._mask, SKY, self._margin)
 
     @property
     def _margin(self) -> int:

@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pytest
@@ -19,7 +20,9 @@ from numpy.typing import NDArray
 from astromosaic.alignment.ground_placement import GroundLayerPlacement, gap_band_px
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
+from astromosaic.io import PanelSource
 from astromosaic.pipeline.composition import (
+    LayerView,
     blend_layers,
     ground_alpha,
     layered_raster,
@@ -238,3 +241,155 @@ def test_gap_fit_fallback_is_reported(
     with _prepared(scene_project(tmp_path), gap_band_px=12) as (sky, ground_set):
         report = layered_raster(sky, ground_set).layers
         assert report is not None and report.gap_fit_fallback == 3
+
+
+# --- S4a: a panel whose mask content cannot reach a tile is not read -------------------------
+
+
+class _CountingSource:
+    """A panel source that counts its tile reads."""
+
+    def __init__(self, source: object, reads: list[Region]) -> None:
+        self._source = source
+        self._reads = reads
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._source, name)
+
+    def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
+        self._reads.append(region)
+        return cast(PanelSource, self._source).read_tile(region, halo=halo)
+
+
+def _counted(prepared: _PreparedMosaic, reads: list[Region]) -> _PreparedMosaic:
+    return replace(
+        prepared,
+        panels=[
+            replace(
+                panel,
+                source=cast(PanelSource, _CountingSource(panel.source, reads)),
+                plain=(
+                    None
+                    if panel.plain is None
+                    else cast(PanelSource, _CountingSource(panel.plain, reads))
+                ),
+            )
+            for panel in prepared.panels
+        ],
+    )
+
+
+def test_tiles_read_only_panels_whose_mask_content_reaches_them(tmp_path: Path) -> None:
+    project = scene_project(tmp_path, drift_deg=DRIFT_DEG)
+    band = gap_band_px(_placement(project), LENS.focal_px)
+    with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, ground_set):
+        reads: list[Region] = []
+        ground_set = _counted(ground_set, reads)
+        budget = _WorkingBudget(sky.spec.working_bytes)
+        width, height = sky.size
+        # The ridge lies near the bottom of this grid: the top strip is far above the ground.
+        above = ground_set.try_tile(Region(0, 0, width, 24), (1.0, 1.0), budget, JobContext())
+        assert above is not None and not above.tile.valid.any()
+        assert reads == []  # no ground panel is read for a strip its ground cannot reach
+        ridge = Region(0, height - 24, width, 24)
+        below = ground_set.try_tile(ridge, (1.0, 1.0), budget, JobContext())
+        assert below is not None and below.tile.valid.any() and reads
+
+
+def test_skipping_unreachable_panels_keeps_every_view_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.pipeline import mosaic
+
+    project = scene_project(tmp_path, drift_deg=DRIFT_DEG)
+    band = gap_band_px(_placement(project), LENS.focal_px)
+    views: tuple[LayerView, ...] = ("composite", "sky", "ground", "horizon-check", "alpha")
+
+    def render(raster: _RasterPlan) -> tuple[FloatArray, NDArray[np.uint8]]:
+        width, height = raster.size
+        image = np.full((height, width), np.nan)
+        codes = np.zeros((height, width), dtype=np.uint8)
+        for rendered in raster.tiles(width, height, _WorkingBudget(raster.spec.working_bytes),
+                                     JobContext()):
+            tile = rendered.tile
+            image[tile.region.slices] = np.where(tile.valid, tile.pixels, np.nan)
+            if rendered.contributions is not None:
+                codes[tile.region.slices] = rendered.contributions
+        return image, codes
+
+    with _prepared(project, gap_band_px=band, refine_edges=True) as prepared:
+        fast = {view: render(layered_raster(*prepared, view=view)) for view in views}
+        monkeypatch.setattr(mosaic, "_SKIP_UNREACHED_PANELS", False)
+        slow = {view: render(layered_raster(*prepared, view=view)) for view in views}
+    for view in views:
+        assert np.array_equal(fast[view][0], slow[view][0], equal_nan=True), view
+        assert np.array_equal(fast[view][1], slow[view][1]), view
+
+
+def test_plain_coverage_render_matches_the_full_plain_validity(tmp_path: Path) -> None:
+    project = scene_project(tmp_path, drift_deg=DRIFT_DEG)
+    band = gap_band_px(_placement(project), LENS.focal_px)
+    with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, _):
+        width, height = sky.size
+        budget = _WorkingBudget(sky.spec.working_bytes)
+        for top in range(0, height, 64):
+            for left in range(0, width, 128):
+                region = Region(left, top, min(128, width - left), min(64, height - top))
+                full = sky.try_tile(region, (1.0, 1.0), budget, JobContext(), plain=True)
+                cover = sky.try_tile(
+                    region, (1.0, 1.0), budget, JobContext(), plain=True, coverage_only=True
+                )
+                assert full is not None and cover is not None
+                assert np.array_equal(full.tile.valid, cover.tile.valid), region
+
+
+def test_gap_models_fit_in_parallel_equal_the_serial_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.pipeline import mosaic
+    from astromosaic.pipeline.horizon_gap import GapFilledSource
+
+    project = scene_project(tmp_path, drift_deg=DRIFT_DEG)
+    band = gap_band_px(_placement(project), LENS.focal_px)
+
+    def models() -> list[tuple[object, ...]]:
+        with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, _):
+            sources = [panel.source for panel in sky.panels]
+            assert all(isinstance(source, GapFilledSource) for source in sources)
+            fitted = [cast(GapFilledSource, source)._model for source in sources]
+            return [
+                (model.coefficients.tobytes(), model.sigma.tobytes(), model.fallback)
+                for model in fitted
+                if model is not None and model.coefficients is not None
+            ]
+
+    monkeypatch.setattr(mosaic, "_GAP_FIT_WORKERS", 1)
+    serial = models()
+    assert len(serial) == 3  # every Sky + Ground panel got a fitted surface
+    monkeypatch.setattr(mosaic, "_GAP_FIT_WORKERS", 4)
+    assert models() == serial
+
+
+def test_gap_fit_that_misses_its_share_refits_with_the_whole_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fit that fits the whole budget never fails because other fits run beside it."""
+    from astromosaic.pipeline import mosaic
+
+    project = scene_project(tmp_path, drift_deg=DRIFT_DEG)
+    band = gap_band_px(_placement(project), LENS.focal_px)
+    from astromosaic.pipeline.horizon_gap import fit_gap_model as fit
+
+    full: list[int] = []
+
+    def needs_the_whole_budget(source, mask, band_px, budget, context):  # type: ignore[no-untyped-def]
+        if full and budget < full[0]:
+            raise ValueError("The horizon gap fit samples exceed the configured byte budget.")
+        return fit(source, mask, band_px, budget, context)
+
+    monkeypatch.setattr(mosaic, "fit_gap_model", needs_the_whole_budget)
+    monkeypatch.setattr(mosaic, "_GAP_FIT_WORKERS", 4)
+    with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, _):
+        full.append(sky.spec.working_bytes)
+    with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, _):
+        assert sky.panels

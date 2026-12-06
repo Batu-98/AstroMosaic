@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.core import Region
 from astromosaic.core.masks import ForegroundTag
@@ -292,7 +293,79 @@ class ProjectSettings(_SettingsDialog):
         photo.addRow("Standard terms", terms)
         self.photo_brightness.currentIndexChanged.connect(self._update_tonal_terms)
         self._update_tonal_terms()
+        self._add_ground_layer()
         self.buttons()
+
+    def _add_ground_layer(self) -> None:
+        """The Layers tab: the ground layer's offset from its automatic placement (S4)."""
+        form = self.tab_form("Layers")
+        page = form.parentWidget()
+        assert page is not None
+        self.ground_layer: QWidget = page
+        offset = self.project.ground_offset
+        self.ground_angles: dict[str, QDoubleSpinBox] = {}
+        # Saved value and the rounded value its field shows: an untouched field keeps the
+        # saved value, so a finer dragged angle or an EV beyond the field survives an OK.
+        self._ground_kept: dict[str, tuple[float, float]] = {}
+        for name, tip in (
+            ("Yaw", "Moves the ground right (positive) or left."),
+            ("Pitch", "Moves the ground up (positive) or down."),
+            ("Roll", "Turns the ground counterclockwise (positive) or clockwise."),
+        ):
+            box = self._ground_box(-180.0, 180.0, "°", tip)
+            box.setWrapping(True)
+            box.setAccessibleName(f"Ground {name.lower()}")
+            box.setValue(getattr(offset, name.lower()))
+            form.addRow(f"Ground {name.lower()}", box)
+            self.ground_angles[name.lower()] = box
+            self._ground_kept[name.lower()] = (getattr(offset, name.lower()), box.value())
+        self.ground_ev = self._ground_box(-6.0, 6.0, " EV", "Brightens or darkens the ground layer.")
+        self.ground_ev.setAccessibleName("Ground exposure")
+        self.ground_ev.setValue(offset.ev)
+        self._ground_kept["ev"] = (offset.ev, self.ground_ev.value())
+        form.addRow("Ground exposure", self.ground_ev)
+        self.reset_ground = QPushButton("Reset to automatic")
+        self.reset_ground.setToolTip("Return the ground to its automatic placement and exposure.")
+        self.reset_ground.clicked.connect(self._reset_ground)
+        form.addRow(self.reset_ground)
+        available = (
+            self.project.workflow == "sky-ground"
+            and self.project.current_ground_solution() is not None
+        )
+        self.ground_layer.setEnabled(available)
+        if not available:
+            note = QLabel("Run Align in Sky + Ground mode to place the ground layer.")
+            note.setWordWrap(True)
+            form.addRow(note)
+
+    def _ground_box(self, low: float, high: float, suffix: str, tip: str) -> QDoubleSpinBox:
+        box = QDoubleSpinBox()
+        box.setLocale(self.locale())
+        box.setRange(low, high)
+        box.setDecimals(2)
+        box.setSingleStep(0.01)
+        box.setSuffix(suffix)
+        box.setToolTip(tip)
+        return box
+
+    def _reset_ground(self) -> None:
+        for box in (*self.ground_angles.values(), self.ground_ev):
+            box.setValue(0.0)
+        self._ground_kept = dict.fromkeys(self._ground_kept, (0.0, 0.0))
+
+    def ground_offset(self) -> GroundOffset:
+        """The offset in the Layers fields; the saved one when the fields are unavailable."""
+        if not self.ground_layer.isEnabled():
+            return self.project.ground_offset
+        boxes = {**self.ground_angles, "ev": self.ground_ev}
+
+        def value(name: str) -> float:
+            saved, shown = self._ground_kept[name]
+            typed = boxes[name].value()
+            return saved if typed == shown else typed
+
+        typed = GroundOffset(value("yaw"), value("pitch"), value("roll"), value("ev"))
+        return self.project.ground_offset if typed == self.project.ground_offset else typed.normalized()
 
     def _add_view_angles(self) -> None:
         """Yaw, pitch and roll from the panorama's level pose, kept in step with the grid."""
@@ -456,6 +529,7 @@ class ProjectSettings(_SettingsDialog):
                 self.photo_gradient.isChecked(),
             ),
             composition=self.project.composition if spec == previous else None,
+            ground_offset=self.ground_offset(),
         )
         project.validate()
         return project

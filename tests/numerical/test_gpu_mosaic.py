@@ -847,3 +847,71 @@ def test_star_centroids_agree_within_0_05_px_in_tan_zea_and_car(
         reference = reference.copy()
         reference[max(row - 10, 0) : row + 11, max(column - 10, 0) : column + 11] = 0.0
     assert peaks >= 1
+
+
+def _screen_agreement(
+    viewport: SkyViewport, view: OpenGLPreview, frame: DisplayFrame
+) -> tuple[int, int]:
+    """Interior frame pixels compared with the screen, and how many differ by more than 6."""
+    from astromosaic.display import stretch_rgba
+
+    for _ in range(5):
+        QApplication.processEvents()
+    image = view.grabFramebuffer()
+    rect = viewport.image_rect()
+    expected = stretch_rgba(frame, viewport.midtones.value() / 100, preserve_tone=True)
+    ratio = image.width() / view.width()
+    width, height = frame.size
+    inside = binary_erosion(frame.rgba[..., 3] > 0, iterations=3)
+    checked = off = 0
+    for row, col in zip(*np.nonzero(inside), strict=True):
+        if col % 3:
+            continue
+        x = (rect.x() + rect.width() * (col + 0.5) / width) * ratio
+        y = (rect.y() + rect.height() * (row + 0.5) / height) * ratio
+        color = image.pixelColor(int(x), int(y))
+        actual = np.array((color.red(), color.green(), color.blue()))
+        checked += 1
+        off += int(np.abs(actual - expected[row, col, :3].astype(int)).max() > 6)
+    return checked, off
+
+
+@pytest.mark.parametrize("view", ["composite", "sky", "ground", "horizon-check"])
+def test_viewport_paints_each_layer_view_of_a_layered_scene(
+    compositor: GpuMosaicCompositor, tmp_path: Path, view: str
+) -> None:
+    from composition_scene import scene_project
+
+    from astromosaic.core.job import JobContext
+    from astromosaic.display import normalize_preview
+    from astromosaic.storage.project import preview_project_layer
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    if not isinstance(QGuiApplication.instance(), QApplication):
+        pytest.skip("Widgets need a QApplication.")
+    project = scene_project(tmp_path)
+    preview = preview_project_layer(
+        project, "composition", JobContext(), gpu_scene=True, view=view  # type: ignore[arg-type]
+    )
+    frame = normalize_preview(preview)
+    assert frame.gpu_scene is not None and 1 in frame.gpu_scene.layers
+    viewport = SkyViewport(use_gpu=True)
+    viewport.resize(900, 640)
+    screens = QGuiApplication.screens()
+    if len(screens) > 1:
+        viewport.move(screens[1].availableGeometry().topLeft())
+    try:
+        viewport.show()
+        viewport.set_layer_view(view)  # type: ignore[arg-type]
+        viewport.set_frame(frame)
+        gl = viewport.gpu_view
+        assert gl is not None
+        checked, off = _screen_agreement(viewport, gl, frame)
+        # The screen samples between frame pixel centers, so a few pixels at a panel edge or
+        # at the ridge (a 10 to 20 step, stretched) differ; the layer itself must agree.
+        assert checked > 300 and off <= 0.01 * checked, (checked, off)
+        assert gl.scene_active
+    finally:
+        viewport.close()
+        viewport.release_opengl()
+        viewport.deleteLater()

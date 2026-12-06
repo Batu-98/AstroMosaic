@@ -23,7 +23,7 @@ from astromosaic.core import Region, SourceFingerprint, Tile
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT
 from astromosaic.core.job import JobContext as JobContext
 from astromosaic.core.job import MosaicCancelled as MosaicCancelled
-from astromosaic.core.masks import FOREGROUND, SKY, SourceMask
+from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask
 from astromosaic.core.resources import cpu_workers, default_working_bytes
 from astromosaic.geometry import (
     PanelGeometry,
@@ -74,7 +74,7 @@ from astromosaic.pipeline.gpu_scene import (
     GpuScene,
     PanelWarp,
 )
-from astromosaic.pipeline.horizon_gap import GapFilledSource, fit_gap_model
+from astromosaic.pipeline.horizon_gap import GapFilledSource, GapModel, fit_gap_model
 from astromosaic.pipeline.photo_color import PhotoTileSource
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport
 from astromosaic.pipeline.photo_preparation import PhotoInputs as PhotoInputs
@@ -98,6 +98,7 @@ from astromosaic.resampling import (
     SamplingWindow,
     sample_panel,
     source_window,
+    supported,
 )
 
 MIB = 1024**2
@@ -303,6 +304,8 @@ class _Panel:
     # ``source`` (photo decode, decode cache), so a render can tell the fill apart.
     plain: PanelSource | None = None
     reader: object | None = None  # the file reader ``source`` and ``plain`` share; one lock
+    # Where the masked source can return valid pixels; a tile out of its reach is not read.
+    reach: ContentReach | None = None
 
 
 def _footprint_reservation(panels: int, working_bytes: int) -> int:
@@ -544,6 +547,83 @@ class _WorkingBudget:
         return True
 
 
+_GAP_FIT_WORKERS = 4  # horizon gap models fitted at once; each gets a share of the budget
+
+
+def _gap_fit_indices(
+    count: int, sky_masks: Mapping[int, SkyMask], gap_band_px: int
+) -> list[int]:
+    """The panels whose sky layer gets a horizon gap fill: a sky mask with sky and ground."""
+    if gap_band_px <= 0:
+        return []
+    return [
+        index
+        for index in range(count)
+        if isinstance(mask := sky_masks.get(index), SourceMask)
+        and SKY in mask.labels
+        and FOREGROUND in mask.labels
+    ]
+
+
+def _fit_gap_models(
+    paths: Sequence[Path],
+    sky_masks: Mapping[int, SkyMask],
+    gap_band_px: int,
+    working_bytes: int,
+    keep_icc: bool,
+    inputs: ExitStack,
+    context: JobContext,
+) -> dict[int, tuple[PanelSource, GapModel | None]]:
+    """Open the gap-filled panels and fit their gap models, several panels at a time.
+
+    Each fit reads only its own file; the working budget is shared out between the fits
+    that run together. A fit whose samples exceed its share is fitted again afterwards with
+    the whole budget, so neither the models nor a budget failure depend on the workers.
+    """
+    indices = _gap_fit_indices(len(paths), sky_masks, gap_band_px)
+    if not indices:
+        return {}
+    raws: dict[int, PanelSource] = {}
+    for index in indices:
+        context.check_cancelled()
+        try:
+            raws[index] = inputs.enter_context(
+                open_panel(paths[index], max_tile_bytes=working_bytes, keep_icc=keep_icc)
+            )
+        except ValueError as error:
+            raise ValueError(f"Input panel {index + 1}: {error}") from error
+    workers = max(1, min(_GAP_FIT_WORKERS, len(indices)))
+    budget = working_bytes // workers
+
+    def fit(index: int, share: int) -> GapModel | None:
+        mask = sky_masks[index]
+        assert isinstance(mask, SourceMask)
+        try:
+            return fit_gap_model(raws[index], mask, gap_band_px, share, context)
+        except ValueError as error:
+            raise ValueError(f"Input panel {index + 1}: {error}") from error
+
+    def shared(index: int) -> GapModel | None | ValueError:
+        try:
+            return fit(index, budget)
+        except ValueError as error:
+            return error  # fitted again below with the whole budget
+
+    if workers == 1:
+        models = [fit(index, working_bytes) for index in indices]
+    else:
+        with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-gap-fit") as pool:
+            tried = list(pool.map(shared, indices))
+        models = [
+            fit(index, working_bytes) if isinstance(model, ValueError) else model
+            for index, model in zip(indices, tried, strict=True)
+        ]
+    return {index: (raws[index], model) for index, model in zip(indices, models, strict=True)}
+
+
+_SKIP_UNREACHED_PANELS = True  # tests switch it off to compare against reading every panel
+
+
 def _try_tile[P: _RasterPanel](
     region: Region,
     panels: Iterable[P],
@@ -553,7 +633,13 @@ def _try_tile[P: _RasterPanel](
     channels: int,
     *,
     visual: bool = False,
+    coverage_only: bool = False,
 ) -> _RenderedTile | None:
+    """Blend the panels' samples over ``region``; None when the budget is exhausted.
+
+    ``coverage_only`` finds only which pixels are valid: the same reads and weights, without
+    sampling, correcting or blending the pixel values, which stay NaN.
+    """
     count = region.width * region.height
     output_bytes = _TILE_FIXED_BYTES + count * (_OUTPUT_BYTES_PER_PIXEL + 64 * (channels - 1))
     if not budget.reserve(output_bytes):
@@ -580,6 +666,9 @@ def _try_tile[P: _RasterPanel](
         map_s += mark - started
         if window is None:
             continue
+        reach: ContentReach | None = getattr(panel, "reach", None)
+        if _SKIP_UNREACHED_PANELS and reach is not None and not reach.touches(window.region):
+            continue  # its mask gives no valid pixel in this window
         try:
             sampled = None
             level = _pyramid_level(panel.source, window, px, py)
@@ -591,7 +680,11 @@ def _try_tile[P: _RasterPanel](
                     return None
                 section = level.read(reduced.region)
                 read_s, mark = read_s + perf_counter() - mark, perf_counter()
-                sampled = sample_panel(section, reduced, visual=visual)
+                sampled = (
+                    (supported(section, reduced, visual=visual), None)
+                    if coverage_only
+                    else sample_panel(section, reduced, visual=visual)
+                )
                 del section
             if sampled is None:
                 reserved_bytes = output_bytes + panel.source.tile_bytes(window.region)
@@ -600,13 +693,17 @@ def _try_tile[P: _RasterPanel](
                 with _read_lock(panel.source, getattr(panel, "reader", None)):
                     tile = panel.source.read_tile(window.region)
                 read_s, mark = read_s + perf_counter() - mark, perf_counter()
-                sampled = sample_panel(tile, window, visual=visual)
+                sampled = (
+                    (supported(tile, window, visual=visual), None)
+                    if coverage_only
+                    else sample_panel(tile, window, visual=visual)
+                )
                 del tile
         except (OSError, ValueError) as error:
             raise ValueError(f"{panel.name}: {error}") from error
         sample_s, mark = sample_s + perf_counter() - mark, perf_counter()
         indices, values = sampled
-        if correction is not None:
+        if values is not None and correction is not None:
             correction.apply(values, px[indices], py[indices], descriptor.width, descriptor.height)
 
         weight: float | NDArray[np.float64] = panel.weight
@@ -618,10 +715,11 @@ def _try_tile[P: _RasterPanel](
         scale = np.maximum(weight_scale[indices], weight)
         previous = (weight_scale[indices] / scale).astype(numerator.dtype)
         current = (weight / scale).astype(numerator.dtype)
-        numerator[indices] = (
-            numerator[indices] * previous[:, None]
-            + values.reshape(indices.size, channels) * current[:, None]
-        )
+        if values is not None:
+            numerator[indices] = (
+                numerator[indices] * previous[:, None]
+                + values.reshape(indices.size, channels) * current[:, None]
+            )
         denominator[indices] = denominator[indices] * previous + current
         weight_scale[indices] = scale
         blend_s += perf_counter() - mark
@@ -630,10 +728,11 @@ def _try_tile[P: _RasterPanel](
     valid = denominator > 0
     pixels = np.full(numerator.shape, np.nan, dtype=np.float32)
     channel_valid = valid[:, None]
-    with np.errstate(over="ignore", invalid="ignore"):
-        np.divide(numerator, denominator[:, None], out=pixels, where=channel_valid)
-    if np.any(channel_valid & ~np.isfinite(pixels)):
-        raise ValueError("A corrected mosaic sample exceeds the supported float32 range.")
+    if not coverage_only:
+        with np.errstate(over="ignore", invalid="ignore"):
+            np.divide(numerator, denominator[:, None], out=pixels, where=channel_valid)
+        if np.any(channel_valid & ~np.isfinite(pixels)):
+            raise ValueError("A corrected mosaic sample exceeds the supported float32 range.")
     shape = (region.height, region.width)
     pixel_shape = shape if channels == 1 else (*shape, channels)
     blend_s += perf_counter() - started
@@ -1068,6 +1167,7 @@ class _PreparedMosaic:
         origin: tuple[int, int] = (0, 0),
         sky_height: int | None = None,
         plain: bool = False,
+        coverage_only: bool = False,
     ) -> _RenderedTile | None:
         candidates: Iterable[_Panel] = self.panels
         if plain:  # the sky pixels without the horizon gap fill
@@ -1124,6 +1224,7 @@ class _PreparedMosaic:
             self.channels,
             # OpenCV rounds positions to 1/32 px, so only photo previews use it.
             visual=self.visual_only and self.preview,
+            coverage_only=coverage_only,
         )
 
     def raster(self) -> _RasterPlan:
@@ -1221,6 +1322,9 @@ def _open_sky_mosaic(
         if destination.exists() or destination.is_symlink():
             raise FileExistsError(f"The output file already exists: {destination}")
     with ExitStack() as inputs:
+        fitted = _fit_gap_models(
+            paths, sky_masks, gap_band_px, spec.working_bytes, visual_allowed, inputs, context
+        )
         panels = []
         for index, (path, weight) in enumerate(zip(paths, weights, strict=True)):
             context.check_cancelled()
@@ -1239,15 +1343,17 @@ def _open_sky_mosaic(
                     # A Sky + Ground panel reads through its mask: refined edges for both
                     # layers, and for the sky layer the gap fill below its boundary.
                     assert content is not None
-                    raw = inputs.enter_context(
-                        open_panel(path, max_tile_bytes=spec.working_bytes, keep_icc=visual_allowed)
+                    raw, model = fitted.get(index) or (
+                        inputs.enter_context(
+                            open_panel(
+                                path, max_tile_bytes=spec.working_bytes, keep_icc=visual_allowed
+                            )
+                        ),
+                        None,
                     )
                     refiner = EdgeRefiner.for_panel(raw, content) if refine_edges else None
                     if gap:
                         assert isinstance(sky_mask, SourceMask)
-                        model = fit_gap_model(
-                            raw, sky_mask, gap_band_px, spec.working_bytes, context
-                        )
                         source = GapFilledSource(
                             raw, sky_mask, model, gap_band_px, spec.working_bytes, refiner
                         )
@@ -1298,7 +1404,10 @@ def _open_sky_mosaic(
             except ValueError as error:
                 name = f" ({path.name})" if visual_allowed or auto_frame else ""
                 raise ValueError(f"Input panel {index + 1}{name}: {error}{detail}") from error
-            panel = _Panel(path.name, source, geometry, weight, provenance, rms_arcsec=rms_arcsec)
+            panel = _Panel(
+                path.name, source, geometry, weight, provenance, rms_arcsec=rms_arcsec,
+                reach=getattr(source, "content_reach", None),
+            )
             if isinstance(source, GapFilledSource):
                 panel = replace(panel, plain=source.plain, reader=source.lock_key)
             panels.append(panel)

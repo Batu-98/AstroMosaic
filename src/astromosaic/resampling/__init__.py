@@ -75,6 +75,16 @@ def sample_panel(
     return sample(tile, window)
 
 
+def supported(tile: Tile, window: SamplingWindow, *, visual: bool = False) -> NDArray[np.intp]:
+    """The output indices that ``sample_panel`` would return, without sampling the pixels."""
+    if visual:
+        return sample_panel(tile, window, visual=True)[0]
+    support = map_coordinates(
+        tile.valid, window.coordinates, order=1, output=np.float64, prefilter=False
+    )
+    return cast(NDArray[np.intp], window.indices[support >= 1 - _SUPPORT_TOLERANCE])
+
+
 def sample(tile: Tile, window: SamplingWindow) -> _Samples:
     support = map_coordinates(
         tile.valid, window.coordinates, order=1, output=np.float64, prefilter=False

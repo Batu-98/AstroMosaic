@@ -751,10 +751,22 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-060 - S3 open items (composition)
 
-- **Status / priority** Open / P2
+- **Status / priority** Open / P2 (items 2–6 resolved in S4; item 1 remains)
 - **Opened / updated** 2026-12-05 / 2026-12-06
 - **Affected workflow** Sky + Ground composition exports and previews.
+- **S4 update (2026-12-06, branch `sg-s4-fine-adjustment`):**
+  - (2) Time: the photo composition export of `pano16-denoise` went from 3.39× to 2.59× the sky export (sky 3.15 s, composition 8.18 s; target 2.0×).
+    - Ground panels are skipped for tiles their masks cannot reach.
+    - The plain render is coverage-only.
+    - Gap models are fitted in parallel.
+    - What remains: the gap fit reads the raw TIFFs (about 1.2 s), and the write phase alone is 2.07×.
+    - **Owner decision (2026-12-06):** 2.59× is accepted; no gap-model cache. Item 2 is resolved.
+  - (4) Resolved: the desktop viewport draws the layered GPU scene and switches the layer views without a job.
+  - (5) Resolved: `export-photo --alpha-output`, and an alpha checkbox for linear composition exports in the desktop.
+  - (6) Resolved: `G` stays derived, and the user's offset is saved (manifest 18).
+  - (1) Unchanged: *Review* flags for masks without a boundary.
 - **Impact and evidence** (1) Columns without a sky/ground boundary keep the hard labels; flagging such masks *Review* (spec 6.2) is not built. (2) The composition took 7x (166 s against 24 s) to 58x (rerun with a cache rebuild) the sky export time on `pano16-denoise`, against a 1.6x target. The 2026-12-06 review pass cut the gap-fill compute 3-5x on synthetic panels with identical output; the real-data time is not re-measured. (3) Resolved 2026-12-06: `LayerReport.filled_px`, `max_gap_px` and the fit fallback count now read correctly in photo and preview modes (the plain sky render is kept beside the wrapped source). (4) The interactive GPU viewport does not show layered scenes; the GPU compositor is verified offscreen only, and the desktop preview uses the CPU path. (5) The alpha export has no desktop checkbox and the CLI has no flag for a photo composition export. (6) `G` is derived at render time and not saved (manifest unchanged).
 - **Current assumption** Product first (owner decision: product over scientific gates): the owner accepted the visual result; speed and the items above follow.
-- **Next action / responsibility** S4 (drag target, typed offset, *Ground exposure*) first; profile the composition time after it; wire the layered GPU scene into the viewport.
-- **Closure condition** Composition within 2x of the sky export time, GPU viewport shows the layer views, statistics correct in photo mode.
+- **S4 final review minors (deferred):** EV has no upper bound (`--ev 1100` saves, then the export fails with "Result too large"); a hand-edited manifest offset such as yaw 360 is not normalized on load; a GPU layer-view switch can leave a stale CPU frame and layer report if the GPU later falls back; an existing `<file>-alpha.tif` fails the desktop export only after review; composition statistics in the GPU path (S4a item 3) have no test.
+- **Next action / responsibility** S4 is merged into `main` (owner approval 2026-12-06). Fix the deferred minors in a small follow-up; build item 1 (*Review* flags) with a later stage.
+- **Closure condition** *Review* flags for masks without a boundary, and the deferred S4 minors fixed. (The 2x time target was relaxed to the accepted 2.59x.)

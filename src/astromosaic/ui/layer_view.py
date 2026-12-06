@@ -17,10 +17,15 @@ VIEWS: tuple[tuple[LayerView, str], ...] = (
 )
 
 
+DRAG_TARGETS: tuple[tuple[str, str], ...] = (("panorama", "Panorama"), ("ground", "Ground layer"))
+
+
 class LayerViewBar(QWidget):
-    """Composite / Sky only / Ground only / Horizon check, and what the layers needed."""
+    """Composite / Sky only / Ground only / Horizon check, what the layers needed, and
+    whether a drag in the viewer moves the panorama or the ground layer (S4b)."""
 
     view_changed = Signal(str)
+    drag_target_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -44,6 +49,23 @@ class LayerViewBar(QWidget):
         self.report_label.setAccessibleName("Layer report")
         layout.addWidget(self.report_label)
         layout.addStretch()
+        layout.addWidget(QLabel("Drag:"))
+        self._targets = QButtonGroup(self)
+        self._targets.setExclusive(True)
+        self._target_buttons: dict[str, QToolButton] = {}
+        for target, text in DRAG_TARGETS:
+            button = QToolButton()
+            button.setText(text)
+            button.setCheckable(True)
+            button.setAccessibleName(f"Drag the {text.lower()}")
+            self._targets.addButton(button)
+            self._target_buttons[target] = button
+            layout.addWidget(button)
+            button.toggled.connect(lambda on, name=target: self._target_toggled(on, name))
+        self._target_buttons["panorama"].setChecked(True)
+        self._target_buttons["ground"].setToolTip(
+            "Drag moves the ground layer and right-drag rolls it (GPU preview only)."
+        )
 
     def _toggled(self, on: bool, name: str) -> None:
         if on:
@@ -52,6 +74,23 @@ class LayerViewBar(QWidget):
     @property
     def view(self) -> LayerView:
         return next(key for key, button in self._buttons.items() if button.isChecked())
+
+    def _target_toggled(self, on: bool, name: str) -> None:
+        if on:
+            self.drag_target_changed.emit(name)
+
+    @property
+    def drag_target(self) -> str:
+        return next(key for key, button in self._target_buttons.items() if button.isChecked())
+
+    def select_drag_target(self, target: str) -> None:
+        self._target_buttons[target].setChecked(True)
+
+    def set_ground_drag_available(self, available: bool) -> None:
+        """Enable the ground target; without it a drag moves the panorama."""
+        self._target_buttons["ground"].setEnabled(available)
+        if not available and self.drag_target == "ground":
+            self.select_drag_target("panorama")
 
     def select(self, view: LayerView) -> None:
         self._buttons[view].setChecked(True)

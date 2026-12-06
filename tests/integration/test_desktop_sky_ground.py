@@ -620,3 +620,215 @@ def test_align_runs_the_real_ground_stage(  # type: ignore[no-untyped-def]
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_export_dialog_alpha_option_only_for_composition(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from composition_scene import scene_project
+
+    from astromosaic.core.job import JobContext
+    from astromosaic.ui.export_review import ExportRequest, ExportReview
+
+    project = scene_project(tmp_path)
+    composition = ExportRequest(project, "composition", None).review(JobContext())
+    sky = ExportRequest(project, "sky", None).review(JobContext())
+    assert composition.alpha and not sky.alpha
+    with_option = ExportReview(composition, None)  # type: ignore[arg-type]
+    without = ExportReview(sky, None)  # type: ignore[arg-type]
+    try:
+        assert with_option.alpha_box is not None and not with_option.write_alpha
+        with_option.alpha_box.setChecked(True)
+        assert with_option.write_alpha
+        assert without.alpha_box is None and not without.write_alpha
+    finally:
+        with_option.deleteLater()
+        without.deleteLater()
+
+
+def test_mosaic_job_writes_the_alpha_beside_the_composition(tmp_path: Path) -> None:
+    from composition_scene import scene_project
+
+    from astromosaic.core.job import JobContext
+    from astromosaic.ui.mosaic_job import MosaicJob
+
+    output, alpha = tmp_path / "c.tif", tmp_path / "c-alpha.tif"
+    job = MosaicJob(scene_project(tmp_path), output, None, "composition",  # type: ignore[arg-type]
+                    alpha_destination=alpha)
+    job.perform(JobContext())
+    assert output.exists() and alpha.exists()
+
+
+def test_layers_fields_hold_the_saved_offset(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    offset = GroundOffset(yaw=1.5, pitch=-2.0, roll=0.25, ev=0.5)
+    parent = QWidget()
+    dialog = ProjectSettings(replace(scene_project(tmp_path), ground_offset=offset), parent)
+    try:
+        assert dialog.ground_layer.isEnabled()
+        assert [box.value() for box in dialog.ground_angles.values()] == [1.5, -2.0, 0.25]
+        assert dialog.ground_ev.value() == 0.5
+        assert dialog.ground_offset() == offset
+        dialog.ground_angles["yaw"].setValue(-3.25)
+        assert dialog.settings().ground_offset == replace(offset, yaw=-3.25)
+    finally:
+        parent.deleteLater()
+
+
+def test_untouched_layers_fields_keep_the_exact_saved_offset(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """A dragged offset finer than the fields, or an EV beyond them, survives an OK."""
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    offset = GroundOffset(yaw=1.2345678, pitch=-0.004321, roll=179.996, ev=9.0)
+    parent = QWidget()
+    dialog = ProjectSettings(replace(scene_project(tmp_path), ground_offset=offset), parent)
+    try:
+        assert dialog.ground_offset() == offset
+        dialog.ground_angles["pitch"].setValue(1.25)
+        assert dialog.ground_offset() == replace(offset, pitch=1.25)
+    finally:
+        parent.deleteLater()
+
+
+def test_reset_to_automatic_zeroes_the_fields(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    project = replace(scene_project(tmp_path), ground_offset=GroundOffset(2.0, 1.0, -1.0, 1.0))
+    parent = QWidget()
+    dialog = ProjectSettings(project, parent)
+    try:
+        dialog.reset_ground.click()
+        assert dialog.ground_offset() == GroundOffset()
+        assert dialog.settings().ground_offset.is_zero
+    finally:
+        parent.deleteLater()
+
+
+def test_layers_group_disabled_without_a_ground_solution(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    project = scene_project(tmp_path)
+    parent = QWidget()
+    try:
+        for edited in (
+            replace(project, ground_solution=None),
+            replace(project, workflow="simple", ground_solution=None),
+        ):
+            dialog = ProjectSettings(edited, parent)
+            assert not dialog.ground_layer.isEnabled()
+            assert dialog.settings().ground_offset == edited.ground_offset
+    finally:
+        parent.deleteLater()
+
+
+def test_typing_an_offset_creates_one_history_step_and_requests_a_preview(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from composition_scene import scene_project
+    from PySide6.QtCore import QTimer
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Composition"))
+        before = window.project
+        steps = window._history.steps
+        previews: list[int] = []
+        monkeypatch.setattr(window, "_start_preview", lambda: previews.append(1))
+
+        def type_offset() -> None:
+            dialog = app.activeModalWidget()
+            assert isinstance(dialog, ProjectSettings)
+            try:
+                dialog.ground_angles["pitch"].setValue(1.25)
+                dialog.ground_ev.setValue(-0.5)
+                dialog.accept()
+            finally:  # a failure here must not leave the modal dialog open
+                if dialog.isVisible():
+                    dialog.reject()
+
+        QTimer.singleShot(0, type_offset)
+        window.settings_button.click()
+        assert window.project.ground_offset == GroundOffset(pitch=1.25, ev=-0.5)
+        assert window._history.steps == steps + 1
+        assert window.undo_action.text() == "&Undo Adjust ground layer"
+        assert previews
+        window.undo_action.trigger()
+        assert window.project == before
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_ground_drag_release_commits_one_history_step(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from composition_scene import scene_project
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Composition"))
+        before = window.project
+        steps = window._history.steps
+        previews: list[int] = []
+        monkeypatch.setattr(window, "_start_preview", lambda: previews.append(1))
+        dragged = GroundOffset(yaw=1.5, pitch=-0.5)
+        window.viewport.ground_dragged.emit(dragged)
+        assert window.project.ground_offset == dragged
+        assert window.project.render == before.render
+        assert window._history.steps == steps + 1
+        assert window.undo_action.text() == "&Undo Adjust ground layer"
+        assert previews
+        window.undo_action.trigger()
+        assert window.project == before
+        assert window.viewport._ground_offset == before.ground_offset
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_drag_target_switch_needs_a_layered_gpu_scene(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from composition_scene import scene_project
+
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Composition"))
+        bar = window.layer_view_bar
+        # The CPU preview of these tests has no layered GPU scene: a drag moves the panorama.
+        assert bar.drag_target == "panorama"
+        assert not bar._target_buttons["ground"].isEnabled()
+        bar.select_drag_target("ground")
+        bar.set_ground_drag_available(False)
+        assert bar.drag_target == "panorama" and window.viewport.drag_target == "panorama"
+    finally:
+        window._saved = window.project
+        window.close()

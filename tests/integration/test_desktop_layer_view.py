@@ -110,3 +110,53 @@ def test_preview_reports_the_gap_fill(tmp_path: Path) -> None:
     )
     assert frame.layers is not None and frame.layers.ground_panels == 3
     assert frame.layers.filled_px > 0 and frame.layers.max_gap_px > 0
+
+
+def test_switching_view_with_a_layered_scene_keeps_the_frame(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.core.job import JobContext
+    from astromosaic.display import normalize_preview
+    from astromosaic.storage.project import preview_project_layer
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    window = _window(app, tmp_path)
+    try:
+        project = scene_project(tmp_path)
+        window._set_project(project, None)
+        _composition(window)
+        preview = preview_project_layer(project, "composition", JobContext(), gpu_scene=True)
+        frame = normalize_preview(preview)
+        assert frame.gpu_scene is not None
+        monkeypatch.setattr(SkyViewport, "gpu_scene_enabled", property(lambda self: True))
+        started: list[object] = []
+        monkeypatch.setattr(window, "_start_preview", lambda: started.append(True))
+        window.viewport.set_frame(frame)
+        window.layer_view_bar.select("ground")
+        # The scene holds both layers: the view switch is a shader uniform, not a new job.
+        assert window.viewport.frame is frame and not started
+        assert window.viewport.layer_view == "ground"
+        window.layer_view_bar.select("sky")
+        assert window.viewport.frame is frame
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_switching_view_without_a_scene_clears_the_cpu_frame(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from astromosaic.core.job import JobContext
+    from astromosaic.display import normalize_preview
+    from astromosaic.storage.project import preview_project_layer
+
+    window = _window(app, tmp_path)
+    try:
+        project = scene_project(tmp_path)
+        window._set_project(project, None)
+        _composition(window)
+        frame = normalize_preview(preview_project_layer(project, "composition", JobContext()))
+        window.viewport.set_frame(frame)
+        window.layer_view_bar.select("ground")
+        assert window.viewport.frame is None  # the CPU frame shows one view; rebuild it
+    finally:
+        window._saved = window.project
+        window.close()

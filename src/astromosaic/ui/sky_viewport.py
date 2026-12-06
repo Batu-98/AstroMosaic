@@ -2,6 +2,7 @@
 
 from math import ceil, floor, sqrt
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from astromosaic.alignment.ground_offset import GroundOffset, ev_gain, offset_matrix
 from astromosaic.core import Region
 from astromosaic.display import (
     DEFAULT_MIDTONES,
@@ -47,8 +49,10 @@ from astromosaic.display import (
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.photometry.photo import PhotoTone
+from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.framing import SkyPose
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
+from astromosaic.pipeline.ground_drag import GroundDrag
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE, RenderSpec
 from astromosaic.pipeline.rulers import (
     Guide,
@@ -76,6 +80,7 @@ _GUIDE_GRAB = 5.0  # screen pixels from a guide that pick it up
 _GUIDE_INK = QColor(94, 214, 255)
 _GRID_SPACING = 90  # screen pixels between grid lines, at least
 _CROP_KEYS = "Arrow keys move the crop. Shift+arrows resize it. Ctrl+arrows pan. Esc cancels."
+type DragTarget = Literal["panorama", "ground"]
 _ARROW_DIRECTIONS: dict[int, tuple[int, int]] = {
     Qt.Key.Key_Left: (-1, 0),
     Qt.Key.Key_Right: (1, 0),
@@ -167,6 +172,7 @@ class SkyViewport(QWidget):
     crop_cancelled = Signal()
     outline_selected = Signal(object)
     grid_dragged = Signal(object)  # the sky grid with a new center and roll
+    ground_dragged = Signal(object)  # the ground offset at the end of a ground drag
     guides_changed = Signal(object)  # the guides after an edit, as a tuple of Guide
 
     def __init__(self, *, use_gpu: bool = True) -> None:
@@ -174,6 +180,7 @@ class SkyViewport(QWidget):
         self._use_gpu = use_gpu and QApplication.platformName() not in {"minimal", "offscreen"}
         self._gl: OpenGLPreview | None = None
         self._frame: DisplayFrame | None = None
+        self._layer_view: LayerView = "composite"  # shown by a layered GPU scene
         self._highlight_common = False
         self._zoom = 1.0
         self._pan = QPointF()
@@ -193,6 +200,11 @@ class SkyViewport(QWidget):
         self._sky_drag: tuple[SkyDrag, Qt.MouseButton] | None = None
         self._sky_view: ViewFrame | None = None
         self._space_held = False  # Space turns a left drag into a view pan
+        # What a plain drag moves on a layered scene, the saved ground offset and a drag of it.
+        self._drag_target: DragTarget = "panorama"
+        self._ground_offset = GroundOffset()
+        self._ground_drag: tuple[GroundDrag, Qt.MouseButton] | None = None
+        self._ground_analytic = False  # the ground adjust turned the analytic view on
         # Guides at full-grid output positions; a guide being placed or moved.
         self._guides: tuple[Guide, ...] = ()
         self._guide_drag: tuple[int | None, GuideAxis, float | None] | None = None
@@ -311,6 +323,130 @@ class SkyViewport(QWidget):
     def gpu_view(self) -> OpenGLPreview | None:
         return self._gl
 
+    @property
+    def layer_view(self) -> LayerView:
+        return self._layer_view
+
+    def set_layer_view(self, view: LayerView) -> None:
+        """Pick the layer view a layered GPU scene draws; the CPU frame shows one view only."""
+        self._layer_view = view
+        if self._gl is not None:
+            self._gl.set_layer_view(view)
+
+    @property
+    def drag_target(self) -> DragTarget:
+        return self._drag_target
+
+    def set_drag_target(self, target: DragTarget) -> None:
+        """Let a plain drag move the panorama or, on a layered scene, the ground layer."""
+        if target != self._drag_target:
+            if self._ground_drag is not None:
+                self.cancel_ground_drag()
+            self._drag_target = target
+            self._update_keyboard_help()
+
+    @property
+    def can_drag_ground(self) -> bool:
+        frame = self._frame
+        scene = frame.gpu_scene if frame is not None else None
+        return (
+            self._drag_target == "ground"
+            and self.can_drag_sky
+            and scene is not None
+            and 1 in scene.layers
+            and scene.ground_level is not None
+        )
+
+    @property
+    def ground_dragging(self) -> bool:
+        return self._ground_drag is not None
+
+    def set_ground_offset(self, offset: GroundOffset) -> None:
+        """The project's ground offset; the scene shows it relative to the one it was built with."""
+        self._ground_offset = offset
+        if self._ground_drag is None:
+            self._show_ground(offset)
+
+    def _show_ground(self, offset: GroundOffset) -> None:
+        """Draw the ground layer at ``offset``: a turn and gain relative to the shown scene."""
+        gl, frame = self._gl, self._frame
+        scene = frame.gpu_scene if frame is not None else None
+        if gl is None or scene is None or scene.ground_level is None or 1 not in scene.layers:
+            return
+        base = scene.ground_offset
+        turns = (offset.yaw, offset.pitch, offset.roll) != (base.yaw, base.pitch, base.roll)
+        if offset == base:
+            gl.set_ground_adjust(None)
+        else:
+            level = scene.ground_level
+            turn = level @ offset_matrix(offset) @ offset_matrix(base).T @ level.T
+            gl.set_ground_adjust(turn if turns else np.eye(3), ev_gain(offset.ev - base.ev))
+        grid = self._grid_shown()
+        if turns and grid is not None and self._sky_drag is None:
+            gl.set_analytic_view(
+                ViewFrame.from_geometry(grid.output_geometry(), grid.projection, grid.scale_arcsec)
+            )
+            self._ground_analytic = True
+        elif self._ground_analytic and self._sky_drag is None:
+            gl.set_analytic_view(None)
+            self._ground_analytic = False
+
+    def cancel_ground_drag(self) -> None:
+        """Drop a ground drag and show the saved offset again."""
+        self._ground_drag = None
+        self._press = None
+        self._pose_readout.clear()
+        self.canvas.unsetCursor()
+        self._show_ground(self._ground_offset)
+        self.canvas.update()
+
+    def _ground_drag_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
+        if self._ground_drag is None:
+            return False
+        drag, button = self._ground_drag
+        lock = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if kind == QEvent.Type.MouseMove:
+            self._show_dragged_ground(drag.update(self._output_pixel(event.position()), lock=lock))
+            return True
+        if kind == QEvent.Type.MouseButtonRelease and event.button() == button:
+            press, self._press = self._press, None
+            if press is not None and (
+                (event.position() - press).manhattanLength() < QApplication.startDragDistance()
+            ):
+                self.cancel_ground_drag()  # a click: select an outline, keep the ground
+                if button == Qt.MouseButton.LeftButton:
+                    self._pick_outline(event.position())
+                return True
+            drag.update(self._output_pixel(event.position()), lock=lock)
+            offset = drag.finish()
+            self._ground_drag = None
+            self.canvas.unsetCursor()
+            self._pose_readout.clear()
+            if offset != drag.start:
+                self._ground_offset = offset  # shown until the project confirms or undoes it
+                self._show_ground(offset)
+                self.ground_dragged.emit(offset)
+            else:
+                self.cancel_ground_drag()
+            return True
+        return True  # other buttons wait for the drag to end
+
+    def _show_dragged_ground(self, offset: GroundOffset) -> None:
+        self._pose_readout.setText(
+            f"Ground yaw {offset.yaw:+.2f}°, pitch {offset.pitch:+.2f}°, roll {offset.roll:+.2f}°"
+        )
+        self._show_ground(offset)
+
+    def shows_layered_scene(self) -> bool:
+        """Whether the displayed frame carries a GPU scene with a ground layer."""
+        frame = self._frame
+        return (
+            self.gpu_scene_enabled
+            and frame is not None
+            and frame.gpu_scene is not None
+            and 1 in frame.gpu_scene.layers
+        )
+
     def photo_tone(self) -> PhotoTone | None:
         if self._frame is None or self._frame.photo_levels is None:
             raise ValueError("Build a covered sRGB sky preview before exporting a photo.")
@@ -383,6 +519,8 @@ class SkyViewport(QWidget):
         self.horizon_box.setEnabled(level is not None)
         self._update_keyboard_help()
         self._update_rulers()
+        if self._ground_drag is None:
+            self._show_ground(self._ground_offset)
 
     @property
     def guides(self) -> tuple[Guide, ...]:
@@ -456,6 +594,8 @@ class SkyViewport(QWidget):
         return mapped.x() - 0.5, mapped.y() - 0.5
 
     def _sky_drag_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
+        if self._ground_drag_event(kind, event):
+            return True
         if self._sky_drag is not None:
             drag, button = self._sky_drag
             lock = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
@@ -497,6 +637,25 @@ class SkyViewport(QWidget):
         ):
             assert self._sky_grid is not None
             mode: DragMode = "move" if button == Qt.MouseButton.LeftButton else "roll"
+            if self._drag_target == "ground":
+                if not self.can_drag_ground:
+                    return False
+                scene = self._frame.gpu_scene if self._frame is not None else None
+                level = scene.ground_level if scene is not None else None
+                assert level is not None
+                ground = GroundDrag.begin(
+                    self._ground_offset, mode, self._output_pixel(event.position()),
+                    self._sky_grid, level,
+                )
+                if ground is None:
+                    return False
+                self._ground_drag = ground, button
+                self._press = event.position()
+                self.clear_detail()
+                self.canvas.setCursor(
+                    Qt.CursorShape.SizeAllCursor if mode == "move" else Qt.CursorShape.CrossCursor
+                )
+                return True
             started = SkyDrag.begin(self._sky_grid, mode, self._output_pixel(event.position()))
             if started is None:
                 return False
@@ -816,6 +975,8 @@ class SkyViewport(QWidget):
             # A new scene shows its own grid; the preview window passes it again.
             self._sky_drag = None
             self._sky_view = None
+            self._ground_drag = None
+            self._ground_analytic = False
         self._frame = highlight_overlap(frame) if frame is not None and highlight_common else frame
         self._highlight_common = highlight_common
         if frame is None or previous is None or frame.output_size != previous.output_size:
@@ -830,6 +991,8 @@ class SkyViewport(QWidget):
         self.tone_box.setVisible(frame is not None and frame.photo_levels is not None)
         self._select_canvas()
         self._update_rulers()
+        if frame is not None and frame.gpu_scene is not None and self._ground_drag is None:
+            self._show_ground(self._ground_offset)
 
     def set_gpu_enabled(self, enabled: bool) -> None:
         self._use_gpu = enabled and QApplication.platformName() not in {"minimal", "offscreen"}
@@ -842,6 +1005,7 @@ class SkyViewport(QWidget):
         frame = self._frame
         if frame is not None and self._use_gpu and self._gl is None:
             gl = self._gl = OpenGLPreview(self.image_rect, self._paint_gl_overlay)
+            gl.set_layer_view(self._layer_view)
             gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
             gl.resources_changed.connect(
                 self._update_readout, Qt.ConnectionType.QueuedConnection
@@ -1020,6 +1184,9 @@ class SkyViewport(QWidget):
         direction = _ARROW_DIRECTIONS.get(key)
         if self._sky_drag is not None and key == Qt.Key.Key_Escape:
             self.cancel_sky_drag()
+            return True
+        if self._ground_drag is not None and key == Qt.Key.Key_Escape:
+            self.cancel_ground_drag()
             return True
         if key == Qt.Key.Key_Space and not self._editing_crop:
             if not event.isAutoRepeat() and self.can_drag_sky:
