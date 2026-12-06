@@ -21,7 +21,7 @@ def _placement() -> GroundLayerPlacement:
         index: tuple(Rotation.from_euler("yx", [yaw, 2.0], degrees=True).as_rotvec())
         for index, yaw in enumerate((-20.0, 0.0, 20.0))
     }
-    return GroundLayerPlacement(rotations, {0: 1}, frozenset(), 0.4)  # type: ignore[arg-type]
+    return GroundLayerPlacement(rotations, {0: 1}, frozenset(), 0.4)
 
 
 def _angle(a: FloatArray, b: FloatArray) -> float:
@@ -57,8 +57,10 @@ def test_signs_move_the_ground_right_up_and_counterclockwise() -> None:
 
 def test_level_frame_puts_the_pan_axis_up() -> None:
     tilt = Rotation.from_euler("x", 25.0, degrees=True).as_matrix()  # the head leans
-    cameras = [tilt @ Rotation.from_euler("y", yaw, degrees=True).as_matrix()
-               for yaw in (-40.0, -20.0, 0.0, 20.0, 40.0)]
+    cameras = [
+        tilt @ Rotation.from_euler("y", yaw, degrees=True).as_matrix()
+        for yaw in (-40.0, -20.0, 0.0, 20.0, 40.0)
+    ]
     frame = level_frame(cameras)
     np.testing.assert_allclose(frame.T @ frame, np.eye(3), atol=1e-12)
     np.testing.assert_allclose(frame[:, 1], tilt[:, 1], atol=1e-9)  # down = pan axis down
