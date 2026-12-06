@@ -751,7 +751,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-060 - S3 open items (composition)
 
-- **Status / priority** Open / P2 (items 2–6 resolved in S4; item 1 remains)
+- **Status / priority** Closed (2026-12-06): items 2–6 resolved in S4; item 1 closed by owner decision
 - **Opened / updated** 2026-12-05 / 2026-12-06
 - **Affected workflow** Sky + Ground composition exports and previews.
 - **S4 update (2026-12-06, branch `sg-s4-fine-adjustment`):**
@@ -764,9 +764,9 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   - (4) Resolved: the desktop viewport draws the layered GPU scene and switches the layer views without a job.
   - (5) Resolved: `export-photo --alpha-output`, and an alpha checkbox for linear composition exports in the desktop.
   - (6) Resolved: `G` stays derived, and the user's offset is saved (manifest 18).
-  - (1) Unchanged: *Review* flags for masks without a boundary.
+  - (1) Closed without a flag (owner decision 2026-12-06). On 2026-12-06 automatic masks had boundary-less columns in pano16-denoise and pano16 panel 4 (17% all sky) and in 9 of 16 masked panaroma1 panels (3-7% all ground in 3, 23-90% all sky in 6), all correct masks the owner accepted. Two-label masks label every cell, so these columns render with their labels and no hole, and an all-sky or all-ground column has no edge to refine. A flag would mark good panels for review.
 - **Impact and evidence** (1) Columns without a sky/ground boundary keep the hard labels; flagging such masks *Review* (spec 6.2) is not built. (2) The composition took 7x (166 s against 24 s) to 58x (rerun with a cache rebuild) the sky export time on `pano16-denoise`, against a 1.6x target. The 2026-12-06 review pass cut the gap-fill compute 3-5x on synthetic panels with identical output; the real-data time is not re-measured. (3) Resolved 2026-12-06: `LayerReport.filled_px`, `max_gap_px` and the fit fallback count now read correctly in photo and preview modes (the plain sky render is kept beside the wrapped source). (4) The interactive GPU viewport does not show layered scenes; the GPU compositor is verified offscreen only, and the desktop preview uses the CPU path. (5) The alpha export has no desktop checkbox and the CLI has no flag for a photo composition export. (6) `G` is derived at render time and not saved (manifest unchanged).
 - **Current assumption** Product first (owner decision: product over scientific gates): the owner accepted the visual result; speed and the items above follow.
 - **S4 final review minors (resolved 2026-12-06, branch `sg-s4-minors`):** the ground EV is limited to ±16 (the CLI refuses `--ev 1100`); a loaded offset is normalized; a GPU failure after a layer-view switch rebuilds the CPU frame and clears the report; an existing alpha file is refused before the export job starts; the GPU scene preview's composition statistics are tested against the CPU preview. Original list: EV has no upper bound (`--ev 1100` saves, then the export fails with "Result too large"); a hand-edited manifest offset such as yaw 360 is not normalized on load; a GPU layer-view switch can leave a stale CPU frame and layer report if the GPU later falls back; an existing `<file>-alpha.tif` fails the desktop export only after review; composition statistics in the GPU path (S4a item 3) have no test.
-- **Next action / responsibility** S4 is merged into `main` (owner approval 2026-12-06); the deferred minors are fixed on `sg-s4-minors`, awaiting merge approval. Build item 1 (*Review* flags) with a later stage.
-- **Closure condition** *Review* flags for masks without a boundary. (The 2x time target was relaxed to the accepted 2.59x.)
+- **Next action / responsibility** None. The deferred minors are fixed on `sg-s4-minors`, awaiting merge approval.
+- **Closure condition** Met: items 2–6 resolved, item 1 closed by owner decision. (The 2x time target was relaxed to the accepted 2.59x.)
