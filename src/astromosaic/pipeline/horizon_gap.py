@@ -32,7 +32,8 @@ _STRIP_MIN = 64  # source rows above the boundary that the fit reads
 _SAMPLES_PER_TILE = 4000
 _STEP = 256
 _SMOOTH_SIGMA = 12.0  # source pixels; the local colour the fill takes from the sky beside it
-_SMOOTH_HALO = 36  # three sigma: the smoothing reaches this far
+_TRUNCATE = 3.0  # the smoothing kernel's extent in sigma
+_SMOOTH_HALO = int(_TRUNCATE * _SMOOTH_SIGMA + 0.5)  # the kernel radius scipy uses: 36 px
 _SEED = 0x5EED
 _MASK64 = np.uint64(0xFFFFFFFFFFFFFFFF)
 
@@ -70,19 +71,46 @@ def _design(x: FloatArray, y: FloatArray, size: tuple[int, int]) -> FloatArray:
     return np.stack([np.ones_like(u), u, v, u * u, u * v], axis=1)
 
 
+def _surface(
+    x: FloatArray, y: FloatArray, size: tuple[int, int], coefficients: FloatArray
+) -> FloatArray:
+    """The fitted surface at each position, one row per position.
+
+    Summed term by term so a pixel's value does not depend on how many pixels are evaluated
+    with it, which a matrix product does not promise.
+    """
+    terms = _design(x, y, size)
+    total = terms[:, :1] * coefficients[0]
+    for term in range(1, terms.shape[1]):
+        total = total + terms[:, term : term + 1] * coefficients[term]
+    return np.asarray(total, dtype=np.float64)
+
+
+def _span(flags: NDArray[np.bool_]) -> tuple[int, int]:
+    """The first set index and one past the last of a nonempty boolean row."""
+    hits = np.flatnonzero(flags)
+    return int(hits[0]), int(hits[-1]) + 1
+
+
 def fit_gap_model(
     source: PanelSource, mask: SourceMask, band_px: int, budget: int, context: JobContext
 ) -> GapModel | None:
-    """Fit the fill surface to the star-free sky just above the boundary; None without ground."""
-    del budget  # the reads are one 256 px source tile at a time
+    """Fit the fill surface to the star-free sky just above the boundary; None without ground.
+
+    The reads are one 256 px source tile at a time; ``budget`` bounds the bytes the collected
+    samples and the fit take, and the fit raises ``ValueError`` rather than exceed it.
+    """
     boundary = _boundaries(mask)
     if not (boundary >= 0).any():
         return None
     width, height = source.descriptor.width, source.descriptor.height
+    channels = 1 if source.descriptor.channel_layout != "rgb" else 3
+    sample_bytes = 8 * (16 + 4 * channels)  # samples, their copies, design rows and residuals
     strip = max(_STRIP_MIN, band_px)
     xs: list[FloatArray] = []
     ys: list[FloatArray] = []
     values: list[FloatArray] = []
+    collected = 0
     for top in range(0, height, _STEP):
         for left in range(0, width, _STEP):
             context.check_cancelled()
@@ -103,20 +131,25 @@ def fit_gap_model(
             row, column = np.nonzero(inside)
             thin = max(1, row.size // _SAMPLES_PER_TILE)
             row, column = row[::thin], column[::thin]
+            collected += row.size
+            if collected * sample_bytes > budget:
+                raise ValueError("The horizon gap fit samples exceed the configured byte budget.")
             xs.append((column + left).astype(np.float64))
             ys.append((row + top).astype(np.float64))
             values.append(tile.pixels[row, column].astype(np.float64).reshape(row.size, -1))
-    channels = 1 if source.descriptor.channel_layout != "rgb" else 3
-    if not xs or sum(v.shape[0] for v in values) < MIN_SAMPLES:
+    if not xs or collected < MIN_SAMPLES:
         return GapModel(None, np.zeros(channels), True, (width, height))
     x, y, data = np.concatenate(xs), np.concatenate(ys), np.concatenate(values)
     design = _design(x, y, (width, height))
+    # Below float32 resolution of the data the spread is rounding, not noise; the positive
+    # minimum keeps an exactly flat (for example zero-valued) strip from clipping every sample.
+    floor = max(float(np.finfo(np.float32).eps) * float(np.abs(data).max()), 1e-30)
     keep = np.ones(x.size, dtype=np.bool_)
     for _ in range(3):
         coefficients = np.linalg.lstsq(design[keep], data[keep], rcond=None)[0]
         residual = (data - design @ coefficients).mean(axis=1)
         centre = np.median(residual[keep])
-        spread = 1.4826 * np.median(np.abs(residual[keep] - centre))
+        spread = max(1.4826 * float(np.median(np.abs(residual[keep] - centre))), floor)
         keep = (residual - centre < 3 * spread) & (residual - centre > -4 * spread)
         if keep.sum() < MIN_SAMPLES:
             return GapModel(None, np.zeros(channels), True, (width, height))
@@ -224,21 +257,69 @@ class GapFilledSource:
         if self._refiner is not None:
             labels = self._refiner.refine(tile.pixels, tile.valid, labels)
         sky = tile.valid & (labels == SKY)
-        pixels = np.full_like(tile.pixels, np.nan)
-        pixels[sky] = tile.pixels[sky]
-        valid = sky
-        if self._band > 0 and self._model is not None and sky.any():
-            distance, (near_y, near_x) = distance_transform_edt(~sky, return_indices=True)
-            fill = tile.valid & ~sky & (distance <= self._band)
-            row, column = np.nonzero(fill)
-            if row.size:
-                pixels[row, column] = self._fill(
-                    tile.pixels, sky, near_y[row, column], near_x[row, column], row, column, reach
-                )
-            valid = sky | fill
-        keep_rows = slice(actual.y - reach.y, actual.y - reach.y + actual.height)
-        keep_columns = slice(actual.x - reach.x, actual.x - reach.x + actual.width)
-        return Tile(actual, pixels[keep_rows, keep_columns], valid[keep_rows, keep_columns])
+        inner = (
+            slice(actual.y - reach.y, actual.y - reach.y + actual.height),
+            slice(actual.x - reach.x, actual.x - reach.x + actual.width),
+        )
+        own = tile.pixels[inner]
+        valid = sky[inner].copy()
+        pixels = np.full_like(own, np.nan)
+        pixels[valid] = own[valid]
+        if self._band > 0 and self._model is not None:
+            found = self._fill_pixels(tile.valid, sky, inner)
+            if found is not None:
+                row, column, near_y, near_x = found
+                values = self._fill(tile.pixels, sky, near_y, near_x, row, column, reach)
+                row, column = row - inner[0].start, column - inner[1].start
+                pixels[row, column] = values
+                valid[row, column] = True
+        return Tile(actual, pixels, valid)
+
+    def _fill_pixels(
+        self, readable: NDArray[np.bool_], sky: NDArray[np.bool_], inner: tuple[slice, slice]
+    ) -> tuple[NDArray[np.int64], ...] | None:
+        """Reach coordinates of the tile's fill pixels and of their nearest sky; None if none.
+
+        Only a box that holds every fill candidate of the tile plus ``band`` around it takes
+        the distance transform: a sky pixel nearer than ``band`` to the tile lies inside it.
+        """
+        band = self._band
+        height, width = sky.shape
+        candidates = readable[inner] & ~sky[inner]
+        if not candidates.any():
+            return None
+        top, left = inner[0].start, inner[1].start
+        bottom, right = inner[0].stop, inner[1].stop
+        near = (
+            slice(max(0, top - band), min(height, bottom + band)),
+            slice(max(0, left - band), min(width, right + band)),
+        )
+        near_sky = sky[near]
+        if not near_sky.any():
+            return None
+        rows, columns = _span(candidates.any(axis=1)), _span(candidates.any(axis=0))
+        sky_rows, sky_columns = _span(near_sky.any(axis=1)), _span(near_sky.any(axis=0))
+        # Fill lies within ``band`` of sky: clip the candidates' box to the grown sky box.
+        y0 = max(top + rows[0], near[0].start + sky_rows[0] - band)
+        y1 = min(top + rows[1], near[0].start + sky_rows[1] + band)
+        x0 = max(left + columns[0], near[1].start + sky_columns[0] - band)
+        x1 = min(left + columns[1], near[1].start + sky_columns[1] + band)
+        if y0 >= y1 or x0 >= x1:
+            return None
+        ey0, ey1 = max(0, y0 - band), min(height, y1 + band)
+        ex0, ex1 = max(0, x0 - band), min(width, x1 + band)
+        window = ~sky[ey0:ey1, ex0:ex1]
+        if window.all():
+            return None
+        distance, (near_y, near_x) = distance_transform_edt(window, return_indices=True)
+        box = (slice(y0 - ey0, y1 - ey0), slice(x0 - ex0, x1 - ex0))
+        fill = readable[y0:y1, x0:x1] & window[box] & (distance[box] <= band)
+        row, column = np.nonzero(fill)
+        if not row.size:
+            return None
+        near_row = near_y[box][row, column].astype(np.int64) + ey0
+        near_column = near_x[box][row, column].astype(np.int64) + ex0
+        return row.astype(np.int64) + y0, column.astype(np.int64) + x0, near_row, near_column
 
     def _fill(
         self,
@@ -253,25 +334,40 @@ class GapFilledSource:
         """The surface plus the local residual of the nearest sky, plus position-hashed noise."""
         model = self._model
         assert model is not None
-        if model.coefficients is None:
+        coefficients = model.coefficients
+        if coefficients is None:
             return np.asarray(source[near_y, near_x], dtype=source.dtype)
-        samples = source.reshape(source.shape[0], source.shape[1], -1).astype(np.float64)
-        rows, columns = np.mgrid[0 : source.shape[0], 0 : source.shape[1]]
-        x_all = (columns + reach.x).astype(np.float64).ravel()
-        y_all = (rows + reach.y).astype(np.float64).ravel()
-        surface = (_design(x_all, y_all, model.size) @ model.coefficients).reshape(samples.shape)
+        # The smoothing reaches _SMOOTH_HALO pixels, so smoothing only the box around the
+        # nearest sky pixels plus that halo gives the same values there as the whole tile.
+        height, width = source.shape[0], source.shape[1]
+        y0 = max(0, int(near_y.min()) - _SMOOTH_HALO)
+        y1 = min(height, int(near_y.max()) + 1 + _SMOOTH_HALO)
+        x0 = max(0, int(near_x.min()) - _SMOOTH_HALO)
+        x1 = min(width, int(near_x.max()) + 1 + _SMOOTH_HALO)
+        box = source[y0:y1, x0:x1]
+        samples = box.reshape(box.shape[0], box.shape[1], -1).astype(np.float64)
+        rows, columns = np.mgrid[y0:y1, x0:x1]
+        surface = _surface(
+            (columns + reach.x).astype(np.float64).ravel(),
+            (rows + reach.y).astype(np.float64).ravel(),
+            model.size,
+            coefficients,
+        ).reshape(samples.shape)
         spread = np.maximum(model.sigma, 1e-12)
         residual = np.clip(samples - surface, -4.0 * spread, 4.0 * spread)
-        weight = sky.astype(np.float64)
-        total = gaussian_filter(weight, _SMOOTH_SIGMA, mode="constant", truncate=3.0)
-        local = np.zeros_like(residual)
+        weight = sky[y0:y1, x0:x1].astype(np.float64)
+        total = gaussian_filter(weight, _SMOOTH_SIGMA, mode="constant", truncate=_TRUNCATE)
+        at = (near_y - y0, near_x - x0)
+        local = np.empty((row.size, residual.shape[2]))
         for channel in range(residual.shape[2]):
-            local[..., channel] = gaussian_filter(
-                residual[..., channel] * weight, _SMOOTH_SIGMA, mode="constant", truncate=3.0
-            ) / np.maximum(total, 1e-6)
+            smooth = gaussian_filter(
+                residual[..., channel] * weight, _SMOOTH_SIGMA, mode="constant", truncate=_TRUNCATE
+            )
+            local[:, channel] = smooth[at] / np.maximum(total[at], 1e-6)
         x = (column + reach.x).astype(np.int64)
         y = (row + reach.y).astype(np.int64)
-        level = surface[row, column] + local[near_y, near_x]
+        own = _surface(x.astype(np.float64), y.astype(np.float64), model.size, coefficients)
+        level = own + local
         noise = np.stack(
             [model.sigma[c] * _hash_normal(x, y, c) for c in range(level.shape[1])],
             axis=1,

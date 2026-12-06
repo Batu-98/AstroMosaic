@@ -112,7 +112,7 @@ def layered_raster(
     header = sky.header.copy()
     header["LAYERS"] = (True, "Layer contribution raster present")
     header.add_history(f"CPU two-layer composition, view {view}.")
-    header.add_history("Layer codes 0 uncovered, 1 sky, 2 ground, 3 both.")
+    header.add_history("Layer codes 0 uncovered, 1 sky, 2 ground, 3 both; +4 sky gap fill.")
     composite = view in ("composite", "horizon-check")
 
     def render(
@@ -145,23 +145,22 @@ def layered_raster(
         assert below is not None
         if view == "ground":
             return _crop(below, region)
-        alpha = ground_alpha(below.tile.valid, sigma)
-        if view == "alpha":
-            cropped = _crop(below, region)
-            shape = (region.height, region.width)
+        cropped = _crop(below, region)
+        shape = (region.height, region.width)
+        if need_alpha:
             rows = slice(region.y - grown.y, region.y - grown.y + region.height)
             columns = slice(region.x - grown.x, region.x - grown.x + region.width)
+            weight = ground_alpha(below.tile.valid, sigma)[rows, columns]
+        else:  # the horizon check shows both layers at half weight
+            weight = np.full(shape, 0.5, dtype=np.float32)
+        if view == "alpha":
             return _RenderedTile(
-                Tile(region, alpha[rows, columns], np.ones(shape, dtype=np.bool_)),
+                Tile(region, weight, np.ones(shape, dtype=np.bool_)),
                 cropped.rejected_coordinates,
                 seconds=cropped.seconds,
             )
         assert above is not None
-        rows = slice(region.y - grown.y, region.y - grown.y + region.height)
-        columns = slice(region.x - grown.x, region.x - grown.x + region.width)
-        weight = np.full_like(alpha, 0.5) if view == "horizon-check" else alpha
-        cropped = _crop(below, region)
-        blended = blend_layers(above, cropped, weight[rows, columns])
+        blended = blend_layers(above, cropped, weight)
         horizon = cropped.tile.valid.any() and not cropped.tile.valid.all()
         if horizon and sky.gap_band_px > 0 and blended.contributions is not None:
             # Fill pixels are sky pixels that the plain sky layer does not have and the

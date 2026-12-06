@@ -1,10 +1,24 @@
 """Guided-filter refinement of the sky/ground labels along a ridge or tree line (S3)."""
 
+from pathlib import Path
+
 import numpy as np
+import pytest
+from astropy.io import fits
+from astropy.io.fits import Header
 from numpy.typing import NDArray
 
-from astromosaic.core.masks import FOREGROUND, SKY
-from astromosaic.pipeline.edge_refine import refine_labels, refinement_halo
+from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
+from astromosaic.core.job import JobContext, MosaicCancelled
+from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
+from astromosaic.io import PanelSource, open_panel
+from astromosaic.io.tiff_metadata import TiffPhotoMetadata
+from astromosaic.pipeline.edge_refine import (
+    EdgeRefiner,
+    refine_labels,
+    refinement_halo,
+    shared_refiners,
+)
 
 HEIGHT, WIDTH, CELL = 400, 600, 19
 BAND, RADIUS = 2 * CELL, CELL
@@ -104,3 +118,81 @@ def test_all_ground_and_all_sky_tiles_come_back_unchanged() -> None:
         labels = np.full((60, 80), label, dtype=np.uint8)
         image = np.full((60, 80), 50.0, dtype=np.float32)
         assert np.array_equal(refine_labels(image, labels, BAND, RADIUS, 1.0), labels)
+
+
+class _CountingSource:
+    """A panel source that counts its tile reads."""
+
+    def __init__(self, source: PanelSource) -> None:
+        self._source = source
+        self.reads = 0
+
+    @property
+    def descriptor(self) -> PanelDescriptor:
+        return self._source.descriptor
+
+    @property
+    def header(self) -> Header:
+        return self._source.header
+
+    @property
+    def sky_mask_fingerprint(self) -> SourceFingerprint | str | None:
+        return self._source.sky_mask_fingerprint
+
+    @property
+    def photo_metadata(self) -> TiffPhotoMetadata | None:
+        return self._source.photo_metadata
+
+    def tile_bytes(self, region: Region) -> int:
+        return self._source.tile_bytes(region)
+
+    def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
+        self.reads += 1
+        return self._source.read_tile(region, halo=halo)
+
+
+def _panel(tmp_path: Path) -> tuple[Path, SourceMask]:
+    path = tmp_path / "ridge.fits"
+    truth = _ridge()
+    fits.writeto(path, _image(truth))
+    columns, rows = bounded_grid((WIDTH, HEIGHT), MASK_EDGE)
+    labels = np.full((rows, columns), SKY, dtype=np.uint8)
+    labels[rows // 2 :] = FOREGROUND
+    return path, SourceMask((WIDTH, HEIGHT), labels.tobytes())
+
+
+def test_panel_settings_stop_when_the_job_is_cancelled(tmp_path: Path) -> None:
+    path, mask = _panel(tmp_path)
+    cancelled = JobContext(is_cancelled=lambda: True)
+    with open_panel(path) as raw:
+        source = _CountingSource(raw)
+        with pytest.raises(MosaicCancelled):
+            EdgeRefiner.for_panel(source, mask, cancelled)
+        assert source.reads == 0
+        # Without an explicit context the scope's context stops the strip reads.
+        with shared_refiners(cancelled), pytest.raises(MosaicCancelled):
+            EdgeRefiner.for_panel(source, mask)
+        assert source.reads == 0
+
+
+def test_shared_scope_measures_a_panel_once_with_identical_settings(tmp_path: Path) -> None:
+    path, mask = _panel(tmp_path)
+    with open_panel(path) as raw:
+        alone = EdgeRefiner.for_panel(raw, mask)
+    assert alone is not None
+    with shared_refiners():
+        with open_panel(path) as raw:
+            first = _CountingSource(raw)
+            assert EdgeRefiner.for_panel(first, mask) == alone
+        with open_panel(path) as raw:
+            second = _CountingSource(raw)
+            assert EdgeRefiner.for_panel(second, mask) == alone
+            # Another mask object, even with equal labels, is measured on its own.
+            copy = SourceMask(mask.source_size, bytes(mask.labels))
+            assert EdgeRefiner.for_panel(second, copy) == alone
+    assert first.reads > 0 and second.reads == first.reads
+    # Outside the scope nothing is remembered.
+    with open_panel(path) as raw:
+        third = _CountingSource(raw)
+        assert EdgeRefiner.for_panel(third, mask) == alone
+    assert third.reads == first.reads

@@ -84,6 +84,7 @@ from astromosaic.pipeline.control_points import (
     ModelChoice,
     fit_ground_control_points,
 )
+from astromosaic.pipeline.edge_refine import shared_refiners
 from astromosaic.pipeline.foreground import (
     ForegroundAlignment,
     ForegroundPairDiagnostic,
@@ -1250,29 +1251,41 @@ def _layer_sets(
     ground = _verified_ground_inputs(project, context, project.sky_indices(), use_photo=photo)
     if ground is None:
         raise ValueError(GROUND_STALE)
-    band = gap_band_px(ground.placement, ground.focal_px)
+    band = _capped_gap_band(ground, sky_inputs["sky_masks"])
     intent: SkyRenderIntent = "photo" if photo else "scientific"
-    with (
-        _prepare_mosaic(
-            spec=project.render,
-            destination=None,
-            context=context,
-            gap_band_px=band,
-            refine_edges=True,
-            intent=intent,
-            **sky_inputs,
-        ) as sky,
-        _prepare_mosaic(
-            spec=sky.spec,
-            destination=None,
-            context=context,
-            fixed_grid=True,
-            refine_edges=True,
-            intent=intent,
-            **ground.inputs,
-        ) as ground_set,
-    ):
+    with ExitStack() as stack:
+        # Both sets open each Sky + Ground panel; its edge refiner is measured only once.
+        with shared_refiners(context):
+            sky = stack.enter_context(
+                _prepare_mosaic(
+                    spec=project.render,
+                    destination=None,
+                    context=context,
+                    gap_band_px=band,
+                    refine_edges=True,
+                    intent=intent,
+                    **sky_inputs,
+                )
+            )
+            ground_set = stack.enter_context(
+                _prepare_mosaic(
+                    spec=sky.spec,
+                    destination=None,
+                    context=context,
+                    fixed_grid=True,
+                    refine_edges=True,
+                    intent=intent,
+                    **ground.inputs,
+                )
+            )
         yield sky, _share_tone(project, sky, ground_set, ground), ground
+
+
+def _capped_gap_band(ground: _GroundRender, sky_masks: Mapping[int, SkyMask]) -> int:
+    """The gap band below the sky boundary, capped at a quarter of the frame height."""
+    band = gap_band_px(ground.placement, ground.focal_px)
+    heights = [mask.source_size[1] for mask in sky_masks.values() if isinstance(mask, SourceMask)]
+    return min(band, min(heights) // 4) if heights else band
 
 
 def _share_tone(
@@ -1288,8 +1301,14 @@ def _share_tone(
         return ground_set
     cameras = alignment.render_cameras(frame)
     sky_indices = [i for i in project.sky_indices() if i in cameras]
+    # The sky set keeps the input order; a pair whose file name does not match is left out,
+    # so a missing sky panel never lends its correction to another one.
     corrections = ground_corrections(
-        {index: panel.correction for index, panel in zip(sky_indices, sky.panels, strict=True)},
+        {
+            index: panel.correction
+            for index, panel in zip(sky_indices, sky.panels, strict=False)
+            if panel.name == project.panels[index].source.path.name
+        },
         ground.project_indices,
         ground.placement.rotations,
         {i: camera.matrix for i, camera in cameras.items()},
@@ -1376,24 +1395,61 @@ def preview_project_layer(
         )
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
-    # sRGB photo panels have no linear scale; they preview as display-only (visual) data.
-    for photo in (False, True):
+
+    def preview(photo: bool) -> PreviewFrame:
+        with _project_layer(project, layer, context, view=view, photo=photo) as raster:
+            if window is not None:
+                return _preview_detail(raster, window, context)
+            return _preview_raster(
+                raster,
+                context,
+                on_proxy,
+                visual_only=photo,
+                adaptive_edge=adaptive_edge,
+                resolution_scale=resolution_scale,
+            )
+
+    try:
+        return preview(photo=False)
+    except ValueError:
+        # sRGB photo panels have no linear scale; they preview as display-only (visual) data.
         try:
-            with _project_layer(project, layer, context, view=view, photo=photo) as raster:
-                if window is not None:
-                    return _preview_detail(raster, window, context)
-                return _preview_raster(
-                    raster,
-                    context,
-                    on_proxy,
-                    visual_only=photo,
-                    adaptive_edge=adaptive_edge,
-                    resolution_scale=resolution_scale,
-                )
-        except ValueError as error:
-            if photo or "sRGB-encoded" not in str(error):
-                raise
-    raise AssertionError("unreachable")
+            encoded = _layer_uses_srgb_samples(project, context)
+        except (OSError, ValueError, OverflowError):
+            encoded = False  # the original error explains the failure better
+        if not encoded:
+            raise
+    return preview(photo=True)
+
+
+def _uses_srgb_samples(source: PanelSource) -> bool:
+    """Whether the source holds sRGB-encoded samples, which scientific rendering refuses.
+
+    This is the condition under which ``_set_calibration`` in ``pipeline.mosaic`` rejects a
+    panel as "sRGB-encoded".
+    """
+    descriptor, metadata = source.descriptor, source.photo_metadata
+    return descriptor.icc_encoding == "srgb" or (
+        descriptor.icc_encoding is None
+        and metadata is not None
+        and metadata.uint16_rgb
+        and metadata.exif_srgb
+    )
+
+
+def _layer_uses_srgb_samples(project: MosaicProject, context: JobContext) -> bool:
+    """Whether a sky or ground contributor of the layered sets holds sRGB-encoded samples."""
+    ground = {
+        index
+        for index, panel in enumerate(project.panels)
+        if panel.source_mask is not None and FOREGROUND in panel.source_mask.labels
+    }
+    for index in sorted(set(project.sky_indices()) | ground):
+        context.check_cancelled()
+        with open_panel(project.panels[index].source.path) as source:
+            if _uses_srgb_samples(source):
+                return True
+    return False
 
 
 def render_project_layer(
@@ -1418,11 +1474,48 @@ def render_project_layer(
             raise FileExistsError(f"The output file already exists: {path}")
     if alpha_destination is not None:
         with _layer_sets(project, context) as (sky, ground_set, ground):
-            result = _write_raster(_layer_plan(sky, ground_set, ground, "composite"), destination, context)
-            _write_raster(_layer_plan(sky, ground_set, ground, "alpha"), alpha_destination, context)
-            return result
+            return _write_composition_pair(
+                _layer_plan(sky, ground_set, ground, "composite"),
+                _layer_plan(sky, ground_set, ground, "alpha"),
+                destination,
+                alpha_destination,
+                context,
+            )
     with _project_layer(project, layer, context) as raster:
         return _write_raster(raster, destination, context)
+
+
+def _write_composition_pair(
+    composite: _RasterPlan,
+    alpha: _RasterPlan,
+    destination: Path,
+    alpha_destination: Path,
+    context: JobContext,
+) -> MosaicResult:
+    """Write the composition and its alpha mask so that either both appear or neither.
+
+    The composition is rendered under a hidden staging name beside ``destination`` and
+    published only after the alpha mask is complete; a failure or cancellation removes it.
+    """
+    destination = destination.absolute()
+    staged = destination.with_name(f".astromosaic-pair-{uuid4().hex}{destination.suffix}")
+    try:
+        result = _write_raster(composite, staged, context)
+        _write_raster(alpha, alpha_destination, context)
+        written = alpha_destination.stat()
+        try:
+            context.check_cancelled()
+            if os.name == "nt":
+                staged.rename(destination)  # Windows rename rejects an existing destination.
+            else:
+                os.link(staged, destination)
+        except BaseException:
+            if alpha_destination.exists() and os.path.samestat(written, alpha_destination.stat()):
+                alpha_destination.unlink()
+            raise
+        return result
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def render_project_composition_photo(

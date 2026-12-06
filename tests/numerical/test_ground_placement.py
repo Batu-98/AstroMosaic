@@ -3,6 +3,7 @@
 from math import ceil, radians
 
 import numpy as np
+import pytest
 from scipy.spatial.transform import Rotation
 
 from astromosaic.alignment.ground_placement import (
@@ -77,6 +78,13 @@ def test_unplaced_panels_have_no_rotation() -> None:
     roles: dict[int, PanelRole] = dict.fromkeys(range(3), "sky-ground")
     placement = place_ground_layer(sky, _solution({0: sky[0], 1: sky[1]}, 3), roles)
     assert set(placement.rotations) == {0, 1}
+
+
+def test_opposite_sky_views_have_no_middle_and_raise_instead_of_nan() -> None:
+    sky = {0: _yaw(0.0), 1: _yaw(180.0)}
+    roles: dict[int, PanelRole] = dict.fromkeys(range(2), "sky-ground")
+    with pytest.raises(ValueError, match="cancel out"):
+        place_ground_layer(sky, _solution(dict(sky), 2), roles)
 
 
 def test_gap_band_px_covers_the_drift_plus_margin() -> None:

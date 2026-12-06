@@ -36,7 +36,10 @@ class GroundLayerPlacement:
 
 
 def _unit(vector: FloatArray) -> FloatArray:
-    return np.asarray(vector / np.linalg.norm(vector), dtype=np.float64)
+    norm = float(np.linalg.norm(vector))
+    if not norm > 1e-12:  # also catches NaN
+        raise ValueError("The panel view directions cancel out; their mean direction is undefined.")
+    return np.asarray(vector / norm, dtype=np.float64)
 
 
 def _turn(source: FloatArray, target: FloatArray) -> FloatArray:

@@ -75,6 +75,7 @@ from astromosaic.pipeline.gpu_scene import (
     PanelWarp,
 )
 from astromosaic.pipeline.horizon_gap import GapFilledSource, fit_gap_model
+from astromosaic.pipeline.photo_color import PhotoTileSource
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport
 from astromosaic.pipeline.photo_preparation import PhotoInputs as PhotoInputs
 from astromosaic.pipeline.photo_preparation import PhotoPreparation, SkyRenderIntent
@@ -216,8 +217,8 @@ class LayerReport:
     ground_panels: int
     left_out: tuple[int, ...] = ()  # project panel indices of other sky frames
     fallback_groups: tuple[int, ...] = ()
-    max_gap_px: int = 0  # widest filled gap in one tile column, output pixels
-    filled_px: int = 0  # output pixels the sky layer's gap fill supplies
+    max_gap_px: int = 0  # tallest contiguous gap fill run in one raster column, output pixels
+    filled_px: int = 0  # output pixels the sky layer's gap fill supplies (previews scale)
     gap_fit_fallback: int = 0  # sky panels whose gap fill copies the nearest row (too few samples)
 
 
@@ -298,6 +299,10 @@ class _Panel:
     footprint: PixelBounds | None = None
     rms_arcsec: float | None = None
     feather: float = 0.0  # source pixels over which the weight fades at the frame edge
+    # The sky pixels without the horizon gap fill, read through the same wrappers as
+    # ``source`` (photo decode, decode cache), so a render can tell the fill apart.
+    plain: PanelSource | None = None
+    reader: object | None = None  # the file reader ``source`` and ``plain`` share; one lock
 
 
 def _footprint_reservation(panels: int, working_bytes: int) -> int:
@@ -519,12 +524,12 @@ class _SourceLocks:
 _SOURCE_LOCKS = _SourceLocks()
 
 
-def _read_lock(source: PanelSource) -> AbstractContextManager[object]:
+def _read_lock(source: PanelSource, reader: object | None = None) -> AbstractContextManager[object]:
     # Decode cache entries are memory maps, which concurrent readers may slice freely.
     if isinstance(source, CachedPanelSource):
         return nullcontext()
     # A wrapper that shares a file with another reader names the file's reader to lock.
-    return _SOURCE_LOCKS(getattr(source, "lock_key", source))
+    return _SOURCE_LOCKS(reader if reader is not None else getattr(source, "lock_key", source))
 
 
 @dataclass(slots=True)
@@ -592,7 +597,7 @@ def _try_tile[P: _RasterPanel](
                 reserved_bytes = output_bytes + panel.source.tile_bytes(window.region)
                 if not budget.reserve(reserved_bytes):
                     return None
-                with _read_lock(panel.source):
+                with _read_lock(panel.source, getattr(panel, "reader", None)):
                     tile = panel.source.read_tile(window.region)
                 read_s, mark = read_s + perf_counter() - mark, perf_counter()
                 sampled = sample_panel(tile, window, visual=visual)
@@ -675,37 +680,51 @@ def _decoded_panels(
     *,
     pyramid: bool,
 ) -> list[_Panel]:
-    """Read decoded panels through the per-user decode cache when it is enabled."""
+    """Read decoded panels through the per-user decode cache when it is enabled.
+
+    A panel's plain sky twin gets its own entry (its mask provenance has no gap fill), so
+    both read the same levels; a panel whose twin cannot be cached keeps direct decoding.
+    """
     cache = default_decode_cache()
     if cache is None:
         return panels
-    result = []
-    keys = set()
-    for path, panel in zip(paths, panels, strict=True):
-        source = panel.source
+
+    def settings_of(source: PanelSource) -> str | None:
         settings = _decode_settings(source)
-        if settings is None or not _cacheable(source):
+        return settings if settings is not None and _cacheable(source) else None
+
+    result = []
+    keys: set[str] = set()
+    for path, panel in zip(paths, panels, strict=True):
+        sources = (panel.source,) if panel.plain is None else (panel.source, panel.plain)
+        settings = [(source, settings_of(source)) for source in sources]
+        openable = [(source, text) for source, text in settings if text is not None]
+        if len(openable) < len(sources):
             result.append(panel)
             continue
         context.check_cancelled()
         try:
-            cached = inputs.enter_context(
-                cache.open(
-                    source,
-                    path,
-                    settings,
-                    build_bytes=max(1, spec.working_bytes // 2),
-                    context=context,
-                    pyramid=pyramid,
+            cached = [
+                inputs.enter_context(
+                    cache.open(
+                        source,
+                        path,
+                        text,
+                        build_bytes=max(1, spec.working_bytes // 2),
+                        context=context,
+                        pyramid=pyramid,
+                    )
                 )
-            )
+                for source, text in openable
+            ]
         except ValueError as error:
             raise ValueError(f"{panel.name}: {error}") from error
         except OSError:
             result.append(panel)  # a full or unwritable cache falls back to direct decoding
             continue
-        keys.add(cached.key)
-        result.append(replace(panel, source=cached))
+        keys.update(entry.key for entry in cached)
+        plain = cached[1] if len(cached) > 1 else None
+        result.append(replace(panel, source=cached[0], plain=plain))
     try:
         cache.trim(frozenset(keys))
     except OSError:
@@ -1053,9 +1072,7 @@ class _PreparedMosaic:
         candidates: Iterable[_Panel] = self.panels
         if plain:  # the sky pixels without the horizon gap fill
             candidates = tuple(
-                replace(panel, source=panel.source.plain)
-                if isinstance(panel.source, GapFilledSource)
-                else panel
+                panel if panel.plain is None else replace(panel, source=panel.plain)
                 for panel in self.panels
             )
         base = candidates
@@ -1281,9 +1298,10 @@ def _open_sky_mosaic(
             except ValueError as error:
                 name = f" ({path.name})" if visual_allowed or auto_frame else ""
                 raise ValueError(f"Input panel {index + 1}{name}: {error}{detail}") from error
-            panels.append(
-                _Panel(path.name, source, geometry, weight, provenance, rms_arcsec=rms_arcsec)
-            )
+            panel = _Panel(path.name, source, geometry, weight, provenance, rms_arcsec=rms_arcsec)
+            if isinstance(source, GapFilledSource):
+                panel = replace(panel, plain=source.plain, reader=source.lock_key)
+            panels.append(panel)
 
         photo_panels = photo_preparation.prepare_panels(
             ((path, panel.source, panel.geometry) for path, panel in zip(paths, panels, strict=True)),
@@ -1402,6 +1420,11 @@ def _prepare_mosaic(
         refine_edges=refine_edges,
     ) as sky:
         panels = sky.panels
+        # Counted before the photo decode and the decode cache wrap the gap-filled sources.
+        gap_fit_fallback = sum(
+            isinstance(panel.source, GapFilledSource) and panel.source.fit_fallback
+            for panel in panels
+        )
         crop = sky.crop
         channels = sky.channels
         photo_preparation = sky.photo_preparation
@@ -1464,7 +1487,14 @@ def _prepare_mosaic(
                 photo_panels, spec, target, context, brightness="off" if joint_tonal else None
             )
             panels = [
-                replace(panel, source=item.source, correction=correction)
+                replace(
+                    panel,
+                    source=item.source,
+                    correction=correction,
+                    plain=None
+                    if panel.plain is None
+                    else PhotoTileSource(panel.plain, item.color, spec.working_bytes),
+                )
                 for panel, item, correction in zip(panels, photo_panels, corrections, strict=True)
             ]
         if photo_panels and not photo:
@@ -1560,7 +1590,7 @@ def _prepare_mosaic(
             framing.suggested_rotation if framing is not None else None,
             photo_preparation.profile_bytes, photo_report, preview=intent == "preview",
             tonal=tonal_solution, level=level, gap_band_px=gap_band_px,
-            gap_fit_fallback=sum(bool(getattr(p.source, "fit_fallback", False)) for p in panels),
+            gap_fit_fallback=gap_fit_fallback,
         )
 
 
@@ -1630,6 +1660,40 @@ def _resolve_photo(raster: _RasterPlan, photo: PhotoExport, context: JobContext)
     return photo
 
 
+class _GapRuns:
+    """The gap fill pixels (contribution bit 4) of a layered raster and their tallest run.
+
+    A run is a contiguous stretch of fill pixels in one raster column. Each column keeps
+    its open run, which continues into the next tile only when that tile starts on the
+    row below; ``_RasterPlan.tiles`` yields each column's tiles from top to bottom.
+    """
+
+    def __init__(self, bounds: Region) -> None:
+        self._x = bounds.x
+        self._run = np.zeros(bounds.width, dtype=np.int64)  # open run per column
+        self._end = np.full(bounds.width, -1, dtype=np.int64)  # the row below the open run
+        self.filled = 0
+        self.tallest = 0
+
+    def add(self, region: Region, contributions: NDArray[np.uint8]) -> None:
+        columns = slice(region.x - self._x, region.x - self._x + region.width)
+        gap = (contributions & GAP_FILL_CODE) != 0
+        active = gap.any(axis=0)
+        run = np.zeros(region.width, dtype=np.int64)
+        if active.any():
+            self.filled += int(np.count_nonzero(gap))
+            carried = self._end[columns] == region.y
+            current = np.where(carried, self._run[columns], 0)[active]
+            tallest = np.zeros_like(current)
+            for row in gap[:, active]:
+                current = np.where(row, current + 1, 0)
+                np.maximum(tallest, current, out=tallest)
+            self.tallest = max(self.tallest, int(tallest.max()))
+            run[active] = current
+        self._run[columns] = run
+        self._end[columns] = region.y + region.height
+
+
 def _write_raster(
     mosaic: _RasterPlan,
     destination: Path,
@@ -1643,7 +1707,7 @@ def _write_raster(
     max_bytes = mosaic.spec.max_output_bytes
     budget = _WorkingBudget(mosaic.spec.working_bytes)
     covered = completed = tiles = rejected = common = 0
-    gap_filled = gap_widest = 0
+    gaps = _GapRuns(Region(0, 0, width, height)) if mosaic.layers is not None else None
     context.check_cancelled()
     format_name = _output_format(destination)
     if format_name == "TIFF":
@@ -1697,10 +1761,8 @@ def _write_raster(
             covered += int(np.count_nonzero(rendered.tile.valid))
             if rendered.common_coverage is not None:
                 common += int(np.count_nonzero(rendered.common_coverage))
-            if mosaic.layers is not None and rendered.contributions is not None:
-                gap = (rendered.contributions & GAP_FILL_CODE) != 0
-                gap_filled += int(np.count_nonzero(gap))
-                gap_widest = max(gap_widest, int(gap.sum(axis=0).max(initial=0)))
+            if gaps is not None and rendered.contributions is not None:
+                gaps.add(rendered.tile.region, rendered.contributions)
             completed += rendered.tile.region.width * rendered.tile.region.height
             rejected += rendered.rejected_coordinates
             tiles += 1
@@ -1725,8 +1787,8 @@ def _write_raster(
         profile=profile.result(),
         tonal=mosaic.tonal,
         layers=(
-            replace(mosaic.layers, max_gap_px=gap_widest, filled_px=gap_filled)
-            if mosaic.layers is not None
+            replace(mosaic.layers, max_gap_px=gaps.tallest, filled_px=gaps.filled)
+            if mosaic.layers is not None and gaps is not None
             else None
         ),
     )
@@ -1757,15 +1819,15 @@ def _preview_frame(
     common = np.zeros(shape, np.bool_) if has_layers else None
     origin = window or Region(0, 0, width, height)
     profile = _ProfileTotals()
-    gap_filled = gap_widest = 0
+    # Gap statistics count raster samples; the report converts them to output pixels.
+    sampled = window or Region(0, 0, width * samples, height * samples)
+    gaps = _GapRuns(sampled) if mosaic.layers is not None else None
     for rendered in mosaic.tiles(
         width * samples, height * samples, budget, context, window=window, profile=profile
     ):
         profile.add(rendered)
-        if mosaic.layers is not None and rendered.contributions is not None:
-            gap = (rendered.contributions & GAP_FILL_CODE) != 0
-            gap_filled += int(np.count_nonzero(gap)) // samples**2
-            gap_widest = max(gap_widest, int(gap.sum(axis=0).max(initial=0)) // samples)
+        if gaps is not None and rendered.contributions is not None:
+            gaps.add(rendered.tile.region, rendered.contributions)
         tile = rendered.tile
         region = tile.region
         if counts is None:
@@ -1797,6 +1859,14 @@ def _preview_frame(
     valid.setflags(write=False)
     if common is not None:
         common.setflags(write=False)
+    layers = mosaic.layers
+    if layers is not None and gaps is not None:
+        # A window renders output pixels; the whole grid renders scaled raster samples.
+        sx = 1.0 if window is not None else mosaic.size[0] / sampled.width
+        sy = 1.0 if window is not None else mosaic.size[1] / sampled.height
+        layers = replace(
+            layers, max_gap_px=round(gaps.tallest * sy), filled_px=round(gaps.filled * sx * sy)
+        )
     return PreviewFrame(
         Tile(origin, pixels, valid),
         mosaic.size,
@@ -1807,11 +1877,7 @@ def _preview_frame(
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
-        layers=(
-            replace(mosaic.layers, max_gap_px=gap_widest, filled_px=gap_filled)
-            if mosaic.layers is not None
-            else None
-        ),
+        layers=layers,
     )
 
 

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 from astropy.io import fits
 
 from astromosaic.core import Region
@@ -94,6 +95,37 @@ def test_starless_strip_falls_back_to_the_nearest_row_and_says_so(tmp_path: Path
     assert fallback and np.isfinite(corner).all()
     assert np.array_equal(corner, np.broadcast_to(image[3, :70], corner.shape))
     assert np.isnan(image[4 : 4 + BAND, 100:]).all()
+
+
+def test_zero_residual_strip_fits_instead_of_falling_back(tmp_path: Path) -> None:
+    # A zero-valued (black-clipped) sky has zero residual spread once the stars are clipped.
+    image = np.zeros((HEIGHT, WIDTH))
+    rng = np.random.default_rng(5)
+    for _ in range(20):
+        y, x = int(rng.integers(RIDGE - 60, RIDGE - 4)), int(rng.integers(8, WIDTH - 8))
+        image[y - 1 : y + 2, x - 1 : x + 2] = 8000.0
+    filled, fallback = _read(_write(tmp_path, image), _mask())
+    assert not fallback
+    band = filled[RIDGE : RIDGE + BAND]
+    assert np.isfinite(band).all() and np.abs(band).max() < 1e-6
+
+
+def test_fit_refuses_samples_beyond_the_byte_budget(tmp_path: Path) -> None:
+    with open_panel(_write(tmp_path, _noisy()), max_tile_bytes=BUDGET) as raw:
+        with pytest.raises(ValueError, match="gap fit samples"):
+            fit_gap_model(raw, _mask(), BAND, 64 * 1024, JobContext())
+
+
+def test_sideways_and_fallback_fills_are_identical_for_any_tiling(tmp_path: Path) -> None:
+    columns, rows = bounded_grid((WIDTH, HEIGHT), MASK_EDGE)
+    corner = np.full((rows, columns), FOREGROUND, dtype=np.uint8)
+    corner[:3, :60] = SKY
+    path = _write(tmp_path, _noisy())
+    for mask in (_block_mask(240, 320), SourceMask((WIDTH, HEIGHT), corner.tobytes())):
+        whole, _ = _read(path, mask, tiles=1)
+        for tiles in (5, 7):
+            tiled, _ = _read(path, mask, tiles=tiles)
+            assert np.array_equal(whole, tiled, equal_nan=True)
 
 
 def test_panel_without_ground_gets_no_model(tmp_path: Path) -> None:
