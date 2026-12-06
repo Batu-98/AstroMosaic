@@ -216,6 +216,7 @@ class ProjectWindow(QMainWindow):
         self._preview_state = PreviewState()
         self._preview_needs_panels = True
         self._selected_sky_band: str | None = None
+        self._scene_view_only = False  # the layer view changed on the GPU scene alone
         self._detail_job: PreviewDetailJob | None = None
         self._scene_detail_job: SceneDetailJob | None = None
         self._live_ready = False
@@ -351,6 +352,7 @@ class ProjectWindow(QMainWindow):
         self.viewport.outline_selected.connect(self._select_preview_panel)
         self.viewport.grid_dragged.connect(self._apply_dragged_grid)
         self.viewport.ground_dragged.connect(self._apply_dragged_ground)
+        self.viewport.layered_scene_lost.connect(self._layered_scene_lost)
         self.viewport.guides_changed.connect(self._apply_guides)
         self._editor = QWidget(body)
         controls = QVBoxLayout(self._editor)
@@ -1232,6 +1234,7 @@ class ProjectWindow(QMainWindow):
 
     @Slot()
     def _layer_changed(self) -> None:
+        self._scene_view_only = False
         self._clear_preview()
         self._queue_live_preview()
         self._layer_controls()
@@ -1244,9 +1247,20 @@ class ProjectWindow(QMainWindow):
         view = self.layer_view_bar.view
         self.viewport.set_layer_view(view)
         if self._layer() == "composition" and self.viewport.shows_layered_scene():
-            return  # the GPU scene holds both layers; the view is a shader uniform
+            # The GPU scene holds both layers; the view is a shader uniform. The CPU frame
+            # and the layer report still belong to the earlier view.
+            self._scene_view_only = True
+            return
         self.layer_view_bar.set_report(None)
         self._layer_changed()
+
+    @Slot()
+    def _layered_scene_lost(self) -> None:
+        """After a GPU failure, rebuild a CPU frame that shows an earlier layer view."""
+        self._update_ground_drag()
+        if self._scene_view_only:
+            self.layer_view_bar.set_report(None)
+            self._layer_changed()
 
     def _selection_changed(self) -> None:
         index = self.panels.currentIndex().row()
@@ -3149,6 +3163,7 @@ class ProjectWindow(QMainWindow):
         if overview is None:
             return
         self.layer_view_bar.set_report(result.layers)
+        self._scene_view_only = False
         if request.crop_grid is not None:
             self.preview_title.setText("Crop Preview")
             self._update_preview_view()
