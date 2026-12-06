@@ -231,3 +231,17 @@ def test_a_failed_gpu_scene_reports_the_loss(app) -> None:  # type: ignore[no-un
         assert lost == ["shader failed"] and view.scene_reason == "shader failed"
     finally:
         view.deleteLater()
+
+
+def test_gpu_scene_preview_reports_the_same_composition_statistics(tmp_path: Path) -> None:
+    from astromosaic.core.job import JobContext
+    from astromosaic.storage.project import preview_project_layer
+
+    project = scene_project(tmp_path)
+    cpu = preview_project_layer(project, "composition", JobContext(), resolution_scale=100)
+    gpu = preview_project_layer(
+        project, "composition", JobContext(), resolution_scale=100, gpu_scene=True
+    )
+    assert gpu.gpu_scene is not None and 1 in gpu.gpu_scene.layers
+    assert cpu.layers is not None and cpu.layers.filled_px > 0
+    assert gpu.layers == cpu.layers
