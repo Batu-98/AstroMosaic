@@ -98,4 +98,6 @@ def test_hand_edited_offset_is_normalized_on_load(tmp_path: Path) -> None:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     manifest["ground_offset"] = {"yaw": 360.0, "pitch": -190.0, "roll": 540.0, "ev": 0.5}
     path.write_text(json.dumps(manifest), encoding="utf-8")
-    assert load_project(path).ground_offset == GroundOffset(yaw=0.0, pitch=170.0, roll=180.0, ev=0.5)
+    assert load_project(path).ground_offset == GroundOffset(
+        yaw=0.0, pitch=170.0, roll=180.0, ev=0.5
+    )

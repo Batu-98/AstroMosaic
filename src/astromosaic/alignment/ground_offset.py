@@ -52,9 +52,7 @@ class GroundOffset:
         if not all(isfinite(value) for value in (self.yaw, self.pitch, self.roll, self.ev)):
             raise ValueError("The ground offset needs finite angles and exposure.")
         if abs(self.ev) > MAX_GROUND_EV:
-            raise ValueError(
-                f"The ground exposure change must be within ±{MAX_GROUND_EV:g} EV."
-            )
+            raise ValueError(f"The ground exposure change must be within ±{MAX_GROUND_EV:g} EV.")
 
     @property
     def is_zero(self) -> bool:
