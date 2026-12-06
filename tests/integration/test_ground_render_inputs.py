@@ -147,3 +147,26 @@ def test_ground_panels_take_the_correction_of_their_sky_twin(tmp_path: Path) -> 
     # Panels 1 and 2 are in both layers; the Ground-only panel 3 follows its nearest twin.
     assert prepared.project_indices == (1, 2, 3)
     assert [c.gain for c in result if c is not None] == [2.0, 3.0, 3.0]
+
+
+def test_ground_panels_keep_only_the_gain_and_vignetting_of_the_sky_correction() -> None:
+    """Offsets and gradients are fitted on the sky; on the ground they tint and haze it."""
+    from astromosaic.photometry import PanelCorrection, TonalTerms
+    from astromosaic.storage.project import ground_corrections
+
+    tonal = TonalTerms(
+        gain=(1.2, 1.1, 1.0),
+        offset=(0.01, 0.02, 0.03),
+        gradient=((0.1, 0.0, 0.0),) * 5,
+        vignetting=(0.3, 0.0, 0.0),
+        center=(10.0, 20.0),
+        radius=50.0,
+    )
+    sky = {0: PanelCorrection(gain=1.5, background=(0.2, 0.1, 0.05), tonal=tonal)}
+    [ground] = ground_corrections(sky, (0,), {0: (0.0, 0.0, 0.0)}, {0: np.eye(3)})
+    assert ground is not None and ground.gain == 1.5 and ground.background == (0.0, 0.0, 0.0)
+    assert ground.tonal is not None
+    assert ground.tonal.gain == tonal.gain and ground.tonal.vignetting == tonal.vignetting
+    assert (ground.tonal.center, ground.tonal.radius) == (tonal.center, tonal.radius)
+    assert ground.tonal.offset == (0.0, 0.0, 0.0)
+    assert not any(any(term) for term in ground.tonal.gradient)

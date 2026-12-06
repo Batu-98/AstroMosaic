@@ -1246,7 +1246,9 @@ def ground_corrections(
     """The sky set's correction for each ground panel, so both layers share one tone.
 
     A Sky + Ground panel takes its own correction. A Ground-only panel takes that of the
-    Sky + Ground panel whose camera is nearest to its placed one.
+    Sky + Ground panel whose camera is nearest to its placed one. Only the gains and the
+    lens vignetting carry over (Section 8.5 of the Sky + Ground design): offsets and
+    gradients are fitted on the sky, and on the ground they tint and haze it.
     """
     twins = [i for i in ground_indices if i in sky]
 
@@ -1259,13 +1261,28 @@ def ground_corrections(
     result: list[PanelCorrection | None] = []
     for index in ground_indices:
         if index in sky:
-            result.append(sky[index])
+            result.append(_ground_tone(sky[index]))
         elif twins:
             nearest = min(twins, key=lambda t: turn(sky_rotations[t], placed(index)))
-            result.append(sky[nearest])
+            result.append(_ground_tone(sky[nearest]))
         else:
             result.append(None)
     return result
+
+
+def _ground_tone(correction: PanelCorrection | None) -> PanelCorrection | None:
+    """``correction`` without its additive sky terms: gains and vignetting only."""
+    if correction is None:
+        return None
+    tonal = correction.tonal
+    if tonal is not None:
+        tonal = replace(
+            tonal,
+            offset=(0.0, 0.0, 0.0),
+            gradient=tuple((0.0, 0.0, 0.0) for _ in tonal.gradient),
+            sky=None,
+        )
+    return replace(correction, background=(0.0, 0.0, 0.0), tonal=tonal)
 
 
 GROUND_STALE = "The ground solution is missing or stale; run Align."
