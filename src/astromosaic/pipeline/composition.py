@@ -167,7 +167,7 @@ def layered_raster(
             # ground layer does not cover; resampling cannot tag them, so the tile is
             # rendered once more without the fill.
             local = _WorkingBudget(budget.limit)
-            plain = sky.try_tile(region, scale, local, context, plain=True)
+            plain = sky.try_tile(region, scale, local, context, plain=True, coverage_only=True)
             budget.reserve(local.peak)
             if plain is not None:
                 gap = above.tile.valid & ~plain.tile.valid & ~cropped.tile.valid

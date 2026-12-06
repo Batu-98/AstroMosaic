@@ -11,7 +11,7 @@ from astropy.io.fits import Header
 from numpy.typing import NDArray
 
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
-from astromosaic.core.masks import FOREGROUND, SKY, SourceMask
+from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask
 from astromosaic.io.fits import open_fits_panel
 
 if TYPE_CHECKING:
@@ -73,6 +73,12 @@ class _ContentSelectedSource:
     @property
     def header(self) -> Header:
         return self._source.header
+
+    @property
+    def content_reach(self) -> ContentReach:
+        """Refined edges move labels only within the refiner's halo of a boundary."""
+        halo = self._refiner.halo if self._refiner is not None else 0
+        return ContentReach(self._mask, self._label, halo)
 
     def tile_bytes(self, region: Region) -> int:
         halo = self._refiner.halo if self._refiner is not None else 0

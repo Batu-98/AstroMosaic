@@ -91,6 +91,23 @@ class SourceMask:
         bottom = (int(rows.max()) + 1) * source_height // height
         return Region(left, top, right - left, bottom - top)
 
+    def touches(self, label: int, region: Region, margin: int = 0) -> bool:
+        """Whether a cell of ``label`` lies within ``margin`` source pixels of ``region``.
+
+        Cell-exact and conservative: a cell that only partly meets the grown region counts.
+        """
+        source_width, source_height = self.source_size
+        left, top = max(0, region.x - margin), max(0, region.y - margin)
+        right = min(source_width, region.x + region.width + margin)
+        bottom = min(source_height, region.y + region.height + margin)
+        if right <= left or bottom <= top:
+            return False
+        width, height = self.size
+        columns = grid_cells(left, right, source_width, width)
+        rows = grid_cells(top, bottom, source_height, height)
+        cells = self.grid()[rows[0] : rows[-1] + 1, columns[0] : columns[-1] + 1]
+        return bool((cells == label).any())
+
     def read_labels(self, region: Region) -> NDArray[np.uint8]:
         source_width, source_height = self.source_size
         region.with_halo(source_width, source_height, 0)
@@ -141,3 +158,19 @@ def shift_boundary(mask: SourceMask, grow: Literal["sky", "ground"]) -> SourceMa
     touching[:, :-1] |= grown[:, 1:]
     shifted = np.where(touching & ~grown, np.uint8(label), grid).astype(np.uint8)
     return SourceMask(mask.source_size, shifted.tobytes())
+
+
+@dataclass(frozen=True, slots=True)
+class ContentReach:
+    """Where a masked source can return valid pixels: near its ``label`` cells.
+
+    ``margin`` covers what reading a tile adds beyond the cells, such as refined edges or a
+    horizon gap fill. A tile window it does not touch reads as all invalid.
+    """
+
+    mask: SourceMask
+    label: int
+    margin: int = 0
+
+    def touches(self, region: Region) -> bool:
+        return self.mask.touches(self.label, region, self.margin)
