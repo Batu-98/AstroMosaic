@@ -30,7 +30,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from review import review  # noqa: E402
+from review import review, verdict_word  # noqa: E402
+from status import Tracker  # noqa: E402
 
 SKILL = HERE.parent
 ROOT = HERE.parents[3]
@@ -162,11 +163,17 @@ def main() -> int:
     log_path = RUNS / f"{datetime.now():%Y%m%d-%H%M%S}.log"
     log = [f"model={args.model} mode={args.mode}\n\n{brief}"]
     started = datetime.now()
+    task = brief.splitlines()[0].lstrip("# ").removeprefix("Task:").strip() if brief else "task"
+    tracker = Tracker(task, args.mode, args.fix_rounds)
 
+    tracker.stage("coding")
     reply = run_agy(f"{rules}\n\n---\n\n{brief}", args, None)
+    tracker.add_usage("coder", reply)
     conversation = reply.get("conversation_id")
     log.append(f"=== agy round 0 ===\n{reply.get('response', '')}\n{reply['stderr']}")
+    tracker.stage("checks")
     results = run_checks(checks)
+    tracker.checks(results)
     rounds = 0
     while any(not ok for _, ok, _ in results) and rounds < args.fix_rounds and conversation:
         rounds += 1
@@ -180,9 +187,13 @@ def main() -> int:
             f"The lead ran the checks and these failed:\n\n{failures}\n\n"
             "Fix the cause (do not weaken tests), then end with the STATUS block."
         )
+        tracker.stage("fixing", round=rounds)
         reply = run_agy(prompt, args, conversation)
+        tracker.add_usage("coder", reply)
         log.append(f"=== agy round {rounds} ===\n{reply.get('response', '')}\n{reply['stderr']}")
+        tracker.stage("checks")
         results = run_checks(checks)
+        tracker.checks(results)
 
     for cmd, ok, out in results:
         log.append(f"=== final check {'PASS' if ok else 'FAIL'}: {cmd} ===\n{out}")
@@ -207,12 +218,15 @@ def main() -> int:
     print("NEW CHANGES:", ", ".join(new_changes) or "none")
     if violations:
         print("VIOLATIONS:", ", ".join(violations))
-    failed = reply["exit"] or violations or any(not ok for _, ok, _ in results)
+    failed = bool(reply["exit"] or violations or any(not ok for _, ok, _ in results))
+    verdict = None
     if not failed and new_changes and args.mode == "accept-edits" and not args.no_review:
-        report, review_log = review(new_changes, brief)
+        report, review_log = review(new_changes, brief, tracker=tracker)
+        verdict = verdict_word(report)
         print(f"--- review ({review_log.relative_to(ROOT) if review_log else 'none'}) ---")
         print(report)
         failed = not report.startswith("VERDICT: approve")
+    tracker.finish(not failed, verdict)
     return 1 if failed else 0
 
 

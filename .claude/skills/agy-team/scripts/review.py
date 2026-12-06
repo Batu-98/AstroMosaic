@@ -19,6 +19,10 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from status import Tracker  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 ROOT = HERE.parents[3]
@@ -53,11 +57,14 @@ def review(
     base: str = "HEAD",
     model: str = DEFAULT_MODEL,
     timeout: str = "600s",
+    tracker: Tracker | None = None,
 ) -> tuple[str, Path | None]:
     """Run the reviewer and return (report, log path). Report is empty-diff text if no change."""
     diff = build_diff(paths, base)
     if not diff.strip():
         return "VERDICT: approve\nSUMMARY: no changes to review", None
+    if tracker:
+        tracker.stage("review")
     RUNS.mkdir(exist_ok=True)
     stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
     diff_path = RUNS / f"review-{stamp}.diff"
@@ -91,9 +98,12 @@ def review(
         errors="replace",
     )
     try:
-        response = json.loads(result.stdout).get("response", "")
+        data = json.loads(result.stdout)
     except json.JSONDecodeError:
-        response = result.stdout
+        data = {"response": result.stdout}
+    response = data.get("response", "")
+    if tracker:
+        tracker.add_usage("reviewer", data)
     log_path = RUNS / f"review-{stamp}.log"
     log_path.write_text(
         f"{prompt}\n\n=== response ===\n{response}\n{result.stderr}", encoding="utf-8"
@@ -106,6 +116,11 @@ def review(
     return response[index:].strip().strip("`").strip(), log_path
 
 
+def verdict_word(report: str) -> str:
+    first = report.splitlines()[0] if report else ""
+    return first.removeprefix("VERDICT:").strip().split(" ")[0] or "error"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("paths", nargs="*")
@@ -116,11 +131,15 @@ def main() -> int:
     args = parser.parse_args()
 
     brief = args.brief.read_text(encoding="utf-8") if args.brief else None
-    report, log_path = review(args.paths, brief, args.base, args.model, args.timeout)
+    task = brief.splitlines()[0].lstrip("# ").strip() if brief else "manual review"
+    tracker = Tracker(task, "review")
+    report, log_path = review(args.paths, brief, args.base, args.model, args.timeout, tracker)
+    approved = report.startswith("VERDICT: approve")
+    tracker.finish(approved, verdict_word(report))
     if log_path:
         print(f"review log={log_path.relative_to(ROOT)}")
     print(report)
-    return 0 if report.startswith("VERDICT: approve") else 1
+    return 0 if approved else 1
 
 
 if __name__ == "__main__":

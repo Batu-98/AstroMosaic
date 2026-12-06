@@ -30,6 +30,8 @@ A mixed task: the lead designs and writes the delicate core, agy does the wiring
 4. **Read the report.** It prints agy's `STATUS` block, one `CHECK PASS|FAIL` line per check, `NEW CHANGES`, any `VIOLATIONS` (protected files edited or a commit made), then the review block. Exit code 0 means checks passed and the review approved.
 5. **Decide** (see below), then commit and record in the lead session.
 
+Live progress: both scripts write `runs/status.json` at each stage (coding, checks, fixing, review, done) with check results, verdict and Gemini token counts, and append finished runs to `runs/history.jsonl`. The `agy-monitor` mod reads them for the `/agent-monitor` pane and the status line; the lead never needs to poll them.
+
 Full transcripts and review diffs are in `runs/` (git-ignored). Open them only when the status is `partial` or `blocked`, a check still fails, or the review reports an error.
 
 ## Controlling the reviewer
@@ -66,6 +68,7 @@ SCOPE: ok | extra: ...
 
 - `scripts/run.py`: coder run, checks, fix rounds, review hook, short report.
 - `scripts/review.py`: reviewer run on a diff.
+- `scripts/status.py`: live `status.json` and `history.jsonl` for the monitor pane.
 - `CODER_RULES.md`: coder environment, code rules, forbidden files, `STATUS` block.
 - `REVIEWER_RULES.md`: review scope, severities, report format.
 - `BRIEF_TEMPLATE.md`: the brief skeleton.
