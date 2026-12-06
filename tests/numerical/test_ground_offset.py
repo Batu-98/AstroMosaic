@@ -146,3 +146,13 @@ def test_normalized_keeps_angles_in_range_exactly() -> None:
     assert offset.normalized() == offset
     assert GroundOffset(yaw=-180.0).normalized().yaw == 180.0
     assert GroundOffset(yaw=360.8).normalized().yaw == pytest.approx(0.8, abs=1e-12)
+
+
+@pytest.mark.parametrize("ev", [16.5, -16.5, 1100.0])
+def test_exposure_beyond_the_limit_is_refused(ev: float) -> None:
+    with pytest.raises(ValueError, match="EV"):
+        GroundOffset(ev=ev)
+
+
+def test_exposure_at_the_limit_is_kept() -> None:
+    assert GroundOffset(ev=16.0).ev == 16.0 and GroundOffset(ev=-16.0).ev == -16.0
