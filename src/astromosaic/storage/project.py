@@ -99,6 +99,7 @@ from astromosaic.pipeline.foreground import (
     align_foreground,
 )
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock
+from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_features import GroundFeatureFit, fit_ground_features
 from astromosaic.pipeline.layers import (
     ForegroundLayer,
@@ -155,6 +156,8 @@ _WORKFLOW_SCHEMA_VERSION = 16
 _GROUND_SCHEMA_VERSION = 17
 # The user's offset of the ground layer (S4).
 _GROUND_OFFSET_SCHEMA_VERSION = 18
+
+FloatArray = NDArray[np.float64]
 _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
@@ -843,6 +846,19 @@ class _GroundRender:
     project_indices: tuple[int, ...]  # project index of each ground panel, in input order
 
 
+def ground_level_frame(project: MosaicProject) -> FloatArray | None:
+    """The level frame the ground offset turns in, from the sky cameras of the largest frame.
+
+    The CPU render and the viewer's ground drag both use it, so a drag matches the export.
+    """
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    if alignment is None or frame is None:
+        return None
+    sky = alignment.render_cameras(frame)
+    return level_frame([camera.matrix for camera in sky.values()]) if sky else None
+
+
 def _verified_ground_inputs(
     project: MosaicProject,
     context: JobContext,
@@ -862,8 +878,7 @@ def _verified_ground_inputs(
     roles = {index: panel.role for index, panel in enumerate(project.panels)}
     placement = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
     if project.ground_offset.turns:
-        frame_axes = level_frame([camera.matrix for camera in sky.values()])
-        placement = apply_offset(placement, project.ground_offset, frame_axes)
+        placement = apply_offset(placement, project.ground_offset, ground_level_frame(project))
     candidates = [
         index
         for index in sorted(placement.rotations)
@@ -1341,6 +1356,14 @@ def _share_tone(
     )
 
 
+def _offset_scene(
+    build: Callable[[], GpuScene | None], offset: GroundOffset, level: FloatArray | None
+) -> GpuScene | None:
+    """The layered scene tagged with the ground offset it was built with."""
+    scene = build()
+    return None if scene is None else replace(scene, ground_offset=offset, ground_level=level)
+
+
 def _exposed(ground_set: _PreparedMosaic, offset: GroundOffset) -> _PreparedMosaic:
     """The ground set with the user's exposure change on every panel's correction."""
     if offset.ev == 0.0:
@@ -1442,15 +1465,21 @@ def preview_project_layer(
                 _layer_plan(sky, ground_set, ground, view),
                 context,
                 on_proxy,
+                fitted_grid=sky.spec,  # the grid the scene's analytic drags draw through
                 visual_only=sky.visual_only,
                 adaptive_edge=adaptive_edge,
                 resolution_scale=resolution_scale,
                 make_scene=partial(
-                    _gpu_scene,
-                    sky,
-                    _scene_raster(sky.size, adaptive_edge),
-                    context,
-                    ground=ground_set,
+                    _offset_scene,
+                    partial(
+                        _gpu_scene,
+                        sky,
+                        _scene_raster(sky.size, adaptive_edge),
+                        context,
+                        ground=ground_set,
+                    ),
+                    project.ground_offset,
+                    ground_level_frame(project),
                 ),
             )
 

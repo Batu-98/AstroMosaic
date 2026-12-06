@@ -762,3 +762,52 @@ def test_typing_an_offset_creates_one_history_step_and_requests_a_preview(  # ty
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_ground_drag_release_commits_one_history_step(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from composition_scene import scene_project
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Composition"))
+        before = window.project
+        steps = window._history.steps
+        previews: list[int] = []
+        monkeypatch.setattr(window, "_start_preview", lambda: previews.append(1))
+        dragged = GroundOffset(yaw=1.5, pitch=-0.5)
+        window.viewport.ground_dragged.emit(dragged)
+        assert window.project.ground_offset == dragged
+        assert window.project.render == before.render
+        assert window._history.steps == steps + 1
+        assert window.undo_action.text() == "&Undo Adjust ground layer"
+        assert previews
+        window.undo_action.trigger()
+        assert window.project == before
+        assert window.viewport._ground_offset == before.ground_offset
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_drag_target_switch_needs_a_layered_gpu_scene(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from composition_scene import scene_project
+
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Composition"))
+        bar = window.layer_view_bar
+        # The CPU preview of these tests has no layered GPU scene: a drag moves the panorama.
+        assert bar.drag_target == "panorama"
+        assert not bar._target_buttons["ground"].isEnabled()
+        bar.select_drag_target("ground")
+        bar.set_ground_drag_available(False)
+        assert bar.drag_target == "panorama" and window.viewport.drag_target == "panorama"
+    finally:
+        window._saved = window.project
+        window.close()

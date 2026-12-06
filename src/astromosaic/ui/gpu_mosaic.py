@@ -11,7 +11,7 @@ so callers can use the CPU preview.
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import ceil, floor
 from time import perf_counter
 from typing import Any, Literal, cast
@@ -28,6 +28,7 @@ from PySide6.QtOpenGL import (
     QOpenGLTexture,
     QOpenGLVertexArrayObject,
 )
+from scipy.spatial.transform import Rotation
 from shiboken6 import VoidPtr, isValid
 
 from astromosaic.geometry.analytic_warp import ViewFrame
@@ -598,6 +599,8 @@ class GpuMosaicCompositor:
         self._detail: GpuDetail | None = None
         # View frame and output pixels per raster index while the view is dragged.
         self._analytic: tuple[ViewFrame, tuple[float, float]] | None = None
+        # The ground layer's turn (sky frame) and gain relative to the scene, while dragged.
+        self._ground_adjust: tuple[NDArray[np.float64], float] | None = None
         self._frames = 0
         self._layer_fbos: (
             tuple[tuple[int, int], tuple[QOpenGLFramebufferObject, ...]] | None
@@ -784,6 +787,28 @@ class GpuMosaicCompositor:
                 base.destroy()
                 raise
         return _Resident(panel, geometry, base, sky=sky)
+
+    @property
+    def ground_adjust(self) -> tuple[NDArray[np.float64], float] | None:
+        return self._ground_adjust
+
+    def set_ground_adjust(
+        self, matrix: NDArray[np.float64] | None, gain: float = 1.0
+    ) -> None:
+        """Turn the ground panels (layer 1) by ``matrix`` and scale them by ``gain``, or stop.
+
+        The turn acts on the camera models, so it shows only through the analytic chain
+        (`set_analytic_view`); the gain scales the ground corrections in every mode.
+        Neither rebuilds a texture.
+        """
+        if matrix is None:
+            self._ground_adjust = None
+            return
+        turn = np.asarray(matrix, dtype=np.float64)
+        if turn.shape != (3, 3) or not np.isfinite(turn).all() or not np.isfinite(gain):
+            raise ValueError("The ground adjust needs a finite 3x3 turn and gain.")
+        identity = np.array_equal(turn, np.eye(3)) and gain == 1.0
+        self._ground_adjust = None if identity else (turn, float(gain))
 
     @property
     def analytic_view(self) -> ViewFrame | None:
@@ -1334,6 +1359,9 @@ class GpuMosaicCompositor:
             texture.bind(unit)
             gl.glUniform1i(program.uniformLocation(name), unit)
         correction = panel.correction or PanelCorrection()
+        adjust = self._ground_adjust if panel.layer == 1 else None
+        if adjust is not None:
+            correction = correction.scaled(adjust[1])
         location = program.uniformLocation
         gl.glUniform1i(location(b"spacing"), grid.spacing)
         gl.glUniform2i(location(b"phase"), *grid.phase)
@@ -1362,7 +1390,13 @@ class GpuMosaicCompositor:
             gl.glUniform1i(location(b"analytic"), 1)
             gl.glUniform2f(location(b"rasterScale"), *raster_scale)
             gl.glUniform2f(location(b"outputShift"), *panel.warp.shift)
-            set_analytic_uniforms(gl, program, frame, camera.camera)
+            model = camera.camera
+            if adjust is not None:
+                turned = Rotation.from_matrix(adjust[0] @ model.matrix).as_rotvec()
+                model = replace(model, rotation_vector=(
+                    float(turned[0]), float(turned[1]), float(turned[2])
+                ))
+            set_analytic_uniforms(gl, program, frame, model)
         else:
             gl.glUniform1i(location(b"analytic"), 0)
         gl.glDrawArrays(_GL_TRIANGLES, 0, 3)

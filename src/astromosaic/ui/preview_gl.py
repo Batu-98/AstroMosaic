@@ -10,6 +10,8 @@ from collections.abc import Callable
 from time import perf_counter
 from typing import cast
 
+import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import QRectF, Signal, Slot
 from PySide6.QtGui import QSurfaceFormat, QVector4D
 from PySide6.QtOpenGL import (
@@ -165,6 +167,8 @@ class OpenGLPreview(QOpenGLWidget):
         self._analytic: tuple[GpuScene, ViewFrame] | None = None
         self._detail: GpuDetail | None = None  # wanted detail grids of the current scene
         self._layer_view: LayerView = "composite"  # the view a layered scene draws
+        # The ground layer's turn and gain relative to the shown scene (S4b ground drag).
+        self._ground_adjust: tuple[GpuScene, NDArray[np.float64], float] | None = None
         self._scene_failed = False
         self.scene_reason = ""
         self.scene_upload_seconds = 0.0
@@ -214,6 +218,18 @@ class OpenGLPreview(QOpenGLWidget):
         frame = self._frame
         scene = frame.gpu_scene if frame is not None else None
         self._analytic = None if view is None or scene is None else (scene, view)
+        self.update()
+
+    def set_ground_adjust(self, matrix: NDArray[np.float64] | None, gain: float = 1.0) -> None:
+        """Turn the shown scene's ground panels by ``matrix`` (sky frame) and scale them by
+        ``gain``, or stop. The turn shows through the analytic view; no texture is rebuilt.
+        The adjust lasts until another scene is shown."""
+        frame = self._frame
+        scene = frame.gpu_scene if frame is not None else None
+        self._ground_adjust = (
+            None if matrix is None or scene is None
+            else (scene, np.asarray(matrix, dtype=np.float64), float(gain))
+        )
         self.update()
 
     def set_layer_view(self, view: LayerView) -> None:
@@ -436,6 +452,13 @@ class OpenGLPreview(QOpenGLWidget):
                     scene.output_size[1] / scene.raster_size[1],
                 )
                 compositor.set_analytic_view(analytic[1], scale)
+            adjust = self._ground_adjust
+            if adjust is not None and adjust[0] is not scene:
+                adjust = self._ground_adjust = None
+            if adjust is None:
+                compositor.set_ground_adjust(None)
+            else:
+                compositor.set_ground_adjust(adjust[1], adjust[2])
             detail = self.scene_detail if analytic is None else None
             if compositor.detail is not detail:
                 compositor.set_detail(detail)

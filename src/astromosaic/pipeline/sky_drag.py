@@ -31,15 +31,11 @@ def _direction(geometry: PanelGeometry, point: tuple[float, float]) -> NDArray[n
     return vector / np.linalg.norm(vector) if np.isfinite(vector).all() else None
 
 
-def _yaw_pitch(
+def yaw_pitch_angles(
     source: NDArray[np.float64], target: NDArray[np.float64]
-) -> NDArray[np.float64] | None:
-    """Pitch about the view's x axis, then yaw about its y axis, taking source to target.
-
-    The yaw axis is the grid's vertical: the native pole of a cylindrical grid. A drag
-    along a row therefore turns the sky about the pole and keeps the horizon level, as
-    in panorama editors. None when no pitch reaches the target's height.
-    """
+) -> tuple[float, float] | None:
+    """Yaw and pitch in radians: pitch about the x axis, then yaw about the y axis, taking
+    ``source`` to ``target``. None when no pitch reaches the target's height."""
     a1, b1, c1 = source
     a0, b0, c0 = target
     radius = hypot(b1, c1)
@@ -50,9 +46,24 @@ def _yaw_pitch(
     other = (-acos(max(-1.0, min(1.0, b0 / radius))) - atan2(c1, b1) + pi) % (2 * pi) - pi
     if abs(other) < abs(pitch):
         pitch = other
+    a, c = a1, sin(pitch) * b1 + cos(pitch) * c1
+    return atan2(a0, c0) - atan2(a, c), pitch
+
+
+def _yaw_pitch(
+    source: NDArray[np.float64], target: NDArray[np.float64]
+) -> NDArray[np.float64] | None:
+    """Pitch about the view's x axis, then yaw about its y axis, taking source to target.
+
+    The yaw axis is the grid's vertical: the native pole of a cylindrical grid. A drag
+    along a row therefore turns the sky about the pole and keeps the horizon level, as
+    in panorama editors. None when no pitch reaches the target's height.
+    """
+    angles = yaw_pitch_angles(source, target)
+    if angles is None:
+        return None
+    yaw, pitch = angles
     rx = np.array([[1.0, 0.0, 0.0], [0.0, cos(pitch), -sin(pitch)], [0.0, sin(pitch), cos(pitch)]])
-    a, _, c = rx @ source
-    yaw = atan2(a0, c0) - atan2(a, c)
     ry = np.array([[cos(yaw), 0.0, sin(yaw)], [0.0, 1.0, 0.0], [-sin(yaw), 0.0, cos(yaw)]])
     return np.asarray(ry @ rx, dtype=np.float64)
 

@@ -6,6 +6,7 @@ from math import ceil, floor, log2
 import numpy as np
 from numpy.typing import NDArray
 
+from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.core import Region
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
 from astromosaic.geometry import PanelGeometry
@@ -93,6 +94,10 @@ class GpuScene:
     panels: tuple[GpuPanel, ...]
     target: PanelGeometry | None = None
     alpha_sigma: float = ALPHA_SIGMA_PX  # output pixels; the ground layer's blend edge
+    # The ground offset the ground panels were placed with, and the level frame it turns
+    # in, so the viewer can draw a dragged offset relative to the scene (S4b).
+    ground_offset: GroundOffset = GroundOffset()
+    ground_level: NDArray[np.float64] | None = None
 
     @property
     def layers(self) -> tuple[int, ...]:
