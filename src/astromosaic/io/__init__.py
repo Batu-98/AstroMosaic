@@ -58,7 +58,7 @@ class _ContentSelectedSource:
         if mask.source_size != (panel.width, panel.height):
             raise ValueError("The saved content mask does not match the source dimensions.")
         provenance = "project-sky-mask" if label == SKY else "project-foreground-mask"
-        marks = (provenance, "edge-refine-v1") if refiner is not None else (provenance,)
+        marks = (provenance, "edge-refine-v2") if refiner is not None else (provenance,)
         self.descriptor = replace(panel, mask_provenance=panel.mask_provenance + marks)
         self.sky_mask_fingerprint = mask.sky_fingerprint if label == SKY else None
         # Ground content has no sky fingerprint; its identity keeps the decode cache apart.

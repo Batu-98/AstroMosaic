@@ -770,3 +770,13 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **S4 final review minors (resolved 2026-12-06, branch `sg-s4-minors`):** the ground EV is limited to ±16 (the CLI refuses `--ev 1100`); a loaded offset is normalized; a GPU failure after a layer-view switch rebuilds the CPU frame and clears the report; an existing alpha file is refused before the export job starts; the GPU scene preview's composition statistics are tested against the CPU preview. Original list: EV has no upper bound (`--ev 1100` saves, then the export fails with "Result too large"); a hand-edited manifest offset such as yaw 360 is not normalized on load; a GPU layer-view switch can leave a stale CPU frame and layer report if the GPU later falls back; an existing `<file>-alpha.tif` fails the desktop export only after review; composition statistics in the GPU path (S4a item 3) have no test.
 - **Next action / responsibility** None. The deferred minors are fixed on `sg-s4-minors`, awaiting merge approval.
 - **Closure condition** Met: items 2–6 resolved, item 1 closed by owner decision. (The 2x time target was relaxed to the accepted 2.59x.)
+
+
+### Q-061 - Automatic masks label sky domes above ridges and bushes as ground
+
+- **Status / priority** Open; medium (the render now corrects it, the saved masks still carry it)
+- **Opened / updated** 2026-12-06
+- **Affected workflow** Sky + Ground masks, composition edges.
+- **Problem:** The automatic estimate labels domes of plain sky 3-4 cells (about 50-70 px) above a ridge, a bush or a crown as ground, taller than the 2-cell band of the pixel edge refinement. With the beta 45 ground tone (gains and vignetting only) the ground layer drew that sky brighter than the sky layer: pale halos along the `s4_sg` cliff (owner report).
+- **Mitigation (branch `sg-sky-cells`):** `sky_corrected_mask` in [`edge_refine.py`](src/astromosaic/pipeline/edge_refine.py) returns ground cells within 6 cells of the sky to the sky when their low and high brightness percentiles and median color match the nearest sky references and not the ground ones, and they join the sky. It runs at render time, so saved masks and the ground solution stay as they are.
+- **Next action:** Decide whether the estimator itself should stop growing these domes (would change saved masks and need a re-Align), and measure the one-time decode cache rebuild that a changed mask causes.
