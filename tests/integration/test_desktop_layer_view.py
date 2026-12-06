@@ -160,3 +160,88 @@ def test_switching_view_without_a_scene_clears_the_cpu_frame(app, tmp_path: Path
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_losing_the_layered_scene_after_a_view_switch_rebuilds_the_cpu_frame(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.core.job import JobContext
+    from astromosaic.display import normalize_preview
+    from astromosaic.storage.project import preview_project_layer
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    window = _window(app, tmp_path)
+    try:
+        project = scene_project(tmp_path)
+        window._set_project(project, None)
+        _composition(window)
+        preview = preview_project_layer(project, "composition", JobContext(), gpu_scene=True)
+        frame = normalize_preview(preview)
+        scene = {"on": True}
+        monkeypatch.setattr(SkyViewport, "gpu_scene_enabled", property(lambda self: scene["on"]))
+        started: list[object] = []
+        monkeypatch.setattr(window, "_start_preview", lambda: started.append(True))
+        window.viewport.set_frame(frame)
+        window.layer_view_bar.select("ground")
+        assert window.viewport.frame is frame
+        # The GPU falls back: the CPU frame still shows the composite, not the ground view.
+        scene["on"] = False
+        window.viewport.layered_scene_lost.emit()
+        assert window.viewport.frame is None
+        assert window.layer_view_bar.report_label.text() == ""
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_losing_the_scene_without_a_view_switch_keeps_the_frame(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.core.job import JobContext
+    from astromosaic.display import normalize_preview
+    from astromosaic.storage.project import preview_project_layer
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    window = _window(app, tmp_path)
+    try:
+        project = scene_project(tmp_path)
+        window._set_project(project, None)
+        _composition(window)
+        preview = preview_project_layer(project, "composition", JobContext(), gpu_scene=True)
+        frame = normalize_preview(preview)
+        monkeypatch.setattr(SkyViewport, "gpu_scene_enabled", property(lambda self: False))
+        window.viewport.set_frame(frame)
+        window.viewport.layered_scene_lost.emit()
+        assert window.viewport.frame is frame  # the CPU frame already shows the composite
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_a_failed_gpu_scene_reports_the_loss(app) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import QRectF
+
+    from astromosaic.ui.preview_gl import OpenGLPreview
+
+    view = OpenGLPreview(QRectF)
+    lost: list[str] = []
+    view.scene_lost.connect(lost.append)
+    try:
+        view._disable_scene("shader failed")
+        assert lost == ["shader failed"] and view.scene_reason == "shader failed"
+    finally:
+        view.deleteLater()
+
+
+def test_gpu_scene_preview_reports_the_same_composition_statistics(tmp_path: Path) -> None:
+    from astromosaic.core.job import JobContext
+    from astromosaic.storage.project import preview_project_layer
+
+    project = scene_project(tmp_path)
+    cpu = preview_project_layer(project, "composition", JobContext(), resolution_scale=100)
+    gpu = preview_project_layer(
+        project, "composition", JobContext(), resolution_scale=100, gpu_scene=True
+    )
+    assert gpu.gpu_scene is not None and 1 in gpu.gpu_scene.layers
+    assert cpu.layers is not None and cpu.layers.filled_px > 0
+    assert gpu.layers == cpu.layers

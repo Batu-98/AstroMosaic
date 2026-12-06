@@ -99,3 +99,14 @@ def test_cli_export_matches_render_with_the_same_offset(
     first = np.asarray(fits.getdata(exported, 0), dtype=np.float32)
     second = np.asarray(fits.getdata(direct, 0), dtype=np.float32)
     assert first.tobytes() == second.tobytes()
+
+
+def test_exposure_beyond_the_limit_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _saved(tmp_path)
+    copy = tmp_path / "copy.astromosaic"
+    status, report = _run(capsys, "set-ground-offset", str(source), "-o", str(copy), "--ev", "1100")
+    assert status != 0
+    assert "EV" in str(report["message"])
+    assert not copy.exists()

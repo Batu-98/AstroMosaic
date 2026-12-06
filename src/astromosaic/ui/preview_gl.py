@@ -138,6 +138,7 @@ def view_mapping(
 
 class OpenGLPreview(QOpenGLWidget):
     failed = Signal(str)
+    scene_lost = Signal(str)  # the layered scene failed; the CPU frame is shown instead
     resources_changed = Signal()  # the GPU scene's resident textures changed
 
     def __init__(
@@ -418,6 +419,7 @@ class OpenGLPreview(QOpenGLWidget):
             "GPU mosaic viewer unavailable; using the CPU preview. %s", reason
         )
         self._drop_scene()
+        self.scene_lost.emit(reason)
 
     def _drop_scene(self) -> None:
         if self._compositor is not None:

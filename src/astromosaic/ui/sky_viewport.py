@@ -173,6 +173,7 @@ class SkyViewport(QWidget):
     outline_selected = Signal(object)
     grid_dragged = Signal(object)  # the sky grid with a new center and roll
     ground_dragged = Signal(object)  # the ground offset at the end of a ground drag
+    layered_scene_lost = Signal()  # a GPU failure: the CPU frame is shown in its place
     guides_changed = Signal(object)  # the guides after an edit, as a tuple of Guide
 
     def __init__(self, *, use_gpu: bool = True) -> None:
@@ -1007,6 +1008,9 @@ class SkyViewport(QWidget):
             gl = self._gl = OpenGLPreview(self.image_rect, self._paint_gl_overlay)
             gl.set_layer_view(self._layer_view)
             gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
+            gl.scene_lost.connect(
+                self.layered_scene_lost.emit, Qt.ConnectionType.QueuedConnection
+            )
             gl.resources_changed.connect(
                 self._update_readout, Qt.ConnectionType.QueuedConnection
             )
@@ -1095,6 +1099,7 @@ class SkyViewport(QWidget):
         self.set_gpu_enabled(False)
         self._backend_reason = reason
         self._update_readout()
+        self.layered_scene_lost.emit()
 
     @Slot()
     def _update_display(self) -> None:

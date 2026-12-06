@@ -3225,3 +3225,16 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** The owner accepted the 2.59x composition/sky export ratio (no gap-model cache) and approved the merge. `sg-s4-fine-adjustment` is merged into `main`; Q-060 item 2 is resolved.
 - **Checked:** No code change since the S4 results entry; the merged tree is the verified branch plus this record.
 - **Next:** Deferred S4 minors (Q-060) in a small follow-up; next SG stage.
+
+### 2026-12-06 - SG S4 deferred minors
+
+- **Changed:** Branch `sg-s4-minors`. `GroundOffset` refuses an EV beyond ±16 (`MAX_GROUND_EV`, as a panel's photo EV), so `set-ground-offset --ev 1100` exits 1 instead of saving an offset that cannot export. A loaded manifest offset is normalized (yaw 360 reads as 0). The GPU viewer reports a lost layered scene (`OpenGLPreview.scene_lost`, `SkyViewport.layered_scene_lost`, also on a full GPU fallback); when the layer view changed on the GPU scene alone, the project window clears the outdated layer report and renders the selected view on the CPU. The desktop composition export refuses an existing `<file>-alpha.tif` before the job starts.
+- **Checked:** New tests (each failed first): EV limit in the model and the CLI, normalization on load, rebuild after scene loss with a switched view and no rebuild without one, the `scene_lost` signal, the alpha refusal. A new test checks that the GPU scene preview reports the same `LayerReport` as the CPU preview; it passed at once (current behavior, now covered). The covering files passed (93 passed; GPU and OpenGL files alone 56 + 2 passed natively). Ruff clean; mypy 26 errors, unchanged. The full suite was not run.
+- **Next:** Owner approval to merge `sg-s4-minors`; Q-060 item 1 (*Review* flags) with a later stage.
+
+### 2026-12-06 - Q-060 closed
+
+- **Changed:** Owner decision: masks with columns that have no sky/ground boundary get no *Review* flag. On 2026-12-06 automatic masks had boundary-less columns in pano16-denoise and pano16 panel 4 (17% all sky) and in 9 of 16 masked panaroma1 panels (3-7% all ground in 3, 23-90% all sky in 6), all correct masks the owner accepted. Two-label masks label every cell, so these columns render with their labels and no hole, and an all-sky or all-ground column has no edge to refine. The sky + ground design (Section 6.2) and Q-060 record the decision; Q-060 is closed. No code change.
+- **Checked:** Measured with `estimate_panel_masks` on `pano16-denoise`, `pano16` and `panaroma1`.
+- **Next:** Owner approval to merge `sg-s4-minors`.
+

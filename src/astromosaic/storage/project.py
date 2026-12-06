@@ -1883,7 +1883,7 @@ def _decode_ground_offset(value: object) -> GroundOffset:
         _number(record["pitch"]),
         _number(record["roll"]),
         _number(record["ev"]),
-    )
+    ).normalized()
 
 
 def _pair(value: object) -> tuple[object, object]:

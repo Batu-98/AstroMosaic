@@ -28,6 +28,7 @@ from astromosaic.alignment.ground_placement import GroundLayerPlacement
 FloatArray = NDArray[np.float64]
 
 _MIN_SPREAD = 1e-6  # squared sine of the detector axes' spread that fixes a pan axis
+MAX_GROUND_EV = 16.0  # the exposure change allowed either way, as for a panel's photo EV
 
 
 def _wrap(degrees: float) -> float:
@@ -50,6 +51,8 @@ class GroundOffset:
     def __post_init__(self) -> None:
         if not all(isfinite(value) for value in (self.yaw, self.pitch, self.roll, self.ev)):
             raise ValueError("The ground offset needs finite angles and exposure.")
+        if abs(self.ev) > MAX_GROUND_EV:
+            raise ValueError(f"The ground exposure change must be within ±{MAX_GROUND_EV:g} EV.")
 
     @property
     def is_zero(self) -> bool:

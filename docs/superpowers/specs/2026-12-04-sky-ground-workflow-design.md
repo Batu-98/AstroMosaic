@@ -172,7 +172,7 @@ Panoramas without ground keep today's behavior, which aligns everything by the s
   - It uses an edge-aware fit seeded by the labeled cells on both sides: a guided filter, or a per-column brightness split, with the image's own brightness as the guide.
   - It runs only inside the band.
   - It has its own synthetic and real-data tests: a known ridge and tree line, compared with a hand-drawn reference on `pano16-denoise`.
-- **Columns without a boundary:** a column with no labeled cells on one side cannot be refined. The mask is then flagged *Review* rather than rendered with a hole.
+- **Columns without a boundary:** a column with no labeled cells on one side cannot be refined; it renders with its labels. *(Owner decision 2026-12-06: no Review flag. Two-label automatic masks leave no hole, and such columns are common in correct masks: the ground covers only part of the frame width, or a tree fills the height. See [Q-060](../../../questions_open_topics.md#q-060---s3-open-items-composition).)*
 - **Storage:** the editor grid stays the saved, user-editable truth. The refined mask is a rebuildable cache.
 
 ### 6.3 Thumbnail and editing
