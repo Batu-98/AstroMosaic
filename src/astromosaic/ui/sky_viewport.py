@@ -47,6 +47,7 @@ from astromosaic.display import (
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.photometry.photo import PhotoTone
+from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.framing import SkyPose
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE, RenderSpec
@@ -174,6 +175,7 @@ class SkyViewport(QWidget):
         self._use_gpu = use_gpu and QApplication.platformName() not in {"minimal", "offscreen"}
         self._gl: OpenGLPreview | None = None
         self._frame: DisplayFrame | None = None
+        self._layer_view: LayerView = "composite"  # shown by a layered GPU scene
         self._highlight_common = False
         self._zoom = 1.0
         self._pan = QPointF()
@@ -310,6 +312,26 @@ class SkyViewport(QWidget):
     @property
     def gpu_view(self) -> OpenGLPreview | None:
         return self._gl
+
+    @property
+    def layer_view(self) -> LayerView:
+        return self._layer_view
+
+    def set_layer_view(self, view: LayerView) -> None:
+        """Pick the layer view a layered GPU scene draws; the CPU frame shows one view only."""
+        self._layer_view = view
+        if self._gl is not None:
+            self._gl.set_layer_view(view)
+
+    def shows_layered_scene(self) -> bool:
+        """Whether the displayed frame carries a GPU scene with a ground layer."""
+        frame = self._frame
+        return (
+            self.gpu_scene_enabled
+            and frame is not None
+            and frame.gpu_scene is not None
+            and 1 in frame.gpu_scene.layers
+        )
 
     def photo_tone(self) -> PhotoTone | None:
         if self._frame is None or self._frame.photo_levels is None:
@@ -842,6 +864,7 @@ class SkyViewport(QWidget):
         frame = self._frame
         if frame is not None and self._use_gpu and self._gl is None:
             gl = self._gl = OpenGLPreview(self.image_rect, self._paint_gl_overlay)
+            gl.set_layer_view(self._layer_view)
             gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
             gl.resources_changed.connect(
                 self._update_readout, Qt.ConnectionType.QueuedConnection

@@ -25,6 +25,7 @@ from shiboken6 import VoidPtr
 from astromosaic.display import DisplayFrame
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.camera_sky import CameraGeometry
+from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
 from astromosaic.ui.gpu_mosaic import (
     GpuMosaicCompositor,
@@ -163,6 +164,7 @@ class OpenGLPreview(QOpenGLWidget):
         # The view frame of a sky drag and the scene it applies to.
         self._analytic: tuple[GpuScene, ViewFrame] | None = None
         self._detail: GpuDetail | None = None  # wanted detail grids of the current scene
+        self._layer_view: LayerView = "composite"  # the view a layered scene draws
         self._scene_failed = False
         self.scene_reason = ""
         self.scene_upload_seconds = 0.0
@@ -213,6 +215,12 @@ class OpenGLPreview(QOpenGLWidget):
         scene = frame.gpu_scene if frame is not None else None
         self._analytic = None if view is None or scene is None else (scene, view)
         self.update()
+
+    def set_layer_view(self, view: LayerView) -> None:
+        """Draw ``view`` of a layered scene from the next paint, without a new upload."""
+        if view != self._layer_view:
+            self._layer_view = view
+            self.update()
 
     def set_scene_detail(self, detail: GpuDetail | None) -> None:
         """Use finer node grids of the displayed scene inside their window."""
@@ -436,7 +444,17 @@ class OpenGLPreview(QOpenGLWidget):
             functions.glViewport(0, 0, *device)
             functions.glClearColor(0.0, 0.0, 0.0, 0.0)
             functions.glClear(_GL_COLOR_BUFFER_BIT)
-            compositor.accumulate(device, *view_mapping(rect, scene.raster_size, device, ratio))
+            origin, step = view_mapping(rect, scene.raster_size, device, ratio)
+            if compositor.layered:
+                # The blend edge is ``alpha_sigma`` output pixels, drawn in framebuffer pixels.
+                output_per_pixel = abs(step[0]) * scene.raster_scale[0]
+                compositor.blend_layers(
+                    device, origin, step, target,
+                    view=self._layer_view,
+                    alpha_sigma=scene.alpha_sigma / max(output_per_pixel, 1e-9),
+                )
+            else:
+                compositor.accumulate(device, origin, step)
             if not compositor.complete:
                 self.update()  # finer pages are still loading; refine on the next frame
         except GpuMosaicUnavailable as error:

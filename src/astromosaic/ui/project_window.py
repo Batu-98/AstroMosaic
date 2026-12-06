@@ -1225,6 +1225,10 @@ class ProjectWindow(QMainWindow):
         self.status.setText("")
 
     def _layer_view_changed(self) -> None:
+        view = self.layer_view_bar.view
+        self.viewport.set_layer_view(view)
+        if self._layer() == "composition" and self.viewport.shows_layered_scene():
+            return  # the GPU scene holds both layers; the view is a shader uniform
         self.layer_view_bar.set_report(None)
         self._layer_changed()
 
