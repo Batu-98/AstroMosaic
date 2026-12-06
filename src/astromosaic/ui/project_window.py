@@ -83,6 +83,7 @@ from astromosaic.ui.export_review import (
     ExportRequest,
     ExportReview,
     OutputFormat,
+    alpha_path,
 )
 from astromosaic.ui.foreground_details import ForegroundAlignmentDetails
 from astromosaic.ui.layer_view import LayerViewBar
@@ -195,6 +196,7 @@ class ProjectWindow(QMainWindow):
         beta_label = " (Beta)" if re.match(r"(?:\d+!)?[\d.]+b\d+", app_version) else ""
         self._app_title = f"AstroMosaic {app_version}{beta_label}"
         self._history = EditHistory(MosaicProject(auto_frame_preview=True))
+        self._export_alpha = False  # the last export review asked for the alpha raster
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
         self._saved = self.project
         self.project_path: Path | None = None
@@ -2154,7 +2156,9 @@ class ProjectWindow(QMainWindow):
     def _confirm_export_review(self, description: ExportDescription) -> OutputFormat | None:
         dialog = ExportReview(description, self)
         try:
-            return dialog.output if dialog.exec() else None
+            accepted = dialog.exec()
+            self._export_alpha = bool(accepted) and dialog.write_alpha
+            return dialog.output if accepted else None
         finally:
             dialog.deleteLater()
 
@@ -2167,6 +2171,7 @@ class ProjectWindow(QMainWindow):
             return
         revision = self._revision
         photo = job.request.photo_grid is not None
+        self._export_alpha = False
         output = self._confirm_export_review(job.result)
         if output is None:
             self._report_operation("Export review cancelled.")
@@ -2192,7 +2197,8 @@ class ProjectWindow(QMainWindow):
         if photo:
             self._export_photo_to(path)
         else:
-            self._export_to(path, job.request.layer, job.request.band)
+            alpha = alpha_path(path) if self._export_alpha and job.result.alpha else None
+            self._export_to(path, job.request.layer, job.request.band, alpha=alpha)
 
     def _export_photo_to(self, path: Path) -> None:
         overview = self._preview_state.photo_overview(self._preview_selection())
@@ -2210,9 +2216,11 @@ class ProjectWindow(QMainWindow):
             f"Preparing photo mosaic export to {path.name}…",
         )
 
-    def _export_to(self, path: Path, layer: Layer, band: str | None) -> None:
+    def _export_to(
+        self, path: Path, layer: Layer, band: str | None, *, alpha: Path | None = None
+    ) -> None:
         self._launch_job(
-            MosaicJob(self.project, path, self, layer, band=band),
+            MosaicJob(self.project, path, self, layer, band=band, alpha_destination=alpha),
             f"Preparing {layer} mosaic export to {path.name}…",
         )
 

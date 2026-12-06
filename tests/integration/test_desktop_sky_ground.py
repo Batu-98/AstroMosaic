@@ -620,3 +620,38 @@ def test_align_runs_the_real_ground_stage(  # type: ignore[no-untyped-def]
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_export_dialog_alpha_option_only_for_composition(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from composition_scene import scene_project
+
+    from astromosaic.core.job import JobContext
+    from astromosaic.ui.export_review import ExportRequest, ExportReview
+
+    project = scene_project(tmp_path)
+    composition = ExportRequest(project, "composition", None).review(JobContext())
+    sky = ExportRequest(project, "sky", None).review(JobContext())
+    assert composition.alpha and not sky.alpha
+    with_option = ExportReview(composition, None)  # type: ignore[arg-type]
+    without = ExportReview(sky, None)  # type: ignore[arg-type]
+    try:
+        assert with_option.alpha_box is not None and not with_option.write_alpha
+        with_option.alpha_box.setChecked(True)
+        assert with_option.write_alpha
+        assert without.alpha_box is None and not without.write_alpha
+    finally:
+        with_option.deleteLater()
+        without.deleteLater()
+
+
+def test_mosaic_job_writes_the_alpha_beside_the_composition(tmp_path: Path) -> None:
+    from composition_scene import scene_project
+
+    from astromosaic.core.job import JobContext
+    from astromosaic.ui.mosaic_job import MosaicJob
+
+    output, alpha = tmp_path / "c.tif", tmp_path / "c-alpha.tif"
+    job = MosaicJob(scene_project(tmp_path), output, None, "composition",  # type: ignore[arg-type]
+                    alpha_destination=alpha)
+    job.perform(JobContext())
+    assert output.exists() and alpha.exists()

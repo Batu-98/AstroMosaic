@@ -143,6 +143,12 @@ def add_project_commands(parser: ArgumentParser) -> None:
     photo.add_argument(
         "--midtones", type=int, metavar="PERCENT", help="Select preview midtones (5–95)."
     )
+    photo.add_argument(
+        "--alpha-output",
+        type=Path,
+        metavar="ALPHA.tif",
+        help="Also write the ground blend weight (Sky + Ground composition only).",
+    )
     photo.add_argument("--progress", action="store_true", help="Report tile progress to stderr.")
     settings = commands.add_parser("set-photo", help="Save photo settings in a project copy.")
     settings.add_argument("path", type=Path, help="Saved .astromosaic project.")
@@ -729,12 +735,21 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
             intent="photo", tone=tone_choice, grid="auto" if project.auto_frame_preview else "saved"
         )
         if layer == "sky":
+            if arguments.alpha_output is not None:
+                raise ValueError(
+                    "An alpha output needs the composition layer of a Sky + Ground project."
+                )
             mosaic = render_project_photo(project, arguments.output, job, tone=tone, band=band)
         elif band is not None:
             raise ValueError("A band selection requires the sky layer.")
         else:
             mosaic = render_project_composition_photo(
-                project, arguments.output, job, tone=tone, layer=layer
+                project,
+                arguments.output,
+                job,
+                tone=tone,
+                layer=layer,
+                alpha_destination=arguments.alpha_output,
             )
         result.update(_mosaic_fields(mosaic))
         summary = f"Exported {layer} photo with {mosaic.width} x {mosaic.height} pixels."

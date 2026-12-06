@@ -4,12 +4,25 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QLabel,
+    QWidget,
+)
 
 from astromosaic.core.job import JobContext
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import Layer, MosaicProject, inspect_project_export
+
+
+def alpha_path(destination: Path) -> Path:
+    """The ground blend weight TIFF written beside a composition export."""
+    return destination.with_name(f"{destination.stem}-alpha.tif")
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +119,12 @@ class ExportRequest:
                 )
             )
         formats = (TIFF,) if photo else (TIFF, FITS, XISF) if layout.channels == 1 else (TIFF, XISF)
-        return ExportDescription(tuple(fields), formats, photo, self.layer == "composition")
+        alpha = (
+            not photo and self.layer == "composition" and self.project.workflow == "sky-ground"
+        )
+        return ExportDescription(
+            tuple(fields), formats, photo, self.layer == "composition", alpha=alpha
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +133,7 @@ class ExportDescription:
     formats: tuple[OutputFormat, ...]
     photo: bool
     layers: bool
+    alpha: bool = False  # the ground blend weight can be written beside the composition
 
     def coverage(self, output: OutputFormat) -> str:
         if self.photo:
@@ -149,6 +168,14 @@ class ExportReview(QDialog):
         form.addRow("Coverage", self._coverage)
         self.formats.currentIndexChanged.connect(self._update_coverage)
         self._update_coverage()
+        self.alpha_box: QCheckBox | None = None
+        if description.alpha:
+            self.alpha_box = QCheckBox("Also write the ground blend weight")
+            self.alpha_box.setToolTip(
+                "A single-channel TIFF beside the export, named <file>-alpha.tif: 1 where the "
+                "ground layer shows, 0 where the sky shows."
+            )
+            form.addRow("Alpha", self.alpha_box)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -160,6 +187,10 @@ class ExportReview(QDialog):
     @property
     def output(self) -> OutputFormat:
         return self._description.formats[self.formats.currentIndex()]
+
+    @property
+    def write_alpha(self) -> bool:
+        return self.alpha_box is not None and self.alpha_box.isChecked()
 
     def _update_coverage(self) -> None:
         self._coverage.setText(self._description.coverage(self.output))

@@ -210,3 +210,33 @@ def test_photo_export_of_the_composition(
     assert status == 0 and output.exists(), report
     assert report["layers"]["ground_panels"] == 3
     assert tifffile.imread(output).shape[:2] == (report["height"], report["width"])
+
+
+def test_export_photo_writes_the_alpha_raster(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    saved = _saved(scene_project(tmp_path, photo=True), tmp_path)
+    output, alpha = tmp_path / "composition.tif", tmp_path / "alpha.tif"
+    status = main(["project", "export-photo", str(saved), "-o", str(output),
+                   "--layer", "composition", "--alpha-output", str(alpha),
+                   "--panel-profile", "1=srgb", "--panel-profile", "2=srgb",
+                   "--panel-profile", "3=srgb", "--json"])
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    report = json.loads(lines[-1])
+    assert status == 0 and output.exists() and alpha.exists(), report
+    weight = tifffile.imread(alpha)
+    assert weight.ndim == 2 and weight.dtype.kind == "f"
+    assert weight.shape == tifffile.imread(output).shape[:2]
+    assert np.nanmin(weight) >= 0.0 and np.nanmax(weight) <= 1.0 and np.nanmax(weight) > 0.99
+
+
+def test_export_photo_alpha_needs_the_composition_layer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    saved = _saved(scene_project(tmp_path, photo=True), tmp_path)
+    status = main(["project", "export-photo", str(saved), "-o", str(tmp_path / "s.tif"),
+                   "--layer", "ground", "--alpha-output", str(tmp_path / "a.tif"),
+                   "--panel-profile", "1=srgb", "--panel-profile", "2=srgb",
+                   "--panel-profile", "3=srgb"])
+    assert status != 0 and not (tmp_path / "a.tif").exists()
+    assert "alpha" in capsys.readouterr().err.lower()

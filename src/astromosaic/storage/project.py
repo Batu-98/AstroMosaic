@@ -1522,6 +1522,8 @@ def _write_composition_pair(
     destination: Path,
     alpha_destination: Path,
     context: JobContext,
+    *,
+    photo: PhotoExport | None = None,
 ) -> MosaicResult:
     """Write the composition and its alpha mask so that either both appear or neither.
 
@@ -1531,7 +1533,11 @@ def _write_composition_pair(
     destination = destination.absolute()
     staged = destination.with_name(f".astromosaic-pair-{uuid4().hex}{destination.suffix}")
     try:
-        result = _write_raster(composite, staged, context)
+        if photo is None:
+            result = _write_raster(composite, staged, context)
+        else:
+            resolved = _resolve_photo(composite, photo, context)
+            result = _write_raster(composite, staged, context, photo=resolved)
         _write_raster(alpha, alpha_destination, context)
         written = alpha_destination.stat()
         try:
@@ -1556,16 +1562,33 @@ def render_project_composition_photo(
     *,
     tone: PhotoTone | None,
     layer: Layer = "composition",
+    alpha_destination: Path | None = None,
 ) -> MosaicResult:
-    """Render the Sky + Ground composition (or its ground layer) of sRGB photo panels."""
+    """Render the Sky + Ground composition (or its ground layer) of sRGB photo panels.
+
+    ``alpha_destination`` also writes the linear ground blend weight of the composition;
+    both files appear together or neither does.
+    """
     if project.workflow != "sky-ground" or layer not in ("composition", "ground"):
         raise ValueError("A photo composition needs a Sky + Ground project.")
-    if destination.exists() or destination.is_symlink():
-        raise FileExistsError(f"The output file already exists: {destination}")
+    if alpha_destination is not None and layer != "composition":
+        raise ValueError("An alpha output needs the composition layer of a Sky + Ground project.")
+    for path in (destination, alpha_destination):
+        if path is not None and (path.exists() or path.is_symlink()):
+            raise FileExistsError(f"The output file already exists: {path}")
     with _layer_sets(project, context, photo=True) as (sky, ground_set, ground):
         raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
         # A photo TIFF holds the picture only; the contribution raster is not written.
         raster = replace(raster, seam_width=None)
+        if alpha_destination is not None:
+            return _write_composition_pair(
+                raster,
+                _layer_plan(sky, ground_set, ground, "alpha"),
+                destination,
+                alpha_destination,
+                context,
+                photo=PhotoExport(tone),
+            )
         photo = _resolve_photo(raster, PhotoExport(tone), context)
         return _write_raster(raster, destination, context, photo=photo)
 
