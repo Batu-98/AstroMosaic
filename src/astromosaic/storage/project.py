@@ -19,6 +19,12 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.ground_offset import (
+    GroundOffset,
+    apply_offset,
+    ev_gain,
+    level_frame,
+)
 from astromosaic.alignment.ground_placement import (
     GroundLayerPlacement,
     gap_band_px,
@@ -147,6 +153,8 @@ _GUIDES_SCHEMA_VERSION = 15
 _WORKFLOW_SCHEMA_VERSION = 16
 # The ground stitch solution of the Sky + Ground workflow.
 _GROUND_SCHEMA_VERSION = 17
+# The user's offset of the ground layer (S4).
+_GROUND_OFFSET_SCHEMA_VERSION = 18
 _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
@@ -335,6 +343,7 @@ class MosaicProject:
     guides: tuple[Guide, ...] = ()
     workflow: Workflow = "simple"
     ground_solution: GroundSolution | None = None
+    ground_offset: GroundOffset = GroundOffset()
 
     def validate(self) -> None:
         if self.workflow not in _WORKFLOWS:
@@ -852,6 +861,9 @@ def _verified_ground_inputs(
         return None
     roles = {index: panel.role for index, panel in enumerate(project.panels)}
     placement = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
+    if project.ground_offset.turns:
+        frame_axes = level_frame([camera.matrix for camera in sky.values()])
+        placement = apply_offset(placement, project.ground_offset, frame_axes)
     candidates = [
         index
         for index in sorted(placement.rotations)
@@ -1284,7 +1296,8 @@ def _layer_sets(
                     **ground.inputs,
                 )
             )
-        yield sky, _share_tone(project, sky, ground_set, ground), ground
+        toned = _share_tone(project, sky, ground_set, ground)
+        yield sky, _exposed(toned, project.ground_offset), ground
 
 
 def _capped_gap_band(ground: _GroundRender, sky_masks: Mapping[int, SkyMask]) -> int:
@@ -1324,6 +1337,20 @@ def _share_tone(
         panels=[
             replace(panel, correction=correction) if correction is not None else panel
             for panel, correction in zip(ground_set.panels, corrections, strict=True)
+        ],
+    )
+
+
+def _exposed(ground_set: _PreparedMosaic, offset: GroundOffset) -> _PreparedMosaic:
+    """The ground set with the user's exposure change on every panel's correction."""
+    if offset.ev == 0.0:
+        return ground_set
+    gain = ev_gain(offset.ev)
+    return replace(
+        ground_set,
+        panels=[
+            replace(panel, correction=(panel.correction or PanelCorrection()).scaled(gain))
+            for panel in ground_set.panels
         ],
     )
 
@@ -1718,6 +1745,9 @@ def save_project(
     ground = project.current_ground_solution()
     if ground is not None:
         schema_version = _GROUND_SCHEMA_VERSION
+    offset = project.ground_offset
+    if not offset.is_zero:
+        schema_version = _GROUND_OFFSET_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1747,6 +1777,11 @@ def save_project(
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
         **({"workflow": project.workflow} if schema_version >= _WORKFLOW_SCHEMA_VERSION else {}),
         **({"ground_solution": ground.to_json()} if ground is not None else {}),
+        **({
+            "ground_offset": {
+                "yaw": offset.yaw, "pitch": offset.pitch, "roll": offset.roll, "ev": offset.ev
+            }
+        } if not offset.is_zero else {}),
         **({
             "guides": [
                 {"axis": guide.axis, "position": guide.position} for guide in project.guides
@@ -1806,6 +1841,20 @@ def _number(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(value):
         raise ValueError("Expected a finite number.")
     return float(value)
+
+
+def _decode_ground_offset(value: object) -> GroundOffset:
+    if value is None:
+        return GroundOffset()
+    record = _object(value)
+    if set(record) != {"yaw", "pitch", "roll", "ev"}:
+        raise ValueError("Invalid ground offset.")
+    return GroundOffset(
+        _number(record["yaw"]),
+        _number(record["pitch"]),
+        _number(record["roll"]),
+        _number(record["ev"]),
+    )
 
 
 def _pair(value: object) -> tuple[object, object]:
@@ -2131,7 +2180,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _GROUND_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _GROUND_OFFSET_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -2155,6 +2204,8 @@ def load_project(path: Path) -> MosaicProject:
             raise ValueError("Unknown working mode.")
         if "ground_solution" in data and schema_version < _GROUND_SCHEMA_VERSION:
             raise ValueError("A ground solution requires project manifest version 17.")
+        if "ground_offset" in data and schema_version < _GROUND_OFFSET_SCHEMA_VERSION:
+            raise ValueError("A ground offset requires project manifest version 18.")
         project = MosaicProject(
             tuple(
                 _decode_panel(record, directory, schema_version)
@@ -2182,6 +2233,7 @@ def load_project(path: Path) -> MosaicProject:
                 GroundSolution.from_json(data["ground_solution"], len(data["panels"]))
                 if "ground_solution" in data else None
             ),
+            ground_offset=_decode_ground_offset(data.get("ground_offset")),
         )
         project.validate()
         return project

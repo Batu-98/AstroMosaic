@@ -100,12 +100,15 @@ def level_frame(cameras: Sequence[FloatArray]) -> FloatArray:
     down = image_down
     best: tuple[float, FloatArray] | None = None
     for axes in (x_axes, y_axes):
+        # Axes perpendicular to the pan axis spread in a plane around it; nearly parallel
+        # axes (the ones along the pan axis) are also flat but barely spread, so the set
+        # with the wider spread decides.
         values, vectors = np.linalg.eigh(axes.T @ axes)
-        if values[1] < _MIN_SPREAD * len(axes):
+        if values[1] < _MIN_SPREAD * len(axes) or values[0] > 1e-3 * values[1]:
             continue
-        flatness = float(values[0] / values[1])
-        if flatness <= 1e-3 and (best is None or flatness < best[0]):
-            best = (flatness, vectors[:, 0])
+        spread = float(values[1])
+        if best is None or spread > best[0]:
+            best = (spread, vectors[:, 0])
     if best is not None:
         axis = best[1] / np.linalg.norm(best[1])
         down = axis if float(axis @ image_down) >= 0 else -axis

@@ -103,3 +103,39 @@ def test_dragged_and_typed_offsets_agree() -> None:
 def test_offset_values_must_be_finite() -> None:
     with pytest.raises(ValueError):
         GroundOffset(yaw=float("nan"))
+
+
+def test_scaled_correction_scales_the_corrected_values() -> None:
+    from astromosaic.photometry import PanelCorrection, TonalTerms
+
+    rng = np.random.default_rng(3)
+    values = rng.random((50, 3)).astype(np.float64) + 0.5
+    x, y = rng.random(50) * 100, rng.random(50) * 80
+    tonal = TonalTerms(
+        gain=(1.1, 0.9, 1.0),
+        offset=(0.01, -0.02, 0.0),
+        gradient=((0.01, 0.0, 0.0),) * 5,
+        vignetting=(0.1, 0.0, 0.0),
+        center=(50.0, 40.0),
+        radius=60.0,
+    )
+    for correction, samples in (
+        (PanelCorrection(gain=1.3, background=(0.2, 0.01, -0.03)), values[:, 0].copy()),
+        (PanelCorrection(gain=0.8, background=(0.1, 0.0, 0.0), tonal=tonal), values),
+    ):
+        plain, scaled = samples.copy(), samples.copy()
+        correction.apply(plain, x, y, 100, 80)
+        correction.scaled(2.0).apply(scaled, x, y, 100, 80)
+        assert np.allclose(scaled, 2.0 * plain, rtol=1e-12, atol=1e-12)
+    assert PanelCorrection().scaled(1.0) == PanelCorrection()
+
+
+def test_level_frame_ignores_nearly_parallel_image_axes() -> None:
+    """Panning about image down with a little tilt: the down axes barely spread, the x axes do."""
+    cameras = [
+        np.asarray(Rotation.from_euler("yx", [np.radians(yaw), np.radians(tilt)]).as_matrix())
+        for yaw, tilt in ((-10.0, 0.0), (0.0, 0.42), (10.0, 0.83))
+    ]
+    frame = level_frame(cameras)
+    image_down = np.mean([camera[:, 1] for camera in cameras], axis=0)
+    assert float(frame[:, 1] @ image_down / np.linalg.norm(image_down)) > 0.999

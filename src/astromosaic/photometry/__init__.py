@@ -1,12 +1,18 @@
 """Relative photometric corrections in source coordinates."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from numpy.typing import NDArray
 
 type Triple = tuple[float, float, float]
 _NO_GRADIENT: tuple[Triple, ...] = ((0.0, 0.0, 0.0),) * 5
+
+
+def _times(values: Triple, factor: float) -> Triple:
+    return (values[0] * factor, values[1] * factor, values[2] * factor)
+
+
 _MIN_VIGNETTING = 0.05  # the illumination floor shared with the tonal solve
 
 
@@ -99,6 +105,15 @@ class TonalTerms:
         work *= scale.astype(work.dtype)
         work += shift.astype(work.dtype)
 
+    def scaled(self, factor: float) -> "TonalTerms":
+        """The terms whose result is ``factor`` times this one's."""
+        return replace(
+            self,
+            gain=_times(self.gain, factor),
+            offset=_times(self.offset, factor),
+            gradient=tuple(_times(term, factor) for term in self.gradient),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class PanelCorrection:
@@ -106,6 +121,14 @@ class PanelCorrection:
     gain: float = 1.0
     background: tuple[float, float, float] = (0.0, 0.0, 0.0)
     tonal: TonalTerms | None = None
+
+    def scaled(self, factor: float) -> "PanelCorrection":
+        """The correction whose result is ``factor`` times this one's (an exposure change)."""
+        if factor == 1.0:
+            return self
+        if self.tonal is not None:  # the tonal terms come last and are affine in their input
+            return replace(self, tonal=self.tonal.scaled(factor))
+        return replace(self, gain=self.gain * factor, background=_times(self.background, factor))
 
     def apply(
         self,
