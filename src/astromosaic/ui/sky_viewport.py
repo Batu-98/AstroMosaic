@@ -865,6 +865,10 @@ class SkyViewport(QWidget):
         self._surface.setToolTip(help_text if self._frame is not None else "")
 
     def set_detail(self, region: Region, frame: DisplayFrame) -> None:
+        if self._ground_drag is not None or self._sky_drag is not None:
+            # A detail job started before the drag shows the old view or ground; drawn over the
+            # live GPU scene it would hide the drag. The drag's release rebuilds the preview.
+            return
         self._detail = region, frame
         self._update_readout()
         self._update_display()

@@ -579,3 +579,32 @@ def test_escape_cancels_a_ground_drag(monkeypatch: pytest.MonkeyPatch) -> None:
         assert viewport._ground_offset == saved
     finally:
         viewport.close()
+
+
+def test_native_detail_finishing_during_a_ground_drag_is_not_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CPU detail rendered before the drag shows the old ground; it must not cover the scene."""
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from astromosaic.core import Region
+
+    viewport, _ = _ground_viewport(monkeypatch)
+    try:
+        viewport.set_drag_target("ground")
+        canvas = viewport.canvas
+        start = viewport.image_rect().center().toPoint()
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+        QTest.mouseMove(canvas, start + QPoint(30, -12))
+        assert viewport.ground_dragging
+        detail = viewport.frame
+        assert detail is not None
+        viewport.set_detail(Region(0, 0, 301, 201), detail)  # an in-flight job finishes
+        assert viewport.detail is None
+        QTest.mouseRelease(
+            canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start + QPoint(30, -12)
+        )
+    finally:
+        viewport.close()
