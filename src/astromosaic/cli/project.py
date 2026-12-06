@@ -28,6 +28,7 @@ from astromosaic.cli.render_options import (
 from astromosaic.cli.solve_options import add_solve_options, solve_options
 
 if TYPE_CHECKING:
+    from astromosaic.alignment.ground_offset import GroundOffset
     from astromosaic.core.job import JobContext
     from astromosaic.core.masks import SourceMask
     from astromosaic.pipeline.mosaic import MosaicResult
@@ -170,7 +171,23 @@ def add_project_commands(parser: ArgumentParser) -> None:
         "auto-masks", help="Estimate sky masks for panels with ground and save a copy."
     )
     auto_masks.add_argument("--progress", action="store_true", help="Report panel counts.")
-    for command in (set_mode, set_role, auto_masks):
+    set_ground = commands.add_parser(
+        "set-ground-offset",
+        help="Save the ground layer's offset from its automatic placement in a project copy.",
+    )
+    for name, unit in (
+        ("yaw", "degrees, + right"),
+        ("pitch", "degrees, + up"),
+        ("roll", "degrees, + counterclockwise"),
+    ):
+        set_ground.add_argument(
+            f"--{name}", type=float, metavar="DEG", help=f"Ground {name} ({unit})."
+        )
+    set_ground.add_argument("--ev", type=float, metavar="EV", help="Ground exposure change in EV.")
+    set_ground.add_argument(
+        "--reset", action="store_true", help="Return the ground to its automatic placement."
+    )
+    for command in (set_mode, set_role, auto_masks, set_ground):
         command.add_argument("path", type=Path, help="Saved .astromosaic project.")
         command.add_argument("-o", "--output", required=True, type=Path, help="A new project path.")
     set_mode.add_argument("mode", choices=("simple", "sky-ground"), help="Working mode.")
@@ -195,6 +212,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         set_mode,
         set_role,
         auto_masks,
+        set_ground,
     ):
         command.add_argument("--json", action="store_true", help="Emit a versioned JSON result.")
 
@@ -535,7 +553,17 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
     project = load_project(arguments.path)
     action = arguments.project_command
     lines: list[str] = []
-    if action == "set-mode":
+    if action == "set-ground-offset":
+        project = replace(project, ground_offset=_ground_offset(project, arguments))
+        offset = project.ground_offset
+        result["ground_offset"] = _offset_fields(offset)
+        message = (
+            "Reset the ground to its automatic placement."
+            if offset.is_zero
+            else f"Set the ground offset to yaw {offset.yaw:g}°, pitch {offset.pitch:g}°, "
+            f"roll {offset.roll:g}° and {offset.ev:+g} EV."
+        )
+    elif action == "set-mode":
         project = replace(project, workflow=arguments.mode)
         message = f"Set the working mode to {arguments.mode}."
     elif action == "set-role":
@@ -592,6 +620,32 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
     ]
     save_project(destination, project, context=job)
     return "\n".join([*lines, f"{message} Saved project copy."])
+
+
+def _ground_offset(project: MosaicProject, arguments: Namespace) -> GroundOffset:
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.storage.project import GROUND_STALE
+
+    values = {name: getattr(arguments, name) for name in ("yaw", "pitch", "roll", "ev")}
+    if arguments.reset and any(value is not None for value in values.values()):
+        raise ValueError("--reset cannot be combined with offset values.")
+    if not arguments.reset and all(value is None for value in values.values()):
+        raise ValueError("Give --yaw, --pitch, --roll, --ev or --reset.")
+    if project.workflow != "sky-ground":
+        raise ValueError(
+            "The ground offset needs a Sky + Ground project; run set-mode sky-ground first."
+        )
+    if project.current_ground_solution() is None:
+        raise ValueError(GROUND_STALE)
+    if arguments.reset:
+        return GroundOffset()
+    saved = project.ground_offset
+    changes = {name: value for name, value in values.items() if value is not None}
+    return replace(saved, **changes).normalized()
+
+
+def _offset_fields(offset: GroundOffset) -> dict[str, float]:
+    return {"yaw": offset.yaw, "pitch": offset.pitch, "roll": offset.roll, "ev": offset.ev}
 
 
 def _write_event(event: str, **fields: object) -> None:
@@ -706,6 +760,8 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     job.check_cancelled()
     project = load_project(arguments.path)
     job.check_cancelled()
+    if layer != "sky" and project.workflow == "sky-ground":
+        result["ground_offset"] = _offset_fields(project.ground_offset)
     if photo:
         project = _photo_options(project, arguments, job)
         if arguments.progress:
@@ -910,7 +966,7 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 save_project(arguments.output, project, context=job)
                 result.update(output=str(arguments.output), panels=len(project.panels))
                 message = f"Saved photo settings to {arguments.output}."
-            elif action in {"set-mode", "set-role", "auto-masks"}:
+            elif action in {"set-mode", "set-role", "auto-masks", "set-ground-offset"}:
                 message = _sky_ground_copy(arguments, result, job)
             elif action in {
                 "relink",
