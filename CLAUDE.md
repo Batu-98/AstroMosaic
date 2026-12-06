@@ -9,6 +9,7 @@
 - `progression.md` is long. Read only its "Current State" section and the newest entries, not the whole file.
 - Windows beta build and handoff: use the `windows-beta-handoff` skill.
 - Graphify CLI is not on PATH. Wherever the `## graphify` section below says `graphify`, run `.tooling\graphify-venv\Scripts\graphify.exe` (or prepend `.tooling\graphify-venv\Scripts` to PATH for the shell). `.graphifyignore` leaves out the journals (`progression.md`, `questions_open_topics.md`), `.claude/`, `packaging/` and `poetry.lock`. The Stop hook `.claude/hooks/graphify_update.py` (registered in `.claude/settings.json`) rebuilds the graph automatically at the end of a turn when sources are newer than `graphify-out/graph.json`; run `graphify update .` by hand only when you query right after editing.
+- Subagent `agy-hydrogen-medium` (`.claude/agents/agy-hydrogen-medium.md`) runs medium-load, well-scoped tasks through the Antigravity CLI: `agy -p "<prompt>" --model gemini-4-hydrogen-medium --mode plan`. Use it for routine work (standard features, bug fixes with a known cause, small multi-file changes, test and lint runs). Keep design-heavy numerical, WCS and registration work, and the journal and ADR records, in the main session. It sends project content to an external model, so give it only what the task needs.
 - Library documentation (Astropy, reproject, PySide6, SciPy) is available through the Context7 MCP server in `.mcp.json`.
 
 ## graphify
