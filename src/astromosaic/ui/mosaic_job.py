@@ -383,6 +383,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
                 adaptive_edge=self.adaptive_edge,
                 resolution_scale=self.resolution_scale,
                 view=selection.view,
+                gpu_scene=self.gpu_scene,
             )
         frame = normalize_preview(preview)
         context.check_cancelled()

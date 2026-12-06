@@ -108,12 +108,14 @@ from astromosaic.pipeline.mosaic import (
     PhotoInputs,
     PreviewFrame,
     RenderSpec,
+    _gpu_scene,
     _prepare_mosaic,
     _PreparedMosaic,
     _preview_detail,
     _preview_raster,
     _RasterPlan,
     _resolve_photo,
+    _scene_raster,
     _write_raster,
     preflight_sky_mosaic,
     preview_mosaic,
@@ -1244,15 +1246,19 @@ GROUND_STALE = "The ground solution is missing or stale; run Align."
 
 @contextmanager
 def _layer_sets(
-    project: MosaicProject, context: JobContext, *, photo: bool = False
+    project: MosaicProject, context: JobContext, *, photo: bool = False, preview: bool = False
 ) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic, _GroundRender]]:
-    """The prepared sky and ground sets of a Sky + Ground project on one output grid."""
+    """The prepared sky and ground sets of a Sky + Ground project on one output grid.
+
+    ``preview`` prepares them as the desktop sky preview does (decode cache pyramids, visual
+    photo panels), which the GPU viewer scene needs.
+    """
     sky_inputs = _verified_inputs(project, context, use_photo=photo)
     ground = _verified_ground_inputs(project, context, project.sky_indices(), use_photo=photo)
     if ground is None:
         raise ValueError(GROUND_STALE)
     band = _capped_gap_band(ground, sky_inputs["sky_masks"])
-    intent: SkyRenderIntent = "photo" if photo else "scientific"
+    intent: SkyRenderIntent = "preview" if preview else "photo" if photo else "scientific"
     with ExitStack() as stack:
         # Both sets open each Sky + Ground panel; its edge refiner is measured only once.
         with shared_refiners(context):
@@ -1387,7 +1393,14 @@ def preview_project_layer(
     resolution_scale: int = 100,
     window: Region | None = None,
     view: LayerView = "composite",
+    gpu_scene: bool = False,
 ) -> PreviewFrame:
+    """Preview a project layer; ``gpu_scene`` also prepares the composition's GPU scene.
+
+    The scene holds both layers, so the viewer switches between layer views without a new
+    job. Other layers, detail windows and projects whose scene cannot be built keep the CPU
+    display.
+    """
     if layer == "sky":
         return preview_project(
             project, context, on_proxy, band=band, adaptive_edge=adaptive_edge,
@@ -1395,6 +1408,24 @@ def preview_project_layer(
         )
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
+
+    if gpu_scene and layer == "composition" and project.workflow == "sky-ground" and window is None:
+        with _layer_sets(project, context, photo=True, preview=True) as (sky, ground_set, ground):
+            return _preview_raster(
+                _layer_plan(sky, ground_set, ground, view),
+                context,
+                on_proxy,
+                visual_only=sky.visual_only,
+                adaptive_edge=adaptive_edge,
+                resolution_scale=resolution_scale,
+                make_scene=partial(
+                    _gpu_scene,
+                    sky,
+                    _scene_raster(sky.size, adaptive_edge),
+                    context,
+                    ground=ground_set,
+                ),
+            )
 
     def preview(photo: bool) -> PreviewFrame:
         with _project_layer(project, layer, context, view=view, photo=photo) as raster:
