@@ -31,7 +31,9 @@ _MIN_SPREAD = 1e-6  # squared sine of the detector axes' spread that fixes a pan
 
 
 def _wrap(degrees: float) -> float:
-    """The angle in (-180, 180]."""
+    """The angle in (-180, 180]; an angle already in range is kept exactly."""
+    if -180.0 < degrees <= 180.0:
+        return degrees + 0.0  # + 0.0 turns -0.0 into 0.0
     wrapped = (degrees + 180.0) % 360.0 - 180.0
     return 180.0 if wrapped == -180.0 else wrapped + 0.0  # + 0.0 turns -0.0 into 0.0
 

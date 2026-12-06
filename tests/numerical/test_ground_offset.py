@@ -139,3 +139,10 @@ def test_level_frame_ignores_nearly_parallel_image_axes() -> None:
     frame = level_frame(cameras)
     image_down = np.mean([camera[:, 1] for camera in cameras], axis=0)
     assert float(frame[:, 1] @ image_down / np.linalg.norm(image_down)) > 0.999
+
+
+def test_normalized_keeps_angles_in_range_exactly() -> None:
+    offset = GroundOffset(yaw=0.8, pitch=-0.3, roll=179.99, ev=0.4)
+    assert offset.normalized() == offset
+    assert GroundOffset(yaw=-180.0).normalized().yaw == 180.0
+    assert GroundOffset(yaw=360.8).normalized().yaw == pytest.approx(0.8, abs=1e-12)
