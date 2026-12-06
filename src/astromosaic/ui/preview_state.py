@@ -96,7 +96,15 @@ class PreviewState:
         return overview if overview is not None and overview.frame.has_coverage else None
 
     def photo_overview(self, selection: PreviewSelection) -> PreviewOverview | None:
-        overview = self.sky_overview(selection)
+        """The covered sRGB preview a photo export follows: the sky, or a Sky + Ground layer."""
+        if selection.layer in ("composition", "ground") and (
+            selection.project.workflow == "sky-ground"
+        ):
+            overview = self.current(selection) if self.crop is None else None
+            if overview is None or not overview.frame.has_coverage:
+                return None
+        else:
+            overview = self.sky_overview(selection)
         return (
             overview if overview is not None and overview.frame.photo_levels is not None else None
         )

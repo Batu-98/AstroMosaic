@@ -4,7 +4,6 @@ sRGB preview fallback and the composition/alpha pair (S3 review F4, F6)."""
 import sys
 from dataclasses import replace
 from pathlib import Path
-from struct import pack
 from typing import Any
 
 import pytest
@@ -12,7 +11,7 @@ import tifffile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from composition_scene import SIZE, scene_project  # noqa: E402
+from composition_scene import SIZE, scene_project, srgb_icc  # noqa: E402
 
 import astromosaic.pipeline.edge_refine as edge_refine  # noqa: E402
 import astromosaic.storage.project as project_module  # noqa: E402
@@ -61,45 +60,13 @@ def test_tone_sharing_tolerates_a_missing_sky_panel(tmp_path: Path) -> None:
     assert [p.correction for p in shared.panels] == [p.correction for p in ground_set.panels]
 
 
-def _matrix_icc() -> bytes:
-    """A minimal matrix/TRC ICC profile with the sRGB tone curve."""
-
-    def fixed(values: tuple[float, ...]) -> bytes:
-        return pack(f">{len(values)}i", *(round(value * 65536) for value in values))
-
-    colorants = (
-        (0.43607, 0.22249, 0.01392),
-        (0.38506, 0.71689, 0.09708),
-        (0.14308, 0.06062, 0.71410),
-    )
-    curve = (
-        b"para"
-        + bytes(4)
-        + pack(">HH", 4, 0)
-        + fixed((2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045, 0, 0))
-    )
-    header = bytearray(128)
-    header[8] = 4
-    header[12:24] = b"mntrRGB XYZ "
-    header[36:40] = b"acsp"
-    tags = bytearray(pack(">I", 6))
-    offset = 128 + 4 + 6 * 12
-    payload = bytearray()
-    for channel, xyz in zip((b"r", b"g", b"b"), colorants, strict=True):
-        for tag, data in ((b"XYZ", b"XYZ " + bytes(4) + fixed(xyz)), (b"TRC", curve)):
-            tags.extend(pack(">4sII", channel + tag, offset + len(payload), len(data)))
-            payload.extend(data)
-    header[:4] = pack(">I", offset + len(payload))
-    return bytes(header + tags + payload)
-
-
 def test_srgb_composition_previews_as_display_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write = tifffile.imwrite
 
     def with_srgb_profile(*args: Any, **kwargs: Any) -> Any:
-        return write(*args, iccprofile=_matrix_icc(), **kwargs)
+        return write(*args, iccprofile=srgb_icc(), **kwargs)
 
     monkeypatch.setattr(tifffile, "imwrite", with_srgb_profile)
     project = scene_project(tmp_path, photo=True)

@@ -873,3 +873,40 @@ def test_existing_alpha_file_is_refused_before_the_export_starts(  # type: ignor
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_composition_of_srgb_panels_exports_as_a_photo(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sRGB panels have no linear export; the composition must take the photo export."""
+    import tifffile
+    from composition_scene import scene_project, srgb_icc
+
+    from astromosaic.core.job import JobContext
+
+    write = tifffile.imwrite
+    monkeypatch.setattr(
+        tifffile, "imwrite", lambda *a, **k: write(*a, iccprofile=srgb_icc(), **k)
+    )
+    project = scene_project(tmp_path, photo=True)  # sRGB-tagged panels, as camera TIFFs are
+    monkeypatch.setattr(tifffile, "imwrite", write)
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(project, None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Composition"))
+        window._start_preview()
+        _until(window, lambda: window.job is None and window.viewport.frame is not None, 60)
+        assert window._photo_preview_ready()
+        assert window.start_button.text() == "Export Photo Mosaic…"
+        request = window._export_request(photo=True)
+        assert request is not None and request.layer == "composition"
+        description = request.review(JobContext())
+        assert description.photo and description.alpha
+        destination = tmp_path / "composition.tif"
+        window._export_photo_to(destination)
+        _until(window, lambda: window.job is None, 120)
+        assert destination.exists(), window.status.text()
+        assert tifffile.imread(destination).shape[-1] == 4
+    finally:
+        window._saved = window.project
+        window.close()

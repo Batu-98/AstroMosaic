@@ -2207,11 +2207,12 @@ class ProjectWindow(QMainWindow):
         overview = self._preview_state.photo_overview(selection)
         if overview is None:
             return None
+        layered = selection.layer in ("composition", "ground")
         return ExportRequest(
             selection.project,
             selection.layer,
             selection.band,
-            overview.grid,
+            selection.project.render if layered else overview.grid,
             self.viewport.photo_tone(),
         )
 
@@ -2256,30 +2257,34 @@ class ProjectWindow(QMainWindow):
         except ValueError as error:
             self._report_operation("Invalid export destination.", detail=str(error))
             return
+        alpha = alpha_path(path) if self._export_alpha and job.result.alpha else None
+        if alpha is not None and (alpha.exists() or alpha.is_symlink()):
+            self._report_operation(
+                "Export not started.",
+                detail=f"The alpha file already exists: {alpha}. Choose another name.",
+            )
+            return
         if photo:
-            self._export_photo_to(path)
+            self._export_photo_to(path, alpha=alpha)
         else:
-            alpha = alpha_path(path) if self._export_alpha and job.result.alpha else None
-            if alpha is not None and (alpha.exists() or alpha.is_symlink()):
-                self._report_operation(
-                    "Export not started.",
-                    detail=f"The alpha file already exists: {alpha}. Choose another name.",
-                )
-                return
             self._export_to(path, job.request.layer, job.request.band, alpha=alpha)
 
-    def _export_photo_to(self, path: Path) -> None:
+    def _export_photo_to(self, path: Path, *, alpha: Path | None = None) -> None:
         overview = self._preview_state.photo_overview(self._preview_selection())
         if overview is None:
             raise ValueError("Build a covered sRGB sky preview before exporting a photo.")
+        selection = overview.selection
+        layered = selection.layer in ("composition", "ground")
         self._launch_job(
             MosaicJob(
-                overview.selection.project,
+                selection.project,
                 path,
                 self,
-                band=overview.selection.band,
-                photo_grid=overview.grid,
+                selection.layer if layered else "sky",
+                band=selection.band,
+                photo_grid=selection.project.render if layered else overview.grid,
                 photo_tone=self.viewport.photo_tone(),
+                alpha_destination=alpha,
             ),
             f"Preparing photo mosaic export to {path.name}…",
         )

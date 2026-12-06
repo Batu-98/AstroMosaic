@@ -119,9 +119,7 @@ class ExportRequest:
                 )
             )
         formats = (TIFF,) if photo else (TIFF, FITS, XISF) if layout.channels == 1 else (TIFF, XISF)
-        alpha = (
-            not photo and self.layer == "composition" and self.project.workflow == "sky-ground"
-        )
+        alpha = self.layer == "composition" and self.project.workflow == "sky-ground"
         return ExportDescription(
             tuple(fields), formats, photo, self.layer == "composition", alpha=alpha
         )
