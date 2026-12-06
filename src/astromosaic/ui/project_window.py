@@ -67,6 +67,7 @@ from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibr
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.sky_ground import detect_workflow, needs_estimate
 from astromosaic.storage.project import (
+    GROUND_STALE,
     FileReference,
     Layer,
     MosaicProject,
@@ -1051,6 +1052,16 @@ class ProjectWindow(QMainWindow):
             not rows[index].source_linked for index, _ in self.project.foreground_inputs()
         ):
             return False
+        if (
+            layer == "composition"
+            and self.project.workflow == "sky-ground"
+            and any(
+                not rows[index].source_linked
+                for index, panel in enumerate(self.project.panels)
+                if panel.role != "sky"
+            )
+        ):
+            return False
         if layer != "foreground":
             for index in self.project.sky_indices():
                 row = rows[index]
@@ -1132,21 +1143,22 @@ class ProjectWindow(QMainWindow):
         spec = self.project.render
         region = spec.output_region()
         ready = False
+        if draft is not None:
+            width, height = draft.grid.size
+            grid_line = f"Full sky grid · {width:,} × {height:,} px"
+        elif self.project.auto_frame_preview and fitted_grid is None:
+            grid_line = "Fit to solved sky panels"
+        else:
+            preview_spec = fitted_grid or spec
+            ra, dec = preview_spec.center
+            framing = preview_spec.output_region()
+            grid_line = (
+                f"ICRS {preview_spec.projection}  ·  RA {ra:.7g}°, Dec {dec:.7g}°"
+                f"  ·  {framing.width} × {framing.height} px"
+                f"  ·  {preview_spec.scale_arcsec:g} arcsec/px"
+            )
         if layer == "sky":
-            if draft is not None:
-                width, height = draft.grid.size
-                summary = f"Full sky grid · {width:,} × {height:,} px"
-            elif self.project.auto_frame_preview and fitted_grid is None:
-                summary = "Fit to solved sky panels"
-            else:
-                preview_spec = fitted_grid or spec
-                ra, dec = preview_spec.center
-                framing = preview_spec.output_region()
-                summary = (
-                    f"ICRS {preview_spec.projection}  ·  RA {ra:.7g}°, Dec {dec:.7g}°"
-                    f"  ·  {framing.width} × {framing.height} px"
-                    f"  ·  {preview_spec.scale_arcsec:g} arcsec/px"
-                )
+            summary = grid_line
             band = self._sky_band()
             ready = (
                 sky
@@ -1155,6 +1167,15 @@ class ProjectWindow(QMainWindow):
             )
             if band is not None:
                 summary += f"  ·  {band}"
+        elif layered:
+            # Sky + Ground: the composition needs the current ground solution, not the 2D path.
+            if not sky:
+                summary = "Include sky panels to compose the sky and ground layers."
+            elif self.project.current_ground_solution() is None:
+                summary = GROUND_STALE
+            else:
+                summary = f"Sky + Ground composition  ·  {grid_line}"
+                ready = True
         elif ground is None:
             summary = "Apply editable foreground masks and choose Layers → Align Foreground."
         elif layer == "foreground":
