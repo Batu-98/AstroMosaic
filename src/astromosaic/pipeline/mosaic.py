@@ -577,7 +577,8 @@ def _fit_gap_models(
     """Open the gap-filled panels and fit their gap models, several panels at a time.
 
     Each fit reads only its own file; the working budget is shared out between the fits
-    that run together. The models do not depend on the number of workers.
+    that run together. A fit whose samples exceed its share is fitted again afterwards with
+    the whole budget, so neither the models nor a budget failure depend on the workers.
     """
     indices = _gap_fit_indices(len(paths), sky_masks, gap_band_px)
     if not indices:
@@ -594,19 +595,29 @@ def _fit_gap_models(
     workers = max(1, min(_GAP_FIT_WORKERS, len(indices)))
     budget = working_bytes // workers
 
-    def fit(index: int) -> GapModel | None:
+    def fit(index: int, share: int) -> GapModel | None:
         mask = sky_masks[index]
         assert isinstance(mask, SourceMask)
         try:
-            return fit_gap_model(raws[index], mask, gap_band_px, budget, context)
+            return fit_gap_model(raws[index], mask, gap_band_px, share, context)
         except ValueError as error:
             raise ValueError(f"Input panel {index + 1}: {error}") from error
 
+    def shared(index: int) -> GapModel | None | ValueError:
+        try:
+            return fit(index, budget)
+        except ValueError as error:
+            return error  # fitted again below with the whole budget
+
     if workers == 1:
-        models = [fit(index) for index in indices]
+        models = [fit(index, working_bytes) for index in indices]
     else:
         with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-gap-fit") as pool:
-            models = list(pool.map(fit, indices))
+            tried = list(pool.map(shared, indices))
+        models = [
+            fit(index, working_bytes) if isinstance(model, ValueError) else model
+            for index, model in zip(indices, tried, strict=True)
+        ]
     return {index: (raws[index], model) for index, model in zip(indices, models, strict=True)}
 
 

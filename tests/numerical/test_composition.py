@@ -368,3 +368,28 @@ def test_gap_models_fit_in_parallel_equal_the_serial_fit(
     assert len(serial) == 3  # every Sky + Ground panel got a fitted surface
     monkeypatch.setattr(mosaic, "_GAP_FIT_WORKERS", 4)
     assert models() == serial
+
+
+def test_gap_fit_that_misses_its_share_refits_with_the_whole_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fit that fits the whole budget never fails because other fits run beside it."""
+    from astromosaic.pipeline import mosaic
+
+    project = scene_project(tmp_path, drift_deg=DRIFT_DEG)
+    band = gap_band_px(_placement(project), LENS.focal_px)
+    from astromosaic.pipeline.horizon_gap import fit_gap_model as fit
+
+    full: list[int] = []
+
+    def needs_the_whole_budget(source, mask, band_px, budget, context):  # type: ignore[no-untyped-def]
+        if full and budget < full[0]:
+            raise ValueError("The horizon gap fit samples exceed the configured byte budget.")
+        return fit(source, mask, band_px, budget, context)
+
+    monkeypatch.setattr(mosaic, "fit_gap_model", needs_the_whole_budget)
+    monkeypatch.setattr(mosaic, "_GAP_FIT_WORKERS", 4)
+    with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, _):
+        full.append(sky.spec.working_bytes)
+    with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, _):
+        assert sky.panels

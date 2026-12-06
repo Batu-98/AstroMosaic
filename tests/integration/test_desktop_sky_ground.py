@@ -680,6 +680,27 @@ def test_layers_fields_hold_the_saved_offset(app, tmp_path: Path) -> None:  # ty
         parent.deleteLater()
 
 
+def test_untouched_layers_fields_keep_the_exact_saved_offset(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """A dragged offset finer than the fields, or an EV beyond them, survives an OK."""
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    offset = GroundOffset(yaw=1.2345678, pitch=-0.004321, roll=179.996, ev=9.0)
+    parent = QWidget()
+    dialog = ProjectSettings(replace(scene_project(tmp_path), ground_offset=offset), parent)
+    try:
+        assert dialog.ground_offset() == offset
+        dialog.ground_angles["pitch"].setValue(1.25)
+        assert dialog.ground_offset() == replace(offset, pitch=1.25)
+    finally:
+        parent.deleteLater()
+
+
 def test_reset_to_automatic_zeroes_the_fields(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from dataclasses import replace
 

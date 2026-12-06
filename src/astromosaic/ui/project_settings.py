@@ -304,6 +304,9 @@ class ProjectSettings(_SettingsDialog):
         self.ground_layer: QWidget = page
         offset = self.project.ground_offset
         self.ground_angles: dict[str, QDoubleSpinBox] = {}
+        # Saved value and the rounded value its field shows: an untouched field keeps the
+        # saved value, so a finer dragged angle or an EV beyond the field survives an OK.
+        self._ground_kept: dict[str, tuple[float, float]] = {}
         for name, tip in (
             ("Yaw", "Moves the ground right (positive) or left."),
             ("Pitch", "Moves the ground up (positive) or down."),
@@ -315,9 +318,11 @@ class ProjectSettings(_SettingsDialog):
             box.setValue(getattr(offset, name.lower()))
             form.addRow(f"Ground {name.lower()}", box)
             self.ground_angles[name.lower()] = box
+            self._ground_kept[name.lower()] = (getattr(offset, name.lower()), box.value())
         self.ground_ev = self._ground_box(-6.0, 6.0, " EV", "Brightens or darkens the ground layer.")
         self.ground_ev.setAccessibleName("Ground exposure")
         self.ground_ev.setValue(offset.ev)
+        self._ground_kept["ev"] = (offset.ev, self.ground_ev.value())
         form.addRow("Ground exposure", self.ground_ev)
         self.reset_ground = QPushButton("Reset to automatic")
         self.reset_ground.setToolTip("Return the ground to its automatic placement and exposure.")
@@ -346,18 +351,21 @@ class ProjectSettings(_SettingsDialog):
     def _reset_ground(self) -> None:
         for box in (*self.ground_angles.values(), self.ground_ev):
             box.setValue(0.0)
+        self._ground_kept = dict.fromkeys(self._ground_kept, (0.0, 0.0))
 
     def ground_offset(self) -> GroundOffset:
         """The offset in the Layers fields; the saved one when the fields are unavailable."""
         if not self.ground_layer.isEnabled():
             return self.project.ground_offset
-        angles = self.ground_angles
-        return GroundOffset(
-            angles["yaw"].value(),
-            angles["pitch"].value(),
-            angles["roll"].value(),
-            self.ground_ev.value(),
-        ).normalized()
+        boxes = {**self.ground_angles, "ev": self.ground_ev}
+
+        def value(name: str) -> float:
+            saved, shown = self._ground_kept[name]
+            typed = boxes[name].value()
+            return saved if typed == shown else typed
+
+        typed = GroundOffset(value("yaw"), value("pitch"), value("roll"), value("ev"))
+        return self.project.ground_offset if typed == self.project.ground_offset else typed.normalized()
 
     def _add_view_angles(self) -> None:
         """Yaw, pitch and roll from the panorama's level pose, kept in step with the grid."""
