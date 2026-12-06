@@ -2239,6 +2239,12 @@ class ProjectWindow(QMainWindow):
             self._export_photo_to(path)
         else:
             alpha = alpha_path(path) if self._export_alpha and job.result.alpha else None
+            if alpha is not None and (alpha.exists() or alpha.is_symlink()):
+                self._report_operation(
+                    "Export not started.",
+                    detail=f"The alpha file already exists: {alpha}. Choose another name.",
+                )
+                return
             self._export_to(path, job.request.layer, job.request.band, alpha=alpha)
 
     def _export_photo_to(self, path: Path) -> None:

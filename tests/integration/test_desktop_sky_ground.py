@@ -832,3 +832,44 @@ def test_drag_target_switch_needs_a_layered_gpu_scene(app, tmp_path: Path) -> No
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_existing_alpha_file_is_refused_before_the_export_starts(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QFileDialog
+
+    from astromosaic.core.job import JobContext
+
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Composition"))
+        request = window._export_request(photo=False)
+        assert request is not None
+        description = request.review(JobContext())
+        assert description.alpha
+        taken = tmp_path / "c-alpha.tif"
+        taken.write_bytes(b"kept")
+
+        def confirm(shown):  # type: ignore[no-untyped-def]
+            window._export_alpha = True
+            return shown.formats[0]
+
+        monkeypatch.setattr(window, "_confirm_export_review", confirm)
+        monkeypatch.setattr(
+            QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "c.tif"), "")
+        )
+        launched: list[object] = []
+        monkeypatch.setattr(window, "_launch_job", lambda *a, **k: launched.append(a))
+        job = SimpleNamespace(cancellation_requested=False, result=description, request=request)
+        window._finish_export_review(job)
+        assert not launched
+        assert "c-alpha.tif" in window.status.text()
+        assert taken.read_bytes() == b"kept"
+    finally:
+        window._saved = window.project
+        window.close()
