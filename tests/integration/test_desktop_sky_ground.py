@@ -655,3 +655,110 @@ def test_mosaic_job_writes_the_alpha_beside_the_composition(tmp_path: Path) -> N
                     alpha_destination=alpha)
     job.perform(JobContext())
     assert output.exists() and alpha.exists()
+
+
+def test_layers_fields_hold_the_saved_offset(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    offset = GroundOffset(yaw=1.5, pitch=-2.0, roll=0.25, ev=0.5)
+    parent = QWidget()
+    dialog = ProjectSettings(replace(scene_project(tmp_path), ground_offset=offset), parent)
+    try:
+        assert dialog.ground_layer.isEnabled()
+        assert [box.value() for box in dialog.ground_angles.values()] == [1.5, -2.0, 0.25]
+        assert dialog.ground_ev.value() == 0.5
+        assert dialog.ground_offset() == offset
+        dialog.ground_angles["yaw"].setValue(-3.25)
+        assert dialog.settings().ground_offset == replace(offset, yaw=-3.25)
+    finally:
+        parent.deleteLater()
+
+
+def test_reset_to_automatic_zeroes_the_fields(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    project = replace(scene_project(tmp_path), ground_offset=GroundOffset(2.0, 1.0, -1.0, 1.0))
+    parent = QWidget()
+    dialog = ProjectSettings(project, parent)
+    try:
+        dialog.reset_ground.click()
+        assert dialog.ground_offset() == GroundOffset()
+        assert dialog.settings().ground_offset.is_zero
+    finally:
+        parent.deleteLater()
+
+
+def test_layers_group_disabled_without_a_ground_solution(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    project = scene_project(tmp_path)
+    parent = QWidget()
+    try:
+        for edited in (
+            replace(project, ground_solution=None),
+            replace(project, workflow="simple", ground_solution=None),
+        ):
+            dialog = ProjectSettings(edited, parent)
+            assert not dialog.ground_layer.isEnabled()
+            assert dialog.settings().ground_offset == edited.ground_offset
+    finally:
+        parent.deleteLater()
+
+
+def test_typing_an_offset_creates_one_history_step_and_requests_a_preview(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from composition_scene import scene_project
+    from PySide6.QtCore import QTimer
+
+    from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Composition"))
+        before = window.project
+        steps = window._history.steps
+        previews: list[int] = []
+        monkeypatch.setattr(window, "_start_preview", lambda: previews.append(1))
+
+        def type_offset() -> None:
+            dialog = app.activeModalWidget()
+            assert isinstance(dialog, ProjectSettings)
+            try:
+                dialog.ground_angles["pitch"].setValue(1.25)
+                dialog.ground_ev.setValue(-0.5)
+                dialog.accept()
+            finally:  # a failure here must not leave the modal dialog open
+                if dialog.isVisible():
+                    dialog.reject()
+
+        QTimer.singleShot(0, type_offset)
+        window.settings_button.click()
+        assert window.project.ground_offset == GroundOffset(pitch=1.25, ev=-0.5)
+        assert window._history.steps == steps + 1
+        assert window.undo_action.text() == "&Undo Adjust ground layer"
+        assert previews
+        window.undo_action.trigger()
+        assert window.project == before
+    finally:
+        window._saved = window.project
+        window.close()

@@ -1909,9 +1909,19 @@ class ProjectWindow(QMainWindow):
                 except (OSError, ValueError, OverflowError) as error:
                     self._error("Invalid mosaic settings", error)
                     continue
-                self._commit_project(settings, "Change Mosaic Settings")
+                ground_only = settings != previous and settings == replace(
+                    previous, ground_offset=settings.ground_offset
+                )
+                label = "Adjust ground layer" if ground_only else "Change Mosaic Settings"
+                self._commit_project(settings, label)
                 self._refresh(self.panels.currentIndex().row())
-                summary = "Mosaic settings applied."
+                summary = "Ground layer adjusted." if ground_only else "Mosaic settings applied."
+                if (
+                    settings.ground_offset != previous.ground_offset
+                    and self._layer() != "sky"
+                    and not self._is_running()
+                ):
+                    self._start_preview()
                 if previous.composition is not None and self.project.composition is None:
                     summary += " Set the composition placement for the new sky grid."
                 self._report_operation(summary)
