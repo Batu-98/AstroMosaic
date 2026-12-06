@@ -59,6 +59,28 @@ def test_view_switch_is_disabled_without_a_ground_solution(app, tmp_path: Path) 
         window.close()
 
 
+def test_composition_of_an_aligned_project_can_be_previewed_and_exported(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path
+) -> None:
+    window = _window(app, tmp_path)
+    try:
+        project = scene_project(tmp_path)
+        window._set_project(project, None)
+        _composition(window)
+        # The 2D-path hint must not block a Sky + Ground composition.
+        assert "Align Foreground" not in window.grid_summary.text()
+        assert window.preview_button.isEnabled()
+        assert window.start_button.isEnabled()
+        window._set_project(replace(project, ground_solution=None), None)
+        _composition(window)
+        assert "Align" in window.grid_summary.text()
+        assert not window.preview_button.isEnabled()
+        assert not window.start_button.isEnabled()
+    finally:
+        window._saved = window.project
+        window.close()
+
+
 def test_switching_the_view_requests_that_layer(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     window = _window(app, tmp_path)
     try:

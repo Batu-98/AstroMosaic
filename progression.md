@@ -3238,3 +3238,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** Measured with `estimate_panel_masks` on `pano16-denoise`, `pano16` and `panaroma1`.
 - **Next:** Owner approval to merge `sg-s4-minors`.
 
+
+### 2026-12-06 - Sky + Ground composition controls
+
+- **Changed:** Branch `sg-composition-controls`. In a Sky + Ground project the desktop *Composition* layer showed the 2D-path hint "Apply editable foreground masks and choose Layers → Align Foreground." and kept Preview and Export disabled, because `ProjectWindow._layer_controls` still ran the Phase 3E checks (`current_foreground()` is None). Owner report from `data/pano16_denoise/s4_sg.astromosaic`. The composition now needs sky panels and a current ground solution (otherwise "The ground solution is missing or stale; run Align."), and its summary shows the sky grid line. Composition references also require every non-sky panel's source to be linked. Tests and the beta 43 check had started the preview in code, never through the button.
+- **Checked:** New desktop test (failed first): Preview and Export are enabled on an aligned scene project and disabled without a ground solution. All desktop integration files passed (68 passed, 2 skipped). On `s4_sg` the window shows the Sky + Ground summary with Preview and Export enabled. Ruff clean; mypy 26 errors, unchanged. Full suite not run.
+- **Next:** Owner approval to merge; beta 0.1.0b44 for the hand check of the composition, the ground drag and the ground seams (S5 input).
