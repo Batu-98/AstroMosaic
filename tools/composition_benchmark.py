@@ -33,7 +33,9 @@ def _export(project_path: Path, layer: str, destination: Path, *, photo: bool) -
     elif photo:
         render_project_composition_photo(project, destination, context, tone=None)
     else:
-        render_project_layer(project, "sky" if layer == "sky" else "composition", destination, context)
+        render_project_layer(
+            project, "sky" if layer == "sky" else "composition", destination, context
+        )
     return perf_counter() - start
 
 
