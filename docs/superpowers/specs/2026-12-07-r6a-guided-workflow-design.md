@@ -166,7 +166,17 @@ The existing *Alignment* and *Ground* columns stay in their views.
 - Undo/redo covers the new edits (optics from the dialog, side-panel settings).
 - Existing tests pass; new tests for `workflow.py` (pure), the dialog, the side panel and the CLI commands. Packaged beta verified.
 
-## 9. Left to the builder
+## 9. Decisions from the builder check
+
+Calls made by the lead (the owner may override them):
+
+- **Catalog pixel size counts as known.** A camera-catalog pixel-size estimate (the solver's `camera catalog estimate` scale origin) makes the optics complete; the dialog shows it as an estimate when it opens for another reason. Only a missing focal length or a pitch with neither a value nor an estimate blocks the solve.
+- **A plate-solve setup is any setup the solver accepts:** ASTAP with its catalog, or the Gaia DR3 catalog and index. The dialog asks for a setup only when none is configured. Align's crop anchors still need ASTAP, as today.
+- **Solve outcomes and *Skip* last for the session only.** No manifest change. The automatic chain runs after *Add Panels*, not when a project is opened. After reopening, a panel without WCS shows *Not solved* and the user can solve from *More → Plate Solve*; the Align highlight still follows the workflow step.
+- **Projection change with a fixed grid (owner, 2026-12-07): both behaviors, chosen in the settings.** When Auto Frame is off (the user fixed the grid with *Use Preview Grid* or Mosaic Settings), a projection change on the preview page either **keeps the grid's center and scale** under the new projection (**default**) or **turns Auto Frame back on** and reframes. The choice is a setting in Mosaic Settings, next to Auto Frame; it is saved with the project if the manifest gains a field for it, otherwise as an application preference (builder's call, recorded in the ADR). When Auto Frame is on, a projection change always reframes. Either way the change is one undoable edit.
+- **CLI solver paths come from flags.** `astromosaic mosaic <project>` takes `--astap`, `--astap-catalog` and the Gaia flags, like `align` and `project solve`; it does not read the desktop's Qt settings.
+
+## 10. Left to the builder
 
 - Widget layout details, debounce length, wording of status texts and tooltips.
 - How the side panel is split from `project_window.py` (a new widget module is expected).
