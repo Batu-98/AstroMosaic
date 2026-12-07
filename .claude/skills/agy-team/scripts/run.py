@@ -112,20 +112,29 @@ def run_checks(checks: list[str]) -> list[tuple[str, bool, str]]:
         if not check.startswith(ALLOWED_CHECK_PREFIX):
             results.append((check, False, "refused: checks must start with .venv\\Scripts\\"))
             continue
+        proc = subprocess.Popen(
+            check,
+            cwd=ROOT,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         try:
-            proc = subprocess.run(
-                check,
-                cwd=ROOT,
-                shell=True,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=CHECK_TIMEOUT_S,
-            )
-            output, ok = proc.stdout + proc.stderr, proc.returncode == 0
+            stdout, _ = proc.communicate(timeout=CHECK_TIMEOUT_S)
+            output, ok = stdout or "", proc.returncode == 0
         except subprocess.TimeoutExpired:
-            output, ok = f"timed out after {CHECK_TIMEOUT_S}s", False
+            # The shell's child (pytest) keeps the pipe open; kill the whole tree.
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False
+            )
+            try:
+                proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+            output, ok = f"timed out after {CHECK_TIMEOUT_S}s (a test may be waiting on a dialog)", False
         results.append((check, ok, output.strip()))
     return results
 
