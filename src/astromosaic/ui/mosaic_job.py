@@ -24,16 +24,10 @@ from astromosaic.display import (
     normalize_tile,
     stretch_rgba,
 )
-from astromosaic.geometry.image import CompositionSpec
 from astromosaic.io import open_panel
 from astromosaic.io.fits import open_fits_sky_mask
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.alignment import AlignOptions, AlignResult, align_project
-from astromosaic.pipeline.foreground import (
-    ForegroundAlignmentRejected,
-    ForegroundGraphResiduals,
-    ForegroundPairDiagnostic,
-)
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, build_detail
 from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
 from astromosaic.pipeline.masking import (
@@ -60,12 +54,10 @@ from astromosaic.storage.project import (
     PanelInspection,
     PanelSolveOutcome,
     ProjectPanel,
-    align_project_foreground,
     inspect_project_panel,
     panels_needing_wcs,
     preview_project,
     preview_project_layer,
-    propose_project_composition,
     render_project,
     render_project_composition_photo,
     render_project_layer,
@@ -460,49 +452,6 @@ class SceneDetailJob(BackgroundJob[GpuDetail]):
 
     def perform(self, context: JobContext) -> GpuDetail:
         return build_detail(self.scene, self.window, self.step, context)
-
-
-@dataclass(frozen=True, slots=True)
-class ForegroundAlignmentReport:
-    pairs: tuple[ForegroundPairDiagnostic, ...]
-    groups: tuple[tuple[int, ...], ...]
-    residuals: ForegroundGraphResiduals
-    error: str | None
-
-
-class ForegroundAlignmentJob(_ProjectJob[MosaicProject]):
-    label = "foreground alignment"
-    progress_label = "Comparing foreground"
-    progress_units = "steps"
-
-    def __init__(self, project: MosaicProject, parent: QObject) -> None:
-        super().__init__(project, parent)
-        self.pairs: list[ForegroundPairDiagnostic] = []
-        self.groups: tuple[tuple[int, ...], ...] = ()
-        self.residuals: ForegroundGraphResiduals = ()
-
-    def report(self) -> ForegroundAlignmentReport | None:
-        if not self.pairs or self.cancelled:
-            return None
-        return ForegroundAlignmentReport(tuple(self.pairs), self.groups, self.residuals, self.error)
-
-    def perform(self, context: JobContext) -> MosaicProject:
-        try:
-            result = align_project_foreground(self.project, context, on_pair=self.pairs.append)
-        except ForegroundAlignmentRejected as rejection:
-            self.groups = rejection.groups
-            self.residuals = rejection.residuals
-            raise
-        assert result.foreground is not None
-        self.groups = (tuple(panel.index for panel in result.foreground.alignment.panels),)
-        return result
-
-
-class CompositionProposalJob(_ProjectJob[CompositionSpec]):
-    label = "placement proposal"
-
-    def perform(self, context: JobContext) -> CompositionSpec:
-        return propose_project_composition(self.project, context)
 
 
 def _panel_thumbnail(

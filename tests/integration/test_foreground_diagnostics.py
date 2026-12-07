@@ -1,10 +1,8 @@
 """Phase 6 foreground regressions on independently exposed observations."""
 
 import json
-import os
 from dataclasses import replace
 from pathlib import Path
-from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -114,73 +112,3 @@ def test_real_disconnected_and_low_support_masks(tmp_path: Path) -> None:
     assert failure.value.groups == ((0,), (1,))
     assert reduced_diagnostics[0].stage == "support"
     assert reduced_diagnostics[0].thumbnail.usable_samples[1] < 24
-
-
-def test_desktop_details_open_the_selected_real_mask(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    path = _ALPACA / "negative.astromosaic"
-    _require(path)
-    pytest.importorskip("PySide6")
-    from PySide6.QtCore import QSettings, QTimer
-    from PySide6.QtWidgets import QApplication
-
-    from astromosaic.ui.foreground_details import ForegroundAlignmentDetails
-    from astromosaic.ui.mask_editor import MaskEditor
-    from astromosaic.ui.project_window import ProjectWindow
-
-    if "QT_QPA_PLATFORM" not in os.environ:
-        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    instance = QApplication.instance()
-    app = instance if isinstance(instance, QApplication) else QApplication([])
-    window = ProjectWindow(
-        use_gpu=os.environ.get("ASTROMOSAIC_TEST_OPENGL") == "1",
-        preferences=QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat),
-    )
-    secondary = next((screen for screen in app.screens() if screen != app.primaryScreen()), None)
-    if secondary is not None:
-        window.move(secondary.availableGeometry().center() - window.rect().center())
-
-    deadline = monotonic() + 15
-    callbacks: list[str] = []
-
-    def open_second_mask() -> None:
-        dialog = app.activeModalWidget()
-        if isinstance(dialog, ForegroundAlignmentDetails):
-            rows = dialog.model.rowCount()
-            name = dialog.model.index(0, 1).data()
-            stage = dialog.model.index(0, 2).data()
-            callbacks.append(f"{rows} | {name} | {stage}")
-            dialog.mask_b.click()
-            if dialog.isVisible():
-                dialog.reject()
-
-    def close_mask() -> None:
-        dialog = app.activeModalWidget()
-        if isinstance(dialog, MaskEditor):
-            callbacks.append(dialog.windowTitle())
-            dialog.reject()
-        elif monotonic() < deadline:
-            QTimer.singleShot(10, close_mask)
-
-    try:
-        window._set_project(load_project(path), path)
-        window.show()
-        window.align_action.trigger()
-        while window.job is not None and monotonic() < deadline:
-            app.processEvents()
-            sleep(0.01)
-        assert window.job is None and window.foreground_details_action.isEnabled()
-        assert "Panel groups 1 | 2." in window.status.text()
-        QTimer.singleShot(0, open_second_mask)
-        window.foreground_details_action.trigger()
-        assert window.panels.currentIndex().row() == 1
-        QTimer.singleShot(0, close_mask)
-        while len(callbacks) < 2 and monotonic() < deadline:
-            app.processEvents()
-            sleep(0.01)
-        assert callbacks[0] == "1 | 2. C.fits | Low correlation"
-        assert "C.fits" in callbacks[1]
-    finally:
-        window.close()
-        app.processEvents()

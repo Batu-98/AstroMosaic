@@ -1,6 +1,4 @@
 import json
-import subprocess
-import sys
 from collections.abc import Callable
 from dataclasses import replace
 from importlib.metadata import version
@@ -9,12 +7,10 @@ from pathlib import Path
 from threading import Event, get_ident
 from time import monotonic, sleep
 
-import fitsio
 import numpy as np
 import pytest
 import tifffile
 from astropy.io import fits
-from astropy.wcs import WCS
 from packaging.version import Version
 
 from astromosaic.astrometry.hints import PanelOptics
@@ -22,7 +18,7 @@ from astromosaic.astrometry.solve import SolveOptions, solve_panel, write_soluti
 from astromosaic.cli import main
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
-from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, UNCLASSIFIED, SourceMask
+from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, UNCLASSIFIED
 from astromosaic.geometry import tan_output_wcs
 from astromosaic.io import PanelSource, open_panel
 from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
@@ -1043,16 +1039,16 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         app.processEvents()
 
 
-def test_desktop_composition_propose_edit_and_export(
+def test_simple_and_sky_ground_layer_choices_and_menus(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("PySide6")
     import os
 
-    from PySide6.QtCore import QEventLoop, QTimer
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QApplication
 
-    from astromosaic.ui.project_settings import CompositionSettings, ProjectSettings
     from astromosaic.ui.project_window import ProjectWindow
 
     if "QT_QPA_PLATFORM" not in os.environ:
@@ -1060,168 +1056,29 @@ def test_desktop_composition_propose_edit_and_export(
     app = QApplication.instance()
     if not isinstance(app, QApplication):
         app = QApplication([])
-    app.setQuitOnLastWindowClosed(False)
-    source = tmp_path / "combined.fits"
-    size = (80, 60)
-    spec = RenderSpec((30.0, 20.0), size, 2.0, tile_size=24)
-    header = tan_output_wcs(
-        spec.center, size, spec.scale_arcsec, 0.0, spec.output_region()
-    ).to_header()
-    header["FILTER"], header["BUNIT"] = "L", "MJy/sr"
-    y, x = np.indices((size[1], size[0]), dtype=np.float32)
-    fits.writeto(source, 0.1 * x + y, header)
-    labels = np.broadcast_to(np.where(y < 30, SKY, FOREGROUND), y.shape).astype(np.uint8)
-    panel = ProjectPanel(
-        FileReference.capture(source), source_mask=SourceMask(size, labels.tobytes())
-    )
-    manifest = tmp_path / "layers.astromosaic"
-    save_project(manifest, MosaicProject((panel,), render=spec))
-    destination = tmp_path / "composition.fits"
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (str(manifest), ""))
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(destination), ""))
-    from astromosaic.ui.export_review import FITS
-    window = ProjectWindow(use_gpu=False)
-
-    def wait_for_job() -> None:
-        if window.job is None:
-            return
-        loop = QEventLoop()
-        timer = QTimer()
-        poll = QTimer()
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-        poll.timeout.connect(lambda: loop.quit() if window.job is None else None)
-        poll.start(10)
-        timer.start(8_000)
-        loop.exec()
-        poll.stop()
-        assert window.job is None, window.status.text()
-
-    def edit() -> None:
-        dialog = QApplication.activeModalWidget()
-        assert isinstance(dialog, CompositionSettings)
-        dialog.x_offset.setText("2.5")
-        dialog.y_offset.setText("23.0")
-        dialog.rotation.setText("-2.0")
-        dialog.scale.setText("1.05")
-        dialog.seam_y.setText("27.0")
-        dialog.overlap.setText("20.0")
-        dialog.crop.setText("12")
-        dialog.accept()
-
+    preferences = QSettings(str(tmp_path / "workspace.ini"), QSettings.Format.IniFormat)
+    window = ProjectWindow(use_gpu=False, preferences=preferences)
+    secondary = next((screen for screen in app.screens() if screen != app.primaryScreen()), None)
+    if secondary is not None:
+        window.move(secondary.availableGeometry().center() - window.rect().center())
+    window.show()
     try:
-        window.show()
-        _new, open_action, save, _save_as = window._file_actions
-        open_action.trigger()
-        window.align_action.trigger()
-        wait_for_job()
-        assert window.layer_box.currentText() == "Foreground", window.status.text()
-        window.placement_action.trigger()
-        wait_for_job()
-        assert window.layer_box.currentText() == "Composition", window.status.text()
-        QTimer.singleShot(0, edit)
-        window.composition_action.trigger()
-        save.trigger()
-        open_action.trigger()
-        composition = window.project.composition
-        assert composition is not None
-        assert (
-            composition.placement.offset,
-            composition.placement.rotation_deg,
-            composition.placement.scale,
-        ) == ((2.5, 23.0), -2.0, 1.05)
-        assert (composition.seam_y, composition.overlap_percent, composition.sky_crop_bottom) == (
-            27.0,
-            20.0,
-            12,
-        )
-        assert "Seam width" in window.grid_summary.text()
-        window.preview_button.click()
-        wait_for_job()
-        preview = window.viewport.frame
-        assert preview is not None and preview.common_coverage is not None
-        assert preview.common_coverage.any()
-        window.overlap_check.setChecked(True)
-        highlighted = window.viewport.frame
-        assert highlighted is not None and not np.array_equal(highlighted.rgba, preview.rgba)
-        window.overlap_check.setChecked(False)
-        assert window.viewport.frame is preview
-        monkeypatch.setattr(window, "_confirm_export_review", lambda _review: FITS)
-        window.start_button.click()
-        wait_for_job()
-        assert destination.exists(), window.status.text()
-        with fits.open(destination) as result:
-            assert np.any(result["LAYERS"].data == 3)
-
-        for layer in ("composition", "sky", "foreground"):
-            if layer != "composition":
-                window.layer_box.setCurrentText(layer.capitalize())
-                destination = tmp_path / f"desktop-{layer}.fits"
-                window.start_button.click()
-                wait_for_job()
-                assert destination.exists(), window.status.text()
-            cli_output = tmp_path / f"cli-{layer}.fits"
-            exported = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "astromosaic",
-                    "project",
-                    "export",
-                    str(manifest),
-                    "--layer",
-                    layer,
-                    "-o",
-                    str(cli_output),
-                    "--json",
-                ],
-                check=True,
-                capture_output=True,
-                encoding="utf-8",
-                timeout=60,
-            )
-            assert json.loads(exported.stdout)["layer"] == layer
-            with fitsio.FITS(destination) as desktop, fitsio.FITS(cli_output) as cli:
-                np.testing.assert_array_equal(cli[0].read(), desktop[0].read())
-                np.testing.assert_array_equal(cli["COVERAGE"].read(), desktop["COVERAGE"].read())
-                if layer == "composition":
-                    np.testing.assert_array_equal(cli["LAYERS"].read(), desktop["LAYERS"].read())
-            desktop_wcs, cli_wcs = (WCS(fits.getheader(path)) for path in (destination, cli_output))
-            assert cli_wcs.has_celestial == desktop_wcs.has_celestial == (layer == "sky")
-            if layer == "sky":
-                points = ([0, 40, 79], [0, 30, 59])
-                np.testing.assert_allclose(
-                    cli_wcs.pixel_to_world_values(*points),
-                    desktop_wcs.pixel_to_world_values(*points),
-                    atol=1e-9,
-                    rtol=0,
-                )
-
-        def select_zea() -> None:
-            dialog = QApplication.activeModalWidget()
-            assert isinstance(dialog, ProjectSettings)
-            assert dialog.projection.currentData() == "TAN"
-            dialog.projection.setCurrentIndex(dialog.projection.findData("ZEA"))
-            dialog.accept()
-
-        ground = window.project.foreground
-        window.layer_box.setCurrentText("Sky")
-        QTimer.singleShot(0, select_zea)
-        window.settings_button.click()
-        assert window.project.render.projection == "ZEA"
-        assert window.project.composition is None and window.project.foreground == ground
-        assert "ICRS ZEA" in window.grid_summary.text()
-        save.trigger()
-        open_action.trigger()
-        assert window.project.render.projection == "ZEA"
-        assert window.project.composition is None
+        assert [window.layer_box.itemText(i) for i in range(window.layer_box.count())] == ["Sky"]
+        menu_texts = {
+            action.text() for action in window.menuBar().findChildren(QAction) if action.text()
+        }
+        for removed in ("Align Foreground", "Propose Placement", "Composition Settings…"):
+            assert removed not in menu_texts
+        window.mode_box.setCurrentIndex(1)
+        assert window.project.workflow == "sky-ground"
+        assert [window.layer_box.itemText(i) for i in range(window.layer_box.count())] == [
+            "Sky",
+            "Composition",
+            "Ground",
+        ]
     finally:
-        for job in (window.job, window._inspection_job):
-            if job is not None:
-                job.cancel()
-                assert job.wait(10_000)
-        window.deleteLater()
-        app.processEvents()
+        window._saved = window.project
+        window.close()
 
 
 @pytest.mark.parametrize("language", ["en", "de"])
