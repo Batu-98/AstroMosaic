@@ -101,6 +101,7 @@ from astromosaic.pipeline.foreground import (
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_features import GroundFeatureFit, fit_ground_features
+from astromosaic.pipeline.ground_tone import apply_ground_tone, fit_ground_tone
 from astromosaic.pipeline.layers import (
     ForegroundLayer,
     ForegroundSource,
@@ -1329,6 +1330,12 @@ def _layer_sets(
                 )
             )
         toned = _share_tone(project, sky, ground_set, ground)
+        # Per-channel ground gains fitted on the ground overlaps (S5); the panels that
+        # share a frame with the sky hold the level that Ground exposure sets.
+        twins = set(project.sky_indices())
+        anchors = [index in twins for index in ground.project_indices]
+        if toned.panels:
+            toned = apply_ground_tone(toned, fit_ground_tone(toned, anchors, context))
         yield sky, _exposed(toned, project.ground_offset), ground
 
 
