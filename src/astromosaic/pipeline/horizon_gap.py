@@ -200,7 +200,7 @@ class GapFilledSource:
         self._band = band_px if model is not None else 0
         provenance: tuple[str, ...] = ("project-sky-mask",)
         if refiner is not None:
-            provenance += ("edge-refine-v1",)
+            provenance += ("edge-refine-v2",)
         if self._band > 0:
             provenance += (f"horizon-gap-v2-{self._band}",)
         self.descriptor: PanelDescriptor = replace(
