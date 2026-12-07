@@ -17,7 +17,6 @@ from threading import current_thread, main_thread
 from types import FrameType
 from typing import TYPE_CHECKING, TextIO
 
-from astromosaic.cli.ground_points import add_fit_command, fit_project_points
 from astromosaic.cli.render_options import (
     add_render_options,
     panel_assignments,
@@ -81,18 +80,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
     )
     solve.add_argument("--progress", action="store_true", help="Report completed panel counts.")
     add_solve_options(solve)
-    align = commands.add_parser("align-foreground", help="Align saved foreground masks in a copy.")
-    place = commands.add_parser(
-        "propose-placement", help="Save a shared horizon placement in a copy."
-    )
-    set_placement = commands.add_parser("set-placement", help="Save numeric composition settings.")
-    set_placement.add_argument("--offset", nargs=2, required=True, type=float, metavar=("X", "Y"))
-    set_placement.add_argument("--seam", required=True, type=float, metavar="ROW")
-    set_placement.add_argument("--rotation", type=float, default=0)
-    set_placement.add_argument("--scale", type=float, default=1)
-    set_placement.add_argument("--overlap", type=float, default=10, metavar="PERCENT")
-    set_placement.add_argument("--crop-bottom", type=int, default=0, metavar="ROWS")
-    for command in (relink, solve, align, place, set_placement):
+    for command in (relink, solve):
         command.add_argument("path", type=Path, help="Saved .astromosaic project.")
         command.add_argument(
             "-o", "--output", required=True, type=Path, help="A new .astromosaic project path."
@@ -111,7 +99,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
     )
     export.add_argument(
         "--layer",
-        choices=("sky", "foreground", "composition", "ground"),
+        choices=("sky", "composition", "ground"),
         default="sky",
         help="Saved layer to render (default: sky). A Sky + Ground project renders "
         "composition and ground from its ground solution.",
@@ -191,23 +179,15 @@ def add_project_commands(parser: ArgumentParser) -> None:
         command.add_argument("path", type=Path, help="Saved .astromosaic project.")
         command.add_argument("-o", "--output", required=True, type=Path, help="A new project path.")
     set_mode.add_argument("mode", choices=("simple", "sky-ground"), help="Working mode.")
-    fit = commands.add_parser(
-        "fit-foreground", help="Fit terrain control points and optionally save the alignment."
-    )
-    add_fit_command(fit)
     for command in (
         create,
         relink,
         solve,
-        align,
-        place,
-        set_placement,
         bands,
         validate,
         export,
         photo,
         settings,
-        fit,
         derived,
         set_mode,
         set_role,
@@ -473,15 +453,19 @@ def _solve_copy(
     return f"Saved project copy with {len(outcomes)} new and {len(reused)} reused WCS solution(s)."
 
 
+def _load_project(path: Path, result: dict[str, object]) -> MosaicProject:
+    from astromosaic.storage.project import load_project
+
+    project = load_project(path)
+    if project.load_notes:
+        result["notes"] = list(project.load_notes)
+        for note in project.load_notes:
+            _print_message(note, sys.stderr)
+    return project
+
+
 def _prepare_copy(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:
-    from astromosaic.geometry.image import CompositionSpec, LayerPlacement
-    from astromosaic.storage.project import (
-        align_project_foreground,
-        load_project,
-        propose_project_composition,
-        save_project,
-        validate_composition,
-    )
+    from astromosaic.storage.project import save_project
 
     destination: Path = arguments.output
     result["output"] = str(destination)
@@ -492,38 +476,16 @@ def _prepare_copy(arguments: Namespace, result: dict[str, object], job: JobConte
     if not destination.parent.is_dir():
         raise FileNotFoundError(f"The output directory does not exist: {destination.parent}")
     job.check_cancelled()
-    project = load_project(arguments.path)
+    project = _load_project(arguments.path, result)
     action = arguments.project_command
     if action == "solve":
         return _solve_copy(project, arguments, result, job)
-    if action == "relink":
-        paths = panel_files(arguments.panel, len(project.panels))
-        for index, path in paths.items():
-            job.check_cancelled()
-            project = project.relink_panel(index, path)
-        result["relinked"] = [index + 1 for index in paths]
-        message = f"Relinked {len(paths)} panel(s)."
-    elif action == "align-foreground":
-        project = align_project_foreground(project, replace(job, on_progress=None))
-        assert project.foreground is not None
-        alignment = project.foreground.alignment
-        result.update(panels=len(alignment.panels), overlaps=len(alignment.overlaps))
-        message = f"Aligned {len(alignment.panels)} foreground panel(s)."
-    else:
-        if action == "propose-placement":
-            placement = propose_project_composition(project, job)
-            message = "Proposed a shared horizon placement."
-        else:
-            placement = CompositionSpec(
-                LayerPlacement(tuple(arguments.offset), arguments.rotation, arguments.scale),
-                arguments.seam,
-                arguments.overlap,
-                arguments.crop_bottom,
-            )
-            validate_composition(project, placement)
-            message = "Set the composition placement."
-        project = replace(project, composition=placement)
-        result["placement"] = asdict(placement)
+    paths = panel_files(arguments.panel, len(project.panels))
+    for index, path in paths.items():
+        job.check_cancelled()
+        project = project.relink_panel(index, path)
+    result["relinked"] = [index + 1 for index in paths]
+    message = f"Relinked {len(paths)} panel(s)."
     save_project(destination, project, context=job)
     return f"{message} Saved project copy."
 
@@ -541,7 +503,7 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
         estimate_panel_masks,
         is_manual_sky,
     )
-    from astromosaic.storage.project import load_project, save_project
+    from astromosaic.storage.project import save_project
 
     destination: Path = arguments.output
     result["output"] = str(destination)
@@ -550,7 +512,7 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(f"The output file already exists: {destination}")
     job.check_cancelled()
-    project = load_project(arguments.path)
+    project = _load_project(arguments.path, result)
     action = arguments.project_command
     lines: list[str] = []
     if action == "set-ground-offset":
@@ -743,7 +705,6 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     from astromosaic.photometry.photo import DEFAULT_MIDTONES, PhotoTone
     from astromosaic.pipeline.refinement import RefinementRejected
     from astromosaic.storage.project import (
-        load_project,
         render_project_composition_photo,
         render_project_layer,
         render_project_photo,
@@ -758,7 +719,7 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     reporter = _render_progress_event if arguments.json else None
     job = with_render_reporting(context, arguments.progress, reporter)
     job.check_cancelled()
-    project = load_project(arguments.path)
+    project = _load_project(arguments.path, result)
     job.check_cancelled()
     if layer != "sky" and project.workflow == "sky-ground":
         result["ground_offset"] = _offset_fields(project.ground_offset)
@@ -862,10 +823,10 @@ def _export_wcs(arguments: Namespace, result: dict[str, object], job: JobContext
     """Fit and write a TAN-SIP for every panel of the anchored alignment frames."""
     from astromosaic.alignment.derived_wcs import derived_solution_wcs, write_derived_sidecar
     from astromosaic.core.resources import default_working_bytes
-    from astromosaic.storage.project import load_project, open_project_sky_panel
+    from astromosaic.storage.project import open_project_sky_panel
 
     job.check_cancelled()
-    project = load_project(arguments.path)
+    project = _load_project(arguments.path, result)
     solution = project.current_alignment()
     if solution is None:
         raise ValueError(
@@ -917,10 +878,10 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 result["panels"] = count
                 message = f"Created project with {count} panel(s)."
             elif action == "bands":
-                from astromosaic.storage.project import load_project, project_sky_bands
+                from astromosaic.storage.project import project_sky_bands
 
                 job.check_cancelled()
-                bands = project_sky_bands(load_project(path), job)
+                bands = project_sky_bands(_load_project(path, result), job)
                 job.check_cancelled()
                 result["bands"] = [
                     {"band": label, "panels": [index + 1 for index in indices]}
@@ -930,10 +891,10 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                     f"{label} ({len(indices)} panels)" for label, indices in bands.items()
                 )
             elif action == "validate":
-                from astromosaic.storage.project import load_project, validate_project_sky
+                from astromosaic.storage.project import validate_project_sky
 
                 job.check_cancelled()
-                project = load_project(path)
+                project = _load_project(path, result)
                 band = arguments.band.strip() if arguments.band is not None else None
                 if band is not None:
                     result["band"] = band
@@ -949,32 +910,19 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 message = (
                     f"Validated {sky.panels} sky panel(s) for {sky.width} x {sky.height} pixels."
                 )
-            elif action == "fit-foreground":
-                fit_job = with_render_reporting(
-                    job,
-                    arguments.progress,
-                    lambda done, total: _foreground_progress(done, total, arguments.json),
-                )
-                message = fit_project_points(arguments, result, fit_job)
             elif action == "export-wcs":
                 message = _export_wcs(arguments, result, job)
             elif action == "set-photo":
-                from astromosaic.storage.project import load_project, save_project
+                from astromosaic.storage.project import save_project
 
                 job.check_cancelled()
-                project = _photo_options(load_project(path), arguments, job)
+                project = _photo_options(_load_project(path, result), arguments, job)
                 save_project(arguments.output, project, context=job)
                 result.update(output=str(arguments.output), panels=len(project.panels))
                 message = f"Saved photo settings to {arguments.output}."
             elif action in {"set-mode", "set-role", "auto-masks", "set-ground-offset"}:
                 message = _sky_ground_copy(arguments, result, job)
-            elif action in {
-                "relink",
-                "solve",
-                "align-foreground",
-                "propose-placement",
-                "set-placement",
-            }:
+            elif action in {"relink", "solve"}:
                 message = _prepare_copy(arguments, result, job)
             else:
                 message = _export(arguments, result, job)

@@ -521,7 +521,6 @@ class ProjectSettings(_SettingsDialog):
                 self.photo_vignetting.isChecked(),
                 self.photo_gradient.isChecked(),
             ),
-            composition=self.project.composition if spec == previous else None,
             ground_offset=self.ground_offset(),
         )
         project.validate()

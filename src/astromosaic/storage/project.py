@@ -5,11 +5,11 @@ import os
 from base64 import b64decode, b64encode
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from hashlib import sha256
 from importlib.metadata import version
-from math import ceil, floor, isfinite
+from math import isfinite
 from pathlib import Path
 from stat import S_ISREG
 from typing import Any, Literal, NotRequired, TypedDict, cast
@@ -67,8 +67,6 @@ from astromosaic.core.masks import (
 from astromosaic.geometry import read_panel_geometry
 from astromosaic.geometry.camera import PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
-from astromosaic.geometry.footprint import MAX_FOOTPRINT_COORDINATE
-from astromosaic.geometry.image import CompositionSpec, LayerPlacement
 from astromosaic.io import PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
 from astromosaic.io.fits import optional_header_text
@@ -83,30 +81,9 @@ from astromosaic.photometry.photo_settings import (
     validate_photo_ev,
 )
 from astromosaic.pipeline.composition import LayerView, layered_raster
-from astromosaic.pipeline.control_points import (
-    ControlPointFit,
-    GroundControlPoint,
-    Model,
-    ModelChoice,
-    fit_ground_control_points,
-)
 from astromosaic.pipeline.edge_refine import shared_refiners
-from astromosaic.pipeline.foreground import (
-    ForegroundAlignment,
-    ForegroundPairDiagnostic,
-    GroundOverlap,
-    GroundPanel,
-    align_foreground,
-)
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock
 from astromosaic.pipeline.gpu_scene import GpuScene
-from astromosaic.pipeline.ground_features import GroundFeatureFit, fit_ground_features
-from astromosaic.pipeline.layers import (
-    ForegroundLayer,
-    ForegroundSource,
-    composition_raster,
-    propose_composition,
-)
 from astromosaic.pipeline.mosaic import (
     LEGACY_TILE_SIZE,
     LEGACY_WORKING_BYTES,
@@ -162,7 +139,7 @@ _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
 _MAX_MANIFEST_BYTES = 4 * 1024**2
-type Layer = Literal["sky", "foreground", "composition", "ground"]
+type Layer = Literal["sky", "composition", "ground"]
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
 
 
@@ -295,50 +272,12 @@ class ProjectPanel:
 
 
 @dataclass(frozen=True, slots=True)
-class TerrainFitEvidence:
-    model: Model
-    provider: str
-    points: tuple[GroundControlPoint, ...]
-    held_out_p95_px: float | None
-    status: Literal["accepted"] = "accepted"
-    sources_key: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.model not in ("translation", "similarity") or self.status != "accepted":
-            raise ValueError("Invalid saved terrain fit.")
-        error = self.held_out_p95_px
-        if not self.provider or (error is not None and (not isfinite(error) or error < 0)):
-            raise ValueError("Invalid saved terrain fit evidence.")
-        key = self.sources_key
-        if key is not None and (len(key) != 64 or any(c not in "0123456789abcdef" for c in key)):
-            raise ValueError("Invalid terrain point source fingerprint.")
-
-
-@dataclass(frozen=True, slots=True)
-class SavedForeground:
-    input_key: str
-    alignment: ForegroundAlignment
-    terrain: TerrainFitEvidence | None = None
-
-    def __post_init__(self) -> None:
-        if len(self.input_key) != 64 or any(c not in "0123456789abcdef" for c in self.input_key):
-            raise ValueError("Invalid foreground input fingerprint.")
-        if (self.terrain is None) != (self.alignment.anchor is None):
-            raise ValueError("A saved terrain fit requires an explicit anchor.")
-        if self.terrain is None or self.terrain.model == "translation":
-            if any(p.scale != 1 or p.rotation_deg != 0 for p in self.alignment.panels):
-                raise ValueError("Translations require unit scale and zero rotation.")
-
-
-@dataclass(frozen=True, slots=True)
 class MosaicProject:
     panels: tuple[ProjectPanel, ...] = ()
     render: RenderSpec = RenderSpec((0.0, 0.0), (1024, 1024), 2.0)
     filter_name: str | None = None
     assume_surface_brightness: bool = False
     refinement: RefinementSpec | None = None
-    foreground: SavedForeground | None = None
-    composition: CompositionSpec | None = None
     auto_frame_preview: bool = False
     frame_locks: frozenset[FrameLock] = frozenset()
     photo_settings: PhotoSettings = PhotoSettings()
@@ -347,12 +286,13 @@ class MosaicProject:
     workflow: Workflow = "simple"
     ground_solution: GroundSolution | None = None
     ground_offset: GroundOffset = GroundOffset()
+    load_notes: tuple[str, ...] = field(default=(), compare=False)
 
     def validate(self) -> None:
         if self.workflow not in _WORKFLOWS:
             raise ValueError("Unknown working mode.")
         spec = self.render
-        region = spec.output_region()
+        spec.output_region()
         spec.output_geometry()
         if not self.frame_locks <= FRAME_LOCKS:
             raise ValueError("Unknown automatic framing lock.")
@@ -360,8 +300,6 @@ class MosaicProject:
             raise ValueError(f"A project keeps at most {_MAX_GUIDES} guides.")
         if any(not isfinite(panel.weight) or panel.weight <= 0 for panel in self.panels):
             raise ValueError("Panel weights must be positive and finite.")
-        if self.composition is not None and self.composition.sky_crop_bottom >= region.height:
-            raise ValueError("The composition crop must retain at least one row of sky.")
 
     def foreground_inputs(self) -> _GroundInputs:
         return tuple(
@@ -371,55 +309,6 @@ class MosaicProject:
             and panel.foreground_tag != "sky-only"
             and FOREGROUND in panel.source_mask.labels
         )
-
-    def foreground_sources_key(self, inputs: _GroundInputs) -> str:
-        """Bind point coordinates to their panels independently of terrain mask edits."""
-        digest = sha256(b"astromosaic-terrain-point-sources-v1\n")
-        for index, mask in inputs:
-            fp = self.panels[index].source.fingerprint
-            digest.update(
-                f"{index}:{fp.size_bytes}:{fp.modified_ns}:{mask.source_size}\n".encode("ascii")
-            )
-        return digest.hexdigest()
-
-    def foreground_key(
-        self, inputs: _GroundInputs, terrain: TerrainFitEvidence | None = None
-    ) -> str:
-        if terrain is None:
-            digest = sha256(b"astromosaic-foreground-translation-v1\n")
-        else:
-            digest = sha256(b"astromosaic-foreground-control-points-v1\n")
-            for point in terrain.points:
-                row: tuple[object, ...] = (
-                    point.id,
-                    point.panels,
-                    tuple(map(float, point.left_xy)),
-                    tuple(map(float, point.right_xy)),
-                    point.held_out,
-                )
-                if not point.enabled:
-                    row += (False,)
-                digest.update(json.dumps(row, allow_nan=False).encode("ascii"))
-        for index, mask in inputs:
-            fp = self.panels[index].source.fingerprint
-            digest.update(
-                f"{index}:{fp.size_bytes}:{fp.modified_ns}:{mask.source_size}\n".encode("ascii")
-            )
-            if terrain is not None:
-                digest.update(f"{mask.size}\n".encode("ascii"))
-            digest.update(mask.labels.translate(bytes.maketrans(bytes((SKY,)), b"\x00")))
-        return digest.hexdigest()
-
-    def current_foreground(self) -> ForegroundAlignment | None:
-        if self.foreground is not None:
-            inputs = self.foreground_inputs()
-            if self.foreground.input_key == self.foreground_key(
-                inputs, self.foreground.terrain
-            ) and tuple(panel.index for panel in self.foreground.alignment.panels) == tuple(
-                i for i, _ in inputs
-            ):
-                return self.foreground.alignment
-        return None
 
     def alignment_sources_key(self) -> str:
         """Bind an alignment solution to the ordered panel sources it was computed from.
@@ -479,17 +368,6 @@ class MosaicProject:
             and solution.sources_key == self.ground_sources_key()
         ):
             return solution
-        return None
-
-    def reviewable_terrain(self) -> TerrainFitEvidence | None:
-        if self.foreground is None or self.foreground.terrain is None:
-            return None
-        terrain = self.foreground.terrain
-        if (
-            terrain.sources_key == self.foreground_sources_key(self.foreground_inputs())
-            or self.current_foreground() is not None
-        ):
-            return terrain
         return None
 
     def sky_indices(self) -> tuple[int, ...]:
@@ -1030,213 +908,6 @@ def open_project_ground_panel(
         yield source
 
 
-def align_project_foreground(
-    project: MosaicProject,
-    context: JobContext,
-    *,
-    on_pair: Callable[[ForegroundPairDiagnostic], None] | None = None,
-) -> MosaicProject:
-    """Align the masked ground sources and optionally report each completed pair."""
-    inputs = project.foreground_inputs()
-    budget = project.render.working_bytes
-    with ExitStack() as stack:
-        candidates = []
-        for index, mask in inputs:
-            bounds = mask.bounds(FOREGROUND)
-            assert bounds is not None
-            source = stack.enter_context(
-                open_project_ground_panel(project.panels[index], mask, budget, context)
-            )
-            candidates.append((index, source, bounds))
-        aligned = align_foreground(candidates, budget, context, on_pair=on_pair)
-    keep_placement = project.foreground is not None and project.foreground.alignment == aligned
-    return replace(
-        project,
-        foreground=SavedForeground(project.foreground_key(inputs), aligned),
-        composition=project.composition if keep_placement else None,
-    )
-
-
-@contextmanager
-def _point_sources(project: MosaicProject, context: JobContext) -> Iterator[dict[int, PanelSource]]:
-    inputs = project.foreground_inputs()
-    budget = project.render.working_bytes
-    with ExitStack() as stack:
-        yield {
-            index: stack.enter_context(
-                open_project_ground_panel(project.panels[index], mask, budget, context)
-            )
-            for index, mask in inputs
-        }
-    for index, _ in inputs:
-        _check_reference("Source", project.panels[index].source, context)
-    context.check_cancelled()
-
-
-def fit_project_foreground_points(
-    project: MosaicProject,
-    points: Sequence[GroundControlPoint],
-    context: JobContext,
-    *,
-    model: ModelChoice = "auto",
-    anchor: int | None = None,
-) -> ControlPointFit:
-    """Evaluate manual points using active ground masks and verified source files."""
-    with _point_sources(project, context) as sources:
-        return fit_ground_control_points(
-            sources, points, project.render.working_bytes, context, model=model, anchor=anchor
-        )
-
-
-def fit_project_foreground_features(
-    project: MosaicProject,
-    context: JobContext,
-    *,
-    model: ModelChoice = "auto",
-    anchor: int | None = None,
-    holdouts: Sequence[GroundControlPoint] = (),
-) -> GroundFeatureFit:
-    """Evaluate automatic suggestions on verified, foreground-selected source files."""
-    with _point_sources(project, context) as sources:
-        return fit_ground_features(
-            sources,
-            project.render.working_bytes,
-            context,
-            model=model,
-            anchor=anchor,
-            holdouts=holdouts,
-        )
-
-
-def apply_project_ground_fit(
-    project: MosaicProject,
-    fit: ControlPointFit,
-    points: Sequence[GroundControlPoint],
-    provider: str,
-    context: JobContext,
-) -> MosaicProject:
-    """Prepare a replacement only for an accepted fit covering the current ground panels."""
-    inputs = project.foreground_inputs()
-    if (
-        fit.status != "accepted"
-        or tuple(pose.panel for pose in fit.poses) != tuple(index for index, _ in inputs)
-        or fit.anchor not in dict(inputs)
-    ):
-        raise ValueError("An accepted fit for the current foreground panels is required.")
-    panels = tuple(
-        GroundPanel(pose.panel, pose.shift, pose.scale, pose.rotation_deg) for pose in fit.poses
-    )
-    bounds = []
-    for (index, mask), panel in zip(inputs, panels, strict=True):
-        _check_reference("Source", project.panels[index].source, context)
-        box = mask.bounds(FOREGROUND)
-        assert box is not None
-        x, y = box.x - 0.5, box.y - 0.5
-        right, bottom = x + box.width, y + box.height
-        corners = np.array([[x, y], [right, y], [x, bottom], [right, bottom]], dtype=np.float64)
-        world = panel.placement.forward(corners)
-        if not np.isfinite(world).all() or np.max(np.abs(world)) > MAX_FOOTPRINT_COORDINATE:
-            raise ValueError("The transformed terrain exceeds the supported canvas range.")
-        bounds.append(world)
-    corners = np.vstack(bounds) + 0.5
-    left, top = map(floor, corners.min(axis=0))
-    right, bottom = map(ceil, corners.max(axis=0))
-    canvas = Region(left, top, right - left, bottom - top)
-    alignment = ForegroundAlignment(
-        dict(inputs)[fit.anchor].source_size, canvas, panels, (), anchor=fit.anchor
-    )
-    errors = [
-        edge.held_out_p95_px
-        for edge in fit.edges
-        if edge.status == "accepted" and edge.held_out_p95_px is not None
-    ]
-    terrain = TerrainFitEvidence(
-        fit.model,
-        provider,
-        tuple(points),
-        max(errors, default=None),
-        sources_key=project.foreground_sources_key(inputs),
-    )
-    saved = SavedForeground(project.foreground_key(inputs, terrain), alignment, terrain)
-    context.check_cancelled()
-    return replace(
-        project,
-        foreground=saved,
-        composition=project.composition if project.current_foreground() == alignment else None,
-    )
-
-
-@contextmanager
-def _project_foreground(project: MosaicProject, context: JobContext) -> Iterator[ForegroundLayer]:
-    alignment = project.current_foreground()
-    if alignment is None:
-        raise ValueError("Align the current foreground panels first.")
-    masks = dict(project.foreground_inputs())
-    with ExitStack() as stack:
-        panels = [
-            ForegroundSource(
-                stack.enter_context(
-                    open_project_ground_panel(
-                        project.panels[item.index],
-                        masks[item.index],
-                        project.render.working_bytes,
-                        context,
-                    )
-                ),
-                project.panels[item.index].weight,
-                masks[item.index],
-                item,
-            )
-            for item in alignment.panels
-        ]
-        expected_sizes = (
-            p.mask.source_size if alignment.anchor is not None else alignment.source_size
-            for p in panels
-        )
-        if any(
-            (panel.source.descriptor.width, panel.source.descriptor.height) != size
-            for panel, size in zip(panels, expected_sizes, strict=True)
-        ):
-            raise ValueError("The saved foreground dimensions differ from the source panels.")
-        yield ForegroundLayer(
-            panels,
-            alignment,
-            project.render,
-            project.filter_name,
-            project.assume_surface_brightness,
-        )
-
-
-def default_composition(project: MosaicProject) -> CompositionSpec:
-    if project.composition is not None:
-        return project.composition
-    y = float(project.render.output_region().height)
-    return CompositionSpec(LayerPlacement((0.0, y)), seam_y=y - 0.5)
-
-
-def validate_composition(project: MosaicProject, spec: CompositionSpec) -> None:
-    sky = project.render.output_region()
-    ground = project.current_foreground()
-    if ground is None:
-        raise ValueError("Align the current foreground panels first.")
-    spec.frame((sky.width, sky.height), (ground.canvas.width, ground.canvas.height))
-
-
-def propose_project_composition(project: MosaicProject, context: JobContext) -> CompositionSpec:
-    with (
-        _project_foreground(project, context) as ground,
-        _prepare_mosaic(
-            spec=project.render,
-            destination=None,
-            context=context,
-            **_verified_inputs(project, context),
-        ) as sky,
-    ):
-        return propose_composition(
-            sky, project.sky_indices(), ground, default_composition(project), context
-        )
-
-
 def ground_corrections(
     sky: Mapping[int, PanelCorrection | None],
     ground_indices: Sequence[int],
@@ -1428,25 +1099,12 @@ def _project_layer(
 ) -> Iterator[_RasterPlan]:
     if layer == "ground" and project.workflow != "sky-ground":
         raise ValueError("The ground layer needs a Sky + Ground project.")
-    if layer in ("ground", "composition") and project.workflow == "sky-ground":
-        with _project_layered(
-            project, context, "ground" if layer == "ground" else view, photo=photo
-        ) as plan:
-            yield plan
-        return
-    with _project_foreground(project, context) as ground:
-        if layer == "foreground":
-            yield ground.raster()
-            return
-        if project.composition is None:
-            raise ValueError("Set the composition placement or use the shared horizon proposal.")
-        with _prepare_mosaic(
-            spec=project.render,
-            destination=None,
-            context=context,
-            **_verified_inputs(project, context),
-        ) as sky:
-            yield composition_raster(sky, ground, project.composition)
+    if project.workflow != "sky-ground":
+        raise ValueError("The composition and ground layers need a Sky + Ground project.")
+    with _project_layered(
+        project, context, "ground" if layer == "ground" else view, photo=photo
+    ) as plan:
+        yield plan
 
 
 def preview_project_layer(
@@ -1755,20 +1413,6 @@ def save_project(
         schema_version = _TAN_SCHEMA_VERSION
     if any(panel.band_override is not None for panel in project.panels):
         schema_version = _BAND_SCHEMA_VERSION
-    foreground = asdict(project.foreground) if project.foreground else None
-    if foreground is not None:
-        if foreground["terrain"] is None:
-            del foreground["terrain"]
-            del foreground["alignment"]["anchor"]
-            for panel in foreground["alignment"]["panels"]:
-                del panel["scale"], panel["rotation_deg"]
-        else:
-            schema_version = _TERRAIN_SCHEMA_VERSION
-            for point in foreground["terrain"]["points"]:
-                if point["enabled"]:
-                    del point["enabled"]
-                else:
-                    schema_version = _POINT_REVIEW_SCHEMA_VERSION
     if project.frame_locks or (
         project.refinement is not None
         and (project.refinement.max_shift_px is None or project.refinement.background == "auto")
@@ -1813,8 +1457,6 @@ def save_project(
         "filter_name": project.filter_name,
         "assume_surface_brightness": project.assume_surface_brightness,
         "refinement": asdict(project.refinement) if project.refinement else None,
-        "foreground": foreground,
-        "composition": asdict(project.composition) if project.composition else None,
         **({
             "photo": {
                 "profile": _encode_profile(project.photo_settings.profile, directory),
@@ -2005,122 +1647,6 @@ def _decode_region(value: object) -> Region:
     return Region(*(_integer(fields[key]) for key in ("x", "y", "width", "height")))
 
 
-def _decode_terrain(value: object, schema_version: int) -> TerrainFitEvidence:
-    data = _object(value)
-    model, status, provider = data["model"], data["status"], data["provider"]
-    if model not in ("translation", "similarity") or status != "accepted":
-        raise ValueError("Expected an accepted translation or similarity fit.")
-    if not isinstance(provider, str) or not isinstance(data["points"], list):
-        raise ValueError("Invalid terrain fit provider or point list.")
-    points = []
-    for record in data["points"]:
-        row = _object(record)
-        name, held, enabled = row["id"], row["held_out"], row.get("enabled", True)
-        if not isinstance(name, str) or not isinstance(held, bool) or not isinstance(enabled, bool):
-            raise ValueError("Invalid terrain point ID or flags.")
-        if not enabled and schema_version < _POINT_REVIEW_SCHEMA_VERSION:
-            raise ValueError("Disabled terrain points require project manifest version 8.")
-        left, right = _pair(row["panels"])
-        lx, ly = _pair(row["left_xy"])
-        rx, ry = _pair(row["right_xy"])
-        points.append(
-            GroundControlPoint(
-                name,
-                (_integer(left), _integer(right)),
-                (_number(lx), _number(ly)),
-                (_number(rx), _number(ry)),
-                held,
-                enabled,
-            )
-        )
-    error = data["held_out_p95_px"]
-    sources_key = data.get("sources_key")
-    if sources_key is not None and not isinstance(sources_key, str):
-        raise ValueError("Invalid terrain point source fingerprint.")
-    return TerrainFitEvidence(
-        model,
-        provider,
-        tuple(points),
-        None if error is None else _number(error),
-        sources_key=sources_key,
-    )
-
-
-def _decode_foreground(value: object, schema_version: int) -> SavedForeground | None:
-    if value is None:
-        return None
-    data = _object(value)
-    alignment = _object(data["alignment"])
-    terrain = None
-    anchor = None
-    if data.get("terrain") is not None:
-        if schema_version < _TERRAIN_SCHEMA_VERSION:
-            raise ValueError("Control-point terrain fits require project manifest version 7.")
-        terrain = _decode_terrain(data["terrain"], schema_version)
-        anchor = _integer(alignment["anchor"])
-    input_key = data["input_key"]
-    if (
-        not isinstance(input_key, str)
-        or not isinstance(alignment["panels"], list)
-        or not isinstance(alignment["overlaps"], list)
-    ):
-        raise ValueError("Invalid foreground record.")
-    panels, overlaps = [], []
-    for record in alignment["panels"]:
-        panel = _object(record)
-        dx, dy = _pair(panel["shift"])
-        scale, rotation = 1.0, 0.0
-        if terrain is not None:
-            scale, rotation = _number(panel["scale"]), _number(panel["rotation_deg"])
-        panels.append(
-            GroundPanel(_integer(panel["index"]), (_number(dx), _number(dy)), scale, rotation)
-        )
-    for record in alignment["overlaps"]:
-        edge = _object(record)
-        left, right = _pair(edge["panels"])
-        overlaps.append(
-            GroundOverlap(
-                (_integer(left), _integer(right)),
-                _number(edge["correlation"]),
-                _integer(edge["support"]),
-                _integer(edge["patches"]),
-            )
-        )
-    width, height = _pair(alignment["source_size"])
-    return SavedForeground(
-        input_key,
-        ForegroundAlignment(
-            (_integer(width), _integer(height)),
-            _decode_region(alignment["canvas"]),
-            tuple(panels),
-            tuple(overlaps),
-            anchor,
-        ),
-        terrain,
-    )
-
-
-def _decode_composition(value: object) -> CompositionSpec | None:
-    if value is None:
-        return None
-    record = _object(value)
-    placement = _object(record["placement"])
-    dx, dy = _pair(placement["offset"])
-    reference, rms = record["reference_panel"], record["placement_rms_px"]
-    return CompositionSpec(
-        LayerPlacement(
-            (_number(dx), _number(dy)),
-            _number(placement["rotation_deg"]),
-            _number(placement["scale"]),
-        ),
-        _number(record["seam_y"]),
-        _number(record["overlap_percent"]),
-        _integer(record["sky_crop_bottom"]),
-        _integer(reference) if reference is not None else None,
-        _number(rms) if rms is not None else None,
-    )
-
-
 def _decode_refinement(value: object, schema_version: int) -> RefinementSpec | None:
     if value is None:
         return None
@@ -2258,6 +1784,17 @@ def load_project(path: Path) -> MosaicProject:
             raise ValueError("A ground solution requires project manifest version 17.")
         if "ground_offset" in data and schema_version < _GROUND_OFFSET_SCHEMA_VERSION:
             raise ValueError("A ground offset requires project manifest version 18.")
+        has_legacy_2d = (
+            data.get("foreground") is not None or data.get("composition") is not None
+        )
+        load_notes: tuple[str, ...] = ()
+        if has_legacy_2d:
+            if workflow == "simple":
+                workflow = "sky-ground"
+            load_notes = (
+                "This project's 2D foreground alignment and placement are no longer supported "
+                "and were dropped; align the ground again with Align in Sky + Ground mode.",
+            )
         project = MosaicProject(
             tuple(
                 _decode_panel(record, directory, schema_version)
@@ -2267,8 +1804,6 @@ def load_project(path: Path) -> MosaicProject:
             filter_name,
             assume,
             _decode_refinement(data["refinement"], schema_version),
-            _decode_foreground(data["foreground"], schema_version) if schema_version >= 3 else None,
-            _decode_composition(data["composition"]) if schema_version >= 3 else None,
             auto_frame_preview=auto_frame,
             frame_locks=_decode_frame_locks(data.get("frame_locks", []), schema_version),
             photo_settings=(
@@ -2286,6 +1821,7 @@ def load_project(path: Path) -> MosaicProject:
                 if "ground_solution" in data else None
             ),
             ground_offset=_decode_ground_offset(data.get("ground_offset")),
+            load_notes=load_notes,
         )
         project.validate()
         return project

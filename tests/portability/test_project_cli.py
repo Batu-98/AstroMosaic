@@ -563,7 +563,7 @@ def test_project_solve_publishes_only_complete_results(
         assert not destination.exists() and not list(tmp_path.glob("astromosaic-wcs-*"))
 
 
-def test_cli_prepares_and_exports_a_mixed_project_from_explicit_masks_and_placement(
+def test_cli_imports_label_masks_and_rejects_simple_composition(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     source = tmp_path / "mixed.fits"
@@ -581,38 +581,13 @@ def test_cli_prepares_and_exports_a_mixed_project_from_explicit_masks_and_placem
     before = (project.read_bytes(), source.read_bytes(), mask_path.read_bytes())
     capsys.readouterr()
 
-    ground = tmp_path / "aligned.astromosaic"
-    assert main(["project", "align-foreground", str(project), "-o", str(ground), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["panels"] == 1
-    placed = tmp_path / "placed.astromosaic"
-    assert (
-        main(
-            [
-                "project",
-                "set-placement",
-                str(ground),
-                "-o",
-                str(placed),
-                "--offset",
-                "0",
-                "7",
-                "--seam",
-                "8",
-                "--crop-bottom",
-                "1",
-                "--json",
-            ]
-        )
-        == 0
-    )
-    assert json.loads(capsys.readouterr().out)["placement"]["sky_crop_bottom"] == 1
     output = tmp_path / "composition.fits"
     assert (
         main(
             [
                 "project",
                 "export",
-                str(placed),
+                str(project),
                 "--layer",
                 "composition",
                 "-o",
@@ -620,10 +595,10 @@ def test_cli_prepares_and_exports_a_mixed_project_from_explicit_masks_and_placem
                 "--json",
             ]
         )
-        == 0
+        == 1
     )
-    assert json.loads(capsys.readouterr().out)["covered_pixels"] > 0
-    assert np.any(fits.getdata(output, 1) > 0)
+    assert "Sky + Ground project" in json.loads(capsys.readouterr().out)["message"]
+    assert not output.exists()
     assert before == (project.read_bytes(), source.read_bytes(), mask_path.read_bytes())
 
     invalid = tmp_path / "wrong-size.fits"

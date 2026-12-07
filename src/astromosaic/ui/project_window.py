@@ -194,7 +194,7 @@ class ProjectWindow(QMainWindow):
         self._history = EditHistory(MosaicProject(auto_frame_preview=True))
         self._export_alpha = False  # the last export review asked for the alpha raster
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
-        self._saved = self.project
+        self._saved: MosaicProject | None = self.project
         self.project_path: Path | None = None
         self.job: _Job | None = None
         self._inspection_job: PanelInspectionJob | None = None
@@ -1341,7 +1341,7 @@ class ProjectWindow(QMainWindow):
         self._invalidate_panel_inspection()
         self._history = EditHistory(project)
         self._revision += 1
-        self._saved = project
+        self._saved = None if project.load_notes else project
         self.project_path = path
         self.progress.setValue(0)
         self._show_job_progress(False)
@@ -1377,6 +1377,7 @@ class ProjectWindow(QMainWindow):
                 return
             if (
                 saved is not self._saved
+                and self._saved is not None
                 and self.project_path is not None
                 and self.project_path.resolve() == path.resolve()
             ):
@@ -1384,7 +1385,10 @@ class ProjectWindow(QMainWindow):
                 project = self._saved
         self._set_project(project, path)
         self._remember_recent(path)
-        self._report_operation(f"Opened {path.name}.")
+        if project.load_notes:
+            self._report_operation(f"Opened {path.name}.", detail=" ".join(project.load_notes))
+        else:
+            self._report_operation(f"Opened {path.name}.")
 
     def _refresh_project_start(self) -> None:
         empty = self.project_path is None and not self.project.panels
@@ -1481,7 +1485,11 @@ class ProjectWindow(QMainWindow):
 
     def _save_project(self, path: Path, *, replace_existing: bool) -> None:
         save_project(path, self.project, replace_existing=replace_existing)
-        self.project_path, self._saved = path, self.project
+        # A saved manifest is migrated: its load notes no longer apply (they do not take
+        # part in equality, so the saved state still matches the current project).
+        saved = self.project
+        self.project_path = path
+        self._saved = replace(saved, load_notes=()) if saved.load_notes else saved
         self._remember_recent(path)
         self._refresh(self.panels.currentIndex().row())
         self._report_operation(f"Saved {path.name}.")
@@ -1937,8 +1945,6 @@ class ProjectWindow(QMainWindow):
                     and not self._is_running()
                 ):
                     self._start_preview()
-                if previous.composition is not None and self.project.composition is None:
-                    summary += " Set the composition placement for the new sky grid."
                 self._report_operation(summary)
                 break
         finally:
@@ -2473,18 +2479,12 @@ class ProjectWindow(QMainWindow):
         grid = overview.fitted_grid if overview is not None else None
         if self._is_running() or grid is None:
             raise ValueError("Build an automatically framed sky preview first.")
-        previous = self.project
-        composition = previous.composition if grid == previous.render else None
         self._commit_project(
-            replace(previous, render=grid, auto_frame_preview=False, composition=composition),
-            "Use Preview Grid",
+            replace(self.project, render=grid, auto_frame_preview=False), "Use Preview Grid"
         )
         self._preview_state.adopt_grid(self.project)
         self._refresh(self.panels.currentIndex().row())
-        text = "Applied the preview grid to the sky export settings."
-        if previous.composition is not None and composition is None:
-            text += " Set the composition placement for the new sky grid."
-        self._report_operation(text)
+        self._report_operation("Applied the preview grid to the sky export settings.")
 
     @Slot(object)
     def _apply_guides(self, guides: tuple[Guide, ...]) -> None:
@@ -2523,14 +2523,12 @@ class ProjectWindow(QMainWindow):
             self._report_operation("Wait for the running task to finish before moving the sky.")
             return
         previous = self.project
-        composition = previous.composition if grid == previous.render else None
         self._commit_project(
             replace(
                 previous,
                 render=grid,
                 auto_frame_preview=False,
                 frame_locks=previous.frame_locks | {"center"},
-                composition=composition,
             ),
             "Move Sky Grid",
         )
@@ -2538,8 +2536,6 @@ class ProjectWindow(QMainWindow):
         self._preview()
         ra, dec = grid.center
         text = f"Moved the sky grid to RA {ra:.5g}°, Dec {dec:.5g}°, roll {grid.rotation_deg:.4g}°."
-        if previous.composition is not None and composition is None:
-            text += " Set the composition placement for the new sky grid."
         self._report_operation(text)
 
     @Slot()
@@ -2630,7 +2626,6 @@ class ProjectWindow(QMainWindow):
                 render=grid,
                 auto_frame_preview=False,
                 frame_locks=previous.frame_locks | {"crop"},
-                composition=previous.composition if grid == previous.render else None,
             ),
             "Apply Crop",
         )

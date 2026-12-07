@@ -67,7 +67,7 @@ def _parse_session(argv: list[str]) -> Namespace:
     solve.add_argument("--panel", type=int, help="Revalidate this one-based sky panel number.")
     export = commands.add_parser("export", help="Render the active project to a new file.")
     export.add_argument("-o", "--output", type=Path, required=True)
-    export.add_argument("--layer", choices=("sky", "foreground", "composition", "ground"))
+    export.add_argument("--layer", choices=("sky", "composition", "ground"))
     export.add_argument("--band", help="Select a sky band.")
     photo = commands.add_parser("export-photo", help="Export the active sRGB sky preview as TIFF.")
     photo.add_argument("-o", "--output", type=Path, required=True)
