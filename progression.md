@@ -3328,3 +3328,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** `sg-s5` (ground gain solve and 2D path retirement) is merged into `main` (`18999c2`, owner approval).
 - **Checked:** No code change since the `sg-s5` full suite run (830 passed, 18 skipped).
 - **Next:** Beta 0.1.0b46 for the owner's check of the ground tone, the halo fix and the removed 2D menus.
+
+### 2026-12-07 - R6a design approved
+
+- **Changed:** R6 split into R6a (guided workflow) and R6b (manual control points, lens groups) in the [reorientation plan](docs/core_base_update.md#r6a--guided-workflow). Owner-approved [R6a design](docs/superpowers/specs/2026-12-07-r6a-guided-workflow-design.md): automatic plate solve after import, missing-information dialog, Align highlight, composition default, preview side panel with projection and light settings, one export dialog, status column, CLI flow. Owner decision: a projection change with a fixed grid keeps center and scale by default, with a setting to turn Auto Frame back on. [ADR-0041](docs/adr/0041-shared-workflow-state.md) records the shared Qt-free workflow state. [Implementation plan](docs/superpowers/plans/2026-12-07-r6a-guided-workflow.md).
+- **Checked:** Survey of the current flow from source: about eight required desktop actions after Add Panels in Sky + Ground; the owner confirmed the same friction points.
+- **Next:** Task 1 (workflow state, lead), then Tasks 2–6 with agy-team on branch `r6a`. Beta 46 (S5) still not built.
