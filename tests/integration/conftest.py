@@ -1,5 +1,7 @@
 """Fixtures for dispatch tests with dummy solver processes and small images."""
 
+import importlib.util
+
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -33,3 +35,26 @@ def stub_solve_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
         "validate_gaia",
         lambda candidate, *args: (fits.Header.fromstring(candidate.header, sep="\n"), quality),
     )
+
+
+@pytest.fixture(autouse=True)
+def _reject_unexpected_solve_info_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent offscreen integration tests from hanging on unexpected modal dialogs."""
+    if importlib.util.find_spec("PySide6") is None:
+        return
+    from PySide6.QtWidgets import QDialog, QMessageBox
+
+    from astromosaic.ui.solve_info_dialog import SolveInfoDialog
+
+    def fail_modal(*args: object, **kwargs: object) -> int:
+        pytest.fail("Unexpected QMessageBox modal opened in offscreen test")
+        return 0
+
+    monkeypatch.setattr(SolveInfoDialog, "exec", lambda self: int(QDialog.DialogCode.Rejected))
+    monkeypatch.setattr(QMessageBox, "exec", fail_modal)
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Discard
+    )
+    monkeypatch.setattr(QMessageBox, "warning", fail_modal)
+    monkeypatch.setattr(QMessageBox, "critical", fail_modal)
+    monkeypatch.setattr(QMessageBox, "information", fail_modal)

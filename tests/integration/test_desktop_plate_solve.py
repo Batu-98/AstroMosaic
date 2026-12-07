@@ -190,7 +190,7 @@ def test_desktop_plate_solve_skips_reusable_wcs_and_retries_unsolved_panels(
         window.show()
         window._set_project(project, None)
         window.command_panel_action.trigger()
-        window.plate_solve_button.click()
+        window.plate_solve_action.trigger()
         assert not folder_requests and window.job is not None
         assert window.progress.isVisible()
         assert (window.progress.minimum(), window.progress.maximum()) == (0, 100)
@@ -252,7 +252,7 @@ def test_desktop_plate_solve_skips_reusable_wcs_and_retries_unsolved_panels(
         assert load_project(manifest) == window.project
         retry.set()
         percentages.clear()
-        window.plate_solve_button.click()
+        window.plate_solve_action.trigger()
         wait_for(lambda: window.job is None and window._inspection_job is None)
         assert window.progress.value() == 100 and window.progress_percent.text() == "100%"
         assert len(percentages) >= 5 and percentages == sorted(set(percentages))
@@ -277,7 +277,7 @@ def test_desktop_plate_solve_skips_reusable_wcs_and_retries_unsolved_panels(
             assert window.project == solved_project and calls == calls_before_redo
             assert "WCS sidecar missing" in window.panels.cell(5, "Link").data()
             assert not window.preview_button.isEnabled() and not window.start_button.isEnabled()
-            assert window.plate_solve_button.isEnabled()
+            assert window.plate_solve_action.isEnabled()
         finally:
             moved_sidecar.rename(last_sidecar.path)
         window.undo_action.trigger()
@@ -286,7 +286,7 @@ def test_desktop_plate_solve_skips_reusable_wcs_and_retries_unsolved_panels(
         assert window.preview_button.isEnabled() and window.start_button.isEnabled()
         assert window._save()
         window._set_project(load_project(manifest), manifest)
-        window.plate_solve_button.click()
+        window.plate_solve_action.trigger()
         wait_for(lambda: window.job is None and window._inspection_job is None)
         assert window.status.text() == "All sky panels already have a usable WCS."
         window.preview_button.click()

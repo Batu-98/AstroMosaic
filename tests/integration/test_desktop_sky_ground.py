@@ -461,6 +461,7 @@ def test_align_runs_the_ground_stage_in_sky_ground_mode(  # type: ignore[no-unty
     from astromosaic.pipeline.alignment import AlignResult
     from astromosaic.pipeline.ground_align import GroundAlignResult
     from astromosaic.ui import mosaic_job
+    from astromosaic.ui.project_window import ProjectWindow
 
     stages: list[str] = []
 
@@ -483,6 +484,8 @@ def test_align_runs_the_ground_stage_in_sky_ground_mode(  # type: ignore[no-unty
 
     monkeypatch.setattr(mosaic_job, "align_project", fake_sky)
     monkeypatch.setattr(mosaic_job, "align_ground", fake_ground)
+    preview_calls: list[int] = []
+    monkeypatch.setattr(ProjectWindow, "_start_preview", lambda self: preview_calls.append(1))
     window = _window(app, tmp_path)
     try:
         project = _three_panel_project(tmp_path)
@@ -490,6 +493,7 @@ def test_align_runs_the_ground_stage_in_sky_ground_mode(  # type: ignore[no-unty
         _until(window, lambda: window.job is None and window._inspection_job is None)
         window.align_button.click()
         _until(window, lambda: window.job is None and bool(stages))
+        assert preview_calls == [1]
         assert stages == ["sky", "ground"]
         assert window.project.current_ground_solution() is not None
         assert _ground_cells(window) == ["—", "Ground placed", "Ground unplaced"]
