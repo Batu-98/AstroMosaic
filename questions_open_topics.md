@@ -780,3 +780,12 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Problem:** The automatic estimate labels domes of plain sky 3-4 cells (about 50-70 px) above a ridge, a bush or a crown as ground, taller than the 2-cell band of the pixel edge refinement. With the beta 45 ground tone (gains and vignetting only) the ground layer drew that sky brighter than the sky layer: pale halos along the `s4_sg` cliff (owner report).
 - **Mitigation (branch `sg-sky-cells`):** `sky_corrected_mask` in [`edge_refine.py`](src/astromosaic/pipeline/edge_refine.py) returns ground cells within 6 cells of the sky to the sky when their low and high brightness percentiles and median color match the nearest sky references and not the ground ones, and they join the sky. It runs at render time, so saved masks and the ground solution stay as they are.
 - **Next action:** Decide whether the estimator itself should stop growing these domes (would change saved masks and need a re-Align), and measure the one-time decode cache rebuild that a changed mask causes.
+
+### Q-062 - S5 real set with separate ground frames
+
+- **Status / priority** Open; low (deferred by the owner on 2026-12-07)
+- **Opened / updated** 2026-12-07
+- **Affected workflow** Sky + Ground composition with *Ground*-only panels.
+- **Problem:** S5 acceptance asks that a real set with separate ground-only exposures composes without manual mask edits beyond review. `pano16`, `pano16-denoise` and `panaroma1` contain only mixed (*Sky + Ground*) or sky frames, and Phase 6 and 7 rules require real observations.
+- **Decision:** The owner deferred this item; S5 closes without it.
+- **Next action:** When the owner supplies such a set, run the composition and the ground gain solve on it and record the result.
