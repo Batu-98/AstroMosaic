@@ -500,6 +500,7 @@ Requested by the owner on 2026-12-04, design approved on 2026-12-05.
   - A real set with separate ground frames.
   - Retirement of the Phase 3E 2D foreground and composition path, with an ADR.
   - Packaged beta.
+  - **Status (2026-12-07):** Built on branch `sg-s5` (full suite passes). Per-channel ground gains on ground overlaps, vignetting from the sky; on `s4_sg` the ground seam steps fall from 0.9-30.6% to 0.2-3.8% on the fitted pairs (≤ 1% not met on all; a small non-adjacent overlap keeps 18% in blue). The 2D path is retired ([ADR-0040](adr/0040-retire-2d-foreground-path.md)). The separate ground frame set is deferred by the owner ([Q-062](../questions_open_topics.md#q-062---s5-real-set-with-separate-ground-frames)). Waiting for the merge approval and the packaged beta.
 - **Later note — mask training samples (owner idea, 2026-12-05, not scheduled):** Collect *Edited* masks as training data for a night-sky segmentation model ([research](sky-segmentation-research.md)).
   - A sample is the 384-cell grayscale thumbnail plus its sky/ground mask and a little metadata (camera model, focal length, whether the frame is denoised). It holds no file paths, GPS or capture times. It is about 50–100 KB compressed.
   - The sample needs the thumbnail: a mask alone cannot train a model.

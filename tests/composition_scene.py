@@ -1,5 +1,6 @@
 """A synthetic Sky + Ground scene shared by the composition tests: three panels, one ridge."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from struct import pack
@@ -44,7 +45,11 @@ def rotvec(matrix: FloatArray) -> tuple[float, float, float]:
 
 
 def scene_project(
-    tmp_path: Path, drift_deg: float = 0.0, *, photo: bool = False
+    tmp_path: Path,
+    drift_deg: float = 0.0,
+    *,
+    photo: bool = False,
+    ground_gain: Sequence[float] | None = None,
 ) -> MosaicProject:
     rows = np.arange(WORLD.height, dtype=np.float32)[:, None] * np.ones((1, WORLD.width))
     ridge = (rows >= RIDGE_ROW).astype(np.float32)
@@ -52,8 +57,13 @@ def scene_project(
     columns, grid_rows = bounded_grid(SIZE, MASK_EDGE)
     panels = []
     truth = [rotation_at(yaw) for yaw in (0.0, 10.0, 20.0)]
+    if ground_gain is not None and len(ground_gain) != len(truth):
+        raise ValueError("Give one ground gain per panel.")
     for i, rotation in enumerate(truth):
         view = view_of(world, rotation)
+        ridge_view = view_of(ridge, rotation)
+        if ground_gain is not None:
+            view = np.where(ridge_view > 0.5, view * np.float32(ground_gain[i]), view)
         if photo:  # an RGB UInt16 TIFF, the input of the photo path
             path = tmp_path / f"p{i}.tif"
             levels = np.clip(view * 2000.0, 0, 65535).astype(np.uint16)
@@ -61,7 +71,7 @@ def scene_project(
         else:
             path = tmp_path / f"p{i}.fits"
             fits.writeto(path, view, overwrite=True)
-        below = view_of(ridge, rotation)[
+        below = ridge_view[
             ((np.arange(grid_rows) + 0.5) * LENS.height / grid_rows).astype(int)
         ][:, ((np.arange(columns) + 0.5) * LENS.width / columns).astype(int)]
         labels = np.where(below > 0.5, FOREGROUND, SKY).astype(np.uint8)

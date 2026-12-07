@@ -86,7 +86,7 @@ class ExportRequest:
                     else f"{crop.x}, {crop.y} · {crop.width} × {crop.height} px",
                 )
             )
-        elif self.project.workflow == "sky-ground" and self.layer in ("composition", "ground"):
+        else:
             ra, dec = grid.center
             fields.append(
                 (
@@ -96,21 +96,6 @@ class ExportRequest:
                 )
             )
             fields.append(("Ground", "Placed on the sky grid by the saved ground solution"))
-        elif self.layer == "composition":
-            assert self.project.composition is not None
-            offset = self.project.composition.placement.offset
-            fields.append(
-                (
-                    "Grid",
-                    f"Composition canvas · Foreground offset ({offset[0]:g}, {offset[1]:g}) px",
-                )
-            )
-            fields.append(
-                ("Crop", f"Sky bottom crop · {self.project.composition.sky_crop_bottom} px")
-            )
-        else:
-            fields.append(("Grid", "Aligned foreground canvas (pixel coordinates)"))
-            fields.append(("Crop", "Full foreground canvas"))
         if photo:
             fields.extend(
                 (

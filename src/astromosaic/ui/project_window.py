@@ -87,16 +87,12 @@ from astromosaic.ui.export_review import (
     OutputFormat,
     alpha_path,
 )
-from astromosaic.ui.foreground_details import ForegroundAlignmentDetails
 from astromosaic.ui.layer_view import LayerViewBar
 from astromosaic.ui.mask_editor import MaskEditor
 from astromosaic.ui.mosaic_job import (
     AlignJob,
     AutoMaskJob,
-    CompositionProposalJob,
     ExportReviewJob,
-    ForegroundAlignmentJob,
-    ForegroundAlignmentReport,
     ForegroundJob,
     MaskEditorJob,
     MaskThumbnailJob,
@@ -114,15 +110,9 @@ from astromosaic.ui.panel_table import COLUMNS, VIEWS, PanelTable, panel_row
 from astromosaic.ui.plate_solve_details import PlateSolveDetails
 from astromosaic.ui.plate_solve_settings import PlateSolveSettings, load_plate_solve_settings
 from astromosaic.ui.preview_state import PreviewSelection, PreviewState
-from astromosaic.ui.project_settings import (
-    PANEL_FILES,
-    CompositionSettings,
-    PanelSettings,
-    ProjectSettings,
-)
+from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectSettings
 from astromosaic.ui.role_colors import ROLE_COLORS, ROLE_LABELS
 from astromosaic.ui.sky_viewport import SkyViewport
-from astromosaic.ui.terrain_editor import TerrainPointEditor
 from astromosaic.ui.workspace_settings import (
     LAYOUT_KEY,
     RECENT_KEY,
@@ -145,13 +135,17 @@ _Job = (
     | ForegroundJob
     | AutoMaskJob
     | MaskEditorJob
-    | ForegroundAlignmentJob
-    | CompositionProposalJob
     | PlateSolveJob
     | PanelLinksJob
     | AlignJob
 )
-_LAYERS: tuple[Layer, ...] = ("sky", "foreground", "composition", "ground")
+_SIMPLE_LAYERS: tuple[Layer, ...] = ("sky",)
+_SKY_GROUND_LAYERS: tuple[Layer, ...] = ("sky", "composition", "ground")
+_LAYER_LABELS: dict[Layer, str] = {
+    "sky": "Sky",
+    "composition": "Composition",
+    "ground": "Ground",
+}
 _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
 _ROLES: tuple[PanelRole, ...] = ("sky", "sky-ground", "ground")
 _CALIBRATION_GUIDANCE: dict[SkyCalibrationRequirement, str] = {
@@ -200,7 +194,7 @@ class ProjectWindow(QMainWindow):
         self._history = EditHistory(MosaicProject(auto_frame_preview=True))
         self._export_alpha = False  # the last export review asked for the alpha raster
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
-        self._saved = self.project
+        self._saved: MosaicProject | None = self.project
         self.project_path: Path | None = None
         self.job: _Job | None = None
         self._inspection_job: PanelInspectionJob | None = None
@@ -211,8 +205,6 @@ class ProjectWindow(QMainWindow):
         self._solved_panels: tuple[ProjectPanel, ...] = ()
         self._solve_outcomes: dict[int, PanelSolveOutcome] = {}
         self._selected_panel: Path | None = None
-        self._foreground_report: ForegroundAlignmentReport | None = None
-        self._foreground_panels: tuple[ProjectPanel, ...] | None = None
         self._panel_dialog: tuple[int, PanelSettings] | None = None
         self._preview_state = PreviewState()
         self._preview_needs_panels = True
@@ -286,19 +278,6 @@ class ProjectWindow(QMainWindow):
         panel_menu = self.menuBar().addMenu("&Panel")
         self.check_foreground = panel_menu.addAction("Check Foreground", self._check_foreground)
         self.propose_mask = panel_menu.addAction("Auto Sky Mask…", self._propose_mask)
-        layers_menu = self.menuBar().addMenu("&Layers")
-        self.align_menu = layers_menu.addMenu("Align Foreground")
-        self.review_points_action = self.align_menu.addAction(
-            "Review Control Points…", self._review_terrain_points
-        )
-        self.align_action = self.align_menu.addAction("Match Translations", self._align_foreground)
-        self.foreground_details_action = layers_menu.addAction(
-            "Foreground Alignment Details…", self._foreground_alignment_details
-        )
-        self.placement_action = layers_menu.addAction("Propose Placement", self._propose_placement)
-        self.composition_action = layers_menu.addAction(
-            "Composition Settings…", self._composition_settings
-        )
         settings_menu = self.menuBar().addMenu("&Settings")
         self.gpu_settings_action = settings_menu.addAction("GPU Acceleration…", self._gpu_settings)
         tools_menu = self.menuBar().addMenu("&Tools")
@@ -595,7 +574,6 @@ class ProjectWindow(QMainWindow):
         self.cancel_button.hide()
         self.cancel_button.clicked.connect(self._cancel)
         self.layer_box = QComboBox()
-        self.layer_box.addItems(["Sky", "Foreground", "Composition", "Ground"])
         self.layer_box.setAccessibleName("Mosaic layer")
         self.layer_box.setToolTip("Choose the layer to preview and export.")
         self.layer_box.currentIndexChanged.connect(self._layer_changed)
@@ -1016,8 +994,13 @@ class ProjectWindow(QMainWindow):
     def _is_running(self) -> bool:
         return self.job is not None or self.command_panel.is_running
 
+    def _available_layers(self) -> tuple[Layer, ...]:
+        return _SKY_GROUND_LAYERS if self.project.workflow == "sky-ground" else _SIMPLE_LAYERS
+
     def _layer(self) -> Layer:
-        return _LAYERS[self.layer_box.currentIndex()]
+        layers = self._available_layers()
+        index = self.layer_box.currentIndex()
+        return layers[index] if 0 <= index < len(layers) else layers[0]
 
     def _sky_band(self) -> str | None:
         return self._selected_sky_band if self._layer() == "sky" else None
@@ -1062,17 +1045,16 @@ class ProjectWindow(QMainWindow):
             )
         ):
             return False
-        if layer != "foreground":
-            for index in self.project.sky_indices():
-                row = rows[index]
-                if not row.source_linked:
-                    return False
-                if band is not None and row.values["Band"] != band:
-                    continue
-                if not row.linked or (
-                    row.panel.wcs_sidecar is not None and row.values["WCS"] == "Invalid"
-                ):
-                    return False
+        for index in self.project.sky_indices():
+            row = rows[index]
+            if not row.source_linked:
+                return False
+            if band is not None and row.values["Band"] != band:
+                continue
+            if not row.linked or (
+                row.panel.wcs_sidecar is not None and row.values["WCS"] == "Invalid"
+            ):
+                return False
         return True
 
     def _update_ground_drag(self) -> None:
@@ -1092,21 +1074,7 @@ class ProjectWindow(QMainWindow):
         overview = self._preview_state.current(selection)
         fitted_grid = overview.fitted_grid if overview is not None else None
         frame = self._preview_state.frame
-        ground = self.project.current_foreground()
         sky = bool(self.project.sky_indices())
-        ground_count = len(self.project.foreground_inputs())
-        ground_linked = self._references_ready("foreground")
-        self.align_menu.setEnabled(idle and ground_linked and ground_count > 0)
-        self.align_action.setEnabled(idle and ground_linked and ground_count > 0)
-        self.review_points_action.setEnabled(idle and ground_linked and ground_count > 1)
-        if self._foreground_panels is not self.project.panels:
-            self._foreground_report = None
-            self._foreground_panels = None
-        self.foreground_details_action.setEnabled(idle and self._foreground_report is not None)
-        self.placement_action.setEnabled(
-            idle and ground is not None and sky and self._references_ready("composition")
-        )
-        self.composition_action.setEnabled(idle and ground is not None and sky)
         self.layer_box.setEnabled(idle and bool(self.project.panels))
         layered = layer == "composition" and self.project.workflow == "sky-ground"
         self.layer_view_bar.setVisible(layered)
@@ -1141,7 +1109,6 @@ class ProjectWindow(QMainWindow):
         )
         self.cancel_crop_button.setEnabled(crop_ready)
         spec = self.project.render
-        region = spec.output_region()
         ready = False
         if draft is not None:
             width, height = draft.grid.size
@@ -1176,23 +1143,11 @@ class ProjectWindow(QMainWindow):
             else:
                 summary = f"Sky + Ground composition  ·  {grid_line}"
                 ready = True
-        elif ground is None:
-            summary = "Apply editable foreground masks and choose Layers → Align Foreground."
-        elif layer == "foreground":
-            summary = f"Foreground  ·  {ground.canvas.width} × {ground.canvas.height} px"
-            ready = True
-        elif self.project.composition is None or not sky:
-            summary = "Include sky panels and set placement from the Layers menu."
-        else:
-            composition = self.project.composition
-            try:
-                canvas, seam = composition.frame(
-                    (region.width, region.height), (ground.canvas.width, ground.canvas.height)
-                )
-            except ValueError as error:
-                summary = str(error)
+        elif layer == "ground":
+            if self.project.current_ground_solution() is None:
+                summary = GROUND_STALE
             else:
-                summary = f"Composition  ·  {canvas.width} × {canvas.height} px  ·  Seam width {seam:.2f} px"
+                summary = f"Sky + Ground ground layer  ·  {grid_line}"
                 ready = True
         self.grid_summary.setText(summary)
         references_ready = self._references_ready(layer, self._sky_band())
@@ -1378,8 +1333,6 @@ class ProjectWindow(QMainWindow):
         self._preview_timer.stop()
         self._live_ready = self._live_pending = False
         self._clear_preview()
-        self._foreground_report = None
-        self._foreground_panels = None
         self._solved_panels = ()
         self._solve_outcomes.clear()
         self._selected_panel = None
@@ -1388,7 +1341,7 @@ class ProjectWindow(QMainWindow):
         self._invalidate_panel_inspection()
         self._history = EditHistory(project)
         self._revision += 1
-        self._saved = project
+        self._saved = None if project.load_notes else project
         self.project_path = path
         self.progress.setValue(0)
         self._show_job_progress(False)
@@ -1424,6 +1377,7 @@ class ProjectWindow(QMainWindow):
                 return
             if (
                 saved is not self._saved
+                and self._saved is not None
                 and self.project_path is not None
                 and self.project_path.resolve() == path.resolve()
             ):
@@ -1431,7 +1385,10 @@ class ProjectWindow(QMainWindow):
                 project = self._saved
         self._set_project(project, path)
         self._remember_recent(path)
-        self._report_operation(f"Opened {path.name}.")
+        if project.load_notes:
+            self._report_operation(f"Opened {path.name}.", detail=" ".join(project.load_notes))
+        else:
+            self._report_operation(f"Opened {path.name}.")
 
     def _refresh_project_start(self) -> None:
         empty = self.project_path is None and not self.project.panels
@@ -1528,7 +1485,11 @@ class ProjectWindow(QMainWindow):
 
     def _save_project(self, path: Path, *, replace_existing: bool) -> None:
         save_project(path, self.project, replace_existing=replace_existing)
-        self.project_path, self._saved = path, self.project
+        # A saved manifest is migrated: its load notes no longer apply (they do not take
+        # part in equality, so the saved state still matches the current project).
+        saved = self.project
+        self.project_path = path
+        self._saved = replace(saved, load_notes=()) if saved.load_notes else saved
         self._remember_recent(path)
         self._refresh(self.panels.currentIndex().row())
         self._report_operation(f"Saved {path.name}.")
@@ -1822,6 +1783,16 @@ class ProjectWindow(QMainWindow):
     def _refresh_mode(self) -> None:
         with QSignalBlocker(self.mode_box):
             self.mode_box.setCurrentIndex(_WORKFLOWS.index(self.project.workflow))
+        layers = self._available_layers()
+        current_items = tuple(self.layer_box.itemData(i) for i in range(self.layer_box.count()))
+        if current_items != layers:
+            selected = self._layer()
+            with QSignalBlocker(self.layer_box):
+                self.layer_box.clear()
+                for item in layers:
+                    self.layer_box.addItem(_LAYER_LABELS[item], item)
+                target = selected if selected in layers else "sky"
+                self.layer_box.setCurrentIndex(layers.index(target))
         ground = sum(panel.role != "sky" for panel in self.project.panels)
         offer = self.project.workflow == "simple" and ground > 0 and not self._mode_banner_dismissed
         if offer:
@@ -1974,8 +1945,6 @@ class ProjectWindow(QMainWindow):
                     and not self._is_running()
                 ):
                     self._start_preview()
-                if previous.composition is not None and self.project.composition is None:
-                    summary += " Set the composition placement for the new sky grid."
                 self._report_operation(summary)
                 break
         finally:
@@ -2510,18 +2479,12 @@ class ProjectWindow(QMainWindow):
         grid = overview.fitted_grid if overview is not None else None
         if self._is_running() or grid is None:
             raise ValueError("Build an automatically framed sky preview first.")
-        previous = self.project
-        composition = previous.composition if grid == previous.render else None
         self._commit_project(
-            replace(previous, render=grid, auto_frame_preview=False, composition=composition),
-            "Use Preview Grid",
+            replace(self.project, render=grid, auto_frame_preview=False), "Use Preview Grid"
         )
         self._preview_state.adopt_grid(self.project)
         self._refresh(self.panels.currentIndex().row())
-        text = "Applied the preview grid to the sky export settings."
-        if previous.composition is not None and composition is None:
-            text += " Set the composition placement for the new sky grid."
-        self._report_operation(text)
+        self._report_operation("Applied the preview grid to the sky export settings.")
 
     @Slot(object)
     def _apply_guides(self, guides: tuple[Guide, ...]) -> None:
@@ -2560,14 +2523,12 @@ class ProjectWindow(QMainWindow):
             self._report_operation("Wait for the running task to finish before moving the sky.")
             return
         previous = self.project
-        composition = previous.composition if grid == previous.render else None
         self._commit_project(
             replace(
                 previous,
                 render=grid,
                 auto_frame_preview=False,
                 frame_locks=previous.frame_locks | {"center"},
-                composition=composition,
             ),
             "Move Sky Grid",
         )
@@ -2575,8 +2536,6 @@ class ProjectWindow(QMainWindow):
         self._preview()
         ra, dec = grid.center
         text = f"Moved the sky grid to RA {ra:.5g}°, Dec {dec:.5g}°, roll {grid.rotation_deg:.4g}°."
-        if previous.composition is not None and composition is None:
-            text += " Set the composition placement for the new sky grid."
         self._report_operation(text)
 
     @Slot()
@@ -2667,7 +2626,6 @@ class ProjectWindow(QMainWindow):
                 render=grid,
                 auto_frame_preview=False,
                 frame_locks=previous.frame_locks | {"crop"},
-                composition=previous.composition if grid == previous.render else None,
             ),
             "Apply Crop",
         )
@@ -2727,80 +2685,6 @@ class ProjectWindow(QMainWindow):
         frame = self._preview_state.frame
         if frame is not None:
             self.viewport.set_frame(frame, highlight_common=self.overlap_check.isChecked())
-
-    def _align_foreground(self) -> None:
-        if not self._is_running():
-            self._launch_job(
-                ForegroundAlignmentJob(self.project, self), "Preparing foreground alignment…"
-            )
-
-    def _review_terrain_points(self) -> None:
-        if self._is_running() or len(self.project.foreground_inputs()) < 2:
-            return
-        dialog = TerrainPointEditor(self.project, self)
-        try:
-            if not dialog.exec() or dialog.aligned_project is None:
-                return
-            previous = self.project
-            self._commit_project(dialog.aligned_project, "Apply Terrain Alignment")
-        finally:
-            dialog.deleteLater()
-        self._foreground_report = None
-        self._foreground_panels = None
-        self._refresh(self.panels.currentIndex().row())
-        self.layer_box.setCurrentIndex(_LAYERS.index("foreground"))
-        assert self.project.foreground is not None
-        terrain = self.project.foreground.terrain
-        assert terrain is not None
-        summary = f"Applied foreground {terrain.model} alignment."
-        if previous.composition is not None and self.project.composition is None:
-            summary += " Set the composition placement for the new alignment."
-        self._report_operation(summary)
-
-    def _foreground_alignment_details(self) -> None:
-        report = self._foreground_report
-        if (
-            report is None
-            or self._is_running()
-            or self._foreground_panels is not self.project.panels
-        ):
-            return
-        names = tuple(panel.source.path.name for panel in self.project.panels)
-        dialog = ForegroundAlignmentDetails(report, names, self)
-        try:
-            dialog.exec()
-            if dialog.selected_panel is not None:
-                self.panels.selectRow(dialog.selected_panel)
-                self._open_mask_editor(propose=False)
-            elif dialog.review_requested:
-                self._review_terrain_points()
-        finally:
-            dialog.deleteLater()
-
-    def _propose_placement(self) -> None:
-        if not self._is_running():
-            self._launch_job(
-                CompositionProposalJob(self.project, self), "Finding a shared horizon…"
-            )
-
-    def _composition_settings(self) -> None:
-        dialog = CompositionSettings(self.project, self)
-        try:
-            while dialog.exec():
-                try:
-                    composition = dialog.settings()
-                except (ValueError, OverflowError) as error:
-                    self._error("Invalid composition settings", error)
-                    continue
-                self._commit_project(
-                    replace(self.project, composition=composition), "Change Composition Settings"
-                )
-                self._refresh(self.panels.currentIndex().row())
-                self.layer_box.setCurrentIndex(_LAYERS.index("composition"))
-                self._report_operation("Composition settings applied.")
-                break
-        finally:
-            dialog.deleteLater()
 
     def _launch_job(self, job: _Job, message: str) -> None:
         self._adaptive_timer.stop()
@@ -3092,8 +2976,6 @@ class ProjectWindow(QMainWindow):
             self._finish_auto_masks(job)
         elif isinstance(job, MaskEditorJob):
             self._finish_mask_editor(job)
-        elif isinstance(job, (ForegroundAlignmentJob, CompositionProposalJob)):
-            self._finish_layer_job(job)
         elif isinstance(job, PlateSolveJob):
             self._finish_plate_solve(job)
         elif isinstance(job, PanelLinksJob):
@@ -3238,43 +3120,6 @@ class ProjectWindow(QMainWindow):
             for line in result.tonal.lines(worst=1, notes=False):
                 self.command_panel.append_summary(line)
         self._view_changed()
-
-    def _finish_layer_job(self, job: ForegroundAlignmentJob | CompositionProposalJob) -> None:
-        details = ""
-        if isinstance(job, ForegroundAlignmentJob):
-            self._foreground_report = job.report()
-            self._foreground_panels = job.project.panels
-            self._layer_controls()
-            if self._foreground_report is not None:
-                details = " See Layers → Foreground Alignment Details."
-        if job.result is None or job.cancellation_requested:
-            self.progress.setValue(0)
-            label = job.label.capitalize()
-            if job.cancellation_requested:
-                self._report_operation(f"{label} cancelled.")
-            else:
-                self._report_operation(
-                    f"{label} failed.", detail=(job.error or "No result was returned.") + details
-                )
-            return
-        if isinstance(job, ForegroundAlignmentJob):
-            self._commit_project(job.result, "Align Foreground")
-            assert self.project.foreground is not None
-            alignment = self.project.foreground.alignment
-            layer = "foreground"
-            message = f"Aligned {len(alignment.panels)} foreground panel(s) across {len(alignment.overlaps)} overlap(s)."
-        else:
-            placement = job.result
-            self._commit_project(
-                replace(self.project, composition=placement), "Apply Placement Proposal"
-            )
-            assert placement.reference_panel is not None and placement.placement_rms_px is not None
-            layer = "composition"
-            message = f"Placement from panel {placement.reference_panel + 1} · {placement.placement_rms_px:.2f} px RMS."
-        self._refresh(self.panels.currentIndex().row())
-        self.layer_box.setCurrentIndex(_LAYERS.index(layer))
-        self.progress.setValue(100)
-        self._report_operation(message + details)
 
     def _finish_foreground_check(self, job: ForegroundJob) -> None:
         self._keep_mask_displays(job.project, job.displays)

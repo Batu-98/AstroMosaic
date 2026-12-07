@@ -15,20 +15,16 @@ import tifffile
 from astropy.io import fits
 from astropy.wcs import WCS
 from numpy.typing import NDArray
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt, QTimer
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import QEvent, QSettings, QTimer
 from PySide6.QtWidgets import QApplication, QDialog
 
 from astromosaic.core import Region
-from astromosaic.core.masks import FOREGROUND
 from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import load_project, save_project
-from astromosaic.ui.mask_editor import MaskEditor
 from astromosaic.ui.mosaic_job import PreviewJob
-from astromosaic.ui.project_settings import CompositionSettings, ProjectSettings
+from astromosaic.ui.project_settings import ProjectSettings
 from astromosaic.ui.project_window import ProjectWindow
-from astromosaic.ui.terrain_editor import TerrainPointEditor
 
 
 def digest(path: Path) -> str:
@@ -270,92 +266,6 @@ def check_photo(replay: Replay, reference: Path) -> dict[str, object]:
     return {"baseline": initial, "edited": changed}
 
 
-def check_mixed(replay: Replay, reference: Path) -> dict[str, object]:
-    window = replay.window
-    replay.open(reference)
-    original = window.project
-    placement = original.composition
-    original_mask = original.panels[0].source_mask
-    assert placement is not None and original_mask is not None
-
-    def output(name: str) -> dict[str, object]:
-        replay.save(f"mixed-{name}")
-        window.layer_box.setCurrentText("Composition")
-        assert window.start_button.isEnabled()
-        return replay.export("export --layer composition", f"mixed-{name}.tiff")
-
-    initial = output("baseline")
-    window.panels.selectRow(0)
-
-    def paint(dialog: QDialog) -> None:
-        assert isinstance(dialog, MaskEditor)
-        dialog.tool.setCurrentIndex(3)
-        dialog.radius.setValue(3)
-        rows, columns = np.nonzero(original_mask.grid() == FOREGROUND)
-        x, y = int(columns[-1]), int(rows[-1])
-        rect = dialog.canvas.image_rect()
-        cols, height = original_mask.size
-        point = QPoint(
-            round(rect.x() + (x + 0.5) * rect.width() / cols),
-            round(rect.y() + (y + 0.5) * rect.height() / height),
-        )
-        button = Qt.MouseButton.LeftButton
-        for kind, pressed in (
-            (QEvent.Type.MouseButtonPress, button),
-            (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton),
-        ):
-            event = QMouseEvent(
-                kind, QPointF(point), QPointF(dialog.canvas.mapToGlobal(point)),
-                button, pressed, Qt.KeyboardModifier.NoModifier,
-            )
-            QApplication.sendEvent(dialog.canvas, event)
-        assert dialog.undo_action.isEnabled()
-        dialog.apply_button.click()
-
-    replay.dialog(window.mask_action.trigger, paint)
-    masked = window.project
-    assert masked.panels[0].source_mask != original_mask and masked.current_foreground() is None
-
-    def fit(dialog: QDialog) -> None:
-        assert isinstance(dialog, TerrainPointEditor)
-        replay.until(lambda: dialog._job is None)
-        for x, y in ((610, 848), (690, 878), (780, 894), (970, 875), (1010, 892)):
-            dialog.add_pair.click()
-            dialog.views[0].picked.emit((float(x), float(y)))
-            dialog.views[1].picked.emit((float(x - 510), float(y)))
-        dialog.anchor.setCurrentIndex(1)
-        dialog.fit_button.click()
-        replay.until(lambda: dialog._job is None)
-        assert dialog.apply_button.isEnabled(), dialog.status.text()
-        dialog.apply_button.click()
-
-    replay.dialog(window.review_points_action.trigger, fit)
-    fitted = window.project
-    assert fitted.reviewable_terrain() is not None and fitted.current_foreground() is not None
-
-    def place(dialog: QDialog) -> None:
-        assert isinstance(dialog, CompositionSettings)
-        dialog.x_offset.setText(str(placement.placement.offset[0]))
-        dialog.y_offset.setText(str(placement.placement.offset[1]))
-        dialog.seam_y.setText(str(placement.seam_y + 8))
-        dialog.overlap.setText(str(placement.overlap_percent))
-        dialog.accept()
-
-    replay.dialog(window.composition_action.trigger, place)
-    edited = window.project
-    changed = output("edited")
-    assert changed != initial
-    for expected in (fitted, masked, original):
-        window.undo_action.trigger()
-        assert window.project == expected
-    assert output("undo") == initial
-    for expected in (masked, fitted, edited):
-        window.redo_action.trigger()
-        assert window.project == expected
-    assert output("redo") == changed
-    return {"baseline": initial, "edited": changed}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
@@ -367,15 +277,14 @@ def main() -> None:
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     photo = data / "owner01-pa4/pair-20-21.astromosaic"
-    mixed = data / "mix02-paranal/project.astromosaic"
     m17 = data / "sky01-m17-atlas/project.astromosaic"
     sources = {
         reference.path
-        for manifest in (photo, mixed, m17)
+        for manifest in (photo, m17)
         for panel in load_project(manifest).panels
         for _, reference in panel.references()
     }
-    originals = {path: digest(path) for path in sources | {photo, mixed, m17}}
+    originals = {path: digest(path) for path in sources | {photo, m17}}
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
     replay = Replay(app, output, use_gpu=args.backend == "OpenGL")
@@ -396,7 +305,6 @@ def main() -> None:
             "schemas": [1, source_schema, 10],
             "science": check_science(replay, m17),
             "photo": check_photo(replay, photo),
-            "mixed": check_mixed(replay, mixed),
         }
         replay.open(output / "sky-edited.astromosaic")
     finally:

@@ -390,14 +390,14 @@ def test_mask_draft_history_and_external_wcs_restoration(
         edited = replace(original_panel, sky_mask=None, source_mask=applied[0])
         assert window.project.panels == (edited,)
         assert window.panels.cell(0, "WCS").data() == "Invalid"
-        assert not window.solve_details_action.isEnabled() and window.align_menu.isEnabled()
+        assert not window.solve_details_action.isEnabled() and window.project.foreground_inputs()
         assert window.undo_action.text() == "&Undo Edit Sky Mask"
 
         window.undo_action.trigger()
         wait_until_idle()
         assert window.project == original and window.panels.cell(0, "WCS").data() == "Sidecar"
         assert window.solve_details_action.isEnabled() and not window.undo_action.isEnabled()
-        assert not window.align_menu.isEnabled()
+        assert not window.project.foreground_inputs()
         edit_mask(cancel)
         assert window.project == original and window.redo_action.isEnabled()
         window.redo_action.trigger()

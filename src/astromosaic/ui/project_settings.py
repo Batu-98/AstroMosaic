@@ -27,7 +27,6 @@ from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.core import Region
 from astromosaic.core.masks import ForegroundTag
 from astromosaic.geometry import SkyProjection
-from astromosaic.geometry.image import CompositionSpec, LayerPlacement
 from astromosaic.photometry.background import BackgroundMode
 from astromosaic.photometry.photo_settings import (
     BRIGHTNESS_LABELS,
@@ -43,13 +42,7 @@ from astromosaic.pipeline.framing import FrameLock, SkyPose
 from astromosaic.pipeline.mosaic import DEFAULT_SKY_BAND, RenderSpec
 from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.sky_pose import ViewAngles, pose_from_angles, view_angles
-from astromosaic.storage.project import (
-    FileReference,
-    MosaicProject,
-    ProjectPanel,
-    default_composition,
-    validate_composition,
-)
+from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 
 PANEL_FILES = "Linear panels (*.fits *.fit *.fts *.tif *.tiff *.xisf);;All files (*)"
@@ -528,7 +521,6 @@ class ProjectSettings(_SettingsDialog):
                 self.photo_vignetting.isChecked(),
                 self.photo_gradient.isChecked(),
             ),
-            composition=self.project.composition if spec == previous else None,
             ground_offset=self.ground_offset(),
         )
         project.validate()
@@ -677,37 +669,3 @@ class PanelSettings(_SettingsDialog):
             photo_ev=self.panel.photo_ev if self.photo_ev.value() == round(self.panel.photo_ev, 6)
             else self.photo_ev.value(),
         )
-
-
-class CompositionSettings(_SettingsDialog):
-    def __init__(self, project: MosaicProject, parent: QWidget) -> None:
-        super().__init__("Composition settings", parent)
-        self.project = project
-        self.initial = spec = default_composition(project)
-        self.x_offset = self.field("Foreground X in sky grid (px)", spec.placement.offset[0])
-        self.y_offset = self.field("Foreground Y in sky grid (px)", spec.placement.offset[1])
-        self.rotation = self.field("Foreground rotation (°)", spec.placement.rotation_deg)
-        self.scale = self.field("Foreground scale", spec.placement.scale)
-        self.seam_y = self.field("Seam row in sky grid (px)", spec.seam_y)
-        self.overlap = self.field("Overlap (% of shorter layer)", spec.overlap_percent)
-        self.crop = self.field("Sky rows to crop from bottom", spec.sky_crop_bottom)
-        self.buttons()
-
-    def settings(self) -> CompositionSpec:
-        placement = LayerPlacement(
-            (self.decimal(self.x_offset), self.decimal(self.y_offset)),
-            self.decimal(self.rotation),
-            self.decimal(self.scale),
-        )
-        seam = self.decimal(self.seam_y)
-        spec = replace(
-            self.initial,
-            placement=placement,
-            seam_y=seam,
-            overlap_percent=self.decimal(self.overlap),
-            sky_crop_bottom=int(self.crop.text()),
-        )
-        if placement != self.initial.placement or seam != self.initial.seam_y:
-            spec = replace(spec, reference_panel=None, placement_rms_px=None)
-        validate_composition(self.project, spec)
-        return spec
