@@ -119,7 +119,7 @@ def test_ground_panels_never_solved(tmp_path: Path) -> None:
 def test_failed_or_skipped_does_not_block_align(tmp_path: Path, outcome: str) -> None:
     state = workflow_state(
         _project(tmp_path, 1),
-        _facts(replace(KNOWN, focal_mm=None, solve=outcome)),  # type: ignore[arg-type]
+        _facts(replace(KNOWN, focal_mm=None, solve=outcome)),
     )
     assert state.step == "align"
     assert state.missing_optics == ()
