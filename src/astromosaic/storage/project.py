@@ -986,6 +986,9 @@ def _layer_sets(
                     gap_band_px=band,
                     refine_edges=True,
                     intent=intent,
+                    # The composition frames like the sky preview, so export matches the view.
+                    auto_frame=project.auto_frame_preview,
+                    frame_locks=project.frame_locks,
                     **sky_inputs,
                 )
             )
