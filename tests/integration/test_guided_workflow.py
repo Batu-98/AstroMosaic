@@ -89,6 +89,13 @@ def _close(app, window) -> None:  # type: ignore[no-untyped-def]
     from PySide6.QtCore import QEvent
 
     window._saved = window.project
+    # A background job still running when the window is deleted aborts the process.
+    for name in ("job", "_inspection_job", "_thumbnail_job", "_detail_job", "_scene_detail_job"):
+        job = getattr(window, name, None)
+        if job is not None:
+            job.cancel()
+            assert job.wait(15_000)
+    app.processEvents()  # deliver the finished jobs' signals while the window exists
     window.close()
     window.deleteLater()
     app.processEvents()
