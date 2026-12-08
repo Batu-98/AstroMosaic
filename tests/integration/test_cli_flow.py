@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -18,14 +18,20 @@ from astropy.io import fits
 from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
 from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement
 from astromosaic.astrometry.hints import PanelOptics
-from astromosaic.astrometry.solve_budget import SolveBudgetExceeded
+from astromosaic.astrometry.solve import SolveOptions
+from astromosaic.astrometry.solve_budget import SolveBudget, SolveBudgetExceeded
 from astromosaic.cli import main
+from astromosaic.core import Tile
+from astromosaic.core.job import JobContext
 from astromosaic.core.masks import FOREGROUND, SKY, SourceMask
 from astromosaic.photometry.photo import PhotoTone
+from astromosaic.pipeline.alignment import AlignOptions
+from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.pipeline.sky_ground import needs_estimate
 from astromosaic.pipeline.sky_ground_mask import MaskEstimate
 from astromosaic.storage.project import (
     FileReference,
+    Layer,
     MosaicProject,
     PanelSolveOutcome,
     load_project,
@@ -265,7 +271,15 @@ def test_mosaic_flow_runs_steps_in_order(
 
     calls: list[str] = []
 
-    def fake_solve(project, indices, options, directory, context, *, job_budget=None):
+    def fake_solve(
+        project: MosaicProject,
+        indices: Sequence[int],
+        options: SolveOptions,
+        directory: Path,
+        context: JobContext,
+        *,
+        job_budget: SolveBudget | None = None,
+    ) -> Iterator[PanelSolveOutcome]:
         calls.append("solve")
         directory.mkdir(parents=True, exist_ok=True)
         for index in indices:
@@ -273,11 +287,21 @@ def test_mosaic_flow_runs_steps_in_order(
             sidecar.write_text("{}", encoding="utf-8")
             yield PanelSolveOutcome(index, sidecar=FileReference.capture(sidecar), status="solved")
 
-    def fake_align(project, options, budget, context):
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+    ) -> SimpleNamespace:
         calls.append("align")
         return SimpleNamespace(solution=None, summary=lambda: "Placed 2 of 2 panel(s).")
 
-    def fake_export(project, destination, context, **kwargs):
+    def fake_export(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        **kwargs: object,
+    ) -> None:
         calls.append("export")
         destination.write_bytes(b"tiff")
 
@@ -320,15 +344,25 @@ def test_mosaic_flow_skips_solve_when_all_have_wcs(
 
     calls: list[str] = []
 
-    def fake_solve(*args, **kwargs):
+    def fake_solve(*args: object, **kwargs: object) -> Iterator[PanelSolveOutcome]:
         calls.append("solve")
         return iter(())
 
-    def fake_align(project, options, budget, context):
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+    ) -> SimpleNamespace:
         calls.append("align")
         return SimpleNamespace(solution=None, summary=lambda: "Placed 2 of 2 panel(s).")
 
-    def fake_export(project, destination, context, **kwargs):
+    def fake_export(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        **kwargs: object,
+    ) -> None:
         calls.append("export")
         destination.write_bytes(b"tiff")
 
@@ -360,7 +394,12 @@ def test_mosaic_with_panel_paths_unchanged(tmp_path: Path, monkeypatch: pytest.M
         profile: None = None
         refinement: None = None
 
-    def fake_render(panels, out_path, spec, **kwargs):
+    def fake_render(
+        panels: Sequence[Path],
+        out_path: Path,
+        spec: RenderSpec,
+        **kwargs: object,
+    ) -> FakeResult:
         recorded["panels"] = panels
         recorded["center"] = spec.center
         recorded["scale"] = spec.scale_arcsec
@@ -401,7 +440,15 @@ def test_project_solve_keeps_outcomes_when_budget_stops(
     assert main(["project", "create", str(p1), str(p2), "-o", str(project_path)]) == 0
     capsys.readouterr()
 
-    def fake_solve(project, indices, options, directory, context, *, job_budget=None):
+    def fake_solve(
+        project: MosaicProject,
+        indices: Sequence[int],
+        options: SolveOptions,
+        directory: Path,
+        context: JobContext,
+        *,
+        job_budget: SolveBudget | None = None,
+    ) -> Iterator[PanelSolveOutcome]:
         directory.mkdir(parents=True, exist_ok=True)
         sidecar = directory / "panel-1.wcs.json"
         sidecar.write_text("{}", encoding="utf-8")
@@ -483,31 +530,61 @@ def test_flow_exports_sky_when_no_ground_placed(
 
     calls: list[str] = []
 
-    def fake_masks(project, indices, context, on_thumbnail=None):
+    def fake_masks(
+        project: MosaicProject,
+        indices: Iterable[int],
+        context: JobContext,
+        on_thumbnail: Callable[[int, Tile], None] | None = None,
+    ) -> tuple[dict[int, MaskEstimate], tuple[str, ...]]:
         calls.append("masks")
         return {i: MaskEstimate("sky-only", None, "auto", 0.0) for i in indices}, ()
 
-    def fake_align(project, options, budget, context, *, links_only=False):
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+        *,
+        links_only: bool = False,
+    ) -> SimpleNamespace:
         calls.append("align")
         return SimpleNamespace(
             solution=_dummy_alignment(project),
             summary=lambda: "Placed 2 of 2 panel(s).",
         )
 
-    def fake_ground(project, budget, context):
+    def fake_ground(
+        project: MosaicProject,
+        budget: int,
+        context: JobContext,
+    ) -> SimpleNamespace:
         calls.append("ground")
         if ground_error is not None:
             raise ValueError(ground_error)
         return SimpleNamespace(solution=_dummy_ground_solution(project, placed=False), report={})
 
-    def fake_export_sky(project, destination, context, *, tone, band=None, grid=None):
+    def fake_export_sky(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        *,
+        tone: PhotoTone | None,
+        band: str | None = None,
+        grid: RenderSpec | None = None,
+    ) -> None:
         calls.append("export-sky")
         assert tone is None
         destination.write_bytes(b"tiff")
 
     def fake_export_comp(
-        project, destination, context, *, tone, layer="composition", alpha_destination=None
-    ):
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        *,
+        tone: PhotoTone | None,
+        layer: Layer = "composition",
+        alpha_destination: Path | None = None,
+    ) -> None:
         raise AssertionError("Composition export should not run when no ground is placed.")
 
     _checked_stub(monkeypatch, "astromosaic.pipeline.sky_ground.estimate_panel_masks", fake_masks)
@@ -559,30 +636,60 @@ def test_flow_exports_composition_with_placed_ground(
     calls: list[str] = []
     mask = SourceMask((16, 16), bytes([SKY] * 128 + [FOREGROUND] * 128))
 
-    def fake_masks(project, indices, context, on_thumbnail=None):
+    def fake_masks(
+        project: MosaicProject,
+        indices: Iterable[int],
+        context: JobContext,
+        on_thumbnail: Callable[[int, Tile], None] | None = None,
+    ) -> tuple[dict[int, MaskEstimate], tuple[str, ...]]:
         calls.append("masks")
         return {
             0: MaskEstimate("mixed", mask, "auto", 0.0),
             1: MaskEstimate("sky-only", None, "auto", 0.0),
         }, ()
 
-    def fake_align(project, options, budget, context, *, links_only=False):
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+        *,
+        links_only: bool = False,
+    ) -> SimpleNamespace:
         calls.append("align")
         return SimpleNamespace(
             solution=_dummy_alignment(project),
             summary=lambda: "Placed 2 of 2 panel(s).",
         )
 
-    def fake_ground(project, budget, context):
+    def fake_ground(
+        project: MosaicProject,
+        budget: int,
+        context: JobContext,
+    ) -> SimpleNamespace:
         calls.append("ground")
         return SimpleNamespace(solution=_dummy_ground_solution(project, placed=True), report={})
 
-    def fake_export_sky(project, destination, context, *, tone, band=None, grid=None):
+    def fake_export_sky(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        *,
+        tone: PhotoTone | None,
+        band: str | None = None,
+        grid: RenderSpec | None = None,
+    ) -> None:
         raise AssertionError("Sky export should not run when ground is placed.")
 
     def fake_export_comp(
-        project, destination, context, *, tone, layer="composition", alpha_destination=None
-    ):
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        *,
+        tone: PhotoTone | None,
+        layer: Layer = "composition",
+        alpha_destination: Path | None = None,
+    ) -> None:
         calls.append("export-composition")
         assert tone is None
         assert layer == "composition"
@@ -619,10 +726,25 @@ def test_mosaic_tone_preview_passes_midtones(
 
     received_tones: list[PhotoTone | None] = []
 
-    def fake_align(project, options, budget, context, *, links_only=False):
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+        *,
+        links_only: bool = False,
+    ) -> SimpleNamespace:
         return SimpleNamespace(solution=None, summary=lambda: "Placed 2 of 2 panel(s).")
 
-    def fake_export(project, destination, context, *, tone, band=None, grid=None):
+    def fake_export(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        *,
+        tone: PhotoTone | None,
+        band: str | None = None,
+        grid: RenderSpec | None = None,
+    ) -> None:
         received_tones.append(tone)
         destination.write_bytes(b"tiff")
 

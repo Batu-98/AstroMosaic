@@ -20,7 +20,7 @@ from astromosaic.core import Region
 from astromosaic.geometry import read_panel_geometry, tan_output_wcs
 from astromosaic.pipeline.alignment import AlignResult
 from astromosaic.pipeline.ground_align import GroundAlignResult
-from astromosaic.pipeline.workflow import PanelFacts, SolveState
+from astromosaic.pipeline.workflow import PanelFacts, SolveState, panel_facts
 from astromosaic.storage.project import (
     FileReference,
     MosaicProject,
@@ -36,7 +36,7 @@ def _guard_modals(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QMessageBox
 
-    from astromosaic.ui import project_window
+    from astromosaic.ui.solve_info_dialog import SolveInfoDialog
 
     def unexpected_solve_info(self: object) -> int:
         pytest.fail("SolveInfoDialog opened unexpectedly")
@@ -46,7 +46,7 @@ def _guard_modals(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("QMessageBox opened unexpectedly")
         return QMessageBox.StandardButton.Cancel
 
-    monkeypatch.setattr(project_window.SolveInfoDialog, "exec", unexpected_solve_info)
+    monkeypatch.setattr(SolveInfoDialog, "exec", unexpected_solve_info)
     monkeypatch.setattr(QMessageBox, "exec", unexpected_message_box)
     monkeypatch.setattr(QMessageBox, "question", unexpected_message_box)
     monkeypatch.setattr(QMessageBox, "warning", unexpected_message_box)
@@ -131,7 +131,7 @@ def test_sky_ground_project_in_four_actions(
     monkeypatch.setattr(
         project_window, "load_plate_solve_settings", lambda: _ready_options(tmp_path)
     )
-    real_panel_facts = project_window.panel_facts
+    real_panel_facts = panel_facts
 
     def known_optics_facts(
         panel: ProjectPanel,

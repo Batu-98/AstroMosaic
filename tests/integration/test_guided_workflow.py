@@ -35,7 +35,7 @@ def _guard_modals(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QMessageBox
 
-    from astromosaic.ui import project_window
+    from astromosaic.ui.solve_info_dialog import SolveInfoDialog
 
     opened: list[str] = []
 
@@ -49,7 +49,7 @@ def _guard_modals(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("QMessageBox opened unexpectedly")
         return QMessageBox.StandardButton.Cancel
 
-    monkeypatch.setattr(project_window.SolveInfoDialog, "exec", unexpected_solve_info)
+    monkeypatch.setattr(SolveInfoDialog, "exec", unexpected_solve_info)
     monkeypatch.setattr(QMessageBox, "exec", unexpected_message_box)
     monkeypatch.setattr(QMessageBox, "question", unexpected_message_box)
     monkeypatch.setattr(QMessageBox, "warning", unexpected_message_box)

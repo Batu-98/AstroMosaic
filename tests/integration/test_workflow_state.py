@@ -6,11 +6,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy.io import fits
+from composition_scene import scene_project
 
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import SolveOptions
 from astromosaic.pipeline.workflow import (
     PanelFacts,
+    SolveState,
     WorkflowFacts,
     panel_facts,
     solver_ready,
@@ -22,7 +24,6 @@ from astromosaic.storage.project import (
     PanelInspection,
     ProjectPanel,
 )
-from tests.composition_scene import scene_project
 
 KNOWN = PanelFacts("Missing", 14.0, 4.5, False, "ILCE-7M3")
 
@@ -116,7 +117,7 @@ def test_ground_panels_never_solved(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("outcome", ["failed", "skipped"])
-def test_failed_or_skipped_does_not_block_align(tmp_path: Path, outcome: str) -> None:
+def test_failed_or_skipped_does_not_block_align(tmp_path: Path, outcome: SolveState) -> None:
     state = workflow_state(
         _project(tmp_path, 1),
         _facts(replace(KNOWN, focal_mm=None, solve=outcome)),

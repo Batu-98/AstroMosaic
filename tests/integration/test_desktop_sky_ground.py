@@ -263,8 +263,8 @@ def test_mask_cell_shows_the_preview_and_opens_the_editor(app, tmp_path: Path) -
 
 
 def test_mask_cell_tints_a_whole_sky_panel_blue_and_a_ground_panel_green(
-    app, tmp_path: Path
-) -> None:  # type: ignore[no-untyped-def]
+    app: Any, tmp_path: Path
+) -> None:
     from PySide6.QtCore import Qt
 
     def center_color(window) -> tuple[int, int, int]:  # type: ignore[no-untyped-def]
@@ -323,8 +323,8 @@ def test_accepting_an_unchanged_auto_mask_marks_it_edited(app, tmp_path: Path) -
 
 
 def test_mode_switch_names_manual_sky_panels_and_automatic_role_estimates_them(
-    app, tmp_path: Path
-) -> None:  # type: ignore[no-untyped-def]
+    app: Any, tmp_path: Path
+) -> None:
     window = _window(app, tmp_path)
     try:
         mixed = ProjectPanel(
@@ -636,8 +636,8 @@ def test_export_dialog_alpha_option_only_for_composition(app, tmp_path: Path) ->
     composition = ExportRequest(project, "composition", None).review(JobContext())
     sky = ExportRequest(project, "sky", None).review(JobContext())
     assert composition.alpha and not sky.alpha
-    with_option = ExportReview(composition, None)  # type: ignore[arg-type]
-    without = ExportReview(sky, None)  # type: ignore[arg-type]
+    with_option = ExportReview(composition, None)
+    without = ExportReview(sky, None)
     try:
         assert with_option.alpha_box is not None and not with_option.write_alpha
         with_option.alpha_box.setChecked(True)
@@ -655,8 +655,13 @@ def test_mosaic_job_writes_the_alpha_beside_the_composition(tmp_path: Path) -> N
     from astromosaic.ui.mosaic_job import MosaicJob
 
     output, alpha = tmp_path / "c.tif", tmp_path / "c-alpha.tif"
-    job = MosaicJob(scene_project(tmp_path), output, None, "composition",  # type: ignore[arg-type]
-                    alpha_destination=alpha)
+    job = MosaicJob(
+        scene_project(tmp_path),
+        output,
+        None,  # type: ignore[arg-type]
+        "composition",
+        alpha_destination=alpha,
+    )
     job.perform(JobContext())
     assert output.exists() and alpha.exists()
 
@@ -861,7 +866,7 @@ def test_existing_alpha_file_is_refused_before_the_export_starts(  # type: ignor
         launched: list[object] = []
         monkeypatch.setattr(window, "_launch_job", lambda *a, **k: launched.append(a))
         job = SimpleNamespace(cancellation_requested=False, result=description, request=request)
-        window._finish_export_review(job)  # type: ignore[arg-type]
+        window._finish_export_review(job)
         assert not launched
         assert errors and "c-alpha.tif" in errors[0]
         assert taken.read_bytes() == b"kept"
@@ -880,9 +885,7 @@ def test_composition_of_srgb_panels_exports_as_a_photo(  # type: ignore[no-untyp
     from astromosaic.core.job import JobContext
 
     write = tifffile.imwrite
-    monkeypatch.setattr(
-        tifffile, "imwrite", lambda *a, **k: write(*a, iccprofile=srgb_icc(), **k)
-    )
+    monkeypatch.setattr(tifffile, "imwrite", lambda *a, **k: write(*a, iccprofile=srgb_icc(), **k))
     project = scene_project(tmp_path, photo=True)  # sRGB-tagged panels, as camera TIFFs are
     monkeypatch.setattr(tifffile, "imwrite", write)
     window = _window(app, tmp_path)
@@ -910,6 +913,7 @@ def test_composition_of_srgb_panels_exports_as_a_photo(  # type: ignore[no-untyp
 def test_failed_ground_stage_with_usable_sky_previews_the_sky_layer(  # type: ignore[no-untyped-def]
     app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from astromosaic.alignment.graph import PanelGraph
     from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
     from astromosaic.astrometry.solve import SolveOptions
     from astromosaic.geometry.camera import LensIntrinsics
@@ -938,7 +942,9 @@ def test_failed_ground_stage_with_usable_sky_previews_the_sky_layer(  # type: ig
     monkeypatch.setattr(
         mosaic_job,
         "align_project",
-        lambda proj, options, budget, context: AlignResult(None, solution, {}),
+        lambda proj, options, budget, context: AlignResult(
+            PanelGraph((), (), (), 0.0, 0.0), solution, {}
+        ),
     )
     monkeypatch.setattr(mosaic_job, "align_ground", fail_ground)
     monkeypatch.setattr(project_window, "load_plate_solve_settings", lambda: SolveOptions())
@@ -965,6 +971,7 @@ def test_align_finishing_while_closing_starts_no_preview(  # type: ignore[no-unt
 ) -> None:
     from types import SimpleNamespace
 
+    from astromosaic.alignment.graph import PanelGraph
     from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
     from astromosaic.geometry.camera import LensIntrinsics
     from astromosaic.pipeline.alignment import AlignResult
@@ -992,12 +999,12 @@ def test_align_finishing_while_closing_starts_no_preview(  # type: ignore[no-unt
         job = SimpleNamespace(
             cancellation_requested=False,
             cancelled=False,
-            result=AlignResult(None, solution, {}),
+            result=AlignResult(PanelGraph((), (), (), 0.0, 0.0), solution, {}),
             ground_result=None,
             ground_error=None,
             error=None,
         )
-        window._finish_align(job)  # type: ignore[arg-type]
+        window._finish_align(job)
         assert previews == []
         assert window.pages.currentIndex() == 0
     finally:

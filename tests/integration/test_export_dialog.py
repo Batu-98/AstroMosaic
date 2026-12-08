@@ -208,7 +208,7 @@ def test_export_dialog_refuses_existing_file(
 
         monkeypatch.setattr(ExportReview, "exec", refuse_existing)
         job = SimpleNamespace(cancellation_requested=False, result=description, request=request)
-        window._finish_export_review(job)  # type: ignore[arg-type]
+        window._finish_export_review(job)
         assert not launched
         assert taken.read_bytes() == b"kept"
     finally:
