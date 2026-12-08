@@ -8,7 +8,7 @@ import signal
 import sys
 import warnings
 from argparse import ArgumentParser, BooleanOptionalAction, Namespace
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -21,13 +21,15 @@ from astromosaic.cli.render_options import (
     add_render_options,
     panel_assignments,
     panel_files,
-    render_options,
+    project_render_options,
     with_render_reporting,
 )
 from astromosaic.cli.solve_options import add_solve_options, solve_options
 
 if TYPE_CHECKING:
     from astromosaic.alignment.ground_offset import GroundOffset
+    from astromosaic.astrometry.solve import SolveOptions
+    from astromosaic.astrometry.solve_budget import SolveBudget
     from astromosaic.core.job import JobContext
     from astromosaic.core.masks import SourceMask
     from astromosaic.pipeline.mosaic import MosaicResult
@@ -43,7 +45,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
     create.add_argument(
         "-o", "--output", required=True, type=Path, help="A new .astromosaic project path."
     )
-    add_render_options(create)
+    add_render_options(create, grid_required=False)
     create.add_argument(
         "--panel-band",
         action="append",
@@ -146,6 +148,24 @@ def add_project_commands(parser: ArgumentParser) -> None:
         _add_photo_options(command)
     for command in (validate, export, photo):
         command.add_argument("--band", metavar="FILTER", help="Select one saved sky band.")
+    set_optics = commands.add_parser(
+        "set-optics", help="Save focal length and pixel size for panels in a project copy."
+    )
+    set_optics.add_argument("path", type=Path, help="Saved .astromosaic project.")
+    set_optics.add_argument(
+        "-o", "--output", required=True, type=Path, help="A new .astromosaic project path."
+    )
+    optics_target = set_optics.add_mutually_exclusive_group(required=True)
+    optics_target.add_argument("--camera", metavar="MODEL", help="Match camera_model.")
+    optics_target.add_argument(
+        "--panel", type=int, action="append", default=None, help="One-based panel number."
+    )
+    set_optics.add_argument(
+        "--focal", required=True, type=float, metavar="MM", help="Focal length in millimetres."
+    )
+    set_optics.add_argument(
+        "--pixel-size", type=float, metavar="UM", help="Pixel pitch in micrometres."
+    )
     set_mode = commands.add_parser("set-mode", help="Save the working mode in a project copy.")
     set_role = commands.add_parser("set-role", help="Save panel roles in a project copy.")
     set_role.add_argument(
@@ -190,6 +210,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         settings,
         derived,
         set_mode,
+        set_optics,
         set_role,
         auto_masks,
         set_ground,
@@ -312,7 +333,7 @@ def _create(arguments: Namespace, context: JobContext) -> int:
         save_project,
     )
 
-    spec, refinement = render_options(arguments)
+    spec, refinement, auto_frame = project_render_options(arguments)
     paths: list[Path] = arguments.panels
     weights = [1.0] * len(paths) if arguments.weights is None else arguments.weights
     if len(weights) != len(paths):
@@ -352,17 +373,73 @@ def _create(arguments: Namespace, context: JobContext) -> int:
                 load_solution(panel.wcs_sidecar.path, source)
         panels.append(panel)
     project = MosaicProject(
-        tuple(panels), spec, arguments.filter, arguments.assume_surface_brightness, refinement
+        tuple(panels),
+        spec,
+        arguments.filter,
+        arguments.assume_surface_brightness,
+        refinement,
+        auto_frame_preview=auto_frame,
     )
     save_project(arguments.output, project, context=context)
     return len(panels)
+
+
+def solve_project_selection(
+    project: MosaicProject,
+    indices: Sequence[int],
+    options: SolveOptions,
+    directory: Path,
+    context: JobContext,
+    *,
+    job_budget: SolveBudget | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    outcomes: list[dict[str, object]] | None = None,
+) -> tuple[MosaicProject, list[dict[str, object]], int]:
+    """Solve ``indices`` into ``directory`` and return updated project, outcomes and failure count."""
+    from astromosaic.storage.project import solve_project_panels
+
+    if outcomes is None:
+        outcomes = []
+    panels = list(project.panels)
+    failed = 0
+    if on_progress is not None:
+        on_progress(0, len(indices))
+    for outcome in solve_project_panels(
+        project, indices, options, directory, context, job_budget=job_budget
+    ):
+        index = outcome.index
+        outcomes.append(
+            {
+                "panel": index + 1,
+                "status": outcome.status,
+                "stage": outcome.stage,
+                "message": outcome.error,
+                "budget": outcome.budget,
+                "quality": outcome.quality,
+                "attempts": [
+                    {
+                        key: value
+                        for key, value in asdict(attempt).items()
+                        if key != "catalog_regions"
+                    }
+                    for attempt in outcome.attempts
+                ],
+            }
+        )
+        if outcome.sidecar is None:
+            failed += 1
+        else:
+            panels[index] = replace(panels[index], wcs_sidecar=outcome.sidecar)
+        if on_progress is not None:
+            on_progress(len(outcomes), len(indices))
+    return replace(project, panels=tuple(panels)), outcomes, failed
 
 
 def _solve_copy(
     project: MosaicProject, arguments: Namespace, result: dict[str, object], context: JobContext
 ) -> str:
     from astromosaic.astrometry.solve_budget import SolveBudget
-    from astromosaic.storage.project import panels_needing_wcs, save_project, solve_project_panels
+    from astromosaic.storage.project import panels_needing_wcs, save_project
 
     options = solve_options(arguments)
     batch = (
@@ -386,17 +463,16 @@ def _solve_copy(
     outcomes: list[dict[str, object]] = []
     result.update(panels=len(selected), reused=reused, outcomes=outcomes)
 
-    def report_progress(completed: int) -> None:
+    def report_progress(completed: int, total: int) -> None:
         if arguments.progress and arguments.json:
             _write_event(
-                "progress", stage="solve", completed_panels=completed, total_panels=len(indices)
+                "progress", stage="solve", completed_panels=completed, total_panels=total
             )
         elif arguments.progress:
-            print(f"Plate solve: {completed}/{len(indices)} panels", file=sys.stderr, flush=True)
+            print(f"Plate solve: {completed}/{total} panels", file=sys.stderr, flush=True)
 
     job.check_cancelled()
     destination: Path = arguments.output
-    panels = list(project.panels)
     # Each run owns its sidecar directory so interrupted work and concurrent copies stay separate.
     directory = (
         Path(mkdtemp(prefix="astromosaic-wcs-", dir=destination.absolute().parent))
@@ -405,45 +481,28 @@ def _solve_copy(
     )
     published = False
     failed = 0
+    updated = project
     try:
         if directory is not None:
-            report_progress(0)
-            for outcome in solve_project_panels(
-                project, indices, options, directory, job, job_budget=batch
-            ):
-                index = outcome.index
-                outcomes.append(
-                    {
-                        "panel": index + 1,
-                        "status": outcome.status,
-                        "stage": outcome.stage,
-                        "message": outcome.error,
-                        "budget": outcome.budget,
-                        "quality": outcome.quality,
-                        "attempts": [
-                            {
-                                key: value
-                                for key, value in asdict(attempt).items()
-                                if key != "catalog_regions"
-                            }
-                            for attempt in outcome.attempts
-                        ],
-                    }
-                )
-                if outcome.sidecar is None:
-                    failed += 1
-                else:
-                    panels[index] = replace(panels[index], wcs_sidecar=outcome.sidecar)
-                report_progress(len(outcomes))
+            updated, _, failed = solve_project_selection(
+                project,
+                indices,
+                options,
+                directory,
+                job,
+                job_budget=batch,
+                on_progress=report_progress,
+                outcomes=outcomes,
+            )
         if failed:
             job.check_cancelled()
             raise ValueError(f"Plate solve failed for {failed} panel(s). See the panel outcomes.")
         for index in selected:
             job.check_cancelled()
-            for role, reference in panels[index].references():
+            for role, reference in updated.panels[index].references():
                 if reference.status() != "Ready":
                     raise ValueError(f"{role} changed during the solve: {reference.path.name}")
-        save_project(destination, replace(project, panels=tuple(panels)), context=job)
+        save_project(destination, updated, context=job)
         published = True
     finally:
         if directory is not None and not published:
@@ -464,6 +523,55 @@ def _load_project(path: Path, result: dict[str, object]) -> MosaicProject:
     return project
 
 
+def _set_optics_copy(
+    project: MosaicProject, arguments: Namespace, result: dict[str, object], job: JobContext
+) -> str:
+    from astromosaic.astrometry.hints import PanelOptics
+    from astromosaic.storage.project import inspect_project_panel, save_project
+
+    if arguments.panel is not None:
+        count = len(project.panels)
+        for number in arguments.panel:
+            if not 1 <= number <= count:
+                raise ValueError("The panel number is outside the project.")
+        indices = tuple(dict.fromkeys(number - 1 for number in arguments.panel))
+    else:
+        target = arguments.camera.strip().casefold()
+        matched: list[int] = []
+        cameras: list[str] = []
+        for index, panel in enumerate(project.panels):
+            job.check_cancelled()
+            info = inspect_project_panel(panel, job)
+            if info.camera_model:
+                cameras.append(info.camera_model)
+                if info.camera_model.strip().casefold() == target:
+                    matched.append(index)
+        if not matched:
+            found = ", ".join(sorted(set(cameras)))
+            if found:
+                raise ValueError(f"No panel matched camera {arguments.camera!r}; found: {found}.")
+            raise ValueError(
+                f"No panel matched camera {arguments.camera!r}; no camera models were found."
+            )
+        indices = tuple(matched)
+
+    focal = float(arguments.focal)
+    pitch = None if arguments.pixel_size is None else float(arguments.pixel_size)
+    panels = list(project.panels)
+    for index in indices:
+        panel = panels[index]
+        pitch_x = panel.optics.pixel_size_x_um if pitch is None else pitch
+        pitch_y = panel.optics.pixel_size_y_um if pitch is None else pitch
+        panels[index] = replace(panel, optics=PanelOptics(focal, pitch_x, pitch_y))
+    updated = replace(project, panels=tuple(panels))
+    save_project(arguments.output, updated, context=job)
+    result["panels"] = [index + 1 for index in indices]
+    result["focal_length_mm"] = focal
+    if pitch is not None:
+        result["pixel_size_um"] = pitch
+    return f"Updated optics for {len(indices)} panel(s). Saved project copy."
+
+
 def _prepare_copy(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:
     from astromosaic.storage.project import save_project
 
@@ -480,6 +588,8 @@ def _prepare_copy(arguments: Namespace, result: dict[str, object], job: JobConte
     action = arguments.project_command
     if action == "solve":
         return _solve_copy(project, arguments, result, job)
+    if action == "set-optics":
+        return _set_optics_copy(project, arguments, result, job)
     paths = panel_files(arguments.panel, len(project.panels))
     for index, path in paths.items():
         job.check_cancelled()
@@ -922,7 +1032,7 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 message = f"Saved photo settings to {arguments.output}."
             elif action in {"set-mode", "set-role", "auto-masks", "set-ground-offset"}:
                 message = _sky_ground_copy(arguments, result, job)
-            elif action in {"relink", "solve"}:
+            elif action in {"relink", "solve", "set-optics"}:
                 message = _prepare_copy(arguments, result, job)
             else:
                 message = _export(arguments, result, job)

@@ -114,7 +114,7 @@ def test_solve_summary_reports_required_mask_and_reused_wcs(workspace, tmp_path:
     )
     window._set_project(MosaicProject(panels), None)
     _settle(app, window)
-    window.plate_solve_button.click()
+    window.plate_solve_action.trigger()
     _settle(app, window)
     assert "1 reused · 0 solved · 1 failed · 0 unprocessed" in window.solve_summary.text()
     assert "Apply a sky mask" in window.status.text()
