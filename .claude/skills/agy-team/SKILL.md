@@ -8,7 +8,7 @@ description: Delegate routine coding to the agy coder (Gemini Hydrogen Medium) a
 The owner sets direction only. Claude is the lead: it plans, splits the work, writes briefs, decides on review findings, and keeps the records, commits and merges. The aim is to save Claude tokens: agy does the typing, fixing and first review; Claude reads short reports.
 
 - **Coder:** `gemini-4-hydrogen-medium`, accept-edits mode. It edits files but cannot run shell commands headless (agy allow rules match exact command lines only).
-- **Reviewer:** `gemini-4-neon-medium`, plan mode, read-only.
+- **Reviewer:** `gemini-4-neon-high`, plan mode, read-only. It may ask once for up to 4 verification commands (pytest, ruff, mypy only); `scripts/review.py` runs them and returns the output before the final verdict.
 
 Paths below are relative to this skill folder (`.claude/skills/agy-team/`); run commands from the repository root.
 

@@ -12,7 +12,7 @@
 
 ## Lead and coder workflow (token saving)
 
-The owner sets direction only; Claude leads (plans, splits, briefs, decides, records, commits). Do not write routine code yourself: for UI and CLI wiring, tests, bug fixes with a known cause, refactors, small multi-file changes and lint fixes, use the `agy-team` skill (agy Hydrogen Medium codes, agy Neon Medium reviews). Numerical algorithms, WCS, registration, background and color science, export correctness, architecture and the records stay in the lead session.
+The owner sets direction only; Claude leads (plans, splits, briefs, decides, records, commits). Do not write routine code yourself: for UI and CLI wiring, tests, bug fixes with a known cause, refactors, small multi-file changes and lint fixes, use the `agy-team` skill (agy Hydrogen Medium codes, agy Neon High reviews). Numerical algorithms, WCS, registration, background and color science, export correctness, architecture and the records stay in the lead session.
 
 ## graphify
 
