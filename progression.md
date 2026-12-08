@@ -3328,3 +3328,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** `sg-s5` (ground gain solve and 2D path retirement) is merged into `main` (`18999c2`, owner approval).
 - **Checked:** No code change since the `sg-s5` full suite run (830 passed, 18 skipped).
 - **Next:** Beta 0.1.0b46 for the owner's check of the ground tone, the halo fix and the removed 2D menus.
+
+### 2026-12-08 - Basic CI workflow
+
+- **Changed:** Branch `claude/project-thread-azegvm`. Added `.github/workflows/ci.yml`: on pushes to `main`, pull requests and manual runs, a Ruff job (`poetry check --lock`, `ruff check src tests`) and a test job on Ubuntu with Python 3.13 (`poetry install --with dev --extras desktop`, Qt system libraries, `QT_QPA_PLATFORM=offscreen`, `python -m pytest`). OpenGL tests skip without `ASTROMOSAIC_TEST_OPENGL=1`. `ruff format --check` is left out because 55 files are not formatted yet.
+- **Checked:** On Linux with Python 3.13 and the same settings: 785 passed, 64 skipped; `ruff check` clean; `poetry check --lock` passes. The workflow itself has not run on GitHub yet.
+- **Next:** Owner approval to push and open a PR; consider a Windows job and `ruff format` later.
