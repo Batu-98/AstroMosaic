@@ -2,19 +2,72 @@
 
 from __future__ import annotations
 
+import inspect
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 from astropy.io import fits
 
+from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
+from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve_budget import SolveBudgetExceeded
 from astromosaic.cli import main
-from astromosaic.storage.project import FileReference, PanelSolveOutcome, load_project
+from astromosaic.core.masks import FOREGROUND, SKY, SourceMask
+from astromosaic.photometry.photo import PhotoTone
+from astromosaic.pipeline.sky_ground import needs_estimate
+from astromosaic.pipeline.sky_ground_mask import MaskEstimate
+from astromosaic.storage.project import (
+    FileReference,
+    MosaicProject,
+    PanelSolveOutcome,
+    load_project,
+)
+
+
+def _checked_stub(monkeypatch: pytest.MonkeyPatch, target: str, stub: Callable[..., Any]) -> None:
+    module_name, _, attr = target.rpartition(".")
+    real = getattr(import_module(module_name), attr)
+    signature = inspect.signature(real)
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        signature.bind(*args, **kwargs)
+        return stub(*args, **kwargs)
+
+    monkeypatch.setattr(target, wrapper)
+
+
+def _dummy_alignment(project: MosaicProject) -> AlignmentSolution:
+    return AlignmentSolution(
+        sources_key=project.alignment_sources_key(),
+        frames=(),
+        panels=tuple(PanelPlacement("unplaced") for _ in project.panels),
+        application_version="0.1.0",
+    )
+
+
+def _dummy_ground_solution(project: MosaicProject, *, placed: bool) -> GroundSolution:
+    if placed:
+        panels = (
+            GroundPlacement("placed", group=0, rotation_vector=(0.0, 0.0, 0.0), matches=5),
+            *(GroundPlacement("unplaced", reason="sky panel") for _ in project.panels[1:]),
+        )
+    else:
+        panels = tuple(GroundPlacement("unplaced", reason="no link") for _ in project.panels)
+    return GroundSolution(
+        sources_key=project.ground_sources_key(),
+        panels=panels,
+        links=(),
+        held_out_p95_px=None,
+        application_version="0.1.0",
+    )
 
 
 def _write_fits(
@@ -228,9 +281,9 @@ def test_mosaic_flow_runs_steps_in_order(
         calls.append("export")
         destination.write_bytes(b"tiff")
 
-    monkeypatch.setattr("astromosaic.storage.project.solve_project_panels", fake_solve)
-    monkeypatch.setattr("astromosaic.pipeline.alignment.align_project", fake_align)
-    monkeypatch.setattr("astromosaic.storage.project.render_project_photo", fake_export)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.solve_project_panels", fake_solve)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export)
     capsys.readouterr()
 
     status = main(
@@ -279,9 +332,9 @@ def test_mosaic_flow_skips_solve_when_all_have_wcs(
         calls.append("export")
         destination.write_bytes(b"tiff")
 
-    monkeypatch.setattr("astromosaic.storage.project.solve_project_panels", fake_solve)
-    monkeypatch.setattr("astromosaic.pipeline.alignment.align_project", fake_align)
-    monkeypatch.setattr("astromosaic.storage.project.render_project_photo", fake_export)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.solve_project_panels", fake_solve)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export)
 
     status = main(["mosaic", str(project_path), "-o", str(output)])
 
@@ -314,7 +367,7 @@ def test_mosaic_with_panel_paths_unchanged(tmp_path: Path, monkeypatch: pytest.M
         recorded["size"] = spec.size
         return FakeResult(width=spec.size[0], height=spec.size[1])
 
-    monkeypatch.setattr("astromosaic.pipeline.mosaic.render_mosaic", fake_render)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.mosaic.render_mosaic", fake_render)
 
     status = main(
         [
@@ -355,7 +408,7 @@ def test_project_solve_keeps_outcomes_when_budget_stops(
         yield PanelSolveOutcome(0, sidecar=FileReference.capture(sidecar), status="solved")
         raise SolveBudgetExceeded("The job solve budget elapsed.")
 
-    monkeypatch.setattr("astromosaic.storage.project.solve_project_panels", fake_solve)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.solve_project_panels", fake_solve)
 
     status = main(["project", "solve", str(project_path), "-o", str(solved_path), "--json"])
 
@@ -366,3 +419,219 @@ def test_project_solve_keeps_outcomes_when_budget_stops(
     assert len(payload["outcomes"]) == 1
     assert payload["outcomes"][0]["panel"] == 1
     assert payload["outcomes"][0]["status"] == "solved"
+
+
+def test_create_sky_ground_mode_leaves_roles_automatic(tmp_path: Path) -> None:
+    p1 = _write_fits(tmp_path / "p1.fits", wcs=True)
+    p2 = _write_fits(tmp_path / "p2.fits", wcs=True)
+    project_path = tmp_path / "sg.astromosaic"
+
+    status = main(
+        ["project", "create", "--mode", "sky-ground", str(p1), str(p2), "-o", str(project_path)]
+    )
+
+    assert status == 0
+    project = load_project(project_path)
+    assert project.workflow == "sky-ground"
+    for panel in project.panels:
+        assert panel.foreground_override is None
+        assert panel.role_manual is False
+        assert needs_estimate(panel) is True
+
+
+@pytest.mark.parametrize(
+    ("ground_error", "expected_message"),
+    [
+        (
+            "No panel has a ground label in its mask; mask the ground first.",
+            "Ground not placed: No panel has a ground label in its mask; mask the ground first.; "
+            "exported the sky layer.",
+        ),
+        (
+            None,
+            "Ground not placed: no ground panel was placed; exported the sky layer.",
+        ),
+    ],
+)
+def test_flow_exports_sky_when_no_ground_placed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    ground_error: str | None,
+    expected_message: str,
+) -> None:
+    p1 = _write_fits(tmp_path / "p1.fits", wcs=True)
+    p2 = _write_fits(tmp_path / "p2.fits", wcs=True)
+    project_path = tmp_path / "sg.astromosaic"
+    output = tmp_path / "out.tif"
+    assert (
+        main(
+            [
+                "project",
+                "create",
+                "--mode",
+                "sky-ground",
+                str(p1),
+                str(p2),
+                "-o",
+                str(project_path),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    calls: list[str] = []
+
+    def fake_masks(project, indices, context, on_thumbnail=None):
+        calls.append("masks")
+        return {i: MaskEstimate("sky-only", None, "auto", 0.0) for i in indices}, ()
+
+    def fake_align(project, options, budget, context, *, links_only=False):
+        calls.append("align")
+        return SimpleNamespace(
+            solution=_dummy_alignment(project),
+            summary=lambda: "Placed 2 of 2 panel(s).",
+        )
+
+    def fake_ground(project, budget, context):
+        calls.append("ground")
+        if ground_error is not None:
+            raise ValueError(ground_error)
+        return SimpleNamespace(solution=_dummy_ground_solution(project, placed=False), report={})
+
+    def fake_export_sky(project, destination, context, *, tone, band=None, grid=None):
+        calls.append("export-sky")
+        assert tone is None
+        destination.write_bytes(b"tiff")
+
+    def fake_export_comp(
+        project, destination, context, *, tone, layer="composition", alpha_destination=None
+    ):
+        raise AssertionError("Composition export should not run when no ground is placed.")
+
+    _checked_stub(monkeypatch, "astromosaic.pipeline.sky_ground.estimate_panel_masks", fake_masks)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.ground_align.align_ground", fake_ground)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export_sky)
+    _checked_stub(
+        monkeypatch,
+        "astromosaic.storage.project.render_project_composition_photo",
+        fake_export_comp,
+    )
+
+    status = main(["mosaic", str(project_path), "-o", str(output), "--json"])
+
+    assert status == 0
+    assert calls == ["masks", "align", "ground", "export-sky"]
+    assert output.exists()
+    payload = json.loads(capsys.readouterr().out)
+    messages = [str(step.get("message", "")) for step in payload["steps"]]
+    assert any(expected_message in msg for msg in messages)
+    export_steps = [step for step in payload["steps"] if step["step"] == "export"]
+    assert export_steps[0]["layer"] == "sky"
+
+
+def test_flow_exports_composition_with_placed_ground(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    p1 = _write_fits(tmp_path / "p1.fits", wcs=True)
+    p2 = _write_fits(tmp_path / "p2.fits", wcs=True)
+    project_path = tmp_path / "sg.astromosaic"
+    output = tmp_path / "out.tif"
+    assert (
+        main(
+            [
+                "project",
+                "create",
+                "--mode",
+                "sky-ground",
+                str(p1),
+                str(p2),
+                "-o",
+                str(project_path),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    calls: list[str] = []
+    mask = SourceMask((16, 16), bytes([SKY] * 128 + [FOREGROUND] * 128))
+
+    def fake_masks(project, indices, context, on_thumbnail=None):
+        calls.append("masks")
+        return {
+            0: MaskEstimate("mixed", mask, "auto", 0.0),
+            1: MaskEstimate("sky-only", None, "auto", 0.0),
+        }, ()
+
+    def fake_align(project, options, budget, context, *, links_only=False):
+        calls.append("align")
+        return SimpleNamespace(
+            solution=_dummy_alignment(project),
+            summary=lambda: "Placed 2 of 2 panel(s).",
+        )
+
+    def fake_ground(project, budget, context):
+        calls.append("ground")
+        return SimpleNamespace(solution=_dummy_ground_solution(project, placed=True), report={})
+
+    def fake_export_sky(project, destination, context, *, tone, band=None, grid=None):
+        raise AssertionError("Sky export should not run when ground is placed.")
+
+    def fake_export_comp(
+        project, destination, context, *, tone, layer="composition", alpha_destination=None
+    ):
+        calls.append("export-composition")
+        assert tone is None
+        assert layer == "composition"
+        destination.write_bytes(b"tiff")
+
+    _checked_stub(monkeypatch, "astromosaic.pipeline.sky_ground.estimate_panel_masks", fake_masks)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.ground_align.align_ground", fake_ground)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export_sky)
+    _checked_stub(
+        monkeypatch,
+        "astromosaic.storage.project.render_project_composition_photo",
+        fake_export_comp,
+    )
+
+    status = main(["mosaic", str(project_path), "-o", str(output), "--json"])
+
+    assert status == 0
+    assert calls == ["masks", "align", "ground", "export-composition"]
+    assert output.exists()
+    payload = json.loads(capsys.readouterr().out)
+    export_steps = [step for step in payload["steps"] if step["step"] == "export"]
+    assert export_steps[0]["layer"] == "composition"
+
+
+def test_mosaic_tone_preview_passes_midtones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p1 = _write_fits(tmp_path / "p1.fits", wcs=True)
+    p2 = _write_fits(tmp_path / "p2.fits", wcs=True)
+    project_path = tmp_path / "scene.astromosaic"
+    output = tmp_path / "out.tif"
+    assert main(["project", "create", str(p1), str(p2), "-o", str(project_path)]) == 0
+
+    received_tones: list[PhotoTone | None] = []
+
+    def fake_align(project, options, budget, context, *, links_only=False):
+        return SimpleNamespace(solution=None, summary=lambda: "Placed 2 of 2 panel(s).")
+
+    def fake_export(project, destination, context, *, tone, band=None, grid=None):
+        received_tones.append(tone)
+        destination.write_bytes(b"tiff")
+
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export)
+
+    status = main(
+        ["mosaic", str(project_path), "-o", str(output), "--tone", "preview", "--midtones", "40"]
+    )
+
+    assert status == 0
+    assert received_tones == [PhotoTone(0.4)]

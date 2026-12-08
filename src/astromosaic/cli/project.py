@@ -31,7 +31,8 @@ if TYPE_CHECKING:
     from astromosaic.astrometry.solve import SolveOptions
     from astromosaic.astrometry.solve_budget import SolveBudget
     from astromosaic.core.job import JobContext
-    from astromosaic.core.masks import SourceMask
+    from astromosaic.core.masks import ForegroundTag, SourceMask
+    from astromosaic.photometry.photo import PhotoTone
     from astromosaic.pipeline.mosaic import MosaicResult
     from astromosaic.storage.project import MosaicProject
 
@@ -59,6 +60,12 @@ def add_project_commands(parser: ArgumentParser) -> None:
         default=[],
         metavar="PANEL=PATH",
         help="Import a mono editor-grid mask with labels 0 unclassified, 1 sky, 2 foreground.",
+    )
+    create.add_argument(
+        "--mode",
+        choices=("simple", "sky-ground"),
+        default="simple",
+        help="Working mode (default: simple).",
     )
     create.add_argument(
         "--foreground-only",
@@ -128,12 +135,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         default="sky",
         help="Layer to export (composition and ground need a Sky + Ground project).",
     )
-    photo.add_argument(
-        "--tone", choices=("preview", "preserve"), help="Photo tone (default: preserve)."
-    )
-    photo.add_argument(
-        "--midtones", type=int, metavar="PERCENT", help="Select preview midtones (5–95)."
-    )
+    add_tone_options(photo)
     photo.add_argument(
         "--alpha-output",
         type=Path,
@@ -216,6 +218,30 @@ def add_project_commands(parser: ArgumentParser) -> None:
         set_ground,
     ):
         command.add_argument("--json", action="store_true", help="Emit a versioned JSON result.")
+
+
+def add_tone_options(parser: ArgumentParser) -> None:
+    """Add ``--tone`` and ``--midtones`` options to a photo-exporting command."""
+    parser.add_argument(
+        "--tone", choices=("preview", "preserve"), help="Photo tone (default: preserve)."
+    )
+    parser.add_argument(
+        "--midtones", type=int, metavar="PERCENT", help="Select preview midtones (5–95)."
+    )
+
+
+def resolve_tone(arguments: Namespace) -> tuple[str, PhotoTone | None]:
+    """Validate and resolve ``--tone`` and ``--midtones`` into ``(choice, PhotoTone | None)``."""
+    from astromosaic.photometry.photo import DEFAULT_MIDTONES, PhotoTone
+
+    tone_choice = arguments.tone or ("preview" if arguments.midtones is not None else "preserve")
+    tone = None
+    if tone_choice == "preview":
+        midtones = DEFAULT_MIDTONES if arguments.midtones is None else arguments.midtones
+        tone = PhotoTone(midtones / 100)
+    elif arguments.midtones is not None:
+        raise ValueError("--midtones requires --tone preview.")
+    return tone_choice, tone
 
 
 def _add_photo_options(parser: ArgumentParser) -> None:
@@ -358,12 +384,15 @@ def _create(arguments: Namespace, context: JobContext) -> int:
         )
         if index in ground_only and (label is None or FOREGROUND not in label.labels):
             raise ValueError("A foreground-only panel needs foreground cells in its label mask.")
+        default_override: ForegroundTag | None = (
+            None if arguments.mode == "sky-ground" else "sky-only"
+        )
         panel = ProjectPanel(
             source=reference,
             weight=weight,
             sky_mask=FileReference.capture(masks[index]) if index in masks else None,
             wcs_sidecar=FileReference.capture(solutions[index]) if index in solutions else None,
-            foreground_override="sky-only" if label is None else "mixed",
+            foreground_override=default_override if label is None else "mixed",
             source_mask=label,
             include_sky=index not in ground_only,
             band_override=bands[index].strip() if index in bands else None,
@@ -379,6 +408,7 @@ def _create(arguments: Namespace, context: JobContext) -> int:
         arguments.assume_surface_brightness,
         refinement,
         auto_frame_preview=auto_frame,
+        workflow=arguments.mode,
     )
     save_project(arguments.output, project, context=context)
     return len(panels)
@@ -812,7 +842,6 @@ def _interruptible_context() -> Iterator[JobContext]:
 
 
 def _export(arguments: Namespace, result: dict[str, object], context: JobContext) -> str:
-    from astromosaic.photometry.photo import DEFAULT_MIDTONES, PhotoTone
     from astromosaic.pipeline.refinement import RefinementRejected
     from astromosaic.storage.project import (
         render_project_composition_photo,
@@ -851,13 +880,7 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
             job = replace(job, on_stage=photo_stage)
         if arguments.grid is not None:
             project = replace(project, auto_frame_preview=arguments.grid == "auto")
-        tone_choice = arguments.tone or ("preview" if arguments.midtones is not None else "preserve")
-        tone = None
-        if tone_choice == "preview":
-            midtones = DEFAULT_MIDTONES if arguments.midtones is None else arguments.midtones
-            tone = PhotoTone(midtones / 100)
-        elif arguments.midtones is not None:
-            raise ValueError("--midtones requires --tone preview.")
+        tone_choice, tone = resolve_tone(arguments)
         result.update(
             intent="photo", tone=tone_choice, grid="auto" if project.auto_frame_preview else "saved"
         )

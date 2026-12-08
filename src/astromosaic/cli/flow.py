@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from astromosaic.astrometry.solve import SolveOptions
     from astromosaic.core.job import JobContext
+    from astromosaic.photometry.photo import PhotoTone
 
 
 def run_flow(
@@ -18,6 +19,7 @@ def run_flow(
     output: Path,
     options: SolveOptions,
     *,
+    tone: PhotoTone | None = None,
     json_output: bool,
     context: JobContext,
 ) -> int:
@@ -28,7 +30,7 @@ def run_flow(
     from astromosaic.pipeline.sky_ground import (
         apply_mask_estimates,
         estimate_panel_masks,
-        is_manual_sky,
+        needs_estimate,
     )
     from astromosaic.pipeline.workflow import (
         WorkflowFacts,
@@ -53,17 +55,16 @@ def run_flow(
     steps: list[dict[str, object]] = []
     lines: list[str] = []
 
-    if project.workflow == "sky-ground" and any(
-        panel.mask_status == "missing" for panel in project.panels
-    ):
-        indices = [i for i, panel in enumerate(project.panels) if not is_manual_sky(panel)]
-        estimates, problems = estimate_panel_masks(project, indices, context)
-        if indices and not estimates:
-            raise ValueError("No panel could be read. " + " ".join(problems))
-        project = apply_mask_estimates(project, estimates)
-        message = f"Masks: estimated {len(estimates)} panel(s)."
-        lines.append(message)
-        steps.append({"step": "masks", "estimated": len(estimates), "message": message})
+    if project.workflow == "sky-ground":
+        indices = [i for i, panel in enumerate(project.panels) if needs_estimate(panel)]
+        if indices:
+            estimates, problems = estimate_panel_masks(project, indices, context)
+            if not estimates:
+                raise ValueError("No panel could be read. " + " ".join(problems))
+            project = apply_mask_estimates(project, estimates)
+            message = f"Masks: estimated {len(estimates)} panel(s)."
+            lines.append(message)
+            steps.append({"step": "masks", "estimated": len(estimates), "message": message})
 
     inspections = []
     for panel in project.panels:
@@ -130,14 +131,16 @@ def run_flow(
     align_result = align_project(project, align_options, default_working_bytes(), quiet)
     solution = align_result.solution
     ground = None
+    ground_error: str | None = None
     if solution is not None and project.workflow == "sky-ground":
         from astromosaic.pipeline.ground_align import align_ground
 
         aligned = replace(project, alignment=solution)
         try:
             ground = align_ground(aligned, default_working_bytes(), quiet)
-        except (ValueError, OSError):
+        except (ValueError, OSError) as error:
             ground = None
+            ground_error = str(error)
     if solution is not None:
         project = replace(
             project,
@@ -149,12 +152,23 @@ def run_flow(
     steps.append({"step": "align", "message": align_message})
 
     context.check_cancelled()
-    layer = "composition" if project.workflow == "sky-ground" else "sky"
+    ground_solution = project.ground_solution
+    has_placed_ground = ground_solution is not None and any(
+        panel.status == "placed" for panel in ground_solution.panels
+    )
+    layer = "composition" if project.workflow == "sky-ground" and has_placed_ground else "sky"
+    if project.workflow == "sky-ground" and not has_placed_ground:
+        reason = ground_error or "no ground panel was placed"
+        ground_message = f"Ground not placed: {reason}; exported the sky layer."
+        lines.append(ground_message)
+        steps.append({"step": "ground", "message": ground_message})
     export_project = replace(project, auto_frame_preview=True)
     if layer == "sky":
-        render_project_photo(export_project, output, context)
+        render_project_photo(export_project, output, context, tone=tone)
     else:
-        render_project_composition_photo(export_project, output, context, layer="composition")
+        render_project_composition_photo(
+            export_project, output, context, tone=tone, layer="composition"
+        )
     export_message = f"Export: {output}"
     lines.append(export_message)
     steps.append(
