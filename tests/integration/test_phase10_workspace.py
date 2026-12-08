@@ -202,9 +202,7 @@ def test_review_keeps_output_and_history_untouched_until_confirmed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from PySide6.QtWidgets import QFileDialog
-
-    from astromosaic.ui.export_review import FITS
+    from astromosaic.ui.export_review import ExportDescription, ExportReview
 
     app, window = workspace
     manifest = _ROOT / "sky01-m17-atlas/project.astromosaic"
@@ -215,28 +213,29 @@ def test_review_keeps_output_and_history_untouched_until_confirmed(
     window._set_project(replace(project, render=replace(project.render, crop=crop)), None)
     _settle(app, window)
     revision = window._revision
-    capture = []
+    capture: list[ExportDescription] = []
     destination = tmp_path / "M17"
-    attempts = []
-    monkeypatch.setattr(
-        QFileDialog,
-        "getSaveFileName",
-        lambda *args, **kwargs: (attempts.pop() if attempts else "", ""),
-    )
-    monkeypatch.setattr(
-        window, "_confirm_export_review", lambda description: capture.append(description)
-    )
+
+    def reject_review(dialog: ExportReview) -> int:
+        capture.append(dialog._description)
+        dialog.reject()
+        return dialog.result()
+
+    monkeypatch.setattr(ExportReview, "exec", reject_review)
     window.scientific_export.trigger()
     _settle(app, window)
     assert window.status.text() == "Export review cancelled."
     assert dict(capture[0].fields)["Dimensions"] == "68 × 56 px"
     assert dict(capture[0].fields)["Crop"] == f"7, {crop.y} · 68 × 56 px"
-    monkeypatch.setattr(window, "_confirm_export_review", lambda _description: FITS)
-    window.scientific_export.trigger()
-    _settle(app, window)
-    assert "destination selection cancelled" in window.status.text()
     assert window._revision == revision and not list(tmp_path.glob("*.fits"))
-    attempts.append(str(destination))
+
+    def accept_fits(dialog: ExportReview) -> int:
+        dialog.formats.setCurrentText("FITS")
+        dialog.destination_edit.setText(str(destination))
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(ExportReview, "exec", accept_fits)
     window.scientific_export.trigger()
     _settle(app, window)
     with fits.open(destination.with_suffix(".fits")) as result:

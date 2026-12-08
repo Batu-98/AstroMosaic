@@ -160,10 +160,7 @@ def test_desktop_plate_solve_skips_reusable_wcs_and_retries_unsolved_panels(
     monkeypatch.setattr(
         QFileDialog,
         "getSaveFileName",
-        lambda parent, title, *args, **kwargs: (
-            str(manifest if title == "Save Project As" else output),
-            "",
-        ),
+        lambda *args, **kwargs: (str(manifest), ""),
     )
 
     window = project_window.ProjectWindow(use_gpu=False)
@@ -292,12 +289,17 @@ def test_desktop_plate_solve_skips_reusable_wcs_and_retries_unsolved_panels(
         window.preview_button.click()
         wait_for(lambda: window.job is None)
         assert window.viewport.frame is not None
-        from astromosaic.ui.export_review import FITS, TIFF, XISF
+        from PySide6.QtWidgets import QDialog
 
-        monkeypatch.setattr(window, "_confirm_export_review", lambda _review: next(
-            output_format for output_format in (FITS, TIFF, XISF)
-            if output.suffix.casefold() in output_format.suffixes
-        ))
+        from astromosaic.ui.export_review import ExportReview
+
+        def choose_export(dialog: ExportReview) -> int:
+            dialog.formats.setCurrentText("FITS")
+            dialog.destination_edit.setText(str(output))
+            dialog.accept()
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ExportReview, "exec", choose_export)
         window.start_button.click()
         wait_for(lambda: window.job is None)
         assert output.is_file(), window.status.text()

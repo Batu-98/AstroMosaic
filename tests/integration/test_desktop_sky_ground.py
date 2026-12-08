@@ -833,9 +833,9 @@ def test_existing_alpha_file_is_refused_before_the_export_starts(  # type: ignor
     from types import SimpleNamespace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QFileDialog
 
     from astromosaic.core.job import JobContext
+    from astromosaic.ui.export_review import ExportReview
 
     window = _window(app, tmp_path)
     try:
@@ -847,21 +847,23 @@ def test_existing_alpha_file_is_refused_before_the_export_starts(  # type: ignor
         assert description.alpha
         taken = tmp_path / "c-alpha.tif"
         taken.write_bytes(b"kept")
+        errors: list[str] = []
 
-        def confirm(shown):  # type: ignore[no-untyped-def]
-            window._export_alpha = True
-            return shown.formats[0]
+        def confirm(dialog: ExportReview) -> int:
+            assert dialog.alpha_box is not None
+            dialog.alpha_box.setChecked(True)
+            dialog.destination_edit.setText(str(tmp_path / "c.tif"))
+            dialog.accept()
+            errors.append(dialog.error_label.text())
+            return dialog.result()
 
-        monkeypatch.setattr(window, "_confirm_export_review", confirm)
-        monkeypatch.setattr(
-            QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "c.tif"), "")
-        )
+        monkeypatch.setattr(ExportReview, "exec", confirm)
         launched: list[object] = []
         monkeypatch.setattr(window, "_launch_job", lambda *a, **k: launched.append(a))
         job = SimpleNamespace(cancellation_requested=False, result=description, request=request)
-        window._finish_export_review(job)
+        window._finish_export_review(job)  # type: ignore[arg-type]
         assert not launched
-        assert "c-alpha.tif" in window.status.text()
+        assert errors and "c-alpha.tif" in errors[0]
         assert taken.read_bytes() == b"kept"
     finally:
         window._saved = window.project

@@ -214,7 +214,7 @@ class ProjectWindow(QMainWindow):
         beta_label = " (Beta)" if re.match(r"(?:\d+!)?[\d.]+b\d+", app_version) else ""
         self._app_title = f"AstroMosaic {app_version}{beta_label}"
         self._history = EditHistory(MosaicProject(auto_frame_preview=True))
-        self._export_alpha = False  # the last export review asked for the alpha raster
+        self._export_folder: Path | None = None
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
         self._saved: MosaicProject | None = self.project
         self.project_path: Path | None = None
@@ -2362,12 +2362,21 @@ class ProjectWindow(QMainWindow):
             self.viewport.photo_tone(),
         )
 
-    def _confirm_export_review(self, description: ExportDescription) -> OutputFormat | None:
-        dialog = ExportReview(description, self)
+    def _confirm_export_review(
+        self, description: ExportDescription
+    ) -> tuple[OutputFormat, Path, Path | None] | None:
+        destination: Path | None = None
+        if self._export_folder is not None:
+            stem = self.project_path.stem if self.project_path is not None else "mosaic"
+            suffix = description.formats[0].suffixes[0]
+            destination = self._export_folder / f"{stem}-{description.layer}{suffix}"
+        dialog = ExportReview(description, self, destination=destination)
         try:
-            accepted = dialog.exec()
-            self._export_alpha = bool(accepted) and dialog.write_alpha
-            return dialog.output if accepted else None
+            if not dialog.exec():
+                return None
+            path = dialog.destination()
+            alpha = alpha_path(path) if dialog.write_alpha and description.alpha else None
+            return dialog.output, path, alpha
         finally:
             dialog.deleteLater()
 
@@ -2380,36 +2389,15 @@ class ProjectWindow(QMainWindow):
             return
         revision = self._revision
         photo = job.request.photo_grid is not None
-        self._export_alpha = False
-        output = self._confirm_export_review(job.result)
-        if output is None:
+        confirmed = self._confirm_export_review(job.result)
+        if confirmed is None:
             self._report_operation("Export review cancelled.")
             return
-        name, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export Photo Mosaic" if photo else "Render Mosaic",
-            "",
-            output.file_filter,
-            options=QFileDialog.Option.DontConfirmOverwrite,
-        )
-        if not name:
-            self._report_operation("Export destination selection cancelled.")
-            return
+        _output, path, alpha = confirmed
         if revision != self._revision or job.request != self._export_request(photo=photo):
             self._report_operation("Export settings changed. Review the export again.")
             return
-        try:
-            path = output.destination(Path(name))
-        except ValueError as error:
-            self._report_operation("Invalid export destination.", detail=str(error))
-            return
-        alpha = alpha_path(path) if self._export_alpha and job.result.alpha else None
-        if alpha is not None and (alpha.exists() or alpha.is_symlink()):
-            self._report_operation(
-                "Export not started.",
-                detail=f"The alpha file already exists: {alpha}. Choose another name.",
-            )
-            return
+        self._export_folder = path.parent
         if photo:
             self._export_photo_to(path, alpha=alpha)
         else:

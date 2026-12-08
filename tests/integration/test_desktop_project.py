@@ -249,8 +249,9 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
     pytest.importorskip("PySide6")
     from PySide6.QtCore import QEvent, QPointF, QSettings, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from PySide6.QtWidgets import QApplication
 
+    from astromosaic.ui.export_review import ExportReview
     from astromosaic.ui.project_settings import ProjectSettings
     from astromosaic.ui.project_window import ProjectWindow
 
@@ -329,8 +330,12 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
             for button in (window.settings_button, window.preview_button, window.start_button):
                 assert button.width() >= button.sizeHint().width()
         assert window.viewport.tone_box.currentText() == "Preserve Tone"
-        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(desktop), ""))
-        monkeypatch.setattr(window, "_confirm_export_review", lambda review: review.formats[0])
+        def accept_export(dialog: ExportReview) -> int:
+            dialog.destination_edit.setText(str(desktop))
+            dialog.accept()
+            return dialog.result()
+
+        monkeypatch.setattr(ExportReview, "exec", accept_export)
         window.start_button.click()
         wait_idle()
         assert desktop.is_file(), window.status.text()
@@ -524,6 +529,7 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
     from PySide6.QtWidgets import QApplication, QFileDialog
 
     from astromosaic.ui import mosaic_job
+    from astromosaic.ui.export_review import ExportReview
     from astromosaic.ui.project_settings import PanelSettings, ProjectSettings
     from astromosaic.ui.project_window import ProjectWindow
 
@@ -567,7 +573,16 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
     )
 
     window = ProjectWindow()
-    monkeypatch.setattr(window, "_confirm_export_review", lambda review: review.formats[0])
+    export_errors: list[str] = []
+
+    def accept_export(dialog: ExportReview) -> int:
+        dialog.destination_edit.setText(str(save_target))
+        dialog.accept()
+        if dialog.error_label.text():
+            export_errors.append(dialog.error_label.text())
+        return dialog.result()
+
+    monkeypatch.setattr(ExportReview, "exec", accept_export)
     entered = Event()
     release = Event()
     main_thread = get_ident()
@@ -754,7 +769,8 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
 
         click(window.start_button)
         until(lambda: window.job is None)
-        assert "output file already exists" in window.status.text()
+        assert export_errors and "output file already exists" in export_errors[-1]
+        assert window.status.text() == "Export review cancelled."
         log = window.command_panel.output.toPlainText()
         for summary in (
             "Added 2 panel(s).",
@@ -770,7 +786,7 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
             "Saved mosaic.tiff",
         ):
             assert summary in log
-        assert log.splitlines()[-1] == "Mosaic failed."
+        assert log.splitlines()[-1] == "Export review cancelled."
         assert str(tmp_path) not in log
 
         # Closing during a render waits asynchronously for cancellation and cleanup.
