@@ -161,6 +161,7 @@ Rules (spec 6.1, 9): optics = `info.embedded_optics.with_overrides(panel.optics)
 **Files:**
 - Modify: `src/astromosaic/ui/export_review.py` (destination field + *Browse…*, **Export** button), `src/astromosaic/ui/project_window.py` (`_finish_export_review`: drop `QFileDialog.getSaveFileName`; `_export_request`: composition uses the preview's fitted grid when `auto_frame_preview`)
 - Modify (lead): `src/astromosaic/storage/project.py` `render_project_composition_photo(..., grid: RenderSpec | None = None)` → `_layer_sets` uses `grid or project.render`.
+  - As built: no `grid` parameter. `_layer_sets` passes `auto_frame_preview` and `frame_locks` to the sky stage, so the composition frames like the sky preview (`2384586`), and an automatic grid in a relative frame fits the native scale (`d19b157`). Desktop and CLI composition exports of `pano16-denoise` match pixel for pixel.
 - Test: `tests/integration/test_export_review.py` (extend), `tests/integration/test_composition_export_grid.py`
 
 - [ ] Tests: `test_single_dialog_exports_to_typed_path`, Review Focus 5 `test_export_dialog_refuses_existing_file`, `test_alpha_choice_in_same_dialog`; integration `test_composition_export_uses_preview_grid` (auto-framed project: exported size and center equal the preview's fitted grid). FAIL → implement → PASS. Lead commits `feat(ui): one-step export dialog`.
@@ -180,6 +181,6 @@ Rules (spec 6.1, 9): optics = `info.embedded_optics.with_overrides(panel.optics)
 
 ### Task 7: Acceptance and records (lead)
 
-- [ ] `tests/integration/test_five_actions.py::test_pano16_style_project_in_four_actions` (synthetic Sky + Ground project with known optics: Add → Align → Export → dialog Export; count user actions = 4).
-- [ ] Real-data checks: `pano16-denoise` desktop flow from source and `astromosaic mosaic` on it; desktop and CLI outputs match (same size, values within existing tolerance).
+- [x] `tests/integration/test_five_actions.py::test_pano16_style_project_in_four_actions` (synthetic Sky + Ground project with known optics: Add → Align → Export → dialog Export; count user actions = 4).
+- [x] Real-data checks: `pano16-denoise` desktop flow from source and `astromosaic mosaic` on it; desktop and CLI outputs match (same size, values within existing tolerance).
 - [ ] Full suite, ruff, mypy (no new errors over 26). progression entry; Q-entries for anything left. Beta via `windows-beta-handoff` after owner review.

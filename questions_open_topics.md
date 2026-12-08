@@ -789,3 +789,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Problem:** S5 acceptance asks that a real set with separate ground-only exposures composes without manual mask edits beyond review. `pano16`, `pano16-denoise` and `panaroma1` contain only mixed (*Sky + Ground*) or sky frames, and Phase 6 and 7 rules require real observations.
 - **Decision:** The owner deferred this item; S5 closes without it.
 - **Next action:** When the owner supplies such a set, run the composition and the ground gain solve on it and record the result.
+
+### Q-063 - R6a guided workflow open items
+
+- **Status / priority** Open; low
+- **Opened / updated** 2026-12-08
+- **Affected workflow** Guided desktop flow and `astromosaic mosaic <project>`.
+- **Problem:** Items left after the R6a acceptance run:
+  1. Failed plate solves cost time. On `pano16-denoise` (24 mm) ASTAP solved 0 of 5 panels, as in earlier runs; the whole CLI flow took 412 s, while the desktop preview and export of the saved flow project took 28 s and 49 s. The share of the failed solves was not measured.
+  2. Camera TIFFs without a units tag need a photo profile (`project set-photo --photo-profile linear-srgb`, or the desktop photo setting) before the flow can export; the guided flow does not ask for it. Related: [Q-054](#q-054---linear-pixinsight-tiffs-tagged-srgb).
+  3. Review (low): `solve_project_selection` counts progress from the start of a pre-filled `outcomes` list.
+- **Next action:** Measure the solve share with `--progress`; decide with the owner whether the flow should skip or shorten solves for wide lenses and ask for the photo profile; fix item 3 with the next CLI change.
