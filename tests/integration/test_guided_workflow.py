@@ -85,6 +85,17 @@ def _window(app, tmp_path: Path):  # type: ignore[no-untyped-def]
     return window
 
 
+def _close(app, window) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtCore import QEvent
+
+    window._saved = window.project
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
 def _until(window, condition: Callable[[], bool], seconds: float = 15) -> None:  # type: ignore[no-untyped-def]
     from PySide6.QtTest import QTest
 
@@ -174,9 +185,7 @@ def test_add_with_known_optics_starts_solve_for_sky_only(
         assert window.align_button.toolTip() == "Next step: align the sky panels."
         window._saved = window.project
     finally:
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+        _close(app, window)
 
 
 def test_add_with_missing_focal_opens_dialog_once(
@@ -227,9 +236,7 @@ def test_add_with_missing_focal_opens_dialog_once(
         assert solved_batches == [(0, 1)]
         window._saved = window.project
     finally:
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+        _close(app, window)
 
 
 def test_dialog_skip_marks_skipped_and_highlights_align(
@@ -270,9 +277,7 @@ def test_dialog_skip_marks_skipped_and_highlights_align(
         )
         window._saved = window.project
     finally:
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+        _close(app, window)
 
 
 def test_align_highlight_follows_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -307,9 +312,7 @@ def test_align_highlight_follows_step(tmp_path: Path, monkeypatch: pytest.Monkey
         assert not window.align_button.isDefault()
         assert not window.align_button.property("primary")
     finally:
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+        _close(app, window)
 
 
 def test_align_success_opens_preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -354,9 +357,7 @@ def test_align_success_opens_preview(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert "Build Preview" not in window.status.text()
         window._saved = window.project
     finally:
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+        _close(app, window)
 
 
 def test_open_project_starts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -395,9 +396,7 @@ def test_open_project_starts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert window.align_button.isDefault()
         assert window.align_button.property("primary") is True
     finally:
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+        _close(app, window)
 
 
 def test_add_more_panels_solves_only_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,9 +451,7 @@ def test_add_more_panels_solves_only_new(tmp_path: Path, monkeypatch: pytest.Mon
         assert solved_batches == [(2,)]
         window._saved = window.project
     finally:
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+        _close(app, window)
 
 
 def test_cancel_auto_solve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,6 +491,51 @@ def test_cancel_auto_solve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         window._saved = window.project
     finally:
         release.set()
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+        _close(app, window)
+
+
+def test_sky_ground_opens_on_composition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from composition_scene import scene_project
+
+    app = _app(monkeypatch)
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        _until(window, lambda: window._inspection_job is None)
+        assert window._layer() == "composition"
+        assert window.layer_box.currentData() == "composition"
+        assert window.layer_box.currentText() == "Composition"
+    finally:
+        _close(app, window)
+
+
+def test_user_layer_choice_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from composition_scene import scene_project
+
+    app = _app(monkeypatch)
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(scene_project(tmp_path), None)
+        _until(window, lambda: window._inspection_job is None)
+        assert window._layer() == "composition"
+        window.layer_box.setCurrentIndex(window.layer_box.findData("sky"))
+        assert window._layer_chosen is True
+        for _ in range(2):
+            window._refresh()
+            assert window._layer() == "sky"
+            assert window.layer_box.currentData() == "sky"
+    finally:
+        _close(app, window)
+
+
+def test_simple_mode_stays_on_sky(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(monkeypatch)
+    panel = ProjectPanel(FileReference.capture(_write_sky_fits(tmp_path / "a.fits")))
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(MosaicProject((panel,), workflow="simple"), None)
+        _until(window, lambda: window._inspection_job is None)
+        assert window._layer() == "sky"
+        assert window.layer_box.currentData() == "sky"
+    finally:
+        _close(app, window)

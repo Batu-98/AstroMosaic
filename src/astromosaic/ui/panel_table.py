@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.pipeline.mask_preview import PREVIEW_SIZE
+from astromosaic.pipeline.workflow import STATUS_TEXT
 from astromosaic.storage.project import PanelInspection, PanelSolveOutcome, ProjectPanel
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 from astromosaic.ui.role_colors import MASK_LABELS, REVIEW_COLOR, ROLE_COLORS, ROLE_LABELS
@@ -48,6 +49,7 @@ _FOCAL_LENGTH = "Focal length (mm)"
 
 _WIDTHS = {
     "Panel": 160,
+    "Status": 130,
     "Role": 120,
     "Mask": 104,
     "Sky": 46,
@@ -90,6 +92,7 @@ COLUMNS = tuple(_WIDTHS)
 VIEWS = {
     "Overview": (
         "Panel",
+        "Status",
         "Role",
         "Mask",
         "Sky",
@@ -163,6 +166,7 @@ def panel_row(
     alignment: str | None = None,
     preview: tuple[bytes, int, int] | None = None,
     ground: str | None = None,
+    status: str | None = None,
 ) -> PanelRow:
     references = panel.references()
     statuses = {role: ref.status() for role, ref in references}
@@ -203,8 +207,8 @@ def panel_row(
         foreground += " (manual)"
     mask = "None"
     if panel.sky_mask is not None:
-        status = statuses["Sky mask"]
-        mask = "FITS attached" if status == "Ready" else f"FITS {status.lower()}"
+        mask_status = statuses["Sky mask"]
+        mask = "FITS attached" if mask_status == "Ready" else f"FITS {mask_status.lower()}"
     elif panel.mask_status is not None:
         mask = MASK_LABELS[panel.mask_status]
     elif panel.source_mask is not None:
@@ -212,6 +216,7 @@ def panel_row(
     source = panel.source
     values: dict[str, object] = {
         "Panel": source.path.name,
+        "Status": status,
         "Role": ROLE_LABELS[panel.role] + (" (manual)" if panel.role_manual else ""),
         "WCS": wcs,
         "Weight": panel.weight,
@@ -515,6 +520,7 @@ class PanelTable(QTableView):
         self._fit_rows()
         header = self.horizontalHeader()
         status_labels = {
+            "Status": tuple(STATUS_TEXT.values()),
             "WCS": ("Unavailable", "Checking…"),
             "Solve result": tuple(_STAGES.values()),
             "Alignment": ("Unanchored", "Unplaced", "Outdated"),

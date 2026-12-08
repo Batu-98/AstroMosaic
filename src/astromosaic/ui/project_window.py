@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from argparse import Namespace
+from contextlib import suppress
 from dataclasses import asdict, replace
 from functools import partial
 from hashlib import sha256
@@ -230,6 +231,7 @@ class ProjectWindow(QMainWindow):
         self._preview_state = PreviewState()
         self._preview_needs_panels = True
         self._selected_sky_band: str | None = None
+        self._layer_chosen = False
         self._scene_view_only = False  # the layer view changed on the GPU scene alone
         self._detail_job: PreviewDetailJob | None = None
         self._scene_detail_job: SceneDetailJob | None = None
@@ -595,6 +597,7 @@ class ProjectWindow(QMainWindow):
         self.layer_box = QComboBox()
         self.layer_box.setAccessibleName("Mosaic layer")
         self.layer_box.setToolTip("Choose the layer to preview and export.")
+        self.layer_box.currentIndexChanged.connect(self._user_chose_layer)
         self.layer_box.currentIndexChanged.connect(self._layer_changed)
         self.overlap_check = QCheckBox("Highlight Overlap")
         self.overlap_check.toggled.connect(self._paint_display)
@@ -837,6 +840,7 @@ class ProjectWindow(QMainWindow):
             self._solve_outcomes.clear()
         alignment = self._alignment_labels()
         ground = self._ground_labels()
+        state = self._workflow_state()
         rows = [
             panel_row(
                 panel,
@@ -846,6 +850,7 @@ class ProjectWindow(QMainWindow):
                 alignment[index],
                 self._mask_preview(panel),
                 ground[index],
+                state.status_text(index),
             )
             for index, panel in enumerate(self.project.panels)
         ]
@@ -1233,6 +1238,10 @@ class ProjectWindow(QMainWindow):
         self._layer_changed()
 
     @Slot()
+    def _user_chose_layer(self) -> None:
+        self._layer_chosen = True
+
+    @Slot()
     def _layer_changed(self) -> None:
         self._scene_view_only = False
         self._clear_preview()
@@ -1365,6 +1374,7 @@ class ProjectWindow(QMainWindow):
         self._selected_panel = None
         self._set_solve_summary("")
         self._selected_sky_band = None
+        self._layer_chosen = False
         self._invalidate_panel_inspection()
         self._history = EditHistory(project)
         self._revision += 1
@@ -1815,13 +1825,19 @@ class ProjectWindow(QMainWindow):
             self.mode_box.setCurrentIndex(_WORKFLOWS.index(self.project.workflow))
         layers = self._available_layers()
         current_items = tuple(self.layer_box.itemData(i) for i in range(self.layer_box.count()))
-        if current_items != layers:
-            selected = self._layer()
+        selected = self._layer()
+        prefer_composition = (
+            not self._layer_chosen
+            and self.project.workflow == "sky-ground"
+            and self.project.current_ground_solution() is not None
+        )
+        target = "composition" if prefer_composition else (selected if selected in layers else "sky")
+        if current_items != layers or self.layer_box.currentData() != target:
             with QSignalBlocker(self.layer_box):
-                self.layer_box.clear()
-                for item in layers:
-                    self.layer_box.addItem(_LAYER_LABELS[item], item)
-                target = selected if selected in layers else "sky"
+                if current_items != layers:
+                    self.layer_box.clear()
+                    for item in layers:
+                        self.layer_box.addItem(_LAYER_LABELS[item], item)
                 self.layer_box.setCurrentIndex(layers.index(target))
         ground = sum(panel.role != "sky" for panel in self.project.panels)
         offer = self.project.workflow == "simple" and ground > 0 and not self._mode_banner_dismissed
@@ -2127,8 +2143,11 @@ class ProjectWindow(QMainWindow):
         self._advance_workflow()
         self._report_operation(summary)
         usable_sky = any(panel.status != "unplaced" for panel in result.solution.panels)
-        if usable_sky or job.ground_result is not None:
-            if job.ground_error is not None and self._layer() != "sky":
+        usable_ground = job.ground_result is not None and any(
+            panel.status == "placed" for panel in job.ground_result.solution.panels
+        )
+        if not self._close_after_job and (usable_sky or usable_ground):
+            if (job.ground_error is not None or not usable_ground) and self._layer() != "sky":
                 sky_index = self.layer_box.findData("sky")
                 if sky_index >= 0:
                     with QSignalBlocker(self.layer_box):
@@ -2758,6 +2777,8 @@ class ProjectWindow(QMainWindow):
         self.status.setToolTip("")
         self._set_running()
         self._report_operation(message)
+        if isinstance(job, PlateSolveJob):
+            self._refresh(self.panels.currentIndex().row())
         if self._detail_job is None:
             job.start()
         else:
@@ -2783,7 +2804,7 @@ class ProjectWindow(QMainWindow):
 
     @Slot(QWidget, QWidget)
     def _remember_workspace_focus(self, previous: QWidget | None, current: QWidget | None) -> None:
-        if current is None or not isValid(self.pages):
+        if not isValid(self) or current is None or not isValid(self.pages):
             return
         page = self.pages.currentWidget()
         if page is not None and page.isAncestorOf(current):
@@ -3459,6 +3480,14 @@ class ProjectWindow(QMainWindow):
                 self._scene_detail_job.cancel()
             event.ignore()
         elif self._confirm_discard():
+            self._preview_timer.stop()
+            self._adaptive_timer.stop()
+            self._detail_timer.stop()
+            self._solve_timer.stop()
+            app = QApplication.instance()
+            if isinstance(app, QApplication):
+                with suppress(RuntimeError):
+                    app.focusChanged.disconnect(self._remember_workspace_focus)
             self._save_workspace()
             self.viewport.release_opengl()
             self._set_project(MosaicProject(auto_frame_preview=True), None)

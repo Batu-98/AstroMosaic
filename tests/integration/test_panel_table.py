@@ -209,7 +209,16 @@ def test_panel_grid_edits_and_appearance(
             assert table.rowHeight(0) < 32
         assert table.viewport().height() >= table.rowHeight(0)
         critical_columns = (
-            "Panel", "Role", "Mask", "Sky", "WCS", "Solve result", "Alignment", "Weight", "Band"
+            "Panel",
+            "Status",
+            "Role",
+            "Mask",
+            "Sky",
+            "WCS",
+            "Solve result",
+            "Alignment",
+            "Weight",
+            "Band",
         )
         assert COLUMNS[: len(critical_columns)] == critical_columns
         header = table.horizontalHeader()
@@ -232,7 +241,7 @@ def test_panel_grid_edits_and_appearance(
         QTest.keyClick(previous, Qt.Key.Key_Tab)
         assert app.focusWidget() is table
         QTest.keyClick(table, Qt.Key.Key_Right)
-        assert table.currentIndex() == table.cell(0, "Role")
+        assert table.currentIndex() == table.cell(0, "Status")
         assert table.cell(0, "WCS").data() == "Missing"
         assert table.cell(0, "Camera").data() == "Nikon Z 6II"
         pitch = table.cell(0, "Pixel size (µm)")

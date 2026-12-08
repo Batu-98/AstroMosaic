@@ -914,3 +914,102 @@ def test_composition_of_srgb_panels_exports_as_a_photo(  # type: ignore[no-untyp
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_failed_ground_stage_with_usable_sky_previews_the_sky_layer(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+    from astromosaic.astrometry.solve import SolveOptions
+    from astromosaic.geometry.camera import LensIntrinsics
+    from astromosaic.pipeline.alignment import AlignResult
+    from astromosaic.ui import mosaic_job, project_window
+
+    panel_a = ProjectPanel(FileReference.capture(_write_scene(tmp_path / "a.tiff", ground=False)))
+    panel_b = ProjectPanel(
+        FileReference.capture(_write_scene(tmp_path / "b.tiff", ground=True))
+    ).with_role("sky-ground")
+    project = MosaicProject((panel_a, panel_b), workflow="sky-ground")
+    frame = SolvedFrame(0, "unanchored", LensIntrinsics(384, 250, 500.0), (), 10, 10, 0.4, 0.8)
+    solution = AlignmentSolution(
+        project.alignment_sources_key(),
+        (frame,),
+        (
+            PanelPlacement("unanchored", 0, (0.0, 0.0, 0.0), 0.4, 0.8),
+            PanelPlacement("unanchored", 0, (0.0, 0.2, 0.0), 0.4, 0.8),
+        ),
+        "0.1",
+    )
+
+    def fail_ground(*args: object, **kwargs: object) -> object:
+        raise ValueError("no horizon found")
+
+    monkeypatch.setattr(
+        mosaic_job,
+        "align_project",
+        lambda proj, options, budget, context: AlignResult(None, solution, {}),
+    )
+    monkeypatch.setattr(mosaic_job, "align_ground", fail_ground)
+    monkeypatch.setattr(project_window, "load_plate_solve_settings", lambda: SolveOptions())
+
+    window = _window(app, tmp_path)
+    previews: list[str] = []
+    monkeypatch.setattr(window, "_start_preview", lambda: previews.append(window._layer()))
+    try:
+        window._set_project(project, None)
+        _until(window, lambda: window._inspection_job is None)
+        window.layer_box.setCurrentIndex(window.layer_box.findData("composition"))
+        window.align_button.click()
+        _until(window, lambda: window.job is None)
+        assert window.layer_box.currentData() == "sky"
+        assert window.pages.currentIndex() == 1
+        assert previews == ["sky"]
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_align_finishing_while_closing_starts_no_preview(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+    from astromosaic.geometry.camera import LensIntrinsics
+    from astromosaic.pipeline.alignment import AlignResult
+
+    panel_a = ProjectPanel(FileReference.capture(_write_scene(tmp_path / "a.tiff", ground=False)))
+    panel_b = ProjectPanel(FileReference.capture(_write_scene(tmp_path / "b.tiff", ground=False)))
+    project = MosaicProject((panel_a, panel_b))
+    frame = SolvedFrame(0, "unanchored", LensIntrinsics(384, 250, 500.0), (), 10, 10, 0.4, 0.8)
+    solution = AlignmentSolution(
+        project.alignment_sources_key(),
+        (frame,),
+        (
+            PanelPlacement("unanchored", 0, (0.0, 0.0, 0.0), 0.4, 0.8),
+            PanelPlacement("unanchored", 0, (0.0, 0.2, 0.0), 0.4, 0.8),
+        ),
+        "0.1",
+    )
+    window = _window(app, tmp_path)
+    previews: list[int] = []
+    monkeypatch.setattr(window, "_start_preview", lambda: previews.append(1))
+    try:
+        window._set_project(project, None)
+        _until(window, lambda: window._inspection_job is None)
+        window._close_after_job = True
+        job = SimpleNamespace(
+            cancellation_requested=False,
+            cancelled=False,
+            result=AlignResult(None, solution, {}),
+            ground_result=None,
+            ground_error=None,
+            error=None,
+        )
+        window._finish_align(job)  # type: ignore[arg-type]
+        assert previews == []
+        assert window.pages.currentIndex() == 0
+    finally:
+        window._close_after_job = False
+        window._saved = window.project
+        window.close()
