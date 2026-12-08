@@ -665,96 +665,97 @@ def test_layers_fields_hold_the_saved_offset(app, tmp_path: Path) -> None:  # ty
     from dataclasses import replace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QWidget
 
     from astromosaic.alignment.ground_offset import GroundOffset
-    from astromosaic.ui.project_settings import ProjectSettings
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 
     offset = GroundOffset(yaw=1.5, pitch=-2.0, roll=0.25, ev=0.5)
-    parent = QWidget()
-    dialog = ProjectSettings(replace(scene_project(tmp_path), ground_offset=offset), parent)
+    panel = PreviewSettingsPanel()
+    emitted: list[object] = []
+    panel.changed.connect(emitted.append)
+    project = replace(scene_project(tmp_path), ground_offset=offset)
+    panel.set_project(project)
     try:
-        assert dialog.ground_layer.isEnabled()
-        assert [box.value() for box in dialog.ground_angles.values()] == [1.5, -2.0, 0.25]
-        assert dialog.ground_ev.value() == 0.5
-        assert dialog.ground_offset() == offset
-        dialog.ground_angles["yaw"].setValue(-3.25)
-        assert dialog.settings().ground_offset == replace(offset, yaw=-3.25)
+        assert panel.ground_controls.isEnabled()
+        assert [box.value() for box in panel.ground_angles.values()] == [1.5, -2.0, 0.25]
+        assert panel.ground_ev.value() == 0.5
+        assert panel.ground_fields.offset(offset) == offset
+        panel.ground_angles["yaw"].setValue(-3.25)
+        assert emitted[-1].ground_offset == replace(offset, yaw=-3.25)  # type: ignore[attr-defined]
     finally:
-        parent.deleteLater()
+        panel.deleteLater()
 
 
 def test_untouched_layers_fields_keep_the_exact_saved_offset(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
-    """A dragged offset finer than the fields, or an EV beyond them, survives an OK."""
+    """A dragged offset finer than the fields, or an EV beyond them, survives an edit."""
     from dataclasses import replace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QWidget
 
     from astromosaic.alignment.ground_offset import GroundOffset
-    from astromosaic.ui.project_settings import ProjectSettings
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 
     offset = GroundOffset(yaw=1.2345678, pitch=-0.004321, roll=179.996, ev=9.0)
-    parent = QWidget()
-    dialog = ProjectSettings(replace(scene_project(tmp_path), ground_offset=offset), parent)
+    panel = PreviewSettingsPanel()
+    emitted: list[object] = []
+    panel.changed.connect(emitted.append)
+    panel.set_project(replace(scene_project(tmp_path), ground_offset=offset))
     try:
-        assert dialog.ground_offset() == offset
-        dialog.ground_angles["pitch"].setValue(1.25)
-        assert dialog.ground_offset() == replace(offset, pitch=1.25)
+        assert panel.ground_fields.offset(offset) == offset
+        panel.ground_angles["pitch"].setValue(1.25)
+        assert emitted[-1].ground_offset == replace(offset, pitch=1.25)  # type: ignore[attr-defined]
     finally:
-        parent.deleteLater()
+        panel.deleteLater()
 
 
 def test_reset_to_automatic_zeroes_the_fields(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from dataclasses import replace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QWidget
 
     from astromosaic.alignment.ground_offset import GroundOffset
-    from astromosaic.ui.project_settings import ProjectSettings
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 
     project = replace(scene_project(tmp_path), ground_offset=GroundOffset(2.0, 1.0, -1.0, 1.0))
-    parent = QWidget()
-    dialog = ProjectSettings(project, parent)
+    panel = PreviewSettingsPanel()
+    emitted: list[object] = []
+    panel.changed.connect(emitted.append)
+    panel.set_project(project)
     try:
-        dialog.reset_ground.click()
-        assert dialog.ground_offset() == GroundOffset()
-        assert dialog.settings().ground_offset.is_zero
+        panel.reset_ground.click()
+        assert panel.ground_fields.offset(GroundOffset()) == GroundOffset()
+        assert emitted[-1].ground_offset.is_zero  # type: ignore[attr-defined]
     finally:
-        parent.deleteLater()
+        panel.deleteLater()
 
 
 def test_layers_group_disabled_without_a_ground_solution(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from dataclasses import replace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QWidget
 
-    from astromosaic.ui.project_settings import ProjectSettings
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 
     project = scene_project(tmp_path)
-    parent = QWidget()
+    panel = PreviewSettingsPanel()
     try:
         for edited in (
             replace(project, ground_solution=None),
             replace(project, workflow="simple", ground_solution=None),
         ):
-            dialog = ProjectSettings(edited, parent)
-            assert not dialog.ground_layer.isEnabled()
-            assert dialog.settings().ground_offset == edited.ground_offset
+            panel.set_project(edited)
+            assert not panel.ground_controls.isEnabled()
+            assert panel.ground_fields.offset(edited.ground_offset) == edited.ground_offset
     finally:
-        parent.deleteLater()
+        panel.deleteLater()
 
 
 def test_typing_an_offset_creates_one_history_step_and_requests_a_preview(  # type: ignore[no-untyped-def]
     app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from composition_scene import scene_project
-    from PySide6.QtCore import QTimer
 
     from astromosaic.alignment.ground_offset import GroundOffset
-    from astromosaic.ui.project_settings import ProjectSettings
 
     window = _window(app, tmp_path)
     try:
@@ -764,24 +765,12 @@ def test_typing_an_offset_creates_one_history_step_and_requests_a_preview(  # ty
         steps = window._history.steps
         previews: list[int] = []
         monkeypatch.setattr(window, "_start_preview", lambda: previews.append(1))
-
-        def type_offset() -> None:
-            dialog = app.activeModalWidget()
-            assert isinstance(dialog, ProjectSettings)
-            try:
-                dialog.ground_angles["pitch"].setValue(1.25)
-                dialog.ground_ev.setValue(-0.5)
-                dialog.accept()
-            finally:  # a failure here must not leave the modal dialog open
-                if dialog.isVisible():
-                    dialog.reject()
-
-        QTimer.singleShot(0, type_offset)
-        window.settings_button.click()
-        assert window.project.ground_offset == GroundOffset(pitch=1.25, ev=-0.5)
+        window.preview_settings.ground_angles["pitch"].setValue(1.25)
+        assert window.project.ground_offset == GroundOffset(pitch=1.25)
         assert window._history.steps == steps + 1
         assert window.undo_action.text() == "&Undo Adjust ground layer"
-        assert previews
+        _until(window, lambda: bool(previews))
+        assert previews == [1]
         window.undo_action.trigger()
         assert window.project == before
     finally:

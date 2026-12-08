@@ -140,14 +140,6 @@ def test_desktop_decimal_input_uses_its_locale(
         updated = mosaic.settings()
         assert updated.render.scale_arcsec == 1.5 and updated.render.rotation_deg == 2.25
         assert updated.refinement is not None and updated.refinement.max_shift_px == 2.75
-        # The tonal terms follow Standard brightness, the default.
-        assert mosaic.photo_gradient.isEnabled()
-        mosaic.photo_gradient.setChecked(False)
-        updated = mosaic.settings()
-        assert updated.photo_settings.gradient is False and updated.photo_settings.vignetting
-        mosaic.photo_brightness.setCurrentIndex(mosaic.photo_brightness.findData("off"))
-        assert not mosaic.photo_gradient.isEnabled()
-        mosaic.photo_brightness.setCurrentIndex(mosaic.photo_brightness.findData("standard"))
         manifest = tmp_path / "localized.astromosaic"
         save_project(manifest, updated)
         assert load_project(manifest) == updated
@@ -475,21 +467,26 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
             dialog = app.activeModalWidget()
             assert isinstance(dialog, ProjectSettings)
             dialog.photo_profile.mode.setCurrentIndex(dialog.photo_profile.mode.findData("srgb"))
-            dialog.photo_exposure.setCurrentIndex(dialog.photo_exposure.findData("manual"))
-            dialog.photo_brightness.setCurrentIndex(dialog.photo_brightness.findData("standard"))
             dialog.accept()
 
         QTimer.singleShot(0, set_photo_options)
         window.settings_button.click()
+        profiled = window.project
+        assert profiled.photo_settings == PhotoSettings(PhotoProfile("srgb"), "metadata", "standard")
+        assert profiled.render == cropped_project.render
+        assert profiled.frame_locks == cropped_project.frame_locks
+        assert window.undo_action.text() == "&Undo Change Mosaic Settings"
+        wait_for_live_preview()
+        window.preview_settings.photo_exposure.setCurrentIndex(
+            window.preview_settings.photo_exposure.findData("manual")
+        )
         changed = window.project
         assert changed.photo_settings == PhotoSettings(PhotoProfile("srgb"), "manual", "standard")
-        assert changed.render == cropped_project.render
-        assert changed.frame_locks == cropped_project.frame_locks
-        assert window.undo_action.text() == "&Undo Change Mosaic Settings"
+        assert window.undo_action.text() == "&Undo Change Light Settings"
         wait_for_live_preview()
         assert window.start_button.text() == "Export Photo Mosaic…"
         window.undo_action.trigger()
-        assert window.project == cropped_project
+        assert window.project == profiled
         wait_for_live_preview()
         window.redo_action.trigger()
         assert window.project == changed

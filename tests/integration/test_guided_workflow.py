@@ -539,3 +539,33 @@ def test_simple_mode_stays_on_sky(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert window.layer_box.currentData() == "sky"
     finally:
         _close(app, window)
+
+
+def test_no_placed_ground_keeps_sky_layer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
+
+    app = _app(monkeypatch)
+    sky = ProjectPanel(FileReference.capture(_write_sky_fits(tmp_path / "a.fits")))
+    ground = ProjectPanel(FileReference.capture(_write_ground_tiff(tmp_path / "g.tiff"))).with_role(
+        "ground"
+    )
+    project = MosaicProject((sky, ground), workflow="sky-ground")
+    solution = GroundSolution(
+        project.ground_sources_key(),
+        (
+            GroundPlacement("unplaced", reason="sky panel"),
+            GroundPlacement("unplaced", reason="no overlap"),
+        ),
+        (),
+        None,
+        "0.0.0",
+    )
+    project = MosaicProject((sky, ground), workflow="sky-ground", ground_solution=solution)
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(project, None)
+        _until(window, lambda: window._inspection_job is None)
+        assert window._layer() == "sky"
+        assert window.layer_box.currentData() == "sky"
+    finally:
+        _close(app, window)

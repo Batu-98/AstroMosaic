@@ -122,6 +122,7 @@ from astromosaic.ui.plate_solve_settings import (
     load_plate_solve_settings,
     save_plate_solve_settings,
 )
+from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 from astromosaic.ui.preview_state import PreviewSelection, PreviewState
 from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectSettings
 from astromosaic.ui.role_colors import ROLE_COLORS, ROLE_LABELS
@@ -138,6 +139,8 @@ from astromosaic.ui.workspace_settings import (
 
 _PROJECT_FILTER = "AstroMosaic project (*.astromosaic)"
 _GPU_ACCELERATION_SETTING = "preview/gpuAcceleration"
+_PROJECTION_KEEPS_GRID_SETTING = "preview/projectionKeepsGrid"
+_PREVIEW_SETTINGS_PANEL_SETTING = "view/previewSettingsPanel"
 _PANELS, _PREVIEW = range(2)
 _PANEL_SUFFIXES = frozenset((".fits", ".fit", ".fts", ".tif", ".tiff", ".xisf"))
 _Button = QMessageBox.StandardButton
@@ -252,6 +255,11 @@ class ProjectWindow(QMainWindow):
         self._close_after_job = False
         self._pending_grid: RenderSpec | None = None  # a sky drag waiting for a preview to stop
         self._pending_ground: GroundOffset | None = None  # a ground drag waiting likewise
+        self._pending_settings_preview = False
+        self._settings_preview_timer = QTimer(self)
+        self._settings_preview_timer.setSingleShot(True)
+        self._settings_preview_timer.setInterval(400)
+        self._settings_preview_timer.timeout.connect(self._trigger_settings_preview)
         self.resize(1140, 780)
         self.setMinimumWidth(630)
         self.setAcceptDrops(True)
@@ -297,6 +305,12 @@ class ProjectWindow(QMainWindow):
         self.focus_mode_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
         self.focus_mode_action.setEnabled(False)
         self.focus_mode_action.toggled.connect(self._set_preview_focus_mode)
+        self.preview_settings_action = view_menu.addAction("Preview Settings Panel")
+        self.preview_settings_action.setCheckable(True)
+        self.preview_settings_action.setChecked(
+            bool(self._preferences.value(_PREVIEW_SETTINGS_PANEL_SETTING, True, type=bool))
+        )
+        self.preview_settings_action.toggled.connect(self._toggle_preview_settings_panel)
         view_menu.addAction("Reset Workspace", self._reset_workspace)
         panel_menu = self.menuBar().addMenu("&Panel")
         self.check_foreground = panel_menu.addAction("Check Foreground", self._check_foreground)
@@ -575,7 +589,18 @@ class ProjectWindow(QMainWindow):
         self.cancel_crop_button.clicked.connect(self._restore_crop_preview)
         crop_row.addWidget(self.cancel_crop_button)
         preview_layout.addWidget(self.crop_controls)
-        preview_layout.addWidget(self.viewport, 1)
+        preview_body = QHBoxLayout()
+        preview_body.setContentsMargins(0, 0, 0, 0)
+        preview_body.setSpacing(8)
+        preview_body.addWidget(self.viewport, 1)
+        self.preview_settings = PreviewSettingsPanel(self._preferences, preview)
+        self.preview_settings.set_projection_keeps_grid(self._projection_keeps_grid_preference())
+        self.preview_settings.changed.connect(self._preview_settings_changed)
+        self.preview_settings.mosaic_settings_requested.connect(self._settings)
+        self.preview_settings.export_requested.connect(self._start)
+        preview_body.addWidget(self.preview_settings)
+        self._sync_preview_settings_visibility()
+        preview_layout.addLayout(preview_body, 1)
         self.pages.addWidget(preview)
         self.navigation.itemSelectionChanged.connect(self._switch_workspace)
         self._workspace_focus: dict[int, QWidget] = {}
@@ -827,6 +852,7 @@ class ProjectWindow(QMainWindow):
     def _refresh(self, selected: int = -1) -> None:
         self.viewport.set_guides(self.project.guides)
         self.viewport.set_ground_offset(self.project.ground_offset)
+        self.preview_settings.set_project(self.project)
         self._refresh_mode()
         self.viewport.set_outline_colors(
             {panel.source.path: ROLE_COLORS[panel.role] for panel in self.project.panels}
@@ -1182,6 +1208,8 @@ class ProjectWindow(QMainWindow):
         photo = self._photo_preview_ready()
         self.start_button.setText("Export Photo Mosaic…" if photo else "Export Mosaic…")
         self.start_button.setEnabled(idle and ready)
+        self.preview_settings.export_button.setText(self.start_button.text())
+        self.preview_settings.export_button.setEnabled(self.start_button.isEnabled())
         self.scientific_export.setEnabled(idle and ready and layer == "sky")
         self.preview_button.setEnabled(idle and ready)
         self.plate_solve_action.setEnabled(idle and sky)
@@ -1364,6 +1392,8 @@ class ProjectWindow(QMainWindow):
 
     def _set_project(self, project: MosaicProject, path: Path | None) -> None:
         self._preview_timer.stop()
+        self._settings_preview_timer.stop()
+        self._pending_settings_preview = False
         self._live_ready = self._live_pending = False
         self._clear_preview()
         self._solved_panels = ()
@@ -1826,10 +1856,12 @@ class ProjectWindow(QMainWindow):
         layers = self._available_layers()
         current_items = tuple(self.layer_box.itemData(i) for i in range(self.layer_box.count()))
         selected = self._layer()
+        ground_solution = self.project.current_ground_solution()
         prefer_composition = (
             not self._layer_chosen
             and self.project.workflow == "sky-ground"
-            and self.project.current_ground_solution() is not None
+            and ground_solution is not None
+            and any(panel.status == "placed" for panel in ground_solution.panels)
         )
         target = "composition" if prefer_composition else (selected if selected in layers else "sky")
         if current_items != layers or self.layer_box.currentData() != target:
@@ -1970,32 +2002,105 @@ class ProjectWindow(QMainWindow):
             suggested_rotation=overview.suggested_rotation if overview is not None else None,
             level=overview.level if overview is not None else None,
             input_metadata=", ".join(sorted(inputs)),
+            projection_keeps_grid=self._projection_keeps_grid_preference(),
         )
         try:
             while dialog.exec():
                 try:
-                    previous = self.project
                     settings = dialog.settings()
                 except (OSError, ValueError, OverflowError) as error:
                     self._error("Invalid mosaic settings", error)
                     continue
-                ground_only = settings != previous and settings == replace(
-                    previous, ground_offset=settings.ground_offset
-                )
-                label = "Adjust ground layer" if ground_only else "Change Mosaic Settings"
-                self._commit_project(settings, label)
+                keeps_grid = dialog.projection_keeps_grid.isChecked()
+                self._preferences.setValue(_PROJECTION_KEEPS_GRID_SETTING, keeps_grid)
+                self.preview_settings.set_projection_keeps_grid(keeps_grid)
+                self._commit_project(settings, "Change Mosaic Settings")
                 self._refresh(self.panels.currentIndex().row())
-                summary = "Ground layer adjusted." if ground_only else "Mosaic settings applied."
-                if (
-                    settings.ground_offset != previous.ground_offset
-                    and self._layer() != "sky"
-                    and not self._is_running()
-                ):
-                    self._start_preview()
-                self._report_operation(summary)
+                self._report_operation("Mosaic settings applied.")
                 break
         finally:
             dialog.deleteLater()
+
+    def _projection_keeps_grid_preference(self) -> bool:
+        return bool(self._preferences.value(_PROJECTION_KEEPS_GRID_SETTING, True, type=bool))
+
+    @Slot(bool)
+    def _toggle_preview_settings_panel(self, visible: bool) -> None:
+        self._preferences.setValue(_PREVIEW_SETTINGS_PANEL_SETTING, visible)
+        self._sync_preview_settings_visibility()
+
+    def _sync_preview_settings_visibility(self) -> None:
+        visible = (
+            self.preview_settings_action.isChecked()
+            and not self.focus_mode_action.isChecked()
+        )
+        self.preview_settings.setVisible(visible)
+
+    def _can_start_settings_preview(self, had_preview: bool) -> bool:
+        if (
+            self._close_after_job
+            or not self.project.panels
+            or self._preview_state.crop is not None
+        ):
+            return False
+        if had_preview:
+            return True
+        alignment = self.project.current_alignment()
+        if alignment is not None and any(panel.status != "unplaced" for panel in alignment.panels):
+            return True
+        return self._inspected_panels is self.project.panels and self._references_ready(
+            self._layer(), self._sky_band()
+        )
+
+    @Slot(object)
+    def _preview_settings_changed(self, project: MosaicProject) -> None:
+        if (
+            self._close_after_job
+            or self._preview_state.crop is not None
+            or (self._is_running() and not isinstance(self.job, PreviewJob))
+        ):
+            self.preview_settings.set_project(self.project)
+            return
+        previous = self.project
+        if (
+            project.render != previous.render
+            or project.auto_frame_preview != previous.auto_frame_preview
+        ):
+            label = "Change Projection"
+        elif project.photo_settings != previous.photo_settings:
+            label = "Change Light Settings"
+        elif project.ground_offset != previous.ground_offset:
+            label = "Adjust ground layer"
+        else:
+            return
+        had_preview = (
+            self._preview_state.current(self._preview_selection()) is not None
+            or self.viewport.frame is not None
+        )
+        if not self._commit_project(project, label):
+            self.preview_settings.set_project(self.project)
+            return
+        self._refresh(self.panels.currentIndex().row())
+        self._preview_timer.stop()
+        self._live_pending = False
+        if self._can_start_settings_preview(had_preview):
+            self._settings_preview_timer.start()
+
+    @Slot()
+    def _trigger_settings_preview(self) -> None:
+        if (
+            self._close_after_job
+            or self._preview_state.crop is not None
+            or not self.project.panels
+        ):
+            return
+        if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
+            self._pending_settings_preview = True
+            self._cancel()
+            return
+        if self._is_running():
+            return
+        self._start_preview()
 
     def _gpu_acceleration_preference(self) -> bool:
         return bool(self._preferences.value(_GPU_ACCELERATION_SETTING, True, type=bool))
@@ -2873,6 +2978,7 @@ class ProjectWindow(QMainWindow):
             or (focused is not None and self.command_dock.isAncestorOf(focused))
         )
         self.exit_focus_button.setVisible(active)
+        self._sync_preview_settings_visibility()
         self._sync_command_display()
         if restore_focus and not self._focus_workspace():
             self.navigation.setFocus()
@@ -2974,6 +3080,12 @@ class ProjectWindow(QMainWindow):
         self.viewport.resolution_box.setEnabled(can_edit)
         self._editor.setEnabled(can_edit)
         self.settings_button.setEnabled(can_edit)
+        self.preview_settings.setEnabled(
+            not self.command_panel.is_running
+            and self._preview_state.crop is None
+            and (self.job is None or isinstance(self.job, PreviewJob))
+        )
+        self.preview_settings.settings_button.setEnabled(can_edit)
         self._layer_controls()
         self.command_panel.set_available(self.job is None and self._preview_state.crop is None)
         self._refresh_history_actions()
@@ -3025,6 +3137,14 @@ class ProjectWindow(QMainWindow):
         ):
             offset, self._pending_ground = self._pending_ground, None
             self._apply_dragged_ground(offset)
+            return
+        if (
+            self._pending_settings_preview
+            and isinstance(job, PreviewJob)
+            and not self._close_after_job
+        ):
+            self._pending_settings_preview = False
+            self._start_preview()
             return
         if self._job_revision != self._revision:
             if isinstance(job, PlateSolveJob):
@@ -3467,6 +3587,7 @@ class ProjectWindow(QMainWindow):
         ):
             self._close_after_job = True
             self._preview_timer.stop()
+            self._settings_preview_timer.stop()
             self._adaptive_timer.stop()
             self._detail_timer.stop()
             self._cancel()
@@ -3481,6 +3602,7 @@ class ProjectWindow(QMainWindow):
             event.ignore()
         elif self._confirm_discard():
             self._preview_timer.stop()
+            self._settings_preview_timer.stop()
             self._adaptive_timer.stop()
             self._detail_timer.stop()
             self._solve_timer.stop()

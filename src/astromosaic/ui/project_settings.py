@@ -22,20 +22,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.core import Region
 from astromosaic.core.masks import ForegroundTag
 from astromosaic.geometry import SkyProjection
 from astromosaic.photometry.background import BackgroundMode
 from astromosaic.photometry.photo_settings import (
-    BRIGHTNESS_LABELS,
-    EXPOSURE_LABELS,
     PROFILE_LABELS,
-    BrightnessMode,
-    ExposureMode,
     PhotoProfile,
-    PhotoSettings,
     ProfileMode,
 )
 from astromosaic.pipeline.framing import FrameLock, SkyPose
@@ -158,38 +152,26 @@ class ProjectSettings(_SettingsDialog):
         suggested_rotation: float | None = None,
         input_metadata: str = "",
         level: SkyPose | None = None,
+        projection_keeps_grid: bool = True,
     ) -> None:
         super().__init__("Mosaic settings", parent, tab="Sky Grid")
         self.project = project
         self.visible_grid = spec = preview_grid or project.render
         self.auto_frame = QCheckBox("Auto Frame")
         self.auto_frame.setChecked(project.auto_frame_preview)
-        self.form.addRow(self.auto_frame)
+        self.projection_keeps_grid = QCheckBox("Keep center and scale when the projection changes")
+        self.projection_keeps_grid.setChecked(projection_keeps_grid)
+        self.projection_keeps_grid.setToolTip(
+            "When Auto Frame is off, changing the projection in the preview panel keeps the "
+            "current center, scale and size; clear this to turn Auto Frame back on."
+        )
+        framing_row = QHBoxLayout()
+        framing_row.addWidget(self.auto_frame)
+        framing_row.addWidget(self.projection_keeps_grid)
+        framing_row.addStretch(1)
+        self.form.addRow(framing_row)
         self.ra = self.field("Right ascension (°)", spec.center[0])
         self.dec = self.field("Declination (°)", spec.center[1])
-        self.projection = QComboBox()
-        for label, code in (
-            ("TAN (Gnomonic)", "TAN"),
-            ("ZEA (Zenithal equal area)", "ZEA"),
-            ("STG (Stereographic)", "STG"),
-            ("CAR (Equirectangular)", "CAR"),
-            ("CEA (Cylindrical equal area)", "CEA"),
-            ("MER (Mercator)", "MER"),
-            ("Panini (no FITS WCS)", "PANINI"),
-        ):
-            self.projection.addItem(label, code)
-        self.projection.setToolTip(
-            "Rotation turns the image plane for TAN, ZEA and STG and turns the sky about "
-            "the center for the cylindrical CAR, CEA and MER grids and for Panini. "
-            "Panini exports carry no celestial WCS."
-        )
-        self.projection.setCurrentIndex(self.projection.findData(spec.projection))
-        self.form.addRow("Sky projection", self.projection)
-        self.panini_distance = self.field("Panini distance", spec.panini_distance)
-        self.panini_distance.setToolTip(
-            "0 is rectilinear and 1 the classic Panini; other values from 0 to 4 give the "
-            "vedutismo family. Used by Panini grids only."
-        )
         self.output_width = self.field("Width (px)", spec.size[0])
         self.output_height = self.field("Height (px)", spec.size[1])
         self.scale = self.field("Pixel scale (arcsec/px)", spec.scale_arcsec)
@@ -260,105 +242,7 @@ class ProjectSettings(_SettingsDialog):
         self.photo_profile = _PhotoProfileFields(
             photo, self, project.photo_settings.profile, inherit=False
         )
-        self.photo_exposure = QComboBox()
-        for choice, label in EXPOSURE_LABELS.items():
-            self.photo_exposure.addItem(label, choice)
-        self.photo_exposure.setCurrentIndex(self.photo_exposure.findData(project.photo_settings.exposure))
-        self.photo_exposure.setToolTip("Enter manual EV per panel in Panel Settings.")
-        photo.addRow("Exposure", self.photo_exposure)
-        self.photo_brightness = QComboBox()
-        for brightness, label in BRIGHTNESS_LABELS.items():
-            self.photo_brightness.addItem(label, brightness)
-        self.photo_brightness.setCurrentIndex(
-            self.photo_brightness.findData(project.photo_settings.brightness)
-        )
-        photo.addRow("Brightness matching", self.photo_brightness)
-        self.photo_vignetting = QCheckBox("Vignetting")
-        self.photo_vignetting.setChecked(project.photo_settings.vignetting)
-        self.photo_vignetting.setToolTip("Fit the lens falloff toward the frame corners.")
-        self.photo_gradient = QCheckBox("Sky gradient")
-        self.photo_gradient.setChecked(project.photo_settings.gradient)
-        self.photo_gradient.setToolTip("Fit a sky brightness slope across each panel.")
-        terms = QHBoxLayout()
-        terms.addWidget(self.photo_vignetting)
-        terms.addWidget(self.photo_gradient)
-        terms.addStretch(1)
-        photo.addRow("Standard terms", terms)
-        self.photo_brightness.currentIndexChanged.connect(self._update_tonal_terms)
-        self._update_tonal_terms()
-        self._add_ground_layer()
         self.buttons()
-
-    def _add_ground_layer(self) -> None:
-        """The Layers tab: the ground layer's offset from its automatic placement (S4)."""
-        form = self.tab_form("Layers")
-        page = form.parentWidget()
-        assert page is not None
-        self.ground_layer: QWidget = page
-        offset = self.project.ground_offset
-        self.ground_angles: dict[str, QDoubleSpinBox] = {}
-        # Saved value and the rounded value its field shows: an untouched field keeps the
-        # saved value, so a finer dragged angle or an EV beyond the field survives an OK.
-        self._ground_kept: dict[str, tuple[float, float]] = {}
-        for name, tip in (
-            ("Yaw", "Moves the ground right (positive) or left."),
-            ("Pitch", "Moves the ground up (positive) or down."),
-            ("Roll", "Turns the ground counterclockwise (positive) or clockwise."),
-        ):
-            box = self._ground_box(-180.0, 180.0, "°", tip)
-            box.setWrapping(True)
-            box.setAccessibleName(f"Ground {name.lower()}")
-            box.setValue(getattr(offset, name.lower()))
-            form.addRow(f"Ground {name.lower()}", box)
-            self.ground_angles[name.lower()] = box
-            self._ground_kept[name.lower()] = (getattr(offset, name.lower()), box.value())
-        self.ground_ev = self._ground_box(-6.0, 6.0, " EV", "Brightens or darkens the ground layer.")
-        self.ground_ev.setAccessibleName("Ground exposure")
-        self.ground_ev.setValue(offset.ev)
-        self._ground_kept["ev"] = (offset.ev, self.ground_ev.value())
-        form.addRow("Ground exposure", self.ground_ev)
-        self.reset_ground = QPushButton("Reset to automatic")
-        self.reset_ground.setToolTip("Return the ground to its automatic placement and exposure.")
-        self.reset_ground.clicked.connect(self._reset_ground)
-        form.addRow(self.reset_ground)
-        available = (
-            self.project.workflow == "sky-ground"
-            and self.project.current_ground_solution() is not None
-        )
-        self.ground_layer.setEnabled(available)
-        if not available:
-            note = QLabel("Run Align in Sky + Ground mode to place the ground layer.")
-            note.setWordWrap(True)
-            form.addRow(note)
-
-    def _ground_box(self, low: float, high: float, suffix: str, tip: str) -> QDoubleSpinBox:
-        box = QDoubleSpinBox()
-        box.setLocale(self.locale())
-        box.setRange(low, high)
-        box.setDecimals(2)
-        box.setSingleStep(0.01)
-        box.setSuffix(suffix)
-        box.setToolTip(tip)
-        return box
-
-    def _reset_ground(self) -> None:
-        for box in (*self.ground_angles.values(), self.ground_ev):
-            box.setValue(0.0)
-        self._ground_kept = dict.fromkeys(self._ground_kept, (0.0, 0.0))
-
-    def ground_offset(self) -> GroundOffset:
-        """The offset in the Layers fields; the saved one when the fields are unavailable."""
-        if not self.ground_layer.isEnabled():
-            return self.project.ground_offset
-        boxes = {**self.ground_angles, "ev": self.ground_ev}
-
-        def value(name: str) -> float:
-            saved, shown = self._ground_kept[name]
-            typed = boxes[name].value()
-            return saved if typed == shown else typed
-
-        typed = GroundOffset(value("yaw"), value("pitch"), value("roll"), value("ev"))
-        return self.project.ground_offset if typed == self.project.ground_offset else typed.normalized()
 
     def _add_view_angles(self) -> None:
         """Yaw, pitch and roll from the panorama's level pose, kept in step with the grid."""
@@ -393,11 +277,10 @@ class ProjectSettings(_SettingsDialog):
         self._syncing = False
         for edit in (self.ra, self.dec, self.rotation):
             edit.textChanged.connect(self._grid_edited)
-        self.projection.currentIndexChanged.connect(self._grid_edited)
         self._grid_edited()
 
     def _projection_code(self) -> SkyProjection:
-        return cast(SkyProjection, self.projection.currentData())
+        return self.visible_grid.projection
 
     def set_view_angles(self, angles: ViewAngles) -> None:
         self._syncing = True
@@ -439,12 +322,6 @@ class ProjectSettings(_SettingsDialog):
         finally:
             self._syncing = False
 
-    def _update_tonal_terms(self) -> None:
-        # The terms belong to the joint tonal solve, which Standard brightness runs.
-        standard = self.photo_brightness.currentData() == "standard"
-        self.photo_vignetting.setEnabled(standard)
-        self.photo_gradient.setEnabled(standard)
-
     def _update_locks(self, auto_frame: bool) -> None:
         for lock in self.locks.values():
             lock.setEnabled(auto_frame)
@@ -457,7 +334,6 @@ class ProjectSettings(_SettingsDialog):
                 raise ValueError("Enter four comma-separated crop coordinates.")
             crop = Region(*(int(field) for field in fields))
         previous = self.project.render
-        projection = cast(SkyProjection, self.projection.currentData())
         entered = replace(
             previous,
             center=(self.decimal(self.ra), self.decimal(self.dec)),
@@ -465,13 +341,13 @@ class ProjectSettings(_SettingsDialog):
             scale_arcsec=self.decimal(self.scale),
             rotation_deg=self.decimal(self.rotation),
             crop=crop,
-            projection=projection,
-            panini_distance=self.decimal(self.panini_distance),
         )
         auto_frame = self.auto_frame.isChecked()
         locks: set[FrameLock] = {field for field, box in self.locks.items() if box.isChecked()}
+        editable_fields: tuple[FrameLock, ...] = ("center", "size", "scale", "crop")
         entered_fields = {
-            field for field in self.locks
+            field
+            for field in editable_fields
             if getattr(entered, field if field != "scale" else "scale_arcsec")
             != getattr(self.visible_grid, field if field != "scale" else "scale_arcsec")
         }
@@ -482,7 +358,7 @@ class ProjectSettings(_SettingsDialog):
             spec = replace(
                 previous,
                 center=entered.center if "center" in locks else previous.center,
-                projection=entered.projection if "projection" in locks else previous.projection,
+                projection=previous.projection,
                 size=entered.size if "size" in locks or "crop" in locks else previous.size,
                 scale_arcsec=entered.scale_arcsec if "scale" in locks else previous.scale_arcsec,
                 crop=entered.crop if "crop" in locks else previous.crop,
@@ -514,14 +390,7 @@ class ProjectSettings(_SettingsDialog):
             filter_name=self.filter.text().strip() or None,
             assume_surface_brightness=self.assume.isChecked(),
             refinement=refinement,
-            photo_settings=PhotoSettings(
-                profile,
-                cast(ExposureMode, self.photo_exposure.currentData()),
-                cast(BrightnessMode, self.photo_brightness.currentData()),
-                self.photo_vignetting.isChecked(),
-                self.photo_gradient.isChecked(),
-            ),
-            ground_offset=self.ground_offset(),
+            photo_settings=replace(self.project.photo_settings, profile=profile),
         )
         project.validate()
         return project
