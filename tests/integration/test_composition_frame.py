@@ -33,3 +33,20 @@ def test_composition_sky_set_uses_the_project_framing(
         pass
     assert seen["auto_frame"] is auto
     assert seen["frame_locks"] == frozenset({"scale"})
+
+
+def test_automatic_grid_fits_native_scale_in_a_relative_frame(tmp_path: Path) -> None:
+    project = scene_project(tmp_path)  # unanchored alignment, saved scale 412 arcsec/px
+    native = project_module._layer_sets
+    with native(project, JobContext()) as (sky, _, _):
+        saved_scale = sky.spec.scale_arcsec
+    auto = replace(
+        project, auto_frame_preview=True, render=replace(project.render, scale_arcsec=2.0)
+    )
+    with native(auto, JobContext()) as (sky, _, _):
+        fitted = sky.spec.scale_arcsec
+    assert saved_scale == 412.0
+    assert fitted > 100.0  # the native scale, not the 2 arcsec/px project default
+    locked = replace(auto, frame_locks=frozenset({"scale"}))
+    with native(locked, JobContext()) as (sky, _, _):
+        assert sky.spec.scale_arcsec == 2.0
