@@ -519,7 +519,8 @@ Requested by the owner on 2026-12-07; design approved the same day. R6 is split 
 
 ### R6b — Manual control points and lens groups
 
-- **Scope:** sky and ground control-point editor on the sphere model (recovery of unlinked and *Ground unplaced* panels); lens group editor. Own design after R6a.
+- **Design:** [R6b control points and lens groups](superpowers/specs/2026-12-09-r6b-control-points-design.md) · [ADR-0042](adr/0042-manual-control-points.md)
+- **Scope:** sky and ground control-point editor on the sphere model (recovery of unlinked and *Ground unplaced* panels); lens group editor.
 - **Acceptance:** A panel made unlinkable on purpose (mask reduced) can be recovered with ≤ 3 manual star pairs. Undo/redo covers the new edits.
 
 ### R7 — Nightscape acceptance and beta handoff

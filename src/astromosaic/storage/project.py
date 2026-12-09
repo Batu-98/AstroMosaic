@@ -19,6 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.control_points import ControlPair
 from astromosaic.alignment.ground_offset import (
     GroundOffset,
     apply_offset,
@@ -134,6 +135,9 @@ _WORKFLOW_SCHEMA_VERSION = 16
 _GROUND_SCHEMA_VERSION = 17
 # The user's offset of the ground layer (S4).
 _GROUND_OFFSET_SCHEMA_VERSION = 18
+# Manual control points and lens group names (R6b).
+_CONTROL_SCHEMA_VERSION = 19
+_MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
 _WORKFLOWS: tuple[Workflow, ...] = ("simple", "sky-ground")
@@ -141,6 +145,21 @@ _MASK_STATES: tuple[MaskState, ...] = ("auto", "review", "edited")
 _MAX_GUIDES = 200
 _MAX_MANIFEST_BYTES = 4 * 1024**2
 type Layer = Literal["sky", "composition", "ground"]
+
+
+def validate_lens_group(name: str | None) -> None:
+    if name is None:
+        return
+    if (
+        not isinstance(name, str)
+        or not 1 <= len(name) <= _MAX_LENS_GROUP
+        or not name.isprintable()
+        or name.strip() != name
+    ):
+        raise ValueError(
+            f"A lens group name has 1 to {_MAX_LENS_GROUP} printable characters "
+            "without leading or trailing spaces."
+        )
 type _GroundInputs = tuple[tuple[int, SourceMask], ...]
 
 
@@ -188,8 +207,10 @@ class ProjectPanel:
     photo_profile: PhotoProfile | None = None
     photo_ev: float = 0.0
     mask_state: MaskState | None = None  # None: no automatic state (edited or legacy)
+    lens_group: str | None = None  # panels with a name link only within that name (R6b)
 
     def __post_init__(self) -> None:
+        validate_lens_group(self.lens_group)
         if self.mask_state is not None and self.mask_state not in _MASK_STATES:
             raise ValueError("Unknown sky mask state.")
         if self.sky_mask is not None and self.source_mask is not None:
@@ -287,6 +308,7 @@ class MosaicProject:
     workflow: Workflow = "simple"
     ground_solution: GroundSolution | None = None
     ground_offset: GroundOffset = GroundOffset()
+    control_pairs: tuple[ControlPair, ...] = ()
     load_notes: tuple[str, ...] = field(default=(), compare=False)
 
     def validate(self) -> None:
@@ -301,6 +323,10 @@ class MosaicProject:
             raise ValueError(f"A project keeps at most {_MAX_GUIDES} guides.")
         if any(not isfinite(panel.weight) or panel.weight <= 0 for panel in self.panels):
             raise ValueError("Panel weights must be positive and finite.")
+        for pair in self.control_pairs:
+            pair.validate(len(self.panels))
+        if len({pair.key for pair in self.control_pairs}) != len(self.control_pairs):
+            raise ValueError("A panel pair has more than one control point set per layer.")
 
     def foreground_inputs(self) -> _GroundInputs:
         return tuple(
@@ -1454,6 +1480,8 @@ def save_project(
     offset = project.ground_offset
     if not offset.is_zero:
         schema_version = _GROUND_OFFSET_SCHEMA_VERSION
+    if project.control_pairs or any(panel.lens_group is not None for panel in project.panels):
+        schema_version = _CONTROL_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1487,6 +1515,9 @@ def save_project(
             }
         } if not offset.is_zero else {}),
         **({
+            "control_pairs": [pair.to_json() for pair in project.control_pairs]
+        } if project.control_pairs else {}),
+        **({
             "guides": [
                 {"axis": guide.axis, "position": guide.position} for guide in project.guides
             ]
@@ -1508,6 +1539,7 @@ def save_project(
                 ),
                 **({"photo_ev": panel.photo_ev} if panel.photo_ev else {}),
                 **({"mask_state": panel.mask_state} if panel.mask_state is not None else {}),
+                **({"lens_group": panel.lens_group} if panel.lens_group is not None else {}),
                 **(
                     {"band_override": panel.band_override}
                     if schema_version >= _BAND_SCHEMA_VERSION
@@ -1734,6 +1766,9 @@ def _decode_panel(value: object, directory: Path, schema_version: int) -> Projec
         raise ValueError("Sky mask states require project manifest version 16.")
     if mask_state is not None and mask_state not in _MASK_STATES:
         raise ValueError("Unknown sky mask state.")
+    lens_group = record.get("lens_group")
+    if lens_group is not None and schema_version < _CONTROL_SCHEMA_VERSION:
+        raise ValueError("Lens group names require project manifest version 19.")
 
     def optical_value(key: str) -> float | None:
         value = optics.get(key)
@@ -1757,6 +1792,7 @@ def _decode_panel(value: object, directory: Path, schema_version: int) -> Projec
         _decode_profile(record["photo_profile"], directory) if "photo_profile" in record else None,
         _number(record.get("photo_ev", 0.0)),
         mask_state,
+        lens_group,
     )
 
 
@@ -1768,7 +1804,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _GROUND_OFFSET_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _CONTROL_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -1794,6 +1830,11 @@ def load_project(path: Path) -> MosaicProject:
             raise ValueError("A ground solution requires project manifest version 17.")
         if "ground_offset" in data and schema_version < _GROUND_OFFSET_SCHEMA_VERSION:
             raise ValueError("A ground offset requires project manifest version 18.")
+        if "control_pairs" in data and schema_version < _CONTROL_SCHEMA_VERSION:
+            raise ValueError("Control points require project manifest version 19.")
+        control = data.get("control_pairs", [])
+        if not isinstance(control, list):
+            raise ValueError("Expected a control pair list.")
         has_legacy_2d = (
             data.get("foreground") is not None or data.get("composition") is not None
         )
@@ -1831,6 +1872,7 @@ def load_project(path: Path) -> MosaicProject:
                 if "ground_solution" in data else None
             ),
             ground_offset=_decode_ground_offset(data.get("ground_offset")),
+            control_pairs=tuple(ControlPair.from_json(item) for item in control),
             load_notes=load_notes,
         )
         project.validate()

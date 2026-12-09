@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from astromosaic.alignment.control_points import reindexed
 from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import read_solution_diagnostics
@@ -1735,8 +1736,14 @@ class ProjectWindow(QMainWindow):
     def _remove(self) -> None:
         index = self.panels.currentIndex().row()
         panels = self.project.panels
+        kept = [other for other in range(len(panels)) if other != index]
         self._commit_project(
-            replace(self.project, panels=panels[:index] + panels[index + 1 :]), "Remove Panel"
+            replace(
+                self.project,
+                panels=panels[:index] + panels[index + 1 :],
+                control_pairs=reindexed(self.project.control_pairs, kept),
+            ),
+            "Remove Panel",
         )
         self._refresh(index)
         self._report_operation(f"Removed {panels[index].source.path.name}.")
