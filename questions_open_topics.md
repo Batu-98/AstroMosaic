@@ -46,13 +46,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-005 - Application licensing and distribution model
 
-- **Status / priority:** Investigating / P1
-- **Opened / updated:** 2026-11-15 / 2026-12-08
+- **Status / priority:** Closed / P1
+- **Opened / updated:** 2026-11-15 / 2026-12-09
 - **Affected phase:** Public source publication and Windows binary distribution.
 - **Impact and evidence:** AstroMosaic source uses `GPL-3.0-only`. The portable builder collects wheel notices, the CPython runtime license, upstream supplements for selected dependencies and the native file inventory. The local 6E candidate recorded 223 desktop and 178 CLI native files and the exact source and binary archive hashes. [License decision](docs/adr/0009-gpl-v3-application-license.md) · [Windows release preparation](docs/windows-release.md) · [6E candidate evidence](docs/phase-6.md#local-windows-lifecycle-and-package-results)
 - **Current assumption:** Publish the source on GitHub. Keep portable ZIP builds local until the remaining binary distribution review passes. Obtain external ASTAP binaries, solver catalogs and archive FITS references from upstream.
 - **Progress** 2026-12-08. A review of the local beta 45 bundles found that OpenCV is now a main dependency and shipped the LGPL FFmpeg video plugin. The builder now removes that plugin and excludes `tkinter` with Tcl/Tk. The owner decided to keep the Visual C++ runtime DLLs app-local in the ZIPs under the owner's Visual Studio license. `THIRD_PARTY_NOTICES.md` now lists those files and links the LGPL Qt sources. A public build must come from a pushed tag; the beta 45 commit is not yet on GitHub.
 - **Next action / responsibility:** Match the binary inventory, including Little CMS 2.20.0 in the locked imagecodecs wheel, to the exact corresponding sources. Confirm Microsoft runtime redistribution terms before publishing Windows downloads. Before adopting the optional 7C wheel for distribution, review the pinned OpenCV and FFmpeg native contents, corresponding sources and notices, and verify that exact package on clean Windows. [7C wheel inventory](docs/phase-7.md#7c-real-observation-results) · [8C Windows probe](docs/phase-8.md#color-patches-and-profile-assignment)
+- **Resolution (2026-12-09, lead decision under the owner's delegation):** The locked imagecodecs 2026.11.11 Windows wheel ships 68 upstream license texts in `imagecodecs/licenses/`, including `LICENSE-lcms2` (Little CMS, MIT); none of its bundled libraries is GPL or LGPL, so the preserved wheel notices satisfy them and no corresponding-source offer is needed. The remaining LGPL code is Qt and PySide6/Shiboken 6.12.0, dynamically linked, with source links in `THIRD_PARTY_NOTICES.md`; the Qt software OpenGL DLL is Mesa (MIT) and LLVM (permissive). The FFmpeg plugin and Tcl/Tk are removed. The Visual C++ runtime ships app-local under the owner's decision of 2026-12-08. The application's corresponding source is the source ZIP attached to the same GitHub release (GPLv3 §6). The 0.1.0 release candidate (`7931fff`) has these notices. The optional 7C OpenCV wheel item no longer applies: OpenCV is a main dependency whose only LGPL part, the FFmpeg plugin, is removed.
 - **Closure condition:** Record the applicable notices, matching source and redistribution terms for publicly distributed artifacts. Keep separately obtained data subject to its upstream terms.
 
 ### Q-008 - Linux and macOS support
@@ -804,9 +805,10 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-064 - Packaged desktop check drives the removed 2D foreground workflow
 
-- **Status / priority** Open; medium
+- **Status / priority** Closed; medium
 - **Opened / updated** 2026-12-09
 - **Affected workflow** Windows beta handoff: [`packaging/check-windows-desktop.py`](packaging/check-windows-desktop.py).
 - **Problem:** Since `58d564f` (Phase 3E 2D foreground workflow removed from the desktop) the check fails on import (`CompositionSettings`) and still drives Align Foreground, Propose Placement, Composition Settings and the `foreground` layer. It also predates the R6a guided Align and one-step export dialog. Beta 46 could not run it; the check passed CPU and OpenGL on `12db722` with the beta 46 packaging files and the same `poetry.lock` instead.
-- **Next action:** Run the rewritten check (branch `claude/project-thread-4yblov`) on the next beta, CPU and OpenGL, then close.
+- **Resolution (2026-12-09):** Closed. The rewritten check passed on the frozen 0.1.0 release candidate (`7931fff`) on CPU and OpenGL on the owner workstation.
+- **Former next action:** Run the rewritten check (branch `claude/project-thread-4yblov`) on the next beta, CPU and OpenGL, then close.
 - **Progress (2026-12-09):** The check now drives the R6 desktop (Simple and Sky + Ground projects, guided Align with the real ground stage, preview side panel, one-step export dialog with alpha, command panel). `--in-process` runs it from source; it passed on CPU offscreen (Linux, source). Not yet run against a frozen bundle or on OpenGL.
