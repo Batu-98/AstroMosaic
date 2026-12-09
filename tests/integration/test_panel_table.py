@@ -157,7 +157,7 @@ def test_panel_grid_edits_and_appearance(
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtGui import QAction, QFont, QFontDatabase, QPalette
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLineEdit
+    from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
 
     from astromosaic.ui.panel_table import COLUMNS
     from astromosaic.ui.project_window import ProjectWindow
@@ -200,13 +200,25 @@ def test_panel_grid_edits_and_appearance(
         window.resize(800, 650)
         app.processEvents()
         assert table.font().pointSizeF() == app.font().pointSizeF() == system_font_size
-        assert window.plate_solve_button.font().pointSizeF() == system_font_size
+        assert window.align_button.font().pointSizeF() == system_font_size
+        more_menu = window.plate_solve_action.parent()
+        assert isinstance(more_menu, QMenu)
+        assert more_menu.font().pointSizeF() == system_font_size
         assert table.rowHeight(0) >= table.fontMetrics().height() + 8
         if system_font_size == 9:
             assert table.rowHeight(0) < 32
         assert table.viewport().height() >= table.rowHeight(0)
         critical_columns = (
-            "Panel", "Role", "Mask", "Sky", "WCS", "Solve result", "Alignment", "Weight", "Band"
+            "Panel",
+            "Status",
+            "Role",
+            "Mask",
+            "Sky",
+            "WCS",
+            "Solve result",
+            "Alignment",
+            "Weight",
+            "Band",
         )
         assert COLUMNS[: len(critical_columns)] == critical_columns
         header = table.horizontalHeader()
@@ -229,7 +241,7 @@ def test_panel_grid_edits_and_appearance(
         QTest.keyClick(previous, Qt.Key.Key_Tab)
         assert app.focusWidget() is table
         QTest.keyClick(table, Qt.Key.Key_Right)
-        assert table.currentIndex() == table.cell(0, "Role")
+        assert table.currentIndex() == table.cell(0, "Status")
         assert table.cell(0, "WCS").data() == "Missing"
         assert table.cell(0, "Camera").data() == "Nikon Z 6II"
         pitch = table.cell(0, "Pixel size (µm)")

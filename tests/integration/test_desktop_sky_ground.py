@@ -263,8 +263,8 @@ def test_mask_cell_shows_the_preview_and_opens_the_editor(app, tmp_path: Path) -
 
 
 def test_mask_cell_tints_a_whole_sky_panel_blue_and_a_ground_panel_green(
-    app, tmp_path: Path
-) -> None:  # type: ignore[no-untyped-def]
+    app: Any, tmp_path: Path
+) -> None:
     from PySide6.QtCore import Qt
 
     def center_color(window) -> tuple[int, int, int]:  # type: ignore[no-untyped-def]
@@ -323,8 +323,8 @@ def test_accepting_an_unchanged_auto_mask_marks_it_edited(app, tmp_path: Path) -
 
 
 def test_mode_switch_names_manual_sky_panels_and_automatic_role_estimates_them(
-    app, tmp_path: Path
-) -> None:  # type: ignore[no-untyped-def]
+    app: Any, tmp_path: Path
+) -> None:
     window = _window(app, tmp_path)
     try:
         mixed = ProjectPanel(
@@ -461,6 +461,7 @@ def test_align_runs_the_ground_stage_in_sky_ground_mode(  # type: ignore[no-unty
     from astromosaic.pipeline.alignment import AlignResult
     from astromosaic.pipeline.ground_align import GroundAlignResult
     from astromosaic.ui import mosaic_job
+    from astromosaic.ui.project_window import ProjectWindow
 
     stages: list[str] = []
 
@@ -483,6 +484,8 @@ def test_align_runs_the_ground_stage_in_sky_ground_mode(  # type: ignore[no-unty
 
     monkeypatch.setattr(mosaic_job, "align_project", fake_sky)
     monkeypatch.setattr(mosaic_job, "align_ground", fake_ground)
+    preview_calls: list[int] = []
+    monkeypatch.setattr(ProjectWindow, "_start_preview", lambda self: preview_calls.append(1))
     window = _window(app, tmp_path)
     try:
         project = _three_panel_project(tmp_path)
@@ -490,6 +493,7 @@ def test_align_runs_the_ground_stage_in_sky_ground_mode(  # type: ignore[no-unty
         _until(window, lambda: window.job is None and window._inspection_job is None)
         window.align_button.click()
         _until(window, lambda: window.job is None and bool(stages))
+        assert preview_calls == [1]
         assert stages == ["sky", "ground"]
         assert window.project.current_ground_solution() is not None
         assert _ground_cells(window) == ["—", "Ground placed", "Ground unplaced"]
@@ -632,8 +636,8 @@ def test_export_dialog_alpha_option_only_for_composition(app, tmp_path: Path) ->
     composition = ExportRequest(project, "composition", None).review(JobContext())
     sky = ExportRequest(project, "sky", None).review(JobContext())
     assert composition.alpha and not sky.alpha
-    with_option = ExportReview(composition, None)  # type: ignore[arg-type]
-    without = ExportReview(sky, None)  # type: ignore[arg-type]
+    with_option = ExportReview(composition, None)
+    without = ExportReview(sky, None)
     try:
         assert with_option.alpha_box is not None and not with_option.write_alpha
         with_option.alpha_box.setChecked(True)
@@ -651,8 +655,13 @@ def test_mosaic_job_writes_the_alpha_beside_the_composition(tmp_path: Path) -> N
     from astromosaic.ui.mosaic_job import MosaicJob
 
     output, alpha = tmp_path / "c.tif", tmp_path / "c-alpha.tif"
-    job = MosaicJob(scene_project(tmp_path), output, None, "composition",  # type: ignore[arg-type]
-                    alpha_destination=alpha)
+    job = MosaicJob(
+        scene_project(tmp_path),
+        output,
+        None,  # type: ignore[arg-type]
+        "composition",
+        alpha_destination=alpha,
+    )
     job.perform(JobContext())
     assert output.exists() and alpha.exists()
 
@@ -661,96 +670,97 @@ def test_layers_fields_hold_the_saved_offset(app, tmp_path: Path) -> None:  # ty
     from dataclasses import replace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QWidget
 
     from astromosaic.alignment.ground_offset import GroundOffset
-    from astromosaic.ui.project_settings import ProjectSettings
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 
     offset = GroundOffset(yaw=1.5, pitch=-2.0, roll=0.25, ev=0.5)
-    parent = QWidget()
-    dialog = ProjectSettings(replace(scene_project(tmp_path), ground_offset=offset), parent)
+    panel = PreviewSettingsPanel()
+    emitted: list[object] = []
+    panel.changed.connect(emitted.append)
+    project = replace(scene_project(tmp_path), ground_offset=offset)
+    panel.set_project(project)
     try:
-        assert dialog.ground_layer.isEnabled()
-        assert [box.value() for box in dialog.ground_angles.values()] == [1.5, -2.0, 0.25]
-        assert dialog.ground_ev.value() == 0.5
-        assert dialog.ground_offset() == offset
-        dialog.ground_angles["yaw"].setValue(-3.25)
-        assert dialog.settings().ground_offset == replace(offset, yaw=-3.25)
+        assert panel.ground_controls.isEnabled()
+        assert [box.value() for box in panel.ground_angles.values()] == [1.5, -2.0, 0.25]
+        assert panel.ground_ev.value() == 0.5
+        assert panel.ground_fields.offset(offset) == offset
+        panel.ground_angles["yaw"].setValue(-3.25)
+        assert emitted[-1].ground_offset == replace(offset, yaw=-3.25)  # type: ignore[attr-defined]
     finally:
-        parent.deleteLater()
+        panel.deleteLater()
 
 
 def test_untouched_layers_fields_keep_the_exact_saved_offset(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
-    """A dragged offset finer than the fields, or an EV beyond them, survives an OK."""
+    """A dragged offset finer than the fields, or an EV beyond them, survives an edit."""
     from dataclasses import replace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QWidget
 
     from astromosaic.alignment.ground_offset import GroundOffset
-    from astromosaic.ui.project_settings import ProjectSettings
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 
     offset = GroundOffset(yaw=1.2345678, pitch=-0.004321, roll=179.996, ev=9.0)
-    parent = QWidget()
-    dialog = ProjectSettings(replace(scene_project(tmp_path), ground_offset=offset), parent)
+    panel = PreviewSettingsPanel()
+    emitted: list[object] = []
+    panel.changed.connect(emitted.append)
+    panel.set_project(replace(scene_project(tmp_path), ground_offset=offset))
     try:
-        assert dialog.ground_offset() == offset
-        dialog.ground_angles["pitch"].setValue(1.25)
-        assert dialog.ground_offset() == replace(offset, pitch=1.25)
+        assert panel.ground_fields.offset(offset) == offset
+        panel.ground_angles["pitch"].setValue(1.25)
+        assert emitted[-1].ground_offset == replace(offset, pitch=1.25)  # type: ignore[attr-defined]
     finally:
-        parent.deleteLater()
+        panel.deleteLater()
 
 
 def test_reset_to_automatic_zeroes_the_fields(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from dataclasses import replace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QWidget
 
     from astromosaic.alignment.ground_offset import GroundOffset
-    from astromosaic.ui.project_settings import ProjectSettings
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 
     project = replace(scene_project(tmp_path), ground_offset=GroundOffset(2.0, 1.0, -1.0, 1.0))
-    parent = QWidget()
-    dialog = ProjectSettings(project, parent)
+    panel = PreviewSettingsPanel()
+    emitted: list[object] = []
+    panel.changed.connect(emitted.append)
+    panel.set_project(project)
     try:
-        dialog.reset_ground.click()
-        assert dialog.ground_offset() == GroundOffset()
-        assert dialog.settings().ground_offset.is_zero
+        panel.reset_ground.click()
+        assert panel.ground_fields.offset(GroundOffset()) == GroundOffset()
+        assert emitted[-1].ground_offset.is_zero  # type: ignore[attr-defined]
     finally:
-        parent.deleteLater()
+        panel.deleteLater()
 
 
 def test_layers_group_disabled_without_a_ground_solution(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from dataclasses import replace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QWidget
 
-    from astromosaic.ui.project_settings import ProjectSettings
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 
     project = scene_project(tmp_path)
-    parent = QWidget()
+    panel = PreviewSettingsPanel()
     try:
         for edited in (
             replace(project, ground_solution=None),
             replace(project, workflow="simple", ground_solution=None),
         ):
-            dialog = ProjectSettings(edited, parent)
-            assert not dialog.ground_layer.isEnabled()
-            assert dialog.settings().ground_offset == edited.ground_offset
+            panel.set_project(edited)
+            assert not panel.ground_controls.isEnabled()
+            assert panel.ground_fields.offset(edited.ground_offset) == edited.ground_offset
     finally:
-        parent.deleteLater()
+        panel.deleteLater()
 
 
 def test_typing_an_offset_creates_one_history_step_and_requests_a_preview(  # type: ignore[no-untyped-def]
     app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from composition_scene import scene_project
-    from PySide6.QtCore import QTimer
 
     from astromosaic.alignment.ground_offset import GroundOffset
-    from astromosaic.ui.project_settings import ProjectSettings
 
     window = _window(app, tmp_path)
     try:
@@ -760,24 +770,12 @@ def test_typing_an_offset_creates_one_history_step_and_requests_a_preview(  # ty
         steps = window._history.steps
         previews: list[int] = []
         monkeypatch.setattr(window, "_start_preview", lambda: previews.append(1))
-
-        def type_offset() -> None:
-            dialog = app.activeModalWidget()
-            assert isinstance(dialog, ProjectSettings)
-            try:
-                dialog.ground_angles["pitch"].setValue(1.25)
-                dialog.ground_ev.setValue(-0.5)
-                dialog.accept()
-            finally:  # a failure here must not leave the modal dialog open
-                if dialog.isVisible():
-                    dialog.reject()
-
-        QTimer.singleShot(0, type_offset)
-        window.settings_button.click()
-        assert window.project.ground_offset == GroundOffset(pitch=1.25, ev=-0.5)
+        window.preview_settings.ground_angles["pitch"].setValue(1.25)
+        assert window.project.ground_offset == GroundOffset(pitch=1.25)
         assert window._history.steps == steps + 1
         assert window.undo_action.text() == "&Undo Adjust ground layer"
-        assert previews
+        _until(window, lambda: bool(previews))
+        assert previews == [1]
         window.undo_action.trigger()
         assert window.project == before
     finally:
@@ -840,9 +838,9 @@ def test_existing_alpha_file_is_refused_before_the_export_starts(  # type: ignor
     from types import SimpleNamespace
 
     from composition_scene import scene_project
-    from PySide6.QtWidgets import QFileDialog
 
     from astromosaic.core.job import JobContext
+    from astromosaic.ui.export_review import ExportReview
 
     window = _window(app, tmp_path)
     try:
@@ -854,21 +852,23 @@ def test_existing_alpha_file_is_refused_before_the_export_starts(  # type: ignor
         assert description.alpha
         taken = tmp_path / "c-alpha.tif"
         taken.write_bytes(b"kept")
+        errors: list[str] = []
 
-        def confirm(shown):  # type: ignore[no-untyped-def]
-            window._export_alpha = True
-            return shown.formats[0]
+        def confirm(dialog: ExportReview) -> int:
+            assert dialog.alpha_box is not None
+            dialog.alpha_box.setChecked(True)
+            dialog.destination_edit.setText(str(tmp_path / "c.tif"))
+            dialog.accept()
+            errors.append(dialog.error_label.text())
+            return dialog.result()
 
-        monkeypatch.setattr(window, "_confirm_export_review", confirm)
-        monkeypatch.setattr(
-            QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "c.tif"), "")
-        )
+        monkeypatch.setattr(ExportReview, "exec", confirm)
         launched: list[object] = []
         monkeypatch.setattr(window, "_launch_job", lambda *a, **k: launched.append(a))
         job = SimpleNamespace(cancellation_requested=False, result=description, request=request)
         window._finish_export_review(job)
         assert not launched
-        assert "c-alpha.tif" in window.status.text()
+        assert errors and "c-alpha.tif" in errors[0]
         assert taken.read_bytes() == b"kept"
     finally:
         window._saved = window.project
@@ -885,9 +885,7 @@ def test_composition_of_srgb_panels_exports_as_a_photo(  # type: ignore[no-untyp
     from astromosaic.core.job import JobContext
 
     write = tifffile.imwrite
-    monkeypatch.setattr(
-        tifffile, "imwrite", lambda *a, **k: write(*a, iccprofile=srgb_icc(), **k)
-    )
+    monkeypatch.setattr(tifffile, "imwrite", lambda *a, **k: write(*a, iccprofile=srgb_icc(), **k))
     project = scene_project(tmp_path, photo=True)  # sRGB-tagged panels, as camera TIFFs are
     monkeypatch.setattr(tifffile, "imwrite", write)
     window = _window(app, tmp_path)
@@ -908,5 +906,108 @@ def test_composition_of_srgb_panels_exports_as_a_photo(  # type: ignore[no-untyp
         assert destination.exists(), window.status.text()
         assert tifffile.imread(destination).shape[-1] == 4
     finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_failed_ground_stage_with_usable_sky_previews_the_sky_layer(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.alignment.graph import PanelGraph
+    from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+    from astromosaic.astrometry.solve import SolveOptions
+    from astromosaic.geometry.camera import LensIntrinsics
+    from astromosaic.pipeline.alignment import AlignResult
+    from astromosaic.ui import mosaic_job, project_window
+
+    panel_a = ProjectPanel(FileReference.capture(_write_scene(tmp_path / "a.tiff", ground=False)))
+    panel_b = ProjectPanel(
+        FileReference.capture(_write_scene(tmp_path / "b.tiff", ground=True))
+    ).with_role("sky-ground")
+    project = MosaicProject((panel_a, panel_b), workflow="sky-ground")
+    frame = SolvedFrame(0, "unanchored", LensIntrinsics(384, 250, 500.0), (), 10, 10, 0.4, 0.8)
+    solution = AlignmentSolution(
+        project.alignment_sources_key(),
+        (frame,),
+        (
+            PanelPlacement("unanchored", 0, (0.0, 0.0, 0.0), 0.4, 0.8),
+            PanelPlacement("unanchored", 0, (0.0, 0.2, 0.0), 0.4, 0.8),
+        ),
+        "0.1",
+    )
+
+    def fail_ground(*args: object, **kwargs: object) -> object:
+        raise ValueError("no horizon found")
+
+    monkeypatch.setattr(
+        mosaic_job,
+        "align_project",
+        lambda proj, options, budget, context: AlignResult(
+            PanelGraph((), (), (), 0.0, 0.0), solution, {}
+        ),
+    )
+    monkeypatch.setattr(mosaic_job, "align_ground", fail_ground)
+    monkeypatch.setattr(project_window, "load_plate_solve_settings", lambda: SolveOptions())
+
+    window = _window(app, tmp_path)
+    previews: list[str] = []
+    monkeypatch.setattr(window, "_start_preview", lambda: previews.append(window._layer()))
+    try:
+        window._set_project(project, None)
+        _until(window, lambda: window._inspection_job is None)
+        window.layer_box.setCurrentIndex(window.layer_box.findData("composition"))
+        window.align_button.click()
+        _until(window, lambda: window.job is None)
+        assert window.layer_box.currentData() == "sky"
+        assert window.pages.currentIndex() == 1
+        assert previews == ["sky"]
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_align_finishing_while_closing_starts_no_preview(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from astromosaic.alignment.graph import PanelGraph
+    from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+    from astromosaic.geometry.camera import LensIntrinsics
+    from astromosaic.pipeline.alignment import AlignResult
+
+    panel_a = ProjectPanel(FileReference.capture(_write_scene(tmp_path / "a.tiff", ground=False)))
+    panel_b = ProjectPanel(FileReference.capture(_write_scene(tmp_path / "b.tiff", ground=False)))
+    project = MosaicProject((panel_a, panel_b))
+    frame = SolvedFrame(0, "unanchored", LensIntrinsics(384, 250, 500.0), (), 10, 10, 0.4, 0.8)
+    solution = AlignmentSolution(
+        project.alignment_sources_key(),
+        (frame,),
+        (
+            PanelPlacement("unanchored", 0, (0.0, 0.0, 0.0), 0.4, 0.8),
+            PanelPlacement("unanchored", 0, (0.0, 0.2, 0.0), 0.4, 0.8),
+        ),
+        "0.1",
+    )
+    window = _window(app, tmp_path)
+    previews: list[int] = []
+    monkeypatch.setattr(window, "_start_preview", lambda: previews.append(1))
+    try:
+        window._set_project(project, None)
+        _until(window, lambda: window._inspection_job is None)
+        window._close_after_job = True
+        job = SimpleNamespace(
+            cancellation_requested=False,
+            cancelled=False,
+            result=AlignResult(PanelGraph((), (), (), 0.0, 0.0), solution, {}),
+            ground_result=None,
+            ground_error=None,
+            error=None,
+        )
+        window._finish_align(job)
+        assert previews == []
+        assert window.pages.currentIndex() == 0
+    finally:
+        window._close_after_job = False
         window._saved = window.project
         window.close()

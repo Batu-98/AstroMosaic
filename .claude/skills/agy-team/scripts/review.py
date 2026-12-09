@@ -2,7 +2,7 @@
 
 Usage:
     .venv\\Scripts\\python.exe .claude/skills/agy-team/scripts/review.py [paths ...] [--brief brief.md]
-        [--base HEAD] [--model gemini-4-neon-medium] [--timeout 600s]
+        [--base HEAD] [--model gemini-4-neon-high] [--timeout 600s]
 
 With no paths it reviews every tracked change against --base plus untracked
 files. The diff is written to .claude/skills/agy-team/runs/ and the reviewer (read-only,
@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 ROOT = HERE.parents[3]
 RUNS = SKILL / "runs"
-DEFAULT_MODEL = "gemini-4-neon-medium"
+DEFAULT_MODEL = "gemini-4-neon-high"
 
 
 def git(*args: str) -> str:
@@ -40,6 +40,72 @@ def git(*args: str) -> str:
         errors="replace",
     )
     return result.stdout
+
+
+VERIFY_PREFIXES = (
+    ".venv\\Scripts\\python.exe -m pytest ",
+    ".venv/Scripts/python.exe -m pytest ",
+    ".venv\\Scripts\\ruff.exe ",
+    ".venv/Scripts/ruff.exe ",
+    ".venv\\Scripts\\mypy.exe ",
+    ".venv/Scripts/mypy.exe ",
+)
+MAX_VERIFY = 4
+VERIFY_TIMEOUT_S = 600
+VERIFY_TAIL_LINES = 60
+
+
+def _call_agy(prompt: str, model: str, timeout: str, conversation: str | None = None) -> dict:
+    command = [
+        "agy", "-p", prompt, "--model", model, "--mode", "plan",
+        "--print-timeout", timeout, "--disable-slash-commands", "--output-format", "json",
+    ]
+    if conversation:
+        command += ["--conversation", conversation]
+    result = subprocess.run(
+        command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        data = {"response": result.stdout}
+    data["_stderr"] = result.stderr
+    return data
+
+
+def verify_requests(response: str) -> list[str]:
+    """Backticked commands under a VERIFY: line, limited to read-only test and lint tools."""
+    commands: list[str] = []
+    active = False
+    for line in response.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("VERIFY:"):
+            active = True
+            stripped = stripped.removeprefix("VERIFY:").strip()
+        if not active or "`" not in stripped:
+            continue
+        command = stripped.split("`")[1].strip()
+        unsafe = any(mark in command for mark in ("&", "|", ";", ">", "<"))
+        if command.startswith(VERIFY_PREFIXES) and not unsafe and command not in commands:
+            commands.append(command)
+    return commands[:MAX_VERIFY]
+
+
+def run_verification(command: str) -> tuple[str, int, str]:
+    proc = subprocess.Popen(
+        command, cwd=ROOT, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    try:
+        output, _ = proc.communicate(timeout=VERIFY_TIMEOUT_S)
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False
+        )
+        output, code = f"timed out after {VERIFY_TIMEOUT_S}s", -1
+    tail = "\n".join((output or "").strip().splitlines()[-VERIFY_TAIL_LINES:])
+    return command, code, tail
 
 
 def build_diff(paths: list[str], base: str) -> str:
@@ -76,42 +142,37 @@ def review(
         f"{rules}\n\n---\n\nDiff file to review: `{diff_path.relative_to(ROOT).as_posix()}`"
         f"\n\n{brief_part}"
     )
-    result = subprocess.run(
-        [
-            "agy",
-            "-p",
-            prompt,
-            "--model",
-            model,
-            "--mode",
-            "plan",
-            "--print-timeout",
-            timeout,
-            "--disable-slash-commands",
-            "--output-format",
-            "json",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        data = {"response": result.stdout}
+    data = _call_agy(prompt, model, timeout)
+    conversation = data.get("conversation_id")
     response = data.get("response", "")
     if tracker:
         tracker.add_usage("reviewer", data)
+    transcript = [f"{prompt}\n\n=== response ===\n{response}\n{data.get('_stderr', '')}"]
+
+    requests = verify_requests(response)
+    if requests and "VERDICT:" not in response and conversation:
+        if tracker:
+            tracker.stage("review-verify")
+        results = [run_verification(command) for command in requests]
+        follow_up = (
+            "Here are the outputs of the commands you asked for. Give the final report block now"
+            " (no more VERIFY requests).\n\n"
+            + "\n\n".join(
+                f"$ {command}\nexit={code}\n{output}" for command, code, output in results
+            )
+        )
+        data = _call_agy(follow_up, model, timeout, conversation)
+        response = data.get("response", "")
+        if tracker:
+            tracker.add_usage("reviewer", data)
+        transcript.append(f"=== verification ===\n{follow_up}\n\n=== response ===\n{response}")
+
     log_path = RUNS / f"review-{stamp}.log"
-    log_path.write_text(
-        f"{prompt}\n\n=== response ===\n{response}\n{result.stderr}", encoding="utf-8"
-    )
+    log_path.write_text("\n\n".join(transcript), encoding="utf-8")
 
     index = response.rfind("VERDICT:")
     if index < 0:
-        tail = "\n".join((response or result.stderr).strip().splitlines()[-15:])
+        tail = "\n".join((response or data.get("_stderr", "")).strip().splitlines()[-15:])
         return f"VERDICT: error (no report block)\n{tail}", log_path
     return response[index:].strip().strip("`").strip(), log_path
 

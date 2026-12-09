@@ -509,10 +509,20 @@ Requested by the owner on 2026-12-04, design approved on 2026-12-05.
   - Use: fine-tune the MIT U²-Net sky model once a few hundred samples exist; use it only as a second opinion on *Review* panels. Decide the redistribution under Q-005 before shipping a model.
 - **Effect on other stages:** R6 no longer carries the foreground layer or the horizon feather. R5b seams apply within each layer.
 
-### R6 — Workflow and manual control points
+### R6a — Guided workflow
 
-- **Scope:** Create mosaic flow; Align view; lens group editor; status badges; sky and ground control-point editor; CLI parity for the full flow (`astromosaic mosaic` with a project file). The foreground layer and the horizon feather moved to [SG](#sg--sky-and-ground-layers-s1s5).
-- **Acceptance:** The default flow from Add panels to export takes ≤ 5 actions on Test1 and `panaroma1`. A panel made unlinkable on purpose (mask reduced) can be recovered with ≤ 3 manual star pairs. CLI and desktop produce matching outputs. Undo/redo covers the new edits.
+Requested by the owner on 2026-12-07; design approved the same day. R6 is split into R6a and R6b.
+
+- **Design:** [R6a guided workflow](superpowers/specs/2026-12-07-r6a-guided-workflow-design.md) · [Implementation plan](superpowers/plans/2026-12-07-r6a-guided-workflow.md) · [ADR-0041](adr/0041-shared-workflow-state.md)
+- **Scope:** automatic plate solve after import when focal length and pixel size are known; a missing-information dialog grouped by camera; Align highlighted as the next step; the preview opens on *Composition* in Sky + Ground and builds after Align; a preview side panel with projection, light and ground settings that refreshes automatically; one export dialog that exports what the preview shows; a panel status column naming the next step; CLI `project create` without a typed grid, `project set-optics` and `astromosaic mosaic <project>` running the whole flow. The foreground layer and the horizon feather moved to [SG](#sg--sky-and-ground-layers-s1s5).
+- **Acceptance:** From Add Panels to an exported photo takes ≤ 5 actions on `pano16-denoise`, Test1 and `panaroma1`. Align reuses the automatic solves (anchor method `wcs-sidecar`). CLI and desktop produce matching outputs. Undo/redo covers the new edits.
+
+### R6b — Manual control points and lens groups
+
+- **Design:** [R6b control points and lens groups](superpowers/specs/2026-12-09-r6b-control-points-design.md) · [ADR-0042](adr/0042-manual-control-points.md)
+- **Scope:** sky and ground control-point editor on the sphere model (recovery of unlinked and *Ground unplaced* panels); lens group editor.
+- **Acceptance:** A panel made unlinkable on purpose (mask reduced) can be recovered with ≤ 3 manual star pairs. Undo/redo covers the new edits.
+- **Status (2026-12-09):** Implemented on branch `claude/project-thread-po4skt` (from `r6a`): control pairs and lens groups in manifest version 19, sky and ground recovery in Align, CLI `set-control-points`, `control-points`, `set-lens-group`, desktop *Control Points…* and *Lens Groups…* with undo. Synthetic acceptance passes (three star pairs recover a rejected link within 0.05°). The real-data check on `pano16-denoise` runs with R7 on the owner workstation.
 
 ### R7 — Nightscape acceptance and beta handoff
 

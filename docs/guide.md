@@ -9,7 +9,10 @@ AstroMosaic assembles calibrated, integrated, linear astrophotography panels int
 - Import and export monochrome FITS, as well as mono and RGB linear TIFF and uncompressed XISF. Sky exports store float32 samples, world coordinate system (WCS) metadata, and coverage in one file. [FITS and TIFF workflow](adr/0006-dual-fits-and-tiff-workflow.md) · [XISF interchange](phase-5a.md)
 - Reuse validated WCS or plate solve offline with local ASTAP or Gaia catalogs. Refine relative alignment and brightness for mono panels.
 - Build sky mosaics on a TAN or ZEA grid and preview or export individual filter bands on the same grid.
-- Save projects and relink moved panels. Edit sky masks, stitch the foreground separately, and preview or export either layer or a visual composition in the desktop app.
+- Build nightscape mosaics in **Sky + Ground** mode: automatic sky masks, star links for the sky, ground links for the foreground, and one composition with a sky and a ground layer. [Sky and ground layers](core_base_update.md#sg--sky-and-ground-layers-s1s5)
+- A guided flow from **Add Panels** to export, and the same flow in one CLI command (`astromosaic mosaic <project>`). [Guided workflow](core_base_update.md#r6a--guided-workflow)
+- Manual control points recover a panel that Align leaves unlinked, and lens groups decide which panels share a lens. [Control points and lens groups](#control-points-and-lens-groups)
+- Save projects and relink moved panels. Edit sky masks and preview or export the sky, ground or composition layer.
 
 ## Quick Start
 
@@ -23,7 +26,24 @@ poetry sync --only main -E desktop
 poetry run python -m astromosaic.ui
 ```
 
-For a sky preview, use **Add Panels** and **Plate Solve** in **Panels**, then switch to **Preview** and choose **Build Preview**. The preview area shows the next step while it is empty. **Auto Frame** starts on in a new desktop project. Use **Use Preview Grid** to adopt a fitted sky grid for export, or set a grid in **Mosaic Settings**. Use the layer selector for sky, foreground, or composition. The **Layers** menu contains foreground alignment and composition controls. [Sky workflow](phase-3c.md#desktop-workflow) · [Mixed-panel workflow](phase-3e.md#desktop-workflow)
+#### Nightscape flow in five actions
+
+1. **Add Panels** (or drop the files on the window). AstroMosaic checks each panel for ground, switches to **Sky + Ground** when it finds some, estimates the sky masks and plate solves the sky panels whose focal length and pixel size are known. If optics or the ASTAP setup are missing, one dialog asks for them per camera.
+2. **Align** (highlighted when it is the next step). It links the sky panels by their stars and the ground panels by shared features, then opens **Preview** on the **Composition** layer.
+3. Adjust the look in the preview side panel: projection, exposure and brightness, and the ground offset and EV. The preview refreshes by itself.
+4. **Export**, then **Export** in the dialog after choosing the format and path.
+
+The panel table's **Status** column names each panel's next step. Use **Edit Sky Mask** from the panel's context menu when a horizon needs correction. Camera TIFFs without a brightness unit tag need a photo profile first (**Mosaic Settings → Photo**, or `project set-photo --photo-profile linear-srgb`).
+
+#### Control points and lens groups
+
+When Align leaves a sky panel unlinked or a ground panel *Ground unplaced*, select the panel and choose **More → Control Points…**. Pick the neighboring panel and the layer, then click the same star (sky) or the same ground feature in the left and the right view. Two or three sky pairs spread across the overlap are enough; ground needs at least three. The wheel zooms and a right-drag pans. Run **Align** again: the pair is linked from the points, and the Align report marks it *manual*. A point that disagrees with the others rejects the pair instead of distorting the mosaic. An automatic link always wins over control points. [Design](superpowers/specs/2026-12-09-r6b-control-points-design.md)
+
+**More → Lens Groups…** names each panel's lens group. Panels with the same name link as one lens; an empty name keeps the automatic grouping by image size and focal length. Use it when two lenses share a sensor size and similar EXIF focal lengths, or when one lens reports different focal lengths.
+
+Both editors create one undoable project edit, saved in the project (manifest version 19).
+
+For a sky preview, use **Add Panels** and **Plate Solve** in **Panels**, then switch to **Preview** and choose **Build Preview**. The preview area shows the next step while it is empty. **Auto Frame** starts on in a new desktop project. Use **Use Preview Grid** to adopt a fitted sky grid for export, or set a grid in **Mosaic Settings**. Use the layer selector for sky, composition or ground in **Sky + Ground** mode. [Sky workflow](phase-3c.md#desktop-workflow)
 
 Enter decimal values in desktop settings and panel cells using your system decimal separator, such as `1,5` in Turkish or `1.5` in English. Leave out digit grouping separators. The desktop crop field still uses commas between its four integer coordinates. CLI arguments and project files use a decimal point.
 
@@ -41,7 +61,7 @@ The desktop uses the system text size. Panel rows grow when the system font need
 
 Enable **Panel Outlines** on a sky preview to see projected detector boundaries. Selecting inside an outline highlights the corresponding panel. **Show in Panels** reveals the selected row, and **Clear Filters** reveals rows hidden by the current filters. The outlines describe detector geometry. The mosaic coverage display shows valid samples and mask holes.
 
-Desktop export opens a review before the file dialog. Check the effective grid, dimensions, crop, file format and coverage there. Photo TIFF review also shows the profile and tone, and composition review identifies the layer contribution raster. Explicit command-line and session export paths continue to write through the same export jobs.
+Desktop export opens one dialog with the effective grid, dimensions, format, alpha choice and destination path. It exports what the preview shows. Explicit command-line and session export paths write through the same export jobs.
 
 The desktop opens on **Panels** and restores its last window bounds and Command Panel arrangement. The first launch opens maximized. Choose **View → Reset Workspace** for the default layout. Use the left menu or its Up and Down keys to switch between **Panels** and **Preview**. Tab from the menu returns to the last available control in the selected view. Select **View → Preview Focus Mode** or press **Ctrl+Shift+F** from Preview to hide the Command Panel. Exit the mode from the same menu, the shortcut, or **Exit Focus Mode**.
 
@@ -51,7 +71,7 @@ The status area follows the current job in either view. Use **Expand Command Pan
 
 Two lines mark the selected panel row. Dashed borders mark unavailable buttons and selectors.
 
-Choose **TAN** or **ZEA** under **Mosaic Settings → Sky projection**. Set a new composition placement after changing the projection. [Sky projection](phase-5b.md)
+Choose the projection in the preview side panel. With a fixed grid, a projection change keeps the center and scale by default. [Sky projection](phase-5b.md)
 
 Choose an available **Sky band** for a band-specific preview and export. Panels without a filter label or declared common filter use the `Unspecified` band. Assign a known label with **Panel Settings → Sky band override**. [Per-band workflow](phase-5c.md)
 
@@ -59,13 +79,11 @@ Choose **XISF mosaic** in the export dialog for a single file containing linear 
 
 For a mixed panel, right-click its row and choose **Auto Sky Mask** or **Edit Sky Mask**. Select the sky and apply the mask. The remaining valid area becomes foreground. The **Sky mask** column shows the panel's current mask status. [Mixed-panel workflow](phase-3d.md#desktop-workflow)
 
-After **Layers → Align Foreground → Match Translations**, use **Foreground Alignment Details** to inspect paired panels, overlap support, correlation and rejection reasons. Select a pair and choose **Inspect Mask A** or **Inspect Mask B** to open its saved mask. Use **Review Control Points** to mark or refine shared terrain and fit a translation or similarity. [Foreground diagnostics](phase-6.md#local-foreground-diagnostics-results) · [Control point editing](phase-7.md#review-and-edit-control-points-in-the-desktop)
-
 Use **Tools → Plate Solve Settings** to choose and check the local ASTAP CLI and Gaia paths. For an ASTAP installation, select `astap_cli.exe` and the folder containing its catalog tiles. Fresh ASTAP settings use **Automatic**. Set the per-panel, per-attempt and optional batch limits there. Select **Plate Solve** and save the project to retain the results. **Panel → Plate Solve Details** shows effective hints, the catalog, the result of each attempt and measured regional errors when available. **Panel → Revalidate Plate Solution** requests a fresh catalog fit. [Desktop plate solving](phase-3b.md#desktop-plate-solving) · [Masked solve results](phase-6.md#local-masked-solve-results)
 
 The **Command Panel** opens at startup and records summaries of desktop operations alongside CLI output. Use **Tools → Command Panel** to toggle it. On short windows, the output area can shrink to two lines while the command entry stays visible. Select the working folder field to copy its full path. The panel runs commands such as `project validate` and `project export` and supports render progress, cancellation and session history. [Command panel workflow](phase-4c.md#desktop-workflow)
 
-Use **Edit → Undo** with **Ctrl+Z** and **Redo** with **Ctrl+Y** or **Ctrl+Shift+Z**. Sky Mask and Terrain Control Points use the same shortcuts for their drafts. Applying a draft creates one project edit. Save keeps the history for the open session. New, Open and Close clear it. Each history keeps up to 100 steps or 8 MiB of project or draft values and drops the oldest steps first. [Desktop edit history](phase-9.md)
+Use **Edit → Undo** with **Ctrl+Z** and **Redo** with **Ctrl+Y** or **Ctrl+Shift+Z**. The Sky Mask and Control Points editors use the same shortcuts for their drafts. Applying a draft creates one project edit. Save keeps the history for the open session. New, Open and Close clear it. Each history keeps up to 100 steps or 8 MiB of project or draft values and drops the oldest steps first. [Desktop edit history](phase-9.md)
 
 Build a visual sky preview from RGB UInt16 TIFFs with supported profiles to enable **Export Photo Mosaic**. Use the **Photo** tab in **Mosaic Settings** for profile, exposure and brightness choices, and **Panel Settings → Photo** for per-panel profile or EV overrides. Choose **Preserve Tone** or **Use Preview Tone** to write a tagged 16-bit TIFF at the full preview grid resolution. [Photo workflow and CLI](phase-8.md#8c-photo-color-and-exposure-workflow)
 
@@ -99,13 +117,21 @@ poetry run astromosaic mosaic data/panel-a.fits data/panel-b.fits -o output/mosa
 
 Set `--center`, `--size`, and `--scale` for your field. The `mosaic` and `project create` commands default to TAN. Pass `--projection ZEA` for a zenithal equal-area sky grid. Choose `.fits` for mono FITS, `.tif`/`.tiff` for TIFF, or `.xisf` for uncompressed XISF. Run `astromosaic mosaic --help` for filter and brightness declarations, blend weights, crop and rotation, and resource limits. [ZEA workflow](phase-5b.md) · [TIFF contract](phase-3a.md#sample-and-metadata-contract) · [XISF contract](phase-5a.md#scope)
 
-Use `astromosaic project create` to save a sky project that the desktop can reopen. Use `astromosaic project validate` to check the saved sky layer. Use `astromosaic project export` to render a saved sky, foreground or composition layer. Project commands accept `--json` for scripts. Pass `--progress` to report export progress. [Project commands](phase-4a.md) · [Python and PowerShell batch examples](phase-4a.md#run-a-batch)
+Use `astromosaic project create` to save a sky project that the desktop can reopen. Use `astromosaic project validate` to check the saved sky layer. Use `astromosaic project export` to render a saved sky, ground or composition layer. Project commands accept `--json` for scripts. Pass `--progress` to report export progress. [Project commands](phase-4a.md) · [Python and PowerShell batch examples](phase-4a.md#run-a-batch)
 
-Use `project solve` to save a new project with its solved WCS attached. The preparation commands also relink moved inputs, align foreground masks, and save proposed or explicit composition placement. In the desktop Command Panel, `session save "Night.astromosaic"` saves the active project directly and `session export -o "Sky.fits"` uses its current settings. [Headless preparation](phase-4a.md#prepare-a-project-without-the-desktop) · [Live session controls](phase-4c.md#control-the-active-project-without-dialogs)
+Use `project solve` to save a new project with its solved WCS attached. The preparation commands also relink moved inputs, set roles, masks, optics and the ground offset. In the desktop Command Panel, `session save "Night.astromosaic"` saves the active project directly and `session export -o "Sky.fits"` uses its current settings. [Headless preparation](phase-4a.md#prepare-a-project-without-the-desktop) · [Live session controls](phase-4c.md#control-the-active-project-without-dialogs)
 
 Use `astromosaic project bands` to list a saved project's filter groups. Pass `--band FILTER` to `project validate` or `project export` to work with one band on the saved grid. Add a `band` to each job in a batch list to export several bands. [Per-band workflow](phase-5c.md)
 
-Use `astromosaic project fit-foreground` to evaluate terrain correspondences against a saved project's ground masks. Supply `--points` for manual correspondences or `--automatic` with the optional SIFT backend. [Manual terrain fit](phase-7.md#run-a-manual-terrain-fit) · [Automatic terrain fit](phase-7.md#run-the-automatic-terrain-fit)
+Run the whole nightscape flow without the desktop:
+
+```powershell
+poetry run astromosaic project create data/pano/*.tif --mode sky-ground -o output/pano.astromosaic
+poetry run astromosaic project set-optics output/pano.astromosaic --camera "ILCE-7M3" --focal 24 --pixel-size 5.94 -o output/pano-optics.astromosaic
+poetry run astromosaic mosaic output/pano-optics.astromosaic -o output/pano.tif --progress
+```
+
+`mosaic <project>` estimates the masks, plate solves, aligns and exports the composition (or the sky, with the reason, when no ground is placed) and saves `<stem>.flow.astromosaic`. Recover an unlinked pair with `project set-control-points <project> --layer sky --panels 2 3 --point LX LY RX RY …` (repeat `--point` per pair in one call, zero-based source pixels; the call replaces saved points unless `--add` is given, and `--clear` removes them), name lens groups with `project set-lens-group --panel N --group NAME` (or `--auto`), and list both with `project control-points`.
 
 Use `solve` to reuse a validated WCS or try the configured local ASTAP CLI followed by Gaia. New solutions must pass catalog match and RMS checks within the default 120-second panel budget. Install the catalogs and the ASTAP CLI separately. [Offline solver setup](phase-2.md#offline-solvers) · [Plate solve validation](phase-36-results.md)
 

@@ -66,6 +66,8 @@ def test_align_action_saves_the_solution_and_shows_each_panel_status(
         plate_solve_settings.load_plate_solve_settings(), astap=astap, astap_catalog=tmp_path
     )
     monkeypatch.setattr(project_window, "load_plate_solve_settings", lambda: settings)
+    preview_calls: list[int] = []
+    monkeypatch.setattr(ProjectWindow, "_start_preview", lambda self: preview_calls.append(1))
     preferences = QSettings(str(tmp_path / "workspace.ini"), QSettings.Format.IniFormat)
     preferences.setValue("view/liveSkyPreview", False)
     window = ProjectWindow(use_gpu=False, preferences=preferences)
@@ -97,6 +99,7 @@ def test_align_action_saves_the_solution_and_shows_each_panel_status(
 
         window.align_button.click()
         idle()
+        assert preview_calls == [1]
         assert len(calls) == 1
         assert calls[0].astap == astap and calls[0].astap_catalog == tmp_path
         assert window.project.current_alignment() == _solution(project)

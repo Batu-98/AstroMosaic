@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from argparse import Namespace
+from contextlib import suppress
 from dataclasses import asdict, replace
 from functools import partial
 from hashlib import sha256
@@ -55,6 +56,14 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from astromosaic.alignment.control_points import (
+    ControlLayer,
+    make_pair,
+    pair_points,
+    reindexed,
+    with_pair,
+    without_pairs,
+)
 from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import read_solution_diagnostics
@@ -66,6 +75,14 @@ from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.sky_ground import detect_workflow, needs_estimate
+from astromosaic.pipeline.workflow import (
+    SolveState,
+    WorkflowFacts,
+    WorkflowState,
+    panel_facts,
+    solver_ready,
+    workflow_state,
+)
 from astromosaic.storage.project import (
     GROUND_STALE,
     FileReference,
@@ -79,6 +96,11 @@ from astromosaic.storage.project import (
 )
 from astromosaic.ui.appearance import ResponsiveRow, add_theme_menu
 from astromosaic.ui.command_panel import CommandPanel
+from astromosaic.ui.control_points_dialog import (
+    ControlPairChooser,
+    ControlPointsDialog,
+    LensGroupsDialog,
+)
 from astromosaic.ui.edit_history import EditHistory
 from astromosaic.ui.export_review import (
     ExportDescription,
@@ -92,6 +114,7 @@ from astromosaic.ui.mask_editor import MaskEditor
 from astromosaic.ui.mosaic_job import (
     AlignJob,
     AutoMaskJob,
+    ControlPointJob,
     ExportReviewJob,
     ForegroundJob,
     MaskEditorJob,
@@ -108,11 +131,17 @@ from astromosaic.ui.mosaic_job import (
 from astromosaic.ui.panel_links import PanelLinksDialog
 from astromosaic.ui.panel_table import COLUMNS, VIEWS, PanelTable, panel_row
 from astromosaic.ui.plate_solve_details import PlateSolveDetails
-from astromosaic.ui.plate_solve_settings import PlateSolveSettings, load_plate_solve_settings
+from astromosaic.ui.plate_solve_settings import (
+    PlateSolveSettings,
+    load_plate_solve_settings,
+    save_plate_solve_settings,
+)
+from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 from astromosaic.ui.preview_state import PreviewSelection, PreviewState
 from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectSettings
 from astromosaic.ui.role_colors import ROLE_COLORS, ROLE_LABELS
 from astromosaic.ui.sky_viewport import SkyViewport
+from astromosaic.ui.solve_info_dialog import SolveInfoDialog, camera_rows
 from astromosaic.ui.workspace_settings import (
     LAYOUT_KEY,
     RECENT_KEY,
@@ -124,6 +153,8 @@ from astromosaic.ui.workspace_settings import (
 
 _PROJECT_FILTER = "AstroMosaic project (*.astromosaic)"
 _GPU_ACCELERATION_SETTING = "preview/gpuAcceleration"
+_PROJECTION_KEEPS_GRID_SETTING = "preview/projectionKeepsGrid"
+_PREVIEW_SETTINGS_PANEL_SETTING = "view/previewSettingsPanel"
 _PANELS, _PREVIEW = range(2)
 _PANEL_SUFFIXES = frozenset((".fits", ".fit", ".fts", ".tif", ".tiff", ".xisf"))
 _Button = QMessageBox.StandardButton
@@ -135,6 +166,7 @@ _Job = (
     | ForegroundJob
     | AutoMaskJob
     | MaskEditorJob
+    | ControlPointJob
     | PlateSolveJob
     | PanelLinksJob
     | AlignJob
@@ -154,6 +186,11 @@ _CALIBRATION_GUIDANCE: dict[SkyCalibrationRequirement, str] = {
     "brightness": "Use linear panels with compatible brightness units. For linear panels on a "
     "shared scale, select Declare a common surface-brightness scale in Mosaic Settings.",
 }
+_ALIGN_TOOLTIP = (
+    "Link the sky panels by their stars, adjust them together and anchor them on the sky "
+    "with ASTAP from Plate Solve Settings."
+)
+_ALIGN_NEXT_TOOLTIP = "Next step: align the sky panels."
 
 
 class _WorkspaceNavigation(QListWidget):
@@ -192,7 +229,7 @@ class ProjectWindow(QMainWindow):
         beta_label = " (Beta)" if re.match(r"(?:\d+!)?[\d.]+b\d+", app_version) else ""
         self._app_title = f"AstroMosaic {app_version}{beta_label}"
         self._history = EditHistory(MosaicProject(auto_frame_preview=True))
-        self._export_alpha = False  # the last export review asked for the alpha raster
+        self._export_folder: Path | None = None
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
         self._saved: MosaicProject | None = self.project
         self.project_path: Path | None = None
@@ -204,11 +241,15 @@ class ProjectWindow(QMainWindow):
         self._inspections: tuple[PanelInspection, ...] = ()
         self._solved_panels: tuple[ProjectPanel, ...] = ()
         self._solve_outcomes: dict[int, PanelSolveOutcome] = {}
+        self._auto_solve = False
+        self._solve_info_offered = False
+        self._skipped_solves: set[int] = set()
         self._selected_panel: Path | None = None
         self._panel_dialog: tuple[int, PanelSettings] | None = None
         self._preview_state = PreviewState()
         self._preview_needs_panels = True
         self._selected_sky_band: str | None = None
+        self._layer_chosen = False
         self._scene_view_only = False  # the layer view changed on the GPU scene alone
         self._detail_job: PreviewDetailJob | None = None
         self._scene_detail_job: SceneDetailJob | None = None
@@ -229,6 +270,11 @@ class ProjectWindow(QMainWindow):
         self._close_after_job = False
         self._pending_grid: RenderSpec | None = None  # a sky drag waiting for a preview to stop
         self._pending_ground: GroundOffset | None = None  # a ground drag waiting likewise
+        self._pending_settings_preview = False
+        self._settings_preview_timer = QTimer(self)
+        self._settings_preview_timer.setSingleShot(True)
+        self._settings_preview_timer.setInterval(400)
+        self._settings_preview_timer.timeout.connect(self._trigger_settings_preview)
         self.resize(1140, 780)
         self.setMinimumWidth(630)
         self.setAcceptDrops(True)
@@ -274,6 +320,12 @@ class ProjectWindow(QMainWindow):
         self.focus_mode_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
         self.focus_mode_action.setEnabled(False)
         self.focus_mode_action.toggled.connect(self._set_preview_focus_mode)
+        self.preview_settings_action = view_menu.addAction("Preview Settings Panel")
+        self.preview_settings_action.setCheckable(True)
+        self.preview_settings_action.setChecked(
+            bool(self._preferences.value(_PREVIEW_SETTINGS_PANEL_SETTING, True, type=bool))
+        )
+        self.preview_settings_action.toggled.connect(self._toggle_preview_settings_panel)
         view_menu.addAction("Reset Workspace", self._reset_workspace)
         panel_menu = self.menuBar().addMenu("&Panel")
         self.check_foreground = panel_menu.addAction("Check Foreground", self._check_foreground)
@@ -369,15 +421,8 @@ class ProjectWindow(QMainWindow):
         self.panel_button = QPushButton("Panel Settings…")
         self.panel_button.clicked.connect(self._panel_settings)
         buttons.addWidget(self.panel_button)
-        self.plate_solve_button = QPushButton("Plate Solve")
-        self.plate_solve_button.setToolTip("Solve sky panels that need a usable WCS.")
-        self.plate_solve_button.clicked.connect(self._plate_solve)
-        main_panel_row.addWidget(self.plate_solve_button)
         self.align_button = QPushButton("Align")
-        self.align_button.setToolTip(
-            "Link the sky panels by their stars, adjust them together and anchor them on the sky "
-            "with ASTAP from Plate Solve Settings."
-        )
+        self.align_button.setToolTip(_ALIGN_TOOLTIP)
         self.align_button.clicked.connect(self._align_sky)
         main_panel_row.addWidget(self.align_button)
         more = QToolButton()
@@ -385,10 +430,22 @@ class ProjectWindow(QMainWindow):
         more.setAccessibleName("More panel actions")
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         more_menu = QMenu(more)
+        self.plate_solve_action = more_menu.addAction("Plate Solve", self._plate_solve)
+        self.plate_solve_action.setToolTip("Solve sky panels that need a usable WCS.")
+        self.solve_info_action = more_menu.addAction(
+            "Complete Plate Solve Info…", self._complete_solve_info
+        )
         self.relink_action = more_menu.addAction("Relink…", self._relink)
         self.mask_action = more_menu.addAction("Edit Sky Mask…", self._edit_mask)
         more_menu.addAction(self.propose_mask)
         panel_menu.insertAction(self.propose_mask, self.mask_action)
+        self.control_points_action = more_menu.addAction(
+            "Control Points…", self._edit_control_points
+        )
+        self.control_points_action.setToolTip(
+            "Pick matching stars or ground points to link a panel that Align left unlinked."
+        )
+        self.lens_groups_action = more_menu.addAction("Lens Groups…", self._edit_lens_groups)
         more_menu.addSeparator()
         self.remove_action = more_menu.addAction("Remove Panel", self._remove)
         more.setMenu(more_menu)
@@ -554,7 +611,18 @@ class ProjectWindow(QMainWindow):
         self.cancel_crop_button.clicked.connect(self._restore_crop_preview)
         crop_row.addWidget(self.cancel_crop_button)
         preview_layout.addWidget(self.crop_controls)
-        preview_layout.addWidget(self.viewport, 1)
+        preview_body = QHBoxLayout()
+        preview_body.setContentsMargins(0, 0, 0, 0)
+        preview_body.setSpacing(8)
+        preview_body.addWidget(self.viewport, 1)
+        self.preview_settings = PreviewSettingsPanel(self._preferences, preview)
+        self.preview_settings.set_projection_keeps_grid(self._projection_keeps_grid_preference())
+        self.preview_settings.changed.connect(self._preview_settings_changed)
+        self.preview_settings.mosaic_settings_requested.connect(self._settings)
+        self.preview_settings.export_requested.connect(self._start)
+        preview_body.addWidget(self.preview_settings)
+        self._sync_preview_settings_visibility()
+        preview_layout.addLayout(preview_body, 1)
         self.pages.addWidget(preview)
         self.navigation.itemSelectionChanged.connect(self._switch_workspace)
         self._workspace_focus: dict[int, QWidget] = {}
@@ -576,6 +644,7 @@ class ProjectWindow(QMainWindow):
         self.layer_box = QComboBox()
         self.layer_box.setAccessibleName("Mosaic layer")
         self.layer_box.setToolTip("Choose the layer to preview and export.")
+        self.layer_box.currentIndexChanged.connect(self._user_chose_layer)
         self.layer_box.currentIndexChanged.connect(self._layer_changed)
         self.overlap_check = QCheckBox("Highlight Overlap")
         self.overlap_check.toggled.connect(self._paint_display)
@@ -805,6 +874,7 @@ class ProjectWindow(QMainWindow):
     def _refresh(self, selected: int = -1) -> None:
         self.viewport.set_guides(self.project.guides)
         self.viewport.set_ground_offset(self.project.ground_offset)
+        self.preview_settings.set_project(self.project)
         self._refresh_mode()
         self.viewport.set_outline_colors(
             {panel.source.path: ROLE_COLORS[panel.role] for panel in self.project.panels}
@@ -818,6 +888,7 @@ class ProjectWindow(QMainWindow):
             self._solve_outcomes.clear()
         alignment = self._alignment_labels()
         ground = self._ground_labels()
+        state = self._workflow_state()
         rows = [
             panel_row(
                 panel,
@@ -827,6 +898,7 @@ class ProjectWindow(QMainWindow):
                 alignment[index],
                 self._mask_preview(panel),
                 ground[index],
+                state.status_text(index),
             )
             for index, panel in enumerate(self.project.panels)
         ]
@@ -967,6 +1039,7 @@ class ProjectWindow(QMainWindow):
             self._finish_close_if_ready()
             return
         self._refresh(self.panels.currentIndex().row())
+        self._advance_workflow()
 
     @Slot()
     def _finish_panel_inspection(self) -> None:
@@ -990,6 +1063,7 @@ class ProjectWindow(QMainWindow):
             self._finish_close_if_ready()
             return
         self._refresh(self.panels.currentIndex().row())
+        self._advance_workflow()
 
     def _is_running(self) -> bool:
         return self.job is not None or self.command_panel.is_running
@@ -1156,12 +1230,17 @@ class ProjectWindow(QMainWindow):
         photo = self._photo_preview_ready()
         self.start_button.setText("Export Photo Mosaic…" if photo else "Export Mosaic…")
         self.start_button.setEnabled(idle and ready)
+        self.preview_settings.export_button.setText(self.start_button.text())
+        self.preview_settings.export_button.setEnabled(self.start_button.isEnabled())
         self.scientific_export.setEnabled(idle and ready and layer == "sky")
         self.preview_button.setEnabled(idle and ready)
-        self.plate_solve_button.setEnabled(idle and sky)
+        self.plate_solve_action.setEnabled(idle and sky)
         can_align = idle and len(self.project.sky_indices()) >= 2
         self.align_button.setEnabled(can_align)
         self.align_sky_action.setEnabled(can_align)
+        state = self._workflow_state()
+        self._refresh_align_highlight(state)
+        self._refresh_solve_info_action(state)
         action = None
         if idle:
             if not self.project.panels:
@@ -1209,6 +1288,10 @@ class ProjectWindow(QMainWindow):
         self._layer_changed()
 
     @Slot()
+    def _user_chose_layer(self) -> None:
+        self._layer_chosen = True
+
+    @Slot()
     def _layer_changed(self) -> None:
         self._scene_view_only = False
         self._clear_preview()
@@ -1254,6 +1337,8 @@ class ProjectWindow(QMainWindow):
         ):
             control.setEnabled(editable)
         self.mask_action.setEnabled(source_ready)
+        self.control_points_action.setEnabled(source_ready and len(rows) >= 2)
+        self.lens_groups_action.setEnabled(editable)
         self.check_foreground.setEnabled(source_ready)
         self.panel_links_action.setEnabled(
             not self._is_running()
@@ -1331,13 +1416,19 @@ class ProjectWindow(QMainWindow):
 
     def _set_project(self, project: MosaicProject, path: Path | None) -> None:
         self._preview_timer.stop()
+        self._settings_preview_timer.stop()
+        self._pending_settings_preview = False
         self._live_ready = self._live_pending = False
         self._clear_preview()
         self._solved_panels = ()
         self._solve_outcomes.clear()
+        self._auto_solve = False
+        self._solve_info_offered = False
+        self._skipped_solves.clear()
         self._selected_panel = None
         self._set_solve_summary("")
         self._selected_sky_band = None
+        self._layer_chosen = False
         self._invalidate_panel_inspection()
         self._history = EditHistory(project)
         self._revision += 1
@@ -1347,6 +1438,7 @@ class ProjectWindow(QMainWindow):
         self._show_job_progress(False)
         self._refresh()
         self._clear_panel_filters()
+        self._advance_workflow()
 
     def _new(self) -> None:
         if self._confirm_discard():
@@ -1519,6 +1611,8 @@ class ProjectWindow(QMainWindow):
         )
         self._refresh(start)
         if added:
+            self._auto_solve = True
+            self._solve_info_offered = False
             count = len(sources) - len(additions)
             skipped = f" Skipped {count} duplicate panel(s)." if count else ""
             self._report_operation(f"Added {len(additions)} panel(s).{skipped}")
@@ -1665,8 +1759,14 @@ class ProjectWindow(QMainWindow):
     def _remove(self) -> None:
         index = self.panels.currentIndex().row()
         panels = self.project.panels
+        kept = [other for other in range(len(panels)) if other != index]
         self._commit_project(
-            replace(self.project, panels=panels[:index] + panels[index + 1 :]), "Remove Panel"
+            replace(
+                self.project,
+                panels=panels[:index] + panels[index + 1 :],
+                control_pairs=reindexed(self.project.control_pairs, kept),
+            ),
+            "Remove Panel",
         )
         self._refresh(index)
         self._report_operation(f"Removed {panels[index].source.path.name}.")
@@ -1785,13 +1885,21 @@ class ProjectWindow(QMainWindow):
             self.mode_box.setCurrentIndex(_WORKFLOWS.index(self.project.workflow))
         layers = self._available_layers()
         current_items = tuple(self.layer_box.itemData(i) for i in range(self.layer_box.count()))
-        if current_items != layers:
-            selected = self._layer()
+        selected = self._layer()
+        ground_solution = self.project.current_ground_solution()
+        prefer_composition = (
+            not self._layer_chosen
+            and self.project.workflow == "sky-ground"
+            and ground_solution is not None
+            and any(panel.status == "placed" for panel in ground_solution.panels)
+        )
+        target = "composition" if prefer_composition else (selected if selected in layers else "sky")
+        if current_items != layers or self.layer_box.currentData() != target:
             with QSignalBlocker(self.layer_box):
-                self.layer_box.clear()
-                for item in layers:
-                    self.layer_box.addItem(_LAYER_LABELS[item], item)
-                target = selected if selected in layers else "sky"
+                if current_items != layers:
+                    self.layer_box.clear()
+                    for item in layers:
+                        self.layer_box.addItem(_LAYER_LABELS[item], item)
                 self.layer_box.setCurrentIndex(layers.index(target))
         ground = sum(panel.role != "sky" for panel in self.project.panels)
         offer = self.project.workflow == "simple" and ground > 0 and not self._mode_banner_dismissed
@@ -1874,6 +1982,7 @@ class ProjectWindow(QMainWindow):
             )
         else:
             self._report_operation(f"Estimated sky masks for {len(job.indices)} panel(s).")
+        self._advance_workflow()
 
     def _check_foreground(self) -> None:
         index = self.panels.currentIndex().row()
@@ -1893,6 +2002,89 @@ class ProjectWindow(QMainWindow):
             self._launch_job(
                 MaskEditorJob(self.project, index, propose, self), f"Preparing sky mask for {name}…"
             )
+
+    def _edit_control_points(self) -> None:
+        index = self.panels.currentIndex().row()
+        if index < 0 or self._is_running() or len(self.project.panels) < 2:
+            return
+        names = [panel.source.path.name for panel in self.project.panels]
+        ground = self.project.workflow == "sky-ground"
+        chooser = ControlPairChooser(names, index, ground, self)
+        try:
+            if not chooser.exec():
+                return
+            other, layer = chooser.choice()
+        finally:
+            chooser.deleteLater()
+        left, right = sorted((index, other))
+        self._launch_job(
+            ControlPointJob(self.project, left, right, layer, self),
+            f"Preparing control points for panels {left + 1} and {right + 1}…",
+        )
+
+    def _finish_control_points(self, job: ControlPointJob) -> None:
+        if job.result is None or job.cancellation_requested or self._close_after_job:
+            self._mask_job_status(job)
+            return
+        self.progress.setValue(100)
+        layer = cast(ControlLayer, job.layer)
+        names = (
+            self.project.panels[job.left].source.path.name,
+            self.project.panels[job.right].source.path.name,
+        )
+        current = pair_points(self.project.control_pairs, layer, job.left, job.right)
+        dialog = ControlPointsDialog(
+            names,
+            layer,
+            (job.result.left, job.result.right),
+            [tuple(map(float, row)) for row in current],  # type: ignore[misc]
+            self,
+        )
+        revision = self._revision
+        try:
+            accepted = dialog.exec()
+            points = dialog.points
+        finally:
+            dialog.deleteLater()
+        if not accepted or revision != self._revision:
+            self._report_operation("Control point editing cancelled.")
+            return
+        pairs = (
+            with_pair(self.project.control_pairs, make_pair(layer, job.left, job.right, points))
+            if points
+            else without_pairs(
+                self.project.control_pairs, layer=layer, panels=(job.left, job.right)
+            )
+        )
+        if self._commit_project(replace(self.project, control_pairs=pairs), "Edit Control Points"):
+            self._refresh(self.panels.currentIndex().row())
+            self._report_operation(
+                f"Saved {len(points)} control point pair(s) for panels {job.left + 1} and "
+                f"{job.right + 1}. Run Align to use them."
+            )
+
+    def _edit_lens_groups(self) -> None:
+        if self._is_running() or not self.project.panels:
+            return
+        names = [panel.source.path.name for panel in self.project.panels]
+        dialog = LensGroupsDialog(names, [p.lens_group for p in self.project.panels], self)
+        try:
+            if not dialog.exec():
+                return
+            groups = dialog.groups()
+        finally:
+            dialog.deleteLater()
+        try:
+            panels = tuple(
+                replace(panel, lens_group=group)
+                for panel, group in zip(self.project.panels, groups, strict=True)
+            )
+        except ValueError as error:
+            self._error("Invalid lens group", error)
+            return
+        if self._commit_project(replace(self.project, panels=panels), "Edit Lens Groups"):
+            self._refresh(self.panels.currentIndex().row())
+            self._report_operation("Lens groups saved. Run Align to use them.")
 
     def _settings(self) -> None:
         selected_band = self._sky_band()
@@ -1923,32 +2115,105 @@ class ProjectWindow(QMainWindow):
             suggested_rotation=overview.suggested_rotation if overview is not None else None,
             level=overview.level if overview is not None else None,
             input_metadata=", ".join(sorted(inputs)),
+            projection_keeps_grid=self._projection_keeps_grid_preference(),
         )
         try:
             while dialog.exec():
                 try:
-                    previous = self.project
                     settings = dialog.settings()
                 except (OSError, ValueError, OverflowError) as error:
                     self._error("Invalid mosaic settings", error)
                     continue
-                ground_only = settings != previous and settings == replace(
-                    previous, ground_offset=settings.ground_offset
-                )
-                label = "Adjust ground layer" if ground_only else "Change Mosaic Settings"
-                self._commit_project(settings, label)
+                keeps_grid = dialog.projection_keeps_grid.isChecked()
+                self._preferences.setValue(_PROJECTION_KEEPS_GRID_SETTING, keeps_grid)
+                self.preview_settings.set_projection_keeps_grid(keeps_grid)
+                self._commit_project(settings, "Change Mosaic Settings")
                 self._refresh(self.panels.currentIndex().row())
-                summary = "Ground layer adjusted." if ground_only else "Mosaic settings applied."
-                if (
-                    settings.ground_offset != previous.ground_offset
-                    and self._layer() != "sky"
-                    and not self._is_running()
-                ):
-                    self._start_preview()
-                self._report_operation(summary)
+                self._report_operation("Mosaic settings applied.")
                 break
         finally:
             dialog.deleteLater()
+
+    def _projection_keeps_grid_preference(self) -> bool:
+        return bool(self._preferences.value(_PROJECTION_KEEPS_GRID_SETTING, True, type=bool))
+
+    @Slot(bool)
+    def _toggle_preview_settings_panel(self, visible: bool) -> None:
+        self._preferences.setValue(_PREVIEW_SETTINGS_PANEL_SETTING, visible)
+        self._sync_preview_settings_visibility()
+
+    def _sync_preview_settings_visibility(self) -> None:
+        visible = (
+            self.preview_settings_action.isChecked()
+            and not self.focus_mode_action.isChecked()
+        )
+        self.preview_settings.setVisible(visible)
+
+    def _can_start_settings_preview(self, had_preview: bool) -> bool:
+        if (
+            self._close_after_job
+            or not self.project.panels
+            or self._preview_state.crop is not None
+        ):
+            return False
+        if had_preview:
+            return True
+        alignment = self.project.current_alignment()
+        if alignment is not None and any(panel.status != "unplaced" for panel in alignment.panels):
+            return True
+        return self._inspected_panels is self.project.panels and self._references_ready(
+            self._layer(), self._sky_band()
+        )
+
+    @Slot(object)
+    def _preview_settings_changed(self, project: MosaicProject) -> None:
+        if (
+            self._close_after_job
+            or self._preview_state.crop is not None
+            or (self._is_running() and not isinstance(self.job, PreviewJob))
+        ):
+            self.preview_settings.set_project(self.project)
+            return
+        previous = self.project
+        if (
+            project.render != previous.render
+            or project.auto_frame_preview != previous.auto_frame_preview
+        ):
+            label = "Change Projection"
+        elif project.photo_settings != previous.photo_settings:
+            label = "Change Light Settings"
+        elif project.ground_offset != previous.ground_offset:
+            label = "Adjust ground layer"
+        else:
+            return
+        had_preview = (
+            self._preview_state.current(self._preview_selection()) is not None
+            or self.viewport.frame is not None
+        )
+        if not self._commit_project(project, label):
+            self.preview_settings.set_project(self.project)
+            return
+        self._refresh(self.panels.currentIndex().row())
+        self._preview_timer.stop()
+        self._live_pending = False
+        if self._can_start_settings_preview(had_preview):
+            self._settings_preview_timer.start()
+
+    @Slot()
+    def _trigger_settings_preview(self) -> None:
+        if (
+            self._close_after_job
+            or self._preview_state.crop is not None
+            or not self.project.panels
+        ):
+            return
+        if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
+            self._pending_settings_preview = True
+            self._cancel()
+            return
+        if self._is_running():
+            return
+        self._start_preview()
 
     def _gpu_acceleration_preference(self) -> bool:
         return bool(self._preferences.value(_GPU_ACCELERATION_SETTING, True, type=bool))
@@ -2093,7 +2358,21 @@ class ProjectWindow(QMainWindow):
             summary += f" Ground not aligned: {job.ground_error}"
         self._commit_project(aligned, "Align Sky Panels")
         self._refresh(self.panels.currentIndex().row())
-        self._report_operation(summary + " Build Preview to see the aligned mosaic.")
+        self._advance_workflow()
+        self._report_operation(summary)
+        usable_sky = any(panel.status != "unplaced" for panel in result.solution.panels)
+        usable_ground = job.ground_result is not None and any(
+            panel.status == "placed" for panel in job.ground_result.solution.panels
+        )
+        if not self._close_after_job and (usable_sky or usable_ground):
+            if (job.ground_error is not None or not usable_ground) and self._layer() != "sky":
+                sky_index = self.layer_box.findData("sky")
+                if sky_index >= 0:
+                    with QSignalBlocker(self.layer_box):
+                        self.layer_box.setCurrentIndex(sky_index)
+                    self._layer_controls()
+            self.navigation.setCurrentRow(_PREVIEW)
+            self._start_preview()
 
     def _finish_panel_links(self, job: PanelLinksJob) -> None:
         if job.cancellation_requested or job.cancelled:
@@ -2118,8 +2397,12 @@ class ProjectWindow(QMainWindow):
         finally:
             dialog.deleteLater()
 
-    def _start_plate_solve(self, selected_panel: int | None = None) -> None:
+    def _start_plate_solve(
+        self, selected_panel: int | None = None, *, indices: tuple[int, ...] | None = None
+    ) -> None:
         if self._is_running() or not self.project.sky_indices():
+            return
+        if indices is not None and not indices:
             return
         if self.project_path is None:
             local_data = QStandardPaths.writableLocation(
@@ -2132,7 +2415,14 @@ class ProjectWindow(QMainWindow):
         else:
             directory = self.project_path.with_name(f"{self.project_path.name}.wcs")
         options = replace(load_plate_solve_settings(), revalidate=selected_panel is not None)
-        job = PlateSolveJob(self.project, options, directory, self, selected_panel=selected_panel)
+        job = PlateSolveJob(
+            self.project,
+            options,
+            directory,
+            self,
+            selected_panel=selected_panel,
+            indices=indices,
+        )
         self._set_solve_summary("Checking WCS eligibility…")
         job.batch_progress.connect(self._plate_solve_batch_progress)
         message = "Preparing plate solve for sky panels that need a WCS…"
@@ -2185,12 +2475,21 @@ class ProjectWindow(QMainWindow):
             self.viewport.photo_tone(),
         )
 
-    def _confirm_export_review(self, description: ExportDescription) -> OutputFormat | None:
-        dialog = ExportReview(description, self)
+    def _confirm_export_review(
+        self, description: ExportDescription
+    ) -> tuple[OutputFormat, Path, Path | None] | None:
+        destination: Path | None = None
+        if self._export_folder is not None:
+            stem = self.project_path.stem if self.project_path is not None else "mosaic"
+            suffix = description.formats[0].suffixes[0]
+            destination = self._export_folder / f"{stem}-{description.layer}{suffix}"
+        dialog = ExportReview(description, self, destination=destination)
         try:
-            accepted = dialog.exec()
-            self._export_alpha = bool(accepted) and dialog.write_alpha
-            return dialog.output if accepted else None
+            if not dialog.exec():
+                return None
+            path = dialog.destination()
+            alpha = alpha_path(path) if dialog.write_alpha and description.alpha else None
+            return dialog.output, path, alpha
         finally:
             dialog.deleteLater()
 
@@ -2203,36 +2502,15 @@ class ProjectWindow(QMainWindow):
             return
         revision = self._revision
         photo = job.request.photo_grid is not None
-        self._export_alpha = False
-        output = self._confirm_export_review(job.result)
-        if output is None:
+        confirmed = self._confirm_export_review(job.result)
+        if confirmed is None:
             self._report_operation("Export review cancelled.")
             return
-        name, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export Photo Mosaic" if photo else "Render Mosaic",
-            "",
-            output.file_filter,
-            options=QFileDialog.Option.DontConfirmOverwrite,
-        )
-        if not name:
-            self._report_operation("Export destination selection cancelled.")
-            return
+        _output, path, alpha = confirmed
         if revision != self._revision or job.request != self._export_request(photo=photo):
             self._report_operation("Export settings changed. Review the export again.")
             return
-        try:
-            path = output.destination(Path(name))
-        except ValueError as error:
-            self._report_operation("Invalid export destination.", detail=str(error))
-            return
-        alpha = alpha_path(path) if self._export_alpha and job.result.alpha else None
-        if alpha is not None and (alpha.exists() or alpha.is_symlink()):
-            self._report_operation(
-                "Export not started.",
-                detail=f"The alpha file already exists: {alpha}. Choose another name.",
-            )
-            return
+        self._export_folder = path.parent
         if photo:
             self._export_photo_to(path, alpha=alpha)
         else:
@@ -2705,6 +2983,8 @@ class ProjectWindow(QMainWindow):
         self.status.setToolTip("")
         self._set_running()
         self._report_operation(message)
+        if isinstance(job, PlateSolveJob):
+            self._refresh(self.panels.currentIndex().row())
         if self._detail_job is None:
             job.start()
         else:
@@ -2730,7 +3010,7 @@ class ProjectWindow(QMainWindow):
 
     @Slot(QWidget, QWidget)
     def _remember_workspace_focus(self, previous: QWidget | None, current: QWidget | None) -> None:
-        if current is None or not isValid(self.pages):
+        if not isValid(self) or current is None or not isValid(self.pages):
             return
         page = self.pages.currentWidget()
         if page is not None and page.isAncestorOf(current):
@@ -2799,6 +3079,7 @@ class ProjectWindow(QMainWindow):
             or (focused is not None and self.command_dock.isAncestorOf(focused))
         )
         self.exit_focus_button.setVisible(active)
+        self._sync_preview_settings_visibility()
         self._sync_command_display()
         if restore_focus and not self._focus_workspace():
             self.navigation.setFocus()
@@ -2900,6 +3181,12 @@ class ProjectWindow(QMainWindow):
         self.viewport.resolution_box.setEnabled(can_edit)
         self._editor.setEnabled(can_edit)
         self.settings_button.setEnabled(can_edit)
+        self.preview_settings.setEnabled(
+            not self.command_panel.is_running
+            and self._preview_state.crop is None
+            and (self.job is None or isinstance(self.job, PreviewJob))
+        )
+        self.preview_settings.settings_button.setEnabled(can_edit)
         self._layer_controls()
         self.command_panel.set_available(self.job is None and self._preview_state.crop is None)
         self._refresh_history_actions()
@@ -2952,6 +3239,14 @@ class ProjectWindow(QMainWindow):
             offset, self._pending_ground = self._pending_ground, None
             self._apply_dragged_ground(offset)
             return
+        if (
+            self._pending_settings_preview
+            and isinstance(job, PreviewJob)
+            and not self._close_after_job
+        ):
+            self._pending_settings_preview = False
+            self._start_preview()
+            return
         if self._job_revision != self._revision:
             if isinstance(job, PlateSolveJob):
                 self._solve_timer.stop()
@@ -2976,6 +3271,8 @@ class ProjectWindow(QMainWindow):
             self._finish_auto_masks(job)
         elif isinstance(job, MaskEditorJob):
             self._finish_mask_editor(job)
+        elif isinstance(job, ControlPointJob):
+            self._finish_control_points(job)
         elif isinstance(job, PlateSolveJob):
             self._finish_plate_solve(job)
         elif isinstance(job, PanelLinksJob):
@@ -3033,8 +3330,10 @@ class ProjectWindow(QMainWindow):
             f"Eligibility check {job.eligibility_seconds:.2f} s."
         )
         if job.cancelled:
+            self._auto_solve = False
             self._report_operation(f"Plate solve cancelled. {summary}")
         elif job.error is not None:
+            self._auto_solve = False
             self._report_operation(f"Plate solve stopped. {summary}", detail=job.error)
         elif not job.total:
             self._report_operation("All sky panels already have a usable WCS.")
@@ -3042,6 +3341,7 @@ class ProjectWindow(QMainWindow):
             self._report_operation(f"Plate solve finished. {summary}{guidance}")
         self._set_solve_elapsed(job.elapsed_seconds)
         self._show_job_progress(True, timed=True)
+        self._advance_workflow()
 
     def _finish_preview(self, job: PreviewJob) -> None:
         request = job.request
@@ -3145,6 +3445,130 @@ class ProjectWindow(QMainWindow):
             self._report_operation(f"Checked {len(job.indices)} panel(s) for foreground.")
         if self.project.workflow == "sky-ground":
             self._launch_auto_masks(job.indices)
+        if not self._is_running():
+            self._advance_workflow()
+
+    def _workflow_facts(self) -> WorkflowFacts:
+        running = (
+            set(self.job.indices)
+            if isinstance(self.job, PlateSolveJob) and self.job.indices is not None
+            else set()
+        )
+        panels = []
+        for index, panel in enumerate(self.project.panels):
+            solve: SolveState
+            if index in running:
+                solve = "running"
+            elif (outcome := self._solve_outcomes.get(index)) is not None:
+                solve = "solved" if outcome.sidecar is not None else "failed"
+            elif index in self._skipped_solves:
+                solve = "skipped"
+            else:
+                solve = "none"
+            panels.append(panel_facts(panel, self._panel_inspection(index), solve))
+        return WorkflowFacts(
+            tuple(panels),
+            solver_ready(load_plate_solve_settings()),
+            self._auto_solve,
+        )
+
+    def _workflow_state(self) -> WorkflowState:
+        return workflow_state(self.project, self._workflow_facts())
+
+    def _refresh_solve_info_action(self, state: WorkflowState) -> None:
+        if not hasattr(self, "solve_info_action"):
+            return
+        self.solve_info_action.setEnabled(
+            not self._is_running()
+            and self._preview_state.crop is None
+            and bool(state.missing_optics or state.to_solve)
+        )
+
+    def _refresh_align_highlight(self, state: WorkflowState) -> None:
+        if not hasattr(self, "align_button"):
+            return
+        highlight = state.step == "align" and self.align_button.isEnabled()
+        changed = (
+            self.align_button.isDefault() != highlight
+            or bool(self.align_button.property("primary")) != highlight
+        )
+        self.align_button.setDefault(highlight)
+        self.align_button.setProperty("primary", highlight)
+        self.align_button.setToolTip(_ALIGN_NEXT_TOOLTIP if highlight else _ALIGN_TOOLTIP)
+        if changed:
+            self.align_button.style().unpolish(self.align_button)
+            self.align_button.style().polish(self.align_button)
+            self.align_button.update()
+
+    def _advance_workflow(self) -> None:
+        facts = self._workflow_facts()
+        state = workflow_state(self.project, facts)
+        self._refresh_align_highlight(state)
+        self._refresh_solve_info_action(state)
+        if (
+            self._close_after_job
+            or self._is_running()
+            or self._inspection_job is not None
+            or self._preview_state.crop is not None
+        ):
+            return
+        if state.step == "complete-optics" and not self._solve_info_offered:
+            self._solve_info_offered = True
+            self._open_solve_info_dialog(state, facts)
+            return
+        if state.step == "solve":
+            self._start_plate_solve(indices=state.to_solve)
+
+    def _complete_solve_info(self) -> None:
+        if self._is_running() or self._preview_state.crop is not None:
+            return
+        facts = self._workflow_facts()
+        state = workflow_state(self.project, facts)
+        if not (state.missing_optics or state.to_solve):
+            return
+        self._open_solve_info_dialog(state, facts)
+
+    def _open_solve_info_dialog(self, state: WorkflowState, facts: WorkflowFacts) -> None:
+        rows = camera_rows(state, facts)
+        if not rows:
+            return
+        options = load_plate_solve_settings()
+        dialog = SolveInfoDialog(rows, options, self)
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            new_options = dialog.solve_options() if accepted else None
+            new_optics = dialog.optics() if accepted else {}
+        finally:
+            dialog.deleteLater()
+        if not accepted:
+            self._skipped_solves.update(state.missing_optics)
+            self._skipped_solves.update(state.to_solve)
+            self._report_operation(
+                "Plate solve skipped; Align uses star links and its own anchor solves."
+            )
+            self._advance_workflow()
+            return
+        if new_options is not None:
+            try:
+                save_plate_solve_settings(new_options)
+            except OSError as error:
+                self._error("Could not save plate solve settings", error)
+                return
+        if new_optics:
+            previous_panels = self.project.panels
+            panels = list(previous_panels)
+            for index, optics in new_optics.items():
+                panel = panels[index]
+                panels[index] = replace(panel, optics=panel.optics.with_overrides(optics))
+            if self._commit_project(
+                replace(self.project, panels=tuple(panels)), "Complete Plate Solve Info"
+            ):
+                if self._inspected_panels is previous_panels:
+                    self._inspected_panels = self.project.panels
+                if self._solved_panels is previous_panels:
+                    self._solved_panels = self.project.panels
+            self._refresh(self.panels.currentIndex().row())
+        self._advance_workflow()
 
     def _finish_mask_editor(self, job: MaskEditorJob) -> None:
         if job.display is not None:
@@ -3200,7 +3624,9 @@ class ProjectWindow(QMainWindow):
             label="Edit Sky Mask",
         )
 
-    def _mask_job_status(self, job: ForegroundJob | AutoMaskJob | MaskEditorJob) -> None:
+    def _mask_job_status(
+        self, job: ForegroundJob | AutoMaskJob | MaskEditorJob | ControlPointJob
+    ) -> None:
         self.progress.setValue(0)
         name = job.label.capitalize()
         if job.cancellation_requested:
@@ -3266,6 +3692,7 @@ class ProjectWindow(QMainWindow):
         ):
             self._close_after_job = True
             self._preview_timer.stop()
+            self._settings_preview_timer.stop()
             self._adaptive_timer.stop()
             self._detail_timer.stop()
             self._cancel()
@@ -3279,6 +3706,15 @@ class ProjectWindow(QMainWindow):
                 self._scene_detail_job.cancel()
             event.ignore()
         elif self._confirm_discard():
+            self._preview_timer.stop()
+            self._settings_preview_timer.stop()
+            self._adaptive_timer.stop()
+            self._detail_timer.stop()
+            self._solve_timer.stop()
+            app = QApplication.instance()
+            if isinstance(app, QApplication):
+                with suppress(RuntimeError):
+                    app.focusChanged.disconnect(self._remember_workspace_focus)
             self._save_workspace()
             self.viewport.release_opengl()
             self._set_project(MosaicProject(auto_frame_preview=True), None)
