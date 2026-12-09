@@ -318,6 +318,31 @@ def test_mosaic_settings_ok_does_not_lock_projection(monkeypatch: pytest.MonkeyP
         parent.deleteLater()
 
 
+def test_turning_auto_frame_off_saves_the_visible_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    _app(monkeypatch)
+    parent = QWidget()
+    saved_grid = RenderSpec((10.0, 20.0), (1000, 800), 2.0, projection="TAN")
+    preview_grid = RenderSpec((11.0, 21.0), (4000, 1200), 30.0, projection="ZEA")
+    project = MosaicProject(render=saved_grid, auto_frame_preview=True)
+    dialog = ProjectSettings(project, parent, preview_grid=preview_grid)
+    try:
+        dialog.auto_frame.setChecked(False)
+        updated = dialog.settings()
+        assert not updated.auto_frame_preview
+        assert updated.render.projection == "ZEA"
+        assert updated.render.size == (4000, 1200)
+        assert updated.render.scale_arcsec == 30.0
+    finally:
+        dialog.deleteLater()
+        parent.deleteLater()
+
+
 def test_tonal_terms_follow_brightness_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 

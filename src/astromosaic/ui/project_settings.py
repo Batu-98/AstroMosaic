@@ -353,7 +353,14 @@ class ProjectSettings(_SettingsDialog):
         }
         if auto_frame:
             locks.update(entered_fields)
-        spec = entered
+        # With Auto Frame off the entered center, size and scale come from the
+        # visible grid, so they are saved with the visible grid's projection
+        # (the preview can fall back from TAN to ZEA on wide mosaics).
+        spec = replace(
+            entered,
+            projection=self.visible_grid.projection,
+            panini_distance=self.visible_grid.panini_distance,
+        )
         if auto_frame:
             spec = replace(
                 previous,
