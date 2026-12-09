@@ -3348,6 +3348,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Related:** [Q-063](questions_open_topics.md#q-063---r6a-guided-workflow-open-items) (failed-solve time, photo profile not asked, a low review item), [R6a plan](docs/superpowers/plans/2026-12-07-r6a-guided-workflow.md).
 - **Next:** Owner review and approval to merge `r6a` into `main`; then beta 46 via `windows-beta-handoff`.
 
+### 2026-12-08 - Basic CI workflow
+
+- **Changed:** Branch `claude/project-thread-azegvm`. Added `.github/workflows/ci.yml`: on pushes to `main`, pull requests and manual runs, a Ruff job (`poetry check --lock`, `ruff check src tests`) and a test job on Ubuntu with Python 3.13 (`poetry install --with dev --extras desktop`, Qt system libraries, `QT_QPA_PLATFORM=offscreen`, `python -m pytest`). OpenGL tests skip without `ASTROMOSAIC_TEST_OPENGL=1`. `ruff format --check` is left out because 55 files are not formatted yet.
+- **Checked:** On Linux with Python 3.13 and the same settings: 785 passed, 64 skipped; `ruff check` clean; `poetry check --lock` passes. The workflow itself has not run on GitHub yet.
+- **Next:** Owner approval to push and open a PR; consider a Windows job and `ruff format` later.
+
 ### 2026-12-08 - Windows distribution review (Q-005)
 
 - **Changed:** Reviewed the local beta 45 native inventory. `packaging/build-windows.ps1` excludes `tkinter`, removes OpenCV's `opencv_videoio_ffmpeg*.dll` (LGPL FFmpeg, unused) and fails if these files remain. `packaging/write-windows-notices.py` adds a Microsoft Visual C++ runtime file list (app-local, owner decision 2026-12-08) and LGPL Qt source links to `THIRD_PARTY_NOTICES.md`. Release guide and Q-005 updated.
