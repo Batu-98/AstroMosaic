@@ -771,3 +771,11 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **S4 final review minors (resolved 2026-12-06, branch `sg-s4-minors`):** the ground EV is limited to ±16 (the CLI refuses `--ev 1100`); a loaded offset is normalized; a GPU failure after a layer-view switch rebuilds the CPU frame and clears the report; an existing alpha file is refused before the export job starts; the GPU scene preview's composition statistics are tested against the CPU preview. Original list: EV has no upper bound (`--ev 1100` saves, then the export fails with "Result too large"); a hand-edited manifest offset such as yaw 360 is not normalized on load; a GPU layer-view switch can leave a stale CPU frame and layer report if the GPU later falls back; an existing `<file>-alpha.tif` fails the desktop export only after review; composition statistics in the GPU path (S4a item 3) have no test.
 - **Next action / responsibility** None. The deferred minors are fixed on `sg-s4-minors`, awaiting merge approval.
 - **Closure condition** Met: items 2–6 resolved, item 1 closed by owner decision. (The 2x time target was relaxed to the accepted 2.59x.)
+
+### Q-064 - Packaged desktop check drives the removed 2D foreground workflow
+
+- **Status / priority** Open; medium
+- **Opened / updated** 2026-12-09
+- **Affected workflow** Windows beta handoff: [`packaging/check-windows-desktop.py`](packaging/check-windows-desktop.py).
+- **Problem:** Since `58d564f` (Phase 3E 2D foreground workflow removed from the desktop) the check fails on import (`CompositionSettings`) and still drives Align Foreground, Propose Placement, Composition Settings and the `foreground` layer. It also predates the R6a guided Align and one-step export dialog. Beta 46 could not run it; the check passed CPU and OpenGL on `12db722` with the beta 46 packaging files and the same `poetry.lock` instead.
+- **Next action:** Rewrite the check for the current desktop (Simple and Sky + Ground projects, guided Align, export dialog), then run it on the next beta.
