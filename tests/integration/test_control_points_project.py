@@ -101,6 +101,15 @@ def test_cli_saves_lists_and_clears_control_points_and_lens_groups(
         {"layer": "sky", "panels": [1, 2], "points": [[3, 4, 1, 2], [7, 8, 5, 6]]}
     ]
 
+    added = tmp_path / "added.astromosaic"
+    status, _ = _cli(
+        capsys,
+        "set-control-points", str(grouped), "-o", str(added), "--panels", "1", "2",
+        "--point", "9", "9", "8", "8", "--add",
+    )  # fmt: skip
+    assert status == 0
+    assert len(load_project(added).control_pairs[0].points) == 3
+
     cleared = tmp_path / "cleared.astromosaic"
     status, _ = _cli(
         capsys,

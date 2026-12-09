@@ -14,6 +14,22 @@ if TYPE_CHECKING:
     from astromosaic.photometry.photo import PhotoTone
 
 
+# Blind solves of wide nightscape lenses rarely succeed (Q-063: ASTAP 0 of 5 on the 24 mm
+# master set, 79 % of the flow time). Star links still place such panels, so their solves
+# get a shorter default budget; a successful ASTAP solve takes a few seconds.
+WIDE_LENS_MM = 35.0
+WIDE_LENS_SOLVE_SECONDS = 30.0
+
+
+def _wide_lens_budget(options: SolveOptions, focal_mm: list[float | None]) -> SolveOptions:
+    from astromosaic.astrometry.solve_budget import DEFAULT_PANEL_SECONDS
+
+    wide = bool(focal_mm) and all(f is not None and f < WIDE_LENS_MM for f in focal_mm)
+    if not wide or options.total_seconds != DEFAULT_PANEL_SECONDS:
+        return options
+    return replace(options, total_seconds=min(options.total_seconds, WIDE_LENS_SOLVE_SECONDS))
+
+
 def run_flow(
     project_path: Path,
     output: Path,
@@ -112,9 +128,20 @@ def run_flow(
         return 2
 
     if state.to_solve:
+        options = _wide_lens_budget(options, [facts.panels[i].focal_mm for i in state.to_solve])
         sidecar_dir = project_path.with_name(f"{project_path.name}.wcs")
+
+        def solve_progress(done: int, total: int) -> None:
+            print(f"Plate solve: {done} of {total} panels", file=sys.stderr, flush=True)
+
         project, outcomes, failed = solve_project_selection(
-            project, state.to_solve, options, sidecar_dir, context
+            project,
+            state.to_solve,
+            options,
+            sidecar_dir,
+            context,
+            # --progress sets the context's progress callback; report solves the same way.
+            on_progress=solve_progress if context.on_progress is not None else None,
         )
         solved = len(outcomes) - failed
         message = f"Plate solve: {solved} solved, {failed} failed"

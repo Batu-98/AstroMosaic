@@ -48,3 +48,17 @@ def test_solve_selection_progress_ignores_prefilled_outcomes(
 
     assert progress == [(0, 2), (1, 2), (2, 2)]
     assert failed == 2 and len(returned) == 3
+
+
+def test_flow_shortens_default_solves_for_wide_lenses_only() -> None:
+    from dataclasses import replace
+
+    from astromosaic.astrometry.solve import SolveOptions
+    from astromosaic.cli.flow import WIDE_LENS_SOLVE_SECONDS, _wide_lens_budget
+
+    options = SolveOptions()
+    assert _wide_lens_budget(options, [24.0, 20.0]).total_seconds == WIDE_LENS_SOLVE_SECONDS
+    assert _wide_lens_budget(options, [24.0, 50.0]) is options
+    assert _wide_lens_budget(options, [24.0, None]) is options
+    chosen = replace(options, total_seconds=90.0)
+    assert _wide_lens_budget(chosen, [24.0]) is chosen

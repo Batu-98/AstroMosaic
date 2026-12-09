@@ -13,7 +13,7 @@ Align links sky panels by star patterns and ground panels by SIFT features. When
 3. **Ground recovery.** When a ground pair has ground control points, the pair is always matched, even when the sky rotations do not predict an overlap. The rotation comes from the points; descriptor matches that agree with it are added; the manual points themselves join the link as features.
 4. **Lens groups.** A panel may carry a lens group name. Panels with a name link only with panels of the same name; panels without one keep the automatic grouping (image size, projection, focal length within tolerance).
 5. **Desktop.** A *Control Points* dialog (More menu and the panel context menu) shows two panels side by side; clicking a point on the left and then on the right adds a pair. Pairs can be removed. A *Lens Groups* dialog lists the panels with an editable group name. Every change is one undo step.
-6. **CLI parity.** `project set-control-points` (with `--clear`), `project control-points` (list) and `project set-lens-group` (with `--auto`).
+6. **CLI parity.** `project set-control-points` (`--add` keeps saved points, `--clear` removes them), `project control-points` (list) and `project set-lens-group` (with `--auto`).
 
 ## 3. Numerical rules
 

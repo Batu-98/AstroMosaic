@@ -131,7 +131,7 @@ poetry run astromosaic project set-optics output/pano.astromosaic --camera "ILCE
 poetry run astromosaic mosaic output/pano-optics.astromosaic -o output/pano.tif --progress
 ```
 
-`mosaic <project>` estimates the masks, plate solves, aligns and exports the composition (or the sky, with the reason, when no ground is placed) and saves `<stem>.flow.astromosaic`. Recover an unlinked pair with `project set-control-points <project> --layer sky --panels 2 3 --point LX LY RX RY …` (one `--point` per pair, zero-based source pixels; `--clear` removes them), name lens groups with `project set-lens-group --panel N --group NAME` (or `--auto`), and list both with `project control-points`.
+`mosaic <project>` estimates the masks, plate solves, aligns and exports the composition (or the sky, with the reason, when no ground is placed) and saves `<stem>.flow.astromosaic`. Recover an unlinked pair with `project set-control-points <project> --layer sky --panels 2 3 --point LX LY RX RY …` (repeat `--point` per pair in one call, zero-based source pixels; the call replaces saved points unless `--add` is given, and `--clear` removes them), name lens groups with `project set-lens-group --panel N --group NAME` (or `--auto`), and list both with `project control-points`.
 
 Use `solve` to reuse a validated WCS or try the configured local ASTAP CLI followed by Gaia. New solutions must pass catalog match and RMS checks within the default 120-second panel budget. Install the catalogs and the ASTAP CLI separately. [Offline solver setup](phase-2.md#offline-solvers) · [Plate solve validation](phase-36-results.md)
 

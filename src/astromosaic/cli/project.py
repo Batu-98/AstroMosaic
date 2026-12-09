@@ -219,7 +219,13 @@ def add_project_commands(parser: ArgumentParser) -> None:
         type=float,
         action="append",
         metavar=("LX", "LY", "RX", "RY"),
-        help="Zero-based source pixels of one point in LEFT and RIGHT; repeat per point.",
+        help=(
+            "Zero-based source pixels of one point in LEFT and RIGHT; repeat per point. "
+            "Replaces the pair's saved points unless --add is given."
+        ),
+    )
+    set_points.add_argument(
+        "--add", action="store_true", help="Keep the pair's saved points and add these."
     )
     point_source.add_argument(
         "--clear", action="store_true", help="Remove the pair's points for the layer."
@@ -715,7 +721,12 @@ def _list_control(project: MosaicProject, result: dict[str, object]) -> str:
 def _control_points(
     project: MosaicProject, arguments: Namespace, result: dict[str, object]
 ) -> tuple[MosaicProject, str]:
-    from astromosaic.alignment.control_points import make_pair, with_pair, without_pairs
+    from astromosaic.alignment.control_points import (
+        make_pair,
+        pair_points,
+        with_pair,
+        without_pairs,
+    )
 
     left, right = (number - 1 for number in arguments.panels)
     count = len(project.panels)
@@ -725,7 +736,11 @@ def _control_points(
         pairs = without_pairs(project.control_pairs, layer=arguments.layer, panels=(left, right))
         message = f"Removed the {arguments.layer} control points of panels {left + 1} and {right + 1}."
     else:
-        pair = make_pair(arguments.layer, left, right, [tuple(p) for p in arguments.point])
+        points = [tuple(p) for p in arguments.point]
+        if arguments.add:
+            saved = pair_points(project.control_pairs, arguments.layer, left, right)
+            points = [tuple(map(float, row)) for row in saved] + points
+        pair = make_pair(arguments.layer, left, right, points)
         pairs = with_pair(project.control_pairs, pair)
         message = (
             f"Saved {len(pair.points)} {arguments.layer} control point(s) for panels "
