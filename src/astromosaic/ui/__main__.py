@@ -9,6 +9,7 @@ def main() -> int:
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     from PySide6.QtWidgets import QApplication
 
+    from astromosaic.ui.main_thread_gc import MainThreadGarbageCollector
     from astromosaic.ui.project_window import ProjectWindow
 
     cpu_preview = "--cpu-preview" in sys.argv[1:]
@@ -24,12 +25,16 @@ def main() -> int:
         ]
     )
     app.setApplicationName("AstroMosaic")
+    collector = MainThreadGarbageCollector(app)
     window = ProjectWindow(use_gpu=not cpu_preview)
     secondary = next(
         (screen for screen in app.screens() if screen != app.primaryScreen()), None
     ) if second_screen else None
     window.show_workspace(secondary)
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        collector.stop()
 
 
 if __name__ == "__main__":
