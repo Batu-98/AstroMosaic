@@ -59,8 +59,8 @@ def test_camera_rows_group_by_camera(tmp_path: Path) -> None:
     state = workflow_state(project, facts)
     rows = camera_rows(state, facts)
     assert rows == (
-        CameraRow("ILCE-7M3", (0, 2), 14.0, 4.5, True),
-        CameraRow(None, (1, 3), 50.0, None, False),
+        CameraRow("ILCE-7M3", (0, 2), 14.0, 4.5, True, missing_focal=(0,), missing_pixel=()),
+        CameraRow(None, (1, 3), 50.0, None, False, missing_focal=(1,), missing_pixel=(1, 3)),
     )
 
 
@@ -140,5 +140,34 @@ def test_estimate_label_shown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     dialog = SolveInfoDialog(rows, _ready_options(tmp_path))
     try:
         assert [label.text() for label in dialog.estimate_labels] == ["(camera catalog estimate)"]
+    finally:
+        dialog.deleteLater()
+
+
+def test_dialog_applies_prefilled_optics_to_missing_panels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _app(monkeypatch)
+    rows = (
+        CameraRow(
+            camera="Cam",
+            panels=(0, 1),
+            focal_mm=14.0,
+            pixel_um=4.5,
+            pixel_estimated=False,
+            missing_focal=(0,),
+            missing_pixel=(),
+        ),
+    )
+    dialog = SolveInfoDialog(rows, _ready_options(tmp_path))
+    try:
+        assert dialog.solve_button.isEnabled()
+        assert dialog.optics() == {0: PanelOptics(14.0, None, None)}
+
+        dialog.focal_fields[0].setText("16")
+        assert dialog.optics() == {
+            0: PanelOptics(16.0, None, None),
+            1: PanelOptics(16.0, None, None),
+        }
     finally:
         dialog.deleteLater()

@@ -205,10 +205,12 @@ class ControlPointsDialog(QDialog):
         self._show()
 
     def _pick(self, side: int, x: float, y: float) -> None:
+        if len(self.points) >= MAX_POINTS:
+            self.hint.setText(f"A pair of panels keeps at most {MAX_POINTS} points.")
+            self._pending = None
+            self._show()
+            return
         if self._pending is None or self._pending[0] == side:
-            if len(self.points) >= MAX_POINTS:
-                self.hint.setText(f"A pair of panels keeps at most {MAX_POINTS} points.")
-                return
             self._pending = (side, x, y)
         else:
             first = self._pending
@@ -240,6 +242,7 @@ class ControlPointsDialog(QDialog):
         self._show()
 
     def _redo(self) -> None:
+        self._pending = None
         if self.history.redo() is not None:
             self.points = self.history.value
         self._show()
@@ -255,6 +258,8 @@ class ControlPointsDialog(QDialog):
             self.list.addItem(f"{number}: ({lx:.0f}, {ly:.0f}) ↔ ({rx:.0f}, {ry:.0f})")
         self.remove_button.setEnabled(bool(self.points))
         self.clear_button.setEnabled(bool(self.points))
+        self.undo_action.setEnabled(self.history.undo_label is not None)
+        self.redo_action.setEnabled(self.history.redo_label is not None)
         self.left.update()
         self.right.update()
 

@@ -32,6 +32,8 @@ class CameraRow:
     focal_mm: float | None
     pixel_um: float | None
     pixel_estimated: bool
+    missing_focal: tuple[int, ...] = ()
+    missing_pixel: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +67,8 @@ def camera_rows(state: WorkflowState, facts: WorkflowFacts) -> tuple[CameraRow, 
                 focal_mm=focal,
                 pixel_um=pixel_panel.pixel_um if pixel_panel is not None else None,
                 pixel_estimated=pixel_panel.pixel_estimated if pixel_panel is not None else False,
+                missing_focal=tuple(i for i in indices if facts.panels[i].focal_mm is None),
+                missing_pixel=tuple(i for i in indices if facts.panels[i].pixel_um is None),
             )
         )
     return tuple(rows)
@@ -211,23 +215,18 @@ class SolveInfoDialog(QDialog):
         self.solve_button.setEnabled(self._is_complete())
 
     def optics(self) -> dict[int, PanelOptics]:
-        """Return PanelOptics per panel index for rows whose fields were entered or changed."""
+        """Return PanelOptics per panel for changed fields or panels missing prefilled values."""
         result: dict[int, PanelOptics] = {}
         for entry in self._row_fields:
-            focal = (
-                _parse_positive(entry.focal)
-                if entry.focal.text().strip() != entry.initial_focal
-                else None
-            )
-            pitch = (
-                _parse_positive(entry.pixel)
-                if entry.pixel.text().strip() != entry.initial_pixel
-                else None
-            )
-            if focal is not None or pitch is not None:
-                value = PanelOptics(focal, pitch, pitch)
-                for index in entry.row.panels:
-                    result[index] = value
+            focal = _parse_positive(entry.focal)
+            pitch = _parse_positive(entry.pixel)
+            focal_changed = entry.focal.text().strip() != entry.initial_focal
+            pixel_changed = entry.pixel.text().strip() != entry.initial_pixel
+            for index in entry.row.panels:
+                panel_focal = focal if focal_changed or index in entry.row.missing_focal else None
+                panel_pitch = pitch if pixel_changed or index in entry.row.missing_pixel else None
+                if panel_focal is not None or panel_pitch is not None:
+                    result[index] = PanelOptics(panel_focal, panel_pitch, panel_pitch)
         return result
 
     def solve_options(self) -> SolveOptions | None:

@@ -121,3 +121,53 @@ def test_lens_groups_are_saved_and_undone(  # type: ignore[no-untyped-def]
         assert window.project.panels[0].lens_group is None
     finally:
         _close(app, window)
+
+
+def test_control_points_redo_does_not_overflow_max_points(  # type: ignore[no-untyped-def]
+    app,
+) -> None:
+    import numpy as np
+    from PySide6.QtWidgets import QWidget
+
+    from astromosaic.alignment.control_points import MAX_POINTS, ControlPoint
+    from astromosaic.display import DisplayFrame
+    from astromosaic.ui.control_points_dialog import ControlPointsDialog
+
+    frame = DisplayFrame(
+        output_size=(16, 16),
+        rgba=np.zeros((16, 16, 4), np.float32),
+        has_coverage=True,
+    )
+    initial: list[ControlPoint] = [
+        (float(i), float(i), float(i + 1), float(i + 1)) for i in range(MAX_POINTS - 1)
+    ]
+    parent = QWidget()
+    dialog = ControlPointsDialog(("Left", "Right"), "sky", (frame, frame), initial, parent)
+    try:
+        assert not dialog.undo_action.isEnabled()
+        assert not dialog.redo_action.isEnabled()
+
+        dialog._pick(0, 10.0, 10.0)
+        dialog._pick(1, 12.0, 12.0)
+        assert len(dialog.points) == MAX_POINTS
+        assert dialog.undo_action.isEnabled()
+        assert not dialog.redo_action.isEnabled()
+
+        dialog._undo()
+        assert len(dialog.points) == MAX_POINTS - 1
+        assert not dialog.undo_action.isEnabled()
+        assert dialog.redo_action.isEnabled()
+
+        dialog._pick(0, 1.0, 1.0)
+        dialog._redo()
+        assert len(dialog.points) == MAX_POINTS
+        assert dialog._pending is None
+        assert dialog.undo_action.isEnabled()
+        assert not dialog.redo_action.isEnabled()
+
+        dialog._pick(1, 2.0, 2.0)
+        assert len(dialog.points) == MAX_POINTS
+        assert dialog._pending is None
+    finally:
+        dialog.deleteLater()
+        parent.deleteLater()
