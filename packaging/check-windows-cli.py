@@ -90,10 +90,12 @@ def check_raster(
 ) -> None:
     assert result["backend"] == "cpu"
     width, height = SIZE
-    if destination.suffix == ".fits":
+    fits_rows = destination.suffix == ".fits"
+    if fits_rows:
+        # FITS exports store the rows bottom-up with a flipped header (Q-052).
         with fitsio.FITS(destination) as hdus:
-            pixels = hdus[0].read()
-            coverage = hdus["COVERAGE"].read()
+            pixels = hdus[0].read()[::-1]
+            coverage = hdus["COVERAGE"].read()[::-1]
         reopened = WCS(fits.getheader(destination))
     elif destination.suffix == ".xisf":
         with open_panel(destination) as source:
@@ -114,9 +116,10 @@ def check_raster(
         valid = valid.all(axis=-1)
     np.testing.assert_array_equal(coverage, valid)
     assert result["covered_pixels"] == int(valid.sum())
-    x, y = [0, width - 1, width / 2], [0, height - 1, height / 2]
+    x, y = np.array([0, width - 1, width / 2]), np.array([0, height - 1, height / 2])
+    stored_y = height - 1 - y if fits_rows else y
     np.testing.assert_allclose(
-        reopened.pixel_to_world_values(x, y),
+        reopened.pixel_to_world_values(x, stored_y),
         target.pixel_to_world_values(x, y),
         atol=1e-9,
         rtol=0,

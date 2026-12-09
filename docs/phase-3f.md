@@ -42,3 +42,15 @@ The regular packaged desktop launcher also opened on the second monitor, showed 
 The checks used copied runtime files on the development host. A separate Windows 11 x64 installation check remains open. Windows Sandbox and Hyper-V were disabled on the available host. Repeat the portable launch and export on a fresh Windows installation to check for system dependencies that might already exist on the development host.
 
 The beta 9 copied-runtime checks also ran on the development host. Use the same candidate for the clean-machine [6E lifecycle](phase-6.md#6e-verify-native-lifecycle-and-windows-packages) and [7F terrain review](phase-7.md#7f-ship-the-review-workflow-and-verify-windows) checks.
+
+### Clean-machine procedure
+
+Use Windows Sandbox (Windows 11 Pro with virtualization enabled), a Hyper-V VM from the Windows 11 evaluation image, or a freshly reset PC. A hosted CI runner is not clean because it ships Visual C++ runtimes and developer tools.
+
+1. Confirm that the machine has no Python and no Visual C++ Redistributable (`HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64` is absent).
+2. Download both release ZIPs and `SHA256SUMS.txt` through a browser so Windows marks them as downloaded. Verify the hashes with `Get-FileHash` and record the SmartScreen prompt for the unsigned launchers.
+3. Extract to a path with a space and a non-ASCII character, such as `C:\Users\Test\Masaüstü\Astro Mosaic`.
+4. Run `astromosaic-cli.exe --version` and `--help`. Validate and export a mixed FITS and TIFF fixture project to FITS and TIFF, then compare the samples on the development host.
+5. Open `AstroMosaic.exe`, check the title version, open the same project, build the preview on CPU and OpenGL, export a photo TIFF, and cancel and retry one export. Without a GPU driver, the OpenGL check exercises the bundled software renderer.
+6. If a launcher fails to start, capture missing DLLs with Process Monitor (`NAME NOT FOUND` on `.dll`).
+7. Record the OS build, ZIP hashes and results here, then close this check.
