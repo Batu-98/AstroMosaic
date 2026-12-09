@@ -56,7 +56,14 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from astromosaic.alignment.control_points import reindexed
+from astromosaic.alignment.control_points import (
+    ControlLayer,
+    make_pair,
+    pair_points,
+    reindexed,
+    with_pair,
+    without_pairs,
+)
 from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import read_solution_diagnostics
@@ -89,6 +96,11 @@ from astromosaic.storage.project import (
 )
 from astromosaic.ui.appearance import ResponsiveRow, add_theme_menu
 from astromosaic.ui.command_panel import CommandPanel
+from astromosaic.ui.control_points_dialog import (
+    ControlPairChooser,
+    ControlPointsDialog,
+    LensGroupsDialog,
+)
 from astromosaic.ui.edit_history import EditHistory
 from astromosaic.ui.export_review import (
     ExportDescription,
@@ -102,6 +114,7 @@ from astromosaic.ui.mask_editor import MaskEditor
 from astromosaic.ui.mosaic_job import (
     AlignJob,
     AutoMaskJob,
+    ControlPointJob,
     ExportReviewJob,
     ForegroundJob,
     MaskEditorJob,
@@ -153,6 +166,7 @@ _Job = (
     | ForegroundJob
     | AutoMaskJob
     | MaskEditorJob
+    | ControlPointJob
     | PlateSolveJob
     | PanelLinksJob
     | AlignJob
@@ -425,6 +439,13 @@ class ProjectWindow(QMainWindow):
         self.mask_action = more_menu.addAction("Edit Sky Mask…", self._edit_mask)
         more_menu.addAction(self.propose_mask)
         panel_menu.insertAction(self.propose_mask, self.mask_action)
+        self.control_points_action = more_menu.addAction(
+            "Control Points…", self._edit_control_points
+        )
+        self.control_points_action.setToolTip(
+            "Pick matching stars or ground points to link a panel that Align left unlinked."
+        )
+        self.lens_groups_action = more_menu.addAction("Lens Groups…", self._edit_lens_groups)
         more_menu.addSeparator()
         self.remove_action = more_menu.addAction("Remove Panel", self._remove)
         more.setMenu(more_menu)
@@ -1316,6 +1337,8 @@ class ProjectWindow(QMainWindow):
         ):
             control.setEnabled(editable)
         self.mask_action.setEnabled(source_ready)
+        self.control_points_action.setEnabled(source_ready and len(rows) >= 2)
+        self.lens_groups_action.setEnabled(editable)
         self.check_foreground.setEnabled(source_ready)
         self.panel_links_action.setEnabled(
             not self._is_running()
@@ -1979,6 +2002,89 @@ class ProjectWindow(QMainWindow):
             self._launch_job(
                 MaskEditorJob(self.project, index, propose, self), f"Preparing sky mask for {name}…"
             )
+
+    def _edit_control_points(self) -> None:
+        index = self.panels.currentIndex().row()
+        if index < 0 or self._is_running() or len(self.project.panels) < 2:
+            return
+        names = [panel.source.path.name for panel in self.project.panels]
+        ground = self.project.workflow == "sky-ground"
+        chooser = ControlPairChooser(names, index, ground, self)
+        try:
+            if not chooser.exec():
+                return
+            other, layer = chooser.choice()
+        finally:
+            chooser.deleteLater()
+        left, right = sorted((index, other))
+        self._launch_job(
+            ControlPointJob(self.project, left, right, layer, self),
+            f"Preparing control points for panels {left + 1} and {right + 1}…",
+        )
+
+    def _finish_control_points(self, job: ControlPointJob) -> None:
+        if job.result is None or job.cancellation_requested or self._close_after_job:
+            self._mask_job_status(job)
+            return
+        self.progress.setValue(100)
+        layer = cast(ControlLayer, job.layer)
+        names = (
+            self.project.panels[job.left].source.path.name,
+            self.project.panels[job.right].source.path.name,
+        )
+        current = pair_points(self.project.control_pairs, layer, job.left, job.right)
+        dialog = ControlPointsDialog(
+            names,
+            layer,
+            (job.result.left, job.result.right),
+            [tuple(map(float, row)) for row in current],  # type: ignore[misc]
+            self,
+        )
+        revision = self._revision
+        try:
+            accepted = dialog.exec()
+            points = dialog.points
+        finally:
+            dialog.deleteLater()
+        if not accepted or revision != self._revision:
+            self._report_operation("Control point editing cancelled.")
+            return
+        pairs = (
+            with_pair(self.project.control_pairs, make_pair(layer, job.left, job.right, points))
+            if points
+            else without_pairs(
+                self.project.control_pairs, layer=layer, panels=(job.left, job.right)
+            )
+        )
+        if self._commit_project(replace(self.project, control_pairs=pairs), "Edit Control Points"):
+            self._refresh(self.panels.currentIndex().row())
+            self._report_operation(
+                f"Saved {len(points)} control point pair(s) for panels {job.left + 1} and "
+                f"{job.right + 1}. Run Align to use them."
+            )
+
+    def _edit_lens_groups(self) -> None:
+        if self._is_running() or not self.project.panels:
+            return
+        names = [panel.source.path.name for panel in self.project.panels]
+        dialog = LensGroupsDialog(names, [p.lens_group for p in self.project.panels], self)
+        try:
+            if not dialog.exec():
+                return
+            groups = dialog.groups()
+        finally:
+            dialog.deleteLater()
+        try:
+            panels = tuple(
+                replace(panel, lens_group=group)
+                for panel, group in zip(self.project.panels, groups, strict=True)
+            )
+        except ValueError as error:
+            self._error("Invalid lens group", error)
+            return
+        if self._commit_project(replace(self.project, panels=panels), "Edit Lens Groups"):
+            self._refresh(self.panels.currentIndex().row())
+            self._report_operation("Lens groups saved. Run Align to use them.")
 
     def _settings(self) -> None:
         selected_band = self._sky_band()
@@ -3165,6 +3271,8 @@ class ProjectWindow(QMainWindow):
             self._finish_auto_masks(job)
         elif isinstance(job, MaskEditorJob):
             self._finish_mask_editor(job)
+        elif isinstance(job, ControlPointJob):
+            self._finish_control_points(job)
         elif isinstance(job, PlateSolveJob):
             self._finish_plate_solve(job)
         elif isinstance(job, PanelLinksJob):
@@ -3516,7 +3624,9 @@ class ProjectWindow(QMainWindow):
             label="Edit Sky Mask",
         )
 
-    def _mask_job_status(self, job: ForegroundJob | AutoMaskJob | MaskEditorJob) -> None:
+    def _mask_job_status(
+        self, job: ForegroundJob | AutoMaskJob | MaskEditorJob | ControlPointJob
+    ) -> None:
         self.progress.setValue(0)
         name = job.label.capitalize()
         if job.cancellation_requested:

@@ -38,7 +38,7 @@ type ControlPoint = tuple[float, float, float, float]  # left x, left y, right x
 
 CONTROL_LAYERS: tuple[ControlLayer, ...] = ("sky", "ground")
 MAX_POINTS = 20
-SNAP_RADIUS_PX = 8.0
+SNAP_RADIUS_PX = 12.0  # about 1.5 editor thumbnail pixels on a 6000 px panel
 MIN_SKY_POINTS = 2
 MIN_GROUND_POINTS = 3
 MIN_MANUAL_MATCHES = 3

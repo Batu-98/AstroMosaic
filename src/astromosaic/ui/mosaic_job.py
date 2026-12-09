@@ -32,6 +32,7 @@ from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, build_detail
 from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
 from astromosaic.pipeline.masking import (
     DETECTION_EDGE,
+    MATCHING_EDGE,
     read_thumbnail,
     suggest_foreground,
 )
@@ -665,3 +666,50 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
         image = normalize_tile(thumb, size)
         context.check_cancelled()
         return MaskEditorFrame(image, saved, proposed, attachment_error)
+
+
+# Thumbnail edge of the control point editor: the ground matching view (about 8 source px per
+# thumbnail px on a 6000 px panel); Align snaps sky clicks to detected stars.
+CONTROL_EDGE = MATCHING_EDGE
+
+
+@dataclass(frozen=True, slots=True)
+class ControlPointFrames:
+    left: DisplayFrame
+    right: DisplayFrame
+
+
+class ControlPointJob(_ProjectJob[ControlPointFrames]):
+    """Read the two panel thumbnails of the control point editor (R6b)."""
+
+    label = "control points"
+    progress_label = "Reading panel previews"
+
+    def __init__(
+        self, project: MosaicProject, left: int, right: int, layer: str, parent: QObject
+    ) -> None:
+        super().__init__(project, parent)
+        self.left = left
+        self.right = right
+        self.layer = layer
+
+    def _frame(self, index: int, context: JobContext) -> DisplayFrame:
+        panel = self.project.panels[index]
+        budget = self.project.render.working_bytes
+        with open_panel(panel.source.path, max_tile_bytes=budget) as source:
+            if source.descriptor.fingerprint != panel.source.fingerprint:
+                raise ValueError(f"Source file changed: {panel.source.path.name}")
+            size = (source.descriptor.width, source.descriptor.height)
+            thumb = read_thumbnail(
+                source,
+                CONTROL_EDGE,
+                budget,
+                JobContext(context.is_cancelled),
+                complete_support=True,
+            )
+        return normalize_tile(thumb, size)
+
+    def perform(self, context: JobContext) -> ControlPointFrames:
+        left = self._frame(self.left, context)
+        context.check_cancelled()
+        return ControlPointFrames(left, self._frame(self.right, context))
