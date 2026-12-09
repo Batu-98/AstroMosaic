@@ -241,9 +241,9 @@ class ProjectWindow(QMainWindow):
         self._inspections: tuple[PanelInspection, ...] = ()
         self._solved_panels: tuple[ProjectPanel, ...] = ()
         self._solve_outcomes: dict[int, PanelSolveOutcome] = {}
-        self._auto_solve = False
+        self._auto_solve_paths: set[Path] = set()
         self._solve_info_offered = False
-        self._skipped_solves: set[int] = set()
+        self._skipped_solves: set[Path] = set()
         self._selected_panel: Path | None = None
         self._panel_dialog: tuple[int, PanelSettings] | None = None
         self._preview_state = PreviewState()
@@ -1422,7 +1422,7 @@ class ProjectWindow(QMainWindow):
         self._clear_preview()
         self._solved_panels = ()
         self._solve_outcomes.clear()
-        self._auto_solve = False
+        self._auto_solve_paths.clear()
         self._solve_info_offered = False
         self._skipped_solves.clear()
         self._selected_panel = None
@@ -1611,7 +1611,8 @@ class ProjectWindow(QMainWindow):
         )
         self._refresh(start)
         if added:
-            self._auto_solve = True
+            self._auto_solve_paths = {panel.source.path for panel in additions}
+            self._skipped_solves.difference_update(self._auto_solve_paths)
             self._solve_info_offered = False
             count = len(sources) - len(additions)
             skipped = f" Skipped {count} duplicate panel(s)." if count else ""
@@ -1759,17 +1760,20 @@ class ProjectWindow(QMainWindow):
     def _remove(self) -> None:
         index = self.panels.currentIndex().row()
         panels = self.project.panels
+        removed = panels[index].source.path
         kept = [other for other in range(len(panels)) if other != index]
-        self._commit_project(
+        if self._commit_project(
             replace(
                 self.project,
                 panels=panels[:index] + panels[index + 1 :],
                 control_pairs=reindexed(self.project.control_pairs, kept),
             ),
             "Remove Panel",
-        )
+        ):
+            self._skipped_solves.discard(removed)
+            self._auto_solve_paths.discard(removed)
         self._refresh(index)
-        self._report_operation(f"Removed {panels[index].source.path.name}.")
+        self._report_operation(f"Removed {removed.name}.")
 
     def _panel_settings(self) -> None:
         index = self.panels.currentIndex().row()
@@ -1893,7 +1897,9 @@ class ProjectWindow(QMainWindow):
             and ground_solution is not None
             and any(panel.status == "placed" for panel in ground_solution.panels)
         )
-        target = "composition" if prefer_composition else (selected if selected in layers else "sky")
+        target = (
+            "composition" if prefer_composition else (selected if selected in layers else "sky")
+        )
         if current_items != layers or self.layer_box.currentData() != target:
             with QSignalBlocker(self.layer_box):
                 if current_items != layers:
@@ -2049,13 +2055,20 @@ class ProjectWindow(QMainWindow):
         if not accepted or revision != self._revision:
             self._report_operation("Control point editing cancelled.")
             return
-        pairs = (
-            with_pair(self.project.control_pairs, make_pair(layer, job.left, job.right, points))
-            if points
-            else without_pairs(
-                self.project.control_pairs, layer=layer, panels=(job.left, job.right)
+        try:
+            pairs = (
+                with_pair(
+                    self.project.control_pairs,
+                    make_pair(layer, job.left, job.right, points),
+                )
+                if points
+                else without_pairs(
+                    self.project.control_pairs, layer=layer, panels=(job.left, job.right)
+                )
             )
-        )
+        except ValueError as error:
+            self._error("Could not save control points", error)
+            return
         if self._commit_project(replace(self.project, control_pairs=pairs), "Edit Control Points"):
             self._refresh(self.panels.currentIndex().row())
             self._report_operation(
@@ -2144,17 +2157,12 @@ class ProjectWindow(QMainWindow):
 
     def _sync_preview_settings_visibility(self) -> None:
         visible = (
-            self.preview_settings_action.isChecked()
-            and not self.focus_mode_action.isChecked()
+            self.preview_settings_action.isChecked() and not self.focus_mode_action.isChecked()
         )
         self.preview_settings.setVisible(visible)
 
     def _can_start_settings_preview(self, had_preview: bool) -> bool:
-        if (
-            self._close_after_job
-            or not self.project.panels
-            or self._preview_state.crop is not None
-        ):
+        if self._close_after_job or not self.project.panels or self._preview_state.crop is not None:
             return False
         if had_preview:
             return True
@@ -2201,11 +2209,7 @@ class ProjectWindow(QMainWindow):
 
     @Slot()
     def _trigger_settings_preview(self) -> None:
-        if (
-            self._close_after_job
-            or self._preview_state.crop is not None
-            or not self.project.panels
-        ):
+        if self._close_after_job or self._preview_state.crop is not None or not self.project.panels:
             return
         if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
             self._pending_settings_preview = True
@@ -3313,6 +3317,7 @@ class ProjectWindow(QMainWindow):
             self._commit_project(replace(self.project, panels=tuple(panels)), "Apply Plate Solve")
         self._solved_panels = self.project.panels
         self._solve_outcomes = {outcome.index: outcome for outcome in job.outcomes}
+        self._auto_solve_paths.clear()
         self._refresh(self.panels.currentIndex().row())
         completed = len(job.outcomes)
         if not job.cancelled and job.error is None:
@@ -3330,10 +3335,8 @@ class ProjectWindow(QMainWindow):
             f"Eligibility check {job.eligibility_seconds:.2f} s."
         )
         if job.cancelled:
-            self._auto_solve = False
             self._report_operation(f"Plate solve cancelled. {summary}")
         elif job.error is not None:
-            self._auto_solve = False
             self._report_operation(f"Plate solve stopped. {summary}", detail=job.error)
         elif not job.total:
             self._report_operation("All sky panels already have a usable WCS.")
@@ -3461,7 +3464,9 @@ class ProjectWindow(QMainWindow):
                 solve = "running"
             elif (outcome := self._solve_outcomes.get(index)) is not None:
                 solve = "solved" if outcome.sidecar is not None else "failed"
-            elif index in self._skipped_solves:
+            elif panel.source.path in self._skipped_solves or (
+                panel.source.path not in self._auto_solve_paths
+            ):
                 solve = "skipped"
             else:
                 solve = "none"
@@ -3469,7 +3474,7 @@ class ProjectWindow(QMainWindow):
         return WorkflowFacts(
             tuple(panels),
             solver_ready(load_plate_solve_settings()),
-            self._auto_solve,
+            bool(self._auto_solve_paths),
         )
 
     def _workflow_state(self) -> WorkflowState:
@@ -3541,11 +3546,15 @@ class ProjectWindow(QMainWindow):
         finally:
             dialog.deleteLater()
         if not accepted:
-            self._skipped_solves.update(state.missing_optics)
-            self._skipped_solves.update(state.to_solve)
+            self._skipped_solves.update(
+                self.project.panels[index].source.path
+                for index in (*state.missing_optics, *state.to_solve)
+            )
+            self._auto_solve_paths.clear()
             self._report_operation(
                 "Plate solve skipped; Align uses star links and its own anchor solves."
             )
+            self._refresh(self.panels.currentIndex().row())
             self._advance_workflow()
             return
         if new_options is not None:

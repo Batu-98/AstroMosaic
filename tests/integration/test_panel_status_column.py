@@ -114,8 +114,8 @@ def test_status_column_texts(app, tmp_path: Path) -> None:  # type: ignore[no-un
             None,
         )
         _until(window, lambda: window._inspection_job is None)
-        window._auto_solve = True
-        window._skipped_solves.add(3)
+        window._auto_solve_paths = {panel.source.path for panel in window.project.panels}
+        window._skipped_solves.add(skipped_panel.source.path)
         window._refresh()
 
         assert window.panels.cell(0, "Status").data() == "WCS in file"
@@ -135,7 +135,7 @@ def test_status_updates_after_optics_change(app, tmp_path: Path) -> None:  # typ
     try:
         window._set_project(MosaicProject((panel,)), None)
         _until(window, lambda: window._inspection_job is None)
-        window._auto_solve = True
+        window._auto_solve_paths = {panel.source.path}
         window._refresh()
         assert window.panels.cell(0, "Status").data() == "Needs focal length"
 
@@ -157,7 +157,7 @@ def test_status_column_with_fits_sky_mask(app: object, tmp_path: Path) -> None:
     try:
         window._set_project(MosaicProject((panel,), workflow="sky-ground"), None)
         _until(window, lambda: window._inspection_job is None)
-        window._auto_solve = True
+        window._auto_solve_paths = {panel.source.path}
         window._refresh()
 
         assert window.panels.cell(0, "Status").data() == "Waiting to solve"

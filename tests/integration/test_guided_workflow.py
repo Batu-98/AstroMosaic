@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
@@ -24,6 +25,7 @@ from astromosaic.pipeline.alignment import AlignResult
 from astromosaic.storage.project import (
     FileReference,
     MosaicProject,
+    PanelOptics,
     PanelSolveOutcome,
     ProjectPanel,
     save_project,
@@ -274,7 +276,9 @@ def test_dialog_skip_marks_skipped_and_highlights_align(
         window._add_paths((panel_a, panel_b))
         _until(window, lambda: window.job is None and window._inspection_job is None)
         assert not solved
-        assert window._skipped_solves == {0, 1}
+        assert window._skipped_solves == {panel_a, panel_b}
+        assert window.panels.cell(0, "Status").data() == "Not solved"
+        assert window.panels.cell(1, "Status").data() == "Not solved"
         assert window.align_button.isDefault()
         assert window.align_button.property("primary") is True
         assert window.align_button.toolTip() == "Next step: align the sky panels."
@@ -447,7 +451,6 @@ def test_add_more_panels_solves_only_new(tmp_path: Path, monkeypatch: pytest.Mon
     try:
         window._set_project(MosaicProject((old_unsolved, old_solved)), None)
         _until(window, lambda: window._inspection_job is None)
-        window._skipped_solves.add(0)
         window._add_paths((new_path,))
         _until(
             window,
@@ -498,6 +501,79 @@ def test_cancel_auto_solve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         window._saved = window.project
     finally:
         release.set()
+        _close(app, window)
+
+
+def test_failed_auto_solve_is_not_restarted_by_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from astromosaic.ui import mosaic_job, project_window
+
+    panel_a = _write_sky_fits(tmp_path / "a.fits")
+    panel_b = _write_sky_fits(tmp_path / "b.fits")
+    monkeypatch.setattr(
+        project_window, "load_plate_solve_settings", lambda: _ready_options(tmp_path)
+    )
+    solved_batches: list[tuple[int, ...]] = []
+
+    def fake_solve(project, indices, options, directory, context, **kwargs):  # type: ignore[no-untyped-def]
+        solved_batches.append(tuple(indices))
+        for index in indices:
+            yield PanelSolveOutcome(index, "gaia-dr3", None, status="failed")
+
+    monkeypatch.setattr(mosaic_job, "solve_project_panels", fake_solve)
+    window = _window(app, tmp_path)
+    try:
+        window._add_paths((panel_a, panel_b))
+        _until(
+            window,
+            lambda: (
+                len(solved_batches) == 1 and window.job is None and window._inspection_job is None
+            ),
+        )
+        edited = replace(window.project.panels[0], optics=PanelOptics(focal_length_mm=20.0))
+        window._commit_project(
+            replace(window.project, panels=(edited, window.project.panels[1])),
+            "Edit Optics",
+        )
+        window._refresh()
+        window._advance_workflow()
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        assert solved_batches == [(0, 1)]
+        window._saved = window.project
+    finally:
+        _close(app, window)
+
+
+def test_skip_follows_panel_after_remove(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtWidgets import QDialog
+
+    from astromosaic.ui import project_window
+    from astromosaic.ui.solve_info_dialog import SolveInfoDialog
+
+    panel_a = _write_sky_fits(tmp_path / "a.fits", focal=None, pixel=4.5)
+    panel_b = _write_sky_fits(tmp_path / "b.fits", focal=None, pixel=4.5)
+    monkeypatch.setattr(
+        project_window, "load_plate_solve_settings", lambda: _ready_options(tmp_path)
+    )
+    monkeypatch.setattr(SolveInfoDialog, "exec", lambda self: int(QDialog.DialogCode.Rejected))
+    window = _window(app, tmp_path)
+    try:
+        window._add_paths((panel_a, panel_b))
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        assert window._skipped_solves == {panel_a, panel_b}
+        window.panels.selectRow(0)
+        window._remove()
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        assert len(window.project.panels) == 1
+        assert window.project.panels[0].source.path == panel_b
+        assert window.panels.cell(0, "Status").data() == "Not solved"
+        assert panel_a not in window._skipped_solves
+        assert window._skipped_solves == {panel_b}
+        window._saved = window.project
+    finally:
         _close(app, window)
 
 
