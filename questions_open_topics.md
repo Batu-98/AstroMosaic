@@ -47,10 +47,11 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 ### Q-005 - Application licensing and distribution model
 
 - **Status / priority:** Investigating / P1
-- **Opened / updated:** 2026-11-15 / 2026-11-22
+- **Opened / updated:** 2026-11-15 / 2026-12-08
 - **Affected phase:** Public source publication and Windows binary distribution.
 - **Impact and evidence:** AstroMosaic source uses `GPL-3.0-only`. The portable builder collects wheel notices, the CPython runtime license, upstream supplements for selected dependencies and the native file inventory. The local 6E candidate recorded 223 desktop and 178 CLI native files and the exact source and binary archive hashes. [License decision](docs/adr/0009-gpl-v3-application-license.md) · [Windows release preparation](docs/windows-release.md) · [6E candidate evidence](docs/phase-6.md#local-windows-lifecycle-and-package-results)
 - **Current assumption:** Publish the source on GitHub. Keep portable ZIP builds local until the remaining binary distribution review passes. Obtain external ASTAP binaries, solver catalogs and archive FITS references from upstream.
+- **Progress** 2026-12-08. A review of the local beta 45 bundles found that OpenCV is now a main dependency and shipped the LGPL FFmpeg video plugin. The builder now removes that plugin and excludes `tkinter` with Tcl/Tk. The owner decided to keep the Visual C++ runtime DLLs app-local in the ZIPs under the owner's Visual Studio license. `THIRD_PARTY_NOTICES.md` now lists those files and links the LGPL Qt sources. A public build must come from a pushed tag; the beta 45 commit is not yet on GitHub.
 - **Next action / responsibility:** Match the binary inventory, including Little CMS 2.20.0 in the locked imagecodecs wheel, to the exact corresponding sources. Confirm Microsoft runtime redistribution terms before publishing Windows downloads. Before adopting the optional 7C wheel for distribution, review the pinned OpenCV and FFmpeg native contents, corresponding sources and notices, and verify that exact package on clean Windows. [7C wheel inventory](docs/phase-7.md#7c-real-observation-results) · [8C Windows probe](docs/phase-8.md#color-patches-and-profile-assignment)
 - **Closure condition:** Record the applicable notices, matching source and redistribution terms for publicly distributed artifacts. Keep separately obtained data subject to its upstream terms.
 

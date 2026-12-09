@@ -10,6 +10,9 @@ from pathlib import Path
 from PyInstaller.archive.readers import CArchiveReader
 
 SUPPLEMENTS = Path(__file__).with_name("notices")
+MICROSOFT_RUNTIME = ("vcruntime140", "msvcp140", "concrt140", "vccorlib140")
+MICROSOFT_TERMS = "https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files"
+MICROSOFT_REDIST = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
 
 
 def package_name(name: str) -> str:
@@ -57,6 +60,54 @@ def copy_wheel_notices(dist: Distribution, destination: Path) -> None:
         raise ValueError(f"No license or notice files were found for {dist.name} {dist.version}.")
 
 
+def microsoft_runtime_files(native_paths: list[str]) -> list[str]:
+    """Return bundled Visual C++ runtime DLLs, including renamed wheel copies."""
+    return [
+        path
+        for path in native_paths
+        if path.lower().endswith(".dll") and Path(path).name.lower().startswith(MICROSOFT_RUNTIME)
+    ]
+
+
+def runtime_section(native_paths: list[str]) -> list[str]:
+    files = microsoft_runtime_files(native_paths)
+    if not files:
+        return []
+    return [
+        "## Microsoft Visual C++ runtime",
+        "",
+        "The following Microsoft Visual C++ runtime files ship app-locally. They come",
+        "unchanged from the CPython build and the PySide6, Shiboken and NumPy wheels and",
+        "are redistributed under the Visual Studio Distributable Code terms. They are",
+        "Microsoft software, not part of AstroMosaic, and are not covered by its license.",
+        f"[Redistribution terms]({MICROSOFT_TERMS})",
+        "",
+        *(f"- `{path}`" for path in files),
+        "",
+        "If Windows reports a missing or damaged runtime DLL, install the latest",
+        f"[Microsoft Visual C++ Redistributable for x64]({MICROSOFT_REDIST}).",
+        "",
+    ]
+
+
+def lgpl_section(included: list[Distribution]) -> list[str]:
+    versions = {package_name(dist.name): dist.version for dist in included}
+    qt_version = versions.get("pyside6-essentials")
+    if qt_version is None:
+        return []
+    return [
+        "## Source for LGPL components",
+        "",
+        f"Qt {qt_version} and Qt for Python (PySide6, Shiboken) {qt_version} are used",
+        "under LGPL-3.0-only as unmodified dynamic libraries in `_internal`. You may",
+        "replace them with compatible builds. Corresponding source:",
+        "",
+        f"- [Qt {qt_version} source archives](https://download.qt.io/archive/qt/)",
+        f"- [Qt for Python v{qt_version}](https://github.com/pyside/pyside-setup/tree/v{qt_version})",
+        "",
+    ]
+
+
 def write_notices(bundle: Path) -> None:
     included = bundled_distributions(bundle)
     destination = bundle / "ThirdParty"
@@ -72,6 +123,11 @@ def write_notices(bundle: Path) -> None:
     if extra.is_dir():
         shutil.copytree(extra, runtime_notices / "upstream")
 
+    native_paths = sorted(
+        path.relative_to(bundle).as_posix()
+        for path in (bundle / "_internal").rglob("*")
+        if path.suffix.lower() in {".dll", ".pyd"}
+    )
     rows = [f"| CPython | {python_version} | [Notices](ThirdParty/cpython/) |"]
     for dist in included:
         slug = package_name(dist.name)
@@ -93,14 +149,11 @@ def write_notices(bundle: Path) -> None:
                 "See [Windows release documentation](https://github.com/Batu-98/AstroMosaic/blob/main/docs/windows-release.md)",
                 "for source links, runtime notices and external catalog terms.",
                 "",
+                *runtime_section(native_paths),
+                *lgpl_section(included),
             ]
         ),
         encoding="utf-8",
-    )
-    native_paths = sorted(
-        path.relative_to(bundle).as_posix()
-        for path in (bundle / "_internal").rglob("*")
-        if path.suffix.lower() in {".dll", ".pyd"}
     )
     (destination / "native-files.txt").write_text("\n".join(native_paths) + "\n", encoding="utf-8")
 

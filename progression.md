@@ -3238,3 +3238,8 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** Measured with `estimate_panel_masks` on `pano16-denoise`, `pano16` and `panaroma1`.
 - **Next:** Owner approval to merge `sg-s4-minors`.
 
+### 2026-12-08 - Windows distribution review (Q-005)
+
+- **Changed:** Reviewed the local beta 45 native inventory. `packaging/build-windows.ps1` excludes `tkinter`, removes OpenCV's `opencv_videoio_ffmpeg*.dll` (LGPL FFmpeg, unused) and fails if these files remain. `packaging/write-windows-notices.py` adds a Microsoft Visual C++ runtime file list (app-local, owner decision 2026-12-08) and LGPL Qt source links to `THIRD_PARTY_NOTICES.md`. Release guide and Q-005 updated.
+- **Checked:** The notice sections render from the beta 45 `native-files.txt` (11 runtime DLLs). Ruff check and format pass on the changed script. No Windows build was run. Added the clean-machine procedure to docs/phase-3f.md.
+- **Next:** Build a beta on Windows, run the packaged CLI and desktop checks (resampling uses OpenCV), confirm the FFmpeg DLL and Tcl/Tk are gone. Then run the clean-machine check (docs/phase-3f.md) from a pushed tag.
