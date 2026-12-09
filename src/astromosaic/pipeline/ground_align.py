@@ -120,6 +120,30 @@ def _detect(
         return detect_ground_features(source, mask, lens, index, budget, context)
 
 
+def _manual_link(
+    features: dict[int, GroundFeatures],
+    left: int,
+    right: int,
+    points: FloatArray,
+    lens: LensIntrinsics,
+) -> PairLink:
+    """Link a pair from its ground control points; keep the added points only if it is accepted.
+
+    The manual points enter the features with zero descriptors. A rejected link must not leave
+    them behind, or later pairs of the same panels could match those zero rows.
+    """
+    left_features, manual_left = with_manual_points(
+        features[left], points[:, 0], points[:, 1], lens
+    )
+    right_features, manual_right = with_manual_points(
+        features[right], points[:, 2], points[:, 3], lens
+    )
+    link = manual_ground_link(left_features, right_features, manual_left, manual_right, lens)
+    if link.accepted:
+        features[left], features[right] = left_features, right_features
+    return link
+
+
 def _progress(context: JobContext, done: int, total: int) -> None:
     if context.on_progress is not None:
         context.on_progress(done, total)
@@ -237,15 +261,7 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
                 link = match_ground_pair(features[left], features[right], lens=lens)
                 points = pair_points(project.control_pairs, "ground", left, right)
                 if not link.accepted and points.size:
-                    features[left], manual_left = with_manual_points(
-                        features[left], points[:, 0], points[:, 1], lens
-                    )
-                    features[right], manual_right = with_manual_points(
-                        features[right], points[:, 2], points[:, 3], lens
-                    )
-                    link = manual_ground_link(
-                        features[left], features[right], manual_left, manual_right, lens
-                    )
+                    link = _manual_link(features, left, right, points, lens)
                 links.append(link)
             _progress(context, done, total)
             context.check_cancelled()

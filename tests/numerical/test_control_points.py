@@ -155,6 +155,31 @@ def test_three_ground_points_place_a_pair_without_shared_texture() -> None:
     assert not two.accepted
 
 
+def test_rejected_manual_ground_link_leaves_features_unchanged() -> None:
+    from test_ground_links import LENS, SIZE
+
+    from astromosaic.pipeline.ground_align import _manual_link
+
+    rng = np.random.default_rng(5)
+
+    def features(panel: int) -> GroundFeatures:
+        x, y = rng.uniform(0, 1199, 200), rng.uniform(0, 799, 200)
+        rays, _ = LENS.pixels_to_rays(x, y)
+        return GroundFeatures(
+            panel, x, y, rng.random((x.size, 128), dtype=np.float32), rays, SIZE, 100
+        )
+
+    store = {0: features(0), 1: features(1)}
+    before = (store[0], store[1])
+    two_points = np.array([[900.0, 600.0, 300.0, 600.0], [1100.0, 700.0, 500.0, 700.0]])
+
+    link = _manual_link(store, 0, 1, two_points, LENS)
+
+    assert not link.accepted
+    assert store[0] is before[0] and store[1] is before[1]
+    assert store[0].x.size == 200 and not np.any(np.all(store[0].descriptors == 0, axis=1))
+
+
 def test_control_pair_editing_and_panel_removal() -> None:
     first = make_pair("sky", 0, 2, [(1, 2, 3, 4)])
     second = make_pair("ground", 1, 2, [(5, 6, 7, 8)])
