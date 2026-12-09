@@ -3354,6 +3354,7 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** Branch `claude/project-thread-azegvm`. Added `.github/workflows/ci.yml`: on pushes to `main`, pull requests and manual runs, a Ruff job (`poetry check --lock`, `ruff check src tests`) and a test job on Ubuntu with Python 3.13 (`poetry install --with dev --extras desktop`, Qt system libraries, `QT_QPA_PLATFORM=offscreen`, `python -m pytest`). OpenGL tests skip without `ASTROMOSAIC_TEST_OPENGL=1`. `ruff format --check` is left out because 55 files are not formatted yet.
 - **Checked:** On Linux with Python 3.13 and the same settings: 785 passed, 64 skipped; `ruff check` clean; `poetry check --lock` passes. The workflow itself has not run on GitHub yet.
 - **Next:** Owner approval to push and open a PR; consider a Windows job and `ruff format` later.
+
 ### 2026-12-08 - Windows distribution review (Q-005)
 
 - **Changed:** Reviewed the local beta 45 native inventory. `packaging/build-windows.ps1` excludes `tkinter`, removes OpenCV's `opencv_videoio_ffmpeg*.dll` (LGPL FFmpeg, unused) and fails if these files remain. `packaging/write-windows-notices.py` adds a Microsoft Visual C++ runtime file list (app-local, owner decision 2026-12-08) and LGPL Qt source links to `THIRD_PARTY_NOTICES.md`. Release guide and Q-005 updated.
@@ -3385,3 +3386,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** Branch `claude/project-thread-po4skt` (fast-forwarded to `r7-check`). `mosaic <project> --progress` prints plate solve progress per panel. Q-063 item 1, lead decision: the flow gives each solve 30 s instead of the 120 s default when every panel to solve has a focal length under 35 mm (an explicit budget is kept). `project set-control-points --add` keeps the pair's saved points; without it the call replaces them, as the workstation run found.
 - **Checked:** Linux: CLI flow, solve progress and control point tests pass; Ruff clean; mypy unchanged.
 - **Next:** Merge PR #4 into `main`; the 0.1.0 release records after Q-005 and the clean-machine check.
+### 2026-12-09 - Desktop package check rewritten for the R6 desktop (Q-064)
+
+- **Changed:** Branch `claude/project-thread-4yblov` (the R6 line merged with PR 2). [`packaging/check-windows-desktop.py`](packaging/check-windows-desktop.py) no longer uses the removed 2D foreground workflow. It drives a Simple sky project (open, relink, failed save keeps the manifest, preview, the one-step export dialog for FITS, TIFF and XISF compared with an independent render, cancel and retry, ZEA from the preview side panel, an XISF input, bands), a Sky + Ground project (Align with the real ground stage; the sky stage returns the fixture's known alignment; automatic Composition preview; export with the alpha raster), the command panel (CLI exports match the desktop files byte for byte for sky and composition), solver settings and the optional plate solve fixtures. Unexpected modal dialogs fail the check. New `--in-process` mode runs it from a source checkout.
+- **Checked:** `--in-process` on CPU (Linux, offscreen, source): all checks pass. Ruff check and format clean. mypy: the four findings the old script also had.
+- **Not checked:** A frozen bundle, OpenGL, and `--solve-fixtures` (Windows only).
+- **Next:** Build the desktop check executable with the next beta and run CPU and OpenGL; close Q-064.

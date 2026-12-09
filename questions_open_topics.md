@@ -808,3 +808,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   2. Camera TIFFs without a units tag need a photo profile (`project set-photo --photo-profile linear-srgb`, or the desktop photo setting) before the flow can export; the guided flow does not ask for it. Related: [Q-054](#q-054---linear-pixinsight-tiffs-tagged-srgb).
   3. Review (low): `solve_project_selection` counts progress from the start of a pre-filled `outcomes` list. **Fixed 2026-12-09** (counts this call's outcomes; `test_solve_selection_progress.py`).
 - **Next action:** Item 1 decided by the lead (2026-12-09, owner delegated decisions): the CLI flow keeps solving, but when every panel to solve has a focal length under 35 mm and the per-panel budget is the default, it uses 30 s per panel; `--progress` now reports solve progress per panel. Measure the new flow time in the next workstation run. Item 2 (photo profile in the missing-information dialog) remains open, low.
+  3. Review (low): `solve_project_selection` counts progress from the start of a pre-filled `outcomes` list.
+- **Next action:** Measure the solve share with `--progress`; decide with the owner whether the flow should skip or shorten solves for wide lenses and ask for the photo profile; fix item 3 with the next CLI change.
+
+### Q-064 - Packaged desktop check drives the removed 2D foreground workflow
+
+- **Status / priority** Open; medium
+- **Opened / updated** 2026-12-09
+- **Affected workflow** Windows beta handoff: [`packaging/check-windows-desktop.py`](packaging/check-windows-desktop.py).
+- **Problem:** Since `58d564f` (Phase 3E 2D foreground workflow removed from the desktop) the check fails on import (`CompositionSettings`) and still drives Align Foreground, Propose Placement, Composition Settings and the `foreground` layer. It also predates the R6a guided Align and one-step export dialog. Beta 46 could not run it; the check passed CPU and OpenGL on `12db722` with the beta 46 packaging files and the same `poetry.lock` instead.
+- **Next action:** Run the rewritten check (branch `claude/project-thread-4yblov`) on the next beta, CPU and OpenGL, then close.
+- **Progress (2026-12-09):** The check now drives the R6 desktop (Simple and Sky + Ground projects, guided Align with the real ground stage, preview side panel, one-step export dialog with alpha, command panel). `--in-process` runs it from source; it passed on CPU offscreen (Linux, source). Not yet run against a frozen bundle or on OpenGL.
