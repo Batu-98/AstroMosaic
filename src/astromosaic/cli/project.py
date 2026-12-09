@@ -432,6 +432,7 @@ def solve_project_selection(
         outcomes = []
     panels = list(project.panels)
     failed = 0
+    completed = 0
     if on_progress is not None:
         on_progress(0, len(indices))
     for outcome in solve_project_panels(
@@ -460,8 +461,9 @@ def solve_project_selection(
             failed += 1
         else:
             panels[index] = replace(panels[index], wcs_sidecar=outcome.sidecar)
+        completed += 1
         if on_progress is not None:
-            on_progress(len(outcomes), len(indices))
+            on_progress(completed, len(indices))
     return replace(project, panels=tuple(panels)), outcomes, failed
 
 
