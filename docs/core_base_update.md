@@ -522,6 +522,7 @@ Requested by the owner on 2026-12-07; design approved the same day. R6 is split 
 - **Design:** [R6b control points and lens groups](superpowers/specs/2026-12-09-r6b-control-points-design.md) · [ADR-0042](adr/0042-manual-control-points.md)
 - **Scope:** sky and ground control-point editor on the sphere model (recovery of unlinked and *Ground unplaced* panels); lens group editor.
 - **Acceptance:** A panel made unlinkable on purpose (mask reduced) can be recovered with ≤ 3 manual star pairs. Undo/redo covers the new edits.
+- **Status (2026-12-09):** Implemented on branch `claude/project-thread-po4skt` (from `r6a`): control pairs and lens groups in manifest version 19, sky and ground recovery in Align, CLI `set-control-points`, `control-points`, `set-lens-group`, desktop *Control Points…* and *Lens Groups…* with undo. Synthetic acceptance passes (three star pairs recover a rejected link within 0.05°). The real-data check on `pano16-denoise` runs with R7 on the owner workstation.
 
 ### R7 — Nightscape acceptance and beta handoff
 

@@ -60,7 +60,6 @@ def _close(app, window) -> None:  # type: ignore[no-untyped-def]
 def test_control_points_are_picked_saved_and_undone(  # type: ignore[no-untyped-def]
     app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from astromosaic.ui import project_window as module
     from astromosaic.ui.control_points_dialog import ControlPairChooser, ControlPointsDialog
 
     window = _window(app, tmp_path)
@@ -83,7 +82,7 @@ def test_control_points_are_picked_saved_and_undone(  # type: ignore[no-untyped-
             self._redo()
             return 1
 
-        monkeypatch.setattr(module.ControlPointsDialog, "exec", pick)
+        monkeypatch.setattr(ControlPointsDialog, "exec", pick)
         window.control_points_action.trigger()
         _wait_idle(app, window)
 
@@ -102,7 +101,7 @@ def test_control_points_are_picked_saved_and_undone(  # type: ignore[no-untyped-
 def test_lens_groups_are_saved_and_undone(  # type: ignore[no-untyped-def]
     app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from astromosaic.ui import project_window as module
+    from astromosaic.ui.control_points_dialog import LensGroupsDialog
 
     window = _window(app, tmp_path)
     try:
@@ -114,7 +113,7 @@ def test_lens_groups_are_saved_and_undone(  # type: ignore[no-untyped-def]
             self.table.item(0, 1).setText(" wide ")
             return 1
 
-        monkeypatch.setattr(module.LensGroupsDialog, "exec", name_first)
+        monkeypatch.setattr(LensGroupsDialog, "exec", name_first)
         window.lens_groups_action.trigger()
         assert window.project.panels[0].lens_group == "wide"
         assert all(panel.lens_group is None for panel in window.project.panels[1:])

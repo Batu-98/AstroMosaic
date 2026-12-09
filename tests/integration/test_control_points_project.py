@@ -61,7 +61,7 @@ def test_control_point_edits_undo_and_redo(tmp_path: Path) -> None:
     assert history.value.panels[0].lens_group is None
     assert history.value.control_pairs == (pair,)
     assert history.undo() == "Edit Control Points"
-    assert history.value.control_pairs == ()
+    assert not history.value.control_pairs
     assert history.redo() == "Edit Control Points"
     assert history.value.control_pairs == (pair,)
 

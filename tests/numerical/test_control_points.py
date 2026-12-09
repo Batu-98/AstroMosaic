@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
+from test_panel_links import SEED_LENS, TRUE_LENS, _panel, _sky
 
 from astromosaic.alignment.control_points import (
     ControlPair,
@@ -24,7 +25,6 @@ from astromosaic.alignment.ground_links import (
 from astromosaic.alignment.links import match_pair
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT
 from astromosaic.pipeline.ground_stitch_features import GroundFeatures
-from tests.numerical.test_panel_links import SEED_LENS, TRUE_LENS, _panel, _sky
 
 FIRST = Rotation.from_euler("yxz", [0.3, -0.2, 0.05])
 SECOND = FIRST * Rotation.from_euler("yxz", [np.radians(55), np.radians(4), np.radians(2)])
@@ -123,7 +123,7 @@ def test_lens_group_names_decide_which_panels_link() -> None:
 
 
 def test_three_ground_points_place_a_pair_without_shared_texture() -> None:
-    from tests.numerical.test_ground_links import LENS, SIZE
+    from test_ground_links import LENS, SIZE
 
     rng = np.random.default_rng(3)
     rotation = Rotation.from_euler("yx", [np.radians(20), np.radians(2)]).as_matrix()
