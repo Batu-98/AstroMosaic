@@ -197,7 +197,49 @@ def add_project_commands(parser: ArgumentParser) -> None:
     set_ground.add_argument(
         "--reset", action="store_true", help="Return the ground to its automatic placement."
     )
-    for command in (set_mode, set_role, auto_masks, set_ground):
+    set_points = commands.add_parser(
+        "set-control-points",
+        help="Save manual control points for a panel pair in a project copy (R6b).",
+    )
+    set_points.add_argument(
+        "--layer", choices=("sky", "ground"), default="sky", help="Layer of the points."
+    )
+    set_points.add_argument(
+        "--panels",
+        nargs=2,
+        type=int,
+        required=True,
+        metavar=("LEFT", "RIGHT"),
+        help="One-based numbers of the two panels.",
+    )
+    point_source = set_points.add_mutually_exclusive_group(required=True)
+    point_source.add_argument(
+        "--point",
+        nargs=4,
+        type=float,
+        action="append",
+        metavar=("LX", "LY", "RX", "RY"),
+        help="Zero-based source pixels of one point in LEFT and RIGHT; repeat per point.",
+    )
+    point_source.add_argument(
+        "--clear", action="store_true", help="Remove the pair's points for the layer."
+    )
+    set_lens = commands.add_parser(
+        "set-lens-group", help="Name the lens group of panels in a project copy (R6b)."
+    )
+    set_lens.add_argument(
+        "--panel", type=int, action="append", required=True, help="One-based panel number."
+    )
+    lens_name = set_lens.add_mutually_exclusive_group(required=True)
+    lens_name.add_argument("--group", metavar="NAME", help="Lens group name.")
+    lens_name.add_argument(
+        "--auto", action="store_true", help="Return the panels to automatic grouping."
+    )
+    control = commands.add_parser(
+        "control-points", help="List the control points and lens groups of a saved project."
+    )
+    control.add_argument("path", type=Path, help="Saved .astromosaic project.")
+    for command in (set_mode, set_role, auto_masks, set_ground, set_points, set_lens):
         command.add_argument("path", type=Path, help="Saved .astromosaic project.")
         command.add_argument("-o", "--output", required=True, type=Path, help="A new project path.")
     set_mode.add_argument("mode", choices=("simple", "sky-ground"), help="Working mode.")
@@ -216,6 +258,9 @@ def add_project_commands(parser: ArgumentParser) -> None:
         set_role,
         auto_masks,
         set_ground,
+        set_points,
+        set_lens,
+        control,
     ):
         command.add_argument("--json", action="store_true", help="Emit a versioned JSON result.")
 
@@ -635,6 +680,78 @@ def _prepare_copy(arguments: Namespace, result: dict[str, object], job: JobConte
 _ROLE_NAMES = {"sky": "Sky", "sky-ground": "Sky + Ground", "ground": "Ground"}
 
 
+def _control_fields(project: MosaicProject) -> dict[str, object]:
+    return {
+        "control_pairs": [
+            {
+                "layer": pair.layer,
+                "panels": [pair.left + 1, pair.right + 1],
+                "points": [list(point) for point in pair.points],
+            }
+            for pair in project.control_pairs
+        ],
+        "lens_groups": {
+            str(index + 1): panel.lens_group
+            for index, panel in enumerate(project.panels)
+            if panel.lens_group is not None
+        },
+    }
+
+
+def _list_control(project: MosaicProject, result: dict[str, object]) -> str:
+    result.update(_control_fields(project))
+    lines = [
+        f"{pair.layer} {pair.left + 1}-{pair.right + 1}: {len(pair.points)} point(s)"
+        for pair in project.control_pairs
+    ]
+    lines += [
+        f"panel {index + 1}: lens group {panel.lens_group}"
+        for index, panel in enumerate(project.panels)
+        if panel.lens_group is not None
+    ]
+    return "\n".join(lines) or "No control points or lens groups."
+
+
+def _control_points(
+    project: MosaicProject, arguments: Namespace, result: dict[str, object]
+) -> tuple[MosaicProject, str]:
+    from astromosaic.alignment.control_points import make_pair, with_pair, without_pairs
+
+    left, right = (number - 1 for number in arguments.panels)
+    count = len(project.panels)
+    if not (0 <= left < count and 0 <= right < count) or left == right:
+        raise ValueError("--panels must name two distinct panels of the project.")
+    if arguments.clear:
+        pairs = without_pairs(project.control_pairs, layer=arguments.layer, panels=(left, right))
+        message = f"Removed the {arguments.layer} control points of panels {left + 1} and {right + 1}."
+    else:
+        pair = make_pair(arguments.layer, left, right, [tuple(p) for p in arguments.point])
+        pairs = with_pair(project.control_pairs, pair)
+        message = (
+            f"Saved {len(pair.points)} {arguments.layer} control point(s) for panels "
+            f"{left + 1} and {right + 1}. Run Align to use them."
+        )
+    project = replace(project, control_pairs=pairs)
+    result.update(_control_fields(project))
+    return project, message
+
+
+def _lens_groups(
+    project: MosaicProject, arguments: Namespace, result: dict[str, object]
+) -> tuple[MosaicProject, str]:
+    count = len(project.panels)
+    if any(not 1 <= number <= count for number in arguments.panel):
+        raise ValueError("The panel number is outside the project.")
+    name = None if arguments.auto else arguments.group
+    panels = list(project.panels)
+    for number in dict.fromkeys(arguments.panel):
+        panels[number - 1] = replace(panels[number - 1], lens_group=name)
+    project = replace(project, panels=tuple(panels))
+    result.update(_control_fields(project))
+    target = "automatic grouping" if name is None else f"lens group {name}"
+    return project, f"Set {len(set(arguments.panel))} panel(s) to {target}. Run Align to use it."
+
+
 def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:
     """Save the working mode, panel roles or automatic sky masks in a project copy."""
     from typing import cast
@@ -667,6 +784,10 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
             else f"Set the ground offset to yaw {offset.yaw:g}°, pitch {offset.pitch:g}°, "
             f"roll {offset.roll:g}° and {offset.ev:+g} EV."
         )
+    elif action == "set-control-points":
+        project, message = _control_points(project, arguments, result)
+    elif action == "set-lens-group":
+        project, message = _lens_groups(project, arguments, result)
     elif action == "set-mode":
         project = replace(project, workflow=arguments.mode)
         message = f"Set the working mode to {arguments.mode}."
@@ -1055,8 +1176,18 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 save_project(arguments.output, project, context=job)
                 result.update(output=str(arguments.output), panels=len(project.panels))
                 message = f"Saved photo settings to {arguments.output}."
-            elif action in {"set-mode", "set-role", "auto-masks", "set-ground-offset"}:
+            elif action in {
+                "set-mode",
+                "set-role",
+                "auto-masks",
+                "set-ground-offset",
+                "set-control-points",
+                "set-lens-group",
+            }:
                 message = _sky_ground_copy(arguments, result, job)
+            elif action == "control-points":
+                job.check_cancelled()
+                message = _list_control(_load_project(path, result), result)
             elif action in {"relink", "solve", "set-optics"}:
                 message = _prepare_copy(arguments, result, job)
             else:
