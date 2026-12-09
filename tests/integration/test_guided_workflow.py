@@ -16,6 +16,7 @@ from astropy.io import fits
 from scipy.ndimage import gaussian_filter
 
 from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import SolveOptions, SolverAttempt, SolveResult, write_solution
 from astromosaic.core import Region
 from astromosaic.geometry import read_panel_geometry, tan_output_wcs
@@ -25,7 +26,6 @@ from astromosaic.pipeline.alignment import AlignResult
 from astromosaic.storage.project import (
     FileReference,
     MosaicProject,
-    PanelOptics,
     PanelSolveOutcome,
     ProjectPanel,
     save_project,
