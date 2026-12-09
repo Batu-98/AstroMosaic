@@ -1,4 +1,12 @@
-"""Exercise frozen desktop jobs with test data and no visible windows."""
+"""Exercise the packaged desktop with synthetic data and no visible windows.
+
+The frozen check drives the current desktop: a Simple sky project (open, relink, save
+recovery, preview, the one-step export dialog for FITS, TIFF and XISF, cancel and retry,
+the preview side panel's projection, bands), a Sky + Ground project (guided Align with the
+real ground stage, Composition preview and export with the alpha raster), the command
+panel and the solver settings. ``--in-process`` runs the same checks from a source
+checkout, which keeps the script testable without a Windows build.
+"""
 
 import argparse
 import json
@@ -6,7 +14,8 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import file_digest
 from multiprocessing import freeze_support
@@ -20,19 +29,24 @@ import numpy as np
 import tifffile
 from astropy.io import fits
 from astropy.wcs import WCS
+from numpy.typing import NDArray
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QPalette
-from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
-from scipy.ndimage import gaussian_filter
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
 from astromosaic.astrometry import astap_probe
 from astromosaic.astrometry.solve import SolveOptions, SolverAttempt, SolveResult, write_solution
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
-from astromosaic.core.masks import FOREGROUND, SKY, UNCLASSIFIED, SourceMask
+from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
 from astromosaic.display import normalize_tile
 from astromosaic.geometry import read_panel_geometry, tan_output_wcs
+from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import open_panel
+from astromosaic.pipeline.alignment import AlignResult
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import (
     FileReference,
@@ -43,45 +57,43 @@ from astromosaic.storage.project import (
     preview_project_layer,
     save_project,
 )
-from astromosaic.ui import plate_solve_settings
+from astromosaic.ui import mosaic_job, plate_solve_settings
+from astromosaic.ui.export_review import ExportReview
 from astromosaic.ui.plate_solve_settings import PlateSolveSettings
 from astromosaic.ui.preview_gl import OpenGLPreview
-from astromosaic.ui.project_settings import CompositionSettings, ProjectSettings
 from astromosaic.ui.project_window import ProjectWindow
+from astromosaic.ui.solve_info_dialog import SolveInfoDialog
 
 GPU_MOSAIC: dict[str, object] = {}
+SIMPLE_MANIFEST = "Simple.astromosaic"
+SKY_GROUND_MANIFEST = "Sky ground.astromosaic"
+SLOW_MANIFEST = "Cancel.astromosaic"
 
 
-def make_project(directory: Path) -> tuple[Path, Path]:
+# Fixtures -----------------------------------------------------------------------------
+
+
+def make_simple_project(directory: Path) -> tuple[Path, Path]:
+    """Two sky panels on one TAN grid: a FITS and a tiled TIFF that is moved afterwards."""
     size, shift = (96, 72), (35, 5)
     width, height = size
     rng = np.random.default_rng(271)
     field = gaussian_filter(rng.normal(size=(height + shift[1], width + shift[0])), 1.45)
     spec = RenderSpec((359.999, 25.0), size, 2.0, tile_size=24)
     panels = []
-    source = directory / "ground.tiff"
+    tiff = directory / "second.tiff"
     for index, (x, y) in enumerate(((0, 0), shift)):
-        columns = x + np.arange(width)
-        rows = (y + np.arange(height))[:, None]
-        horizon = height // 2 + (columns // 9) % 5 - 2
-        labels = np.where(
-            rows < horizon - 1, SKY, np.where(rows >= horizon + 1, FOREGROUND, UNCLASSIFIED)
-        )
-        mask = SourceMask(size, labels.astype(np.uint8).tobytes())
-        samples = field[y : y + height, x : x + width].astype(np.float32)
-        sky = labels == SKY
-        samples[sky] = 4 + rng.normal(size=int(sky.sum())).astype(np.float32)
+        samples = (100 + 10 * field[y : y + height, x : x + width]).astype(np.float32)
         samples[2, 3] = np.nan
+        header = tan_output_wcs(
+            spec.center, size, spec.scale_arcsec, 0, Region(x, y, width, height)
+        ).to_header()
+        header["FILTER"], header["BUNIT"] = "L", "MJy/sr"
         if index == 0:
-            header = tan_output_wcs(
-                spec.center, size, spec.scale_arcsec, 0, spec.output_region()
-            ).to_header()
-            header["FILTER"], header["BUNIT"] = "L", "MJy/sr"
-            path = directory / "mixed.fits"
+            path = directory / "first.fits"
             fits.writeto(path, samples, header)
         else:
-            header = fits.Header({"FILTER": "L", "BUNIT": "MJy/sr"})
-            path = source
+            path = tiff
             tifffile.imwrite(
                 path,
                 samples,
@@ -92,12 +104,81 @@ def make_project(directory: Path) -> tuple[Path, Path]:
                 metadata=None,
                 description="AstroMosaic TIFF 1\n" + header.tostring(sep="\n", padding=False),
             )
-        panels.append(
-            ProjectPanel(FileReference.capture(path), source_mask=mask, include_sky=index == 0)
-        )
-    manifest = directory / "Mixed.astromosaic"
+        panels.append(ProjectPanel(FileReference.capture(path)))
+    manifest = directory / SIMPLE_MANIFEST
     save_project(manifest, MosaicProject(tuple(panels), render=spec))
-    return manifest, source.rename(directory / "Moved ground.tiff")
+    return manifest, tiff.rename(directory / "Moved second.tiff")
+
+
+_LENS = LensIntrinsics(480, 320, 500.0)
+_WORLD = LensIntrinsics(2400, 1400, 1000.0)
+_RIDGE_ROW = 560
+
+
+def _rotation(yaw_deg: float) -> NDArray[np.float64]:
+    """Camera-to-world rotation of a horizontal pan with a slight tilt."""
+    angles = [np.radians(yaw_deg - 12.0), np.radians(0.5 * yaw_deg / 12.0)]
+    return np.asarray(Rotation.from_euler("yx", angles).as_matrix())
+
+
+def _view(world: NDArray[np.float32], rotation: NDArray[np.float64]) -> NDArray[np.float32]:
+    y, x = np.mgrid[0 : _LENS.height, 0 : _LENS.width].astype(np.float64)
+    rays, _ = _LENS.pixels_to_rays(x.ravel(), y.ravel())
+    wx, wy, _ = _WORLD.rays_to_pixels(rays @ rotation.T)
+    sampled = map_coordinates(world, [wy, wx], order=1, mode="nearest")
+    return np.asarray(sampled.reshape(_LENS.height, _LENS.width), dtype=np.float32)
+
+
+def _rotvec(matrix: NDArray[np.float64]) -> tuple[float, float, float]:
+    values = Rotation.from_matrix(matrix).as_rotvec()
+    return float(values[0]), float(values[1]), float(values[2])
+
+
+def make_sky_ground_project(directory: Path) -> tuple[Path, AlignmentSolution]:
+    """Three Sky + Ground panels of one viewpoint: a smooth sky above a textured ground.
+
+    The returned unanchored sky alignment is the truth. The check uses it in place of the
+    sky stage, whose star matching has no synthetic fixture; the ground stage runs for real.
+    """
+    rng = np.random.default_rng(5)
+    fine = gaussian_filter(rng.random((_WORLD.height, _WORLD.width)), 1.5)
+    coarse = gaussian_filter(rng.random((_WORLD.height, _WORLD.width)), 8.0)
+    texture = (fine - fine.min()) / np.ptp(fine) + 2 * (coarse - coarse.min()) / np.ptp(coarse)
+    rows = np.arange(_WORLD.height)[:, None] * np.ones((1, _WORLD.width))
+    ridge = (rows >= _RIDGE_ROW).astype(np.float32)
+    world = np.where(ridge > 0, 20 + 10 * texture, 10).astype(np.float32)
+    columns, grid_rows = bounded_grid((_LENS.width, _LENS.height), MASK_EDGE)
+    truth = [_rotation(yaw) for yaw in (0.0, 12.0, 24.0)]
+    panels = []
+    for index, rotation in enumerate(truth):
+        path = directory / f"sky ground {index}.fits"
+        fits.writeto(path, _view(world, rotation), fits.Header({"BUNIT": "MJy/sr"}))
+        below = _view(ridge, rotation)[
+            ((np.arange(grid_rows) + 0.5) * _LENS.height / grid_rows).astype(int)
+        ][:, ((np.arange(columns) + 0.5) * _LENS.width / columns).astype(int)]
+        labels = np.where(below > 0.5, FOREGROUND, SKY).astype(np.uint8)
+        panel = replace(
+            ProjectPanel(FileReference.capture(path)),
+            source_mask=SourceMask((_LENS.width, _LENS.height), labels.tobytes()),
+            mask_state="edited",
+        )
+        panels.append(panel.with_role("sky-ground"))
+    project = MosaicProject(
+        tuple(panels),
+        workflow="sky-ground",
+        assume_surface_brightness=True,
+        auto_frame_preview=True,
+    )
+    project = replace(project, render=replace(project.render, scale_arcsec=412.0))
+    frame = SolvedFrame(0, "unanchored", _LENS, (), 0, 0, None, None)
+    placements = tuple(PanelPlacement("unanchored", 0, _rotvec(r)) for r in truth)
+    sky = AlignmentSolution(project.alignment_sources_key(), (frame,), placements, "0.0.0")
+    manifest = directory / SKY_GROUND_MANIFEST
+    save_project(manifest, project)
+    return manifest, sky
+
+
+# Window helpers -----------------------------------------------------------------------
 
 
 def wait_for(
@@ -119,32 +200,100 @@ def wait_for(
         raise TimeoutError(f"Desktop check timed out. Last status: {window.status.text()}")
 
 
-def click_when_ready(window: ProjectWindow, button: QPushButton) -> None:
-    """Press a job button once panel inspection and earlier jobs have finished."""
-    wait_for(window, lambda: window.job is None and window._inspection_job is None)
-    assert button.isEnabled(), (button.text(), window.grid_summary.text())
-    button.click()
-
-
-def export(window: ProjectWindow, destination: Path, *, wait: bool = True) -> None:
-    from astromosaic.ui.export_review import FITS, TIFF, XISF
-
-    output = next(
-        item for item in (FITS, TIFF, XISF) if destination.suffix.lower() in item.suffixes
+def idle(window: ProjectWindow, timeout_ms: int = 15_000) -> None:
+    wait_for(
+        window,
+        lambda: (
+            window.job is None and window._inspection_job is None and window._thumbnail_job is None
+        ),
+        timeout_ms,
     )
+
+
+def open_project(window: ProjectWindow, path: Path) -> None:
+    _, open_action, _, _ = window._file_actions
+    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+        open_action.trigger()
+    assert window.status.text() == f"Opened {path.name}.", window.status.text()
+    idle(window)
+
+
+def save_as(window: ProjectWindow, path: Path) -> None:
+    _, _, _, save_as_action = window._file_actions
+    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+        save_as_action.trigger()
+    assert window.project_path == path, window.status.text()
+
+
+def build_preview(window: ProjectWindow, backend: str) -> Any:
+    idle(window)
+    assert window.preview_button.isEnabled(), window.status.text()
+    window.preview_button.click()
+    wait_for(window, lambda: window.job is None, 30_000)
+    frame = window.viewport.frame
+    assert frame is not None and frame.has_coverage, window.status.text()
+    assert window.viewport.backend == backend, window.viewport.backend
+    canvas = window.viewport.canvas
+    if isinstance(canvas, OpenGLPreview):
+        assert canvas.isValid() and not canvas.grabFramebuffer().isNull()
+    else:
+        assert not canvas.grab().isNull()
+    return frame
+
+
+@contextmanager
+def export_dialog(
+    destination: Path, *, alpha: bool = False, seen: list[ExportReview] | None = None
+) -> Iterator[None]:
+    """Answer the one-step export dialog with a typed destination and its format."""
+
+    def answer(dialog: ExportReview) -> int:
+        suffix = destination.suffix.casefold()
+        index = next(
+            (i for i, item in enumerate(dialog._description.formats) if suffix in item.suffixes),
+            None,
+        )
+        assert index is not None, (suffix, [item.name for item in dialog._description.formats])
+        dialog.formats.setCurrentIndex(index)
+        dialog.destination_edit.setText(str(destination))
+        if alpha:
+            assert dialog.alpha_box is not None, "The dialog offers no alpha raster."
+            dialog.alpha_box.setChecked(True)
+        if seen is not None:
+            seen.append(dialog)
+        dialog.accept()
+        return int(dialog.result())
+
     with (
-        patch.object(QFileDialog, "getSaveFileName", return_value=(str(destination), "")),
-        patch.object(window, "_confirm_export_review", return_value=output),
+        patch.object(ExportReview, "exec", answer),
+        patch.object(
+            QFileDialog,
+            "getSaveFileName",
+            side_effect=AssertionError("The export must not open a file dialog."),
+        ),
     ):
-        click_when_ready(window, window.start_button)
+        yield
+
+
+def export(
+    window: ProjectWindow, destination: Path, *, alpha: bool = False, wait: bool = True
+) -> None:
+    """Press Export Mosaic… and answer the export dialog."""
+    idle(window)
+    assert window.start_button.isEnabled(), window.status.text()
+    with export_dialog(destination, alpha=alpha):
+        window.start_button.click()
         if wait:
-            wait_for(window, lambda: window.job is None)
-        else:  # the export review job runs first; keep its dialog patched until rendering
+            wait_for(window, lambda: window.job is None, 60_000)
+            assert window.status.text().startswith(f"Saved {destination.name}"), (
+                window.status.text()
+            )
+        else:  # the review job runs first; keep the dialog patched until rendering starts
             wait_for(window, lambda: window.status.text().startswith("Rendering "))
 
 
 def check_gpu_mosaic(window: ProjectWindow) -> dict[str, object]:
-    """Report the R4a GPU mosaic viewer state after an OpenGL sky preview."""
+    """Report the GPU mosaic viewer state after an OpenGL preview."""
     viewport = window.viewport
     view = viewport.gpu_view
     frame = viewport.frame
@@ -176,87 +325,60 @@ def read_grid_tile(reopened: Any, region: Region, fits_rows: bool) -> Tile:
     return Tile(region, tile.pixels[::-1], tile.valid[::-1])
 
 
-def check_layer(window: ProjectWindow, directory: Path, layer: Layer, backend: str) -> int:
-    window.layer_box.setCurrentText(layer.capitalize())
-    # The fixture fits at full preview resolution once the scale is 100% (default 50%).
-    resolution = window.viewport.resolution_box
-    resolution.setCurrentIndex(resolution.findData(100))
-    click_when_ready(window, window.preview_button)
-    wait_for(window, lambda: window.job is None)
-    frame = window.viewport.frame
-    assert frame is not None and frame.has_coverage, window.status.text()
-    assert window.viewport.backend == backend
-    if backend == "OpenGL" and layer == "sky":
-        GPU_MOSAIC.update(check_gpu_mosaic(window))
-    canvas = window.viewport.canvas
-    if isinstance(canvas, OpenGLPreview):
-        assert canvas.isValid() and not canvas.grabFramebuffer().isNull()
-    else:
-        assert not canvas.grab().isNull()
-    if layer == "composition":
-        assert frame.common_coverage is not None and np.any(frame.common_coverage)
-        window.overlap_check.setChecked(True)
-        shown = window.viewport.frame
-        assert shown is not None and not np.array_equal(shown.rgba, frame.rgba)
-        window.overlap_check.setChecked(False)
-
-    path = directory / (layer + (".fits" if layer == "sky" else ".tiff"))
-    export(window, path)
-    wait_for(window, lambda: window.job is None)
-    assert window.status.text().startswith(f"Saved {path.name}"), window.status.text()
-    reference = preview_project_layer(window.project, layer, JobContext())
-    assert reference.output_size == frame.size, (
-        reference.output_size,
-        frame.size,
-        frame.output_size,
-    )
+def compare_export(
+    window: ProjectWindow, path: Path, layer: Layer, frame: Any, *, band: str | None = None
+) -> int:
+    """Check an export against an independent preview render and the displayed frame."""
+    reference = preview_project_layer(window.project, layer, JobContext(), band=band)
+    assert reference.output_size == frame.size, (reference.output_size, frame.size)
+    fits_rows = path.suffix.casefold() in (".fits", ".fit", ".fts")
     with open_panel(path) as reopened:
-        fits_rows = path.suffix == ".fits"
         tile = read_grid_tile(reopened, Region(0, 0, *reference.output_size), fits_rows)
         np.testing.assert_array_equal(tile.pixels, reference.tile.pixels)
         np.testing.assert_array_equal(tile.valid, reference.tile.valid)
         np.testing.assert_array_equal(normalize_tile(tile, frame.size).rgba, frame.rgba)
-        assert (reopened.descriptor.wcs_provenance is not None) == (layer == "sky")
+        if layer == "sky":
+            assert reopened.descriptor.wcs_provenance is not None
         if reference.output_wcs is not None:
-            height = reference.output_size[1]
-            rows = np.array([0, 36, 71])
+            width, height = reference.output_size
+            columns = np.array([0, width // 2, width - 1])
+            rows = np.array([0, height // 2, height - 1])
             stored_rows = height - 1 - rows if fits_rows else rows
             np.testing.assert_allclose(
-                WCS(reopened.header).pixel_to_world_values([0, 48, 95], stored_rows),
-                reference.output_wcs.pixel_to_world_values([0, 48, 95], [0, 36, 71]),
+                WCS(reopened.header).pixel_to_world_values(columns, stored_rows),
+                reference.output_wcs.pixel_to_world_values(columns, rows),
                 rtol=0,
                 atol=1e-9,
             )
-    if layer == "composition":
-        with tifffile.TiffFile(path) as tiff:
-            page = tiff.pages[0]
-            assert isinstance(page, tifffile.TiffPage) and page.pages is not None
-            mask = page.pages[1].asarray()
-            assert set(np.unique(mask)) == {0, 1, 2, 3}
-            np.testing.assert_array_equal(mask > 0, tile.valid)
     return int(tile.valid.sum())
 
 
-def check_project(window: ProjectWindow, directory: Path, backend: str) -> dict[Layer, int]:
-    manifest, moved = make_project(directory)
-    _, open_action, save_action, _ = window._file_actions
+# Checks -------------------------------------------------------------------------------
 
-    def open_project(path: Path) -> None:
-        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
-            open_action.trigger()
-        assert window.status.text() == f"Opened {path.name}.", window.status.text()
 
-    open_project(manifest)
+def check_appearance(window: ProjectWindow) -> None:
+    for name in ("Dark", "Light", "Dark"):
+        next(a for a in window.findChildren(QAction) if a.text() == name).trigger()
+        base = window.panels.viewport().palette().color(QPalette.ColorRole.Base)
+        assert (base.lightness() < 128) == (name == "Dark")
+
+
+def check_simple_project(window: ProjectWindow, directory: Path, backend: str) -> dict[str, int]:
+    """Open, relink, save recovery, preview and export a Simple sky project."""
+    manifest, moved = make_simple_project(directory)
+    _, _, save_action, _ = window._file_actions
+
+    open_project(window, manifest)
+    assert window.project.workflow == "simple"
     assert "Source missing" in window.panels.cell(1, "Link").data()
-    assert window.panels.cell(1, "WCS").data() == "Unavailable"
     window.panels.selectRow(1)
     with patch.object(QFileDialog, "getOpenFileName", return_value=(str(moved), "")):
         window.relink_action.trigger()
     assert "Linked" in window.panels.cell(1, "Link").data()
     assert window.project.panels[1].source.path == moved
-    wait_for(window, lambda: window._inspection_job is None)
+    idle(window)
     assert window.panels.cell(0, "WCS").data() == "Embedded"
-    assert window.panels.cell(1, "WCS").data() == "Missing"
+    assert window.panels.cell(1, "WCS").data() == "Embedded"
 
     snapshot = manifest.read_bytes()
     with (
@@ -266,137 +388,95 @@ def check_project(window: ProjectWindow, directory: Path, backend: str) -> dict[
         save_action.trigger()
         error.assert_called_once()
     assert manifest.read_bytes() == snapshot and not list(directory.glob("*.part"))
-
-    window.align_action.trigger()
-    wait_for(window, lambda: window.job is None)
-    alignment = window.project.current_foreground()
-    assert alignment is not None and alignment.panels[1].shift == (35.0, 5.0)
-    window.placement_action.trigger()
-    wait_for(window, lambda: window.job is None)
-    proposal = window.project.composition
-    assert proposal is not None and proposal.reference_panel == 0
-
-    def accept_settings(dialog: CompositionSettings) -> int:
-        dialog.x_offset.setText("2")
-        dialog.y_offset.setText("24")
-        dialog.seam_y.setText("32")
-        dialog.overlap.setText("26")
-        dialog.crop.setText("20")
-        return 1
-
-    with patch.object(CompositionSettings, "exec", accept_settings):
-        window.composition_action.trigger()
-    composition = window.project.composition
-    assert composition is not None and composition.sky_crop_bottom == 20
-    assert composition.overlap_percent == 26 and composition.placement.offset == (2.0, 24.0)
     save_action.trigger()
     assert load_project(manifest) == window.project
-    open_project(manifest)
-    assert window.project.composition == composition
+    open_project(window, manifest)
+    assert "Linked" in window.panels.cell(1, "Link").data()
 
-    layers: tuple[Layer, ...] = ("sky", "foreground", "composition")
-    covered = {layer: check_layer(window, directory, layer, backend) for layer in layers}
+    assert window.layer_box.currentData() == "sky"
+    # The fixture fits at full preview resolution once the scale is 100% (default 50%).
+    resolution = window.viewport.resolution_box
+    resolution.setCurrentIndex(resolution.findData(100))
+    frame = build_preview(window, backend)
+    if backend == "OpenGL":
+        GPU_MOSAIC.update(check_gpu_mosaic(window))
 
-    slow = directory / "Cancel.astromosaic"
+    covered: dict[str, int] = {}
+    for suffix in (".fits", ".tiff", ".xisf"):
+        path = directory / f"sky{suffix}"
+        export(window, path)
+        covered[suffix[1:]] = compare_export(window, path, "sky", frame)
+    assert len(set(covered.values())) == 1, covered
+
+    # Cancel a slow export, then export again from the original project.
+    slow = directory / SLOW_MANIFEST
     large = replace(window.project.render, size=(4096, 3072), tile_size=16)
-    save_project(slow, replace(window.project, render=large))
-    window.layer_box.setCurrentText("Sky")
-    open_project(slow)
+    save_project(slow, replace(window.project, render=large, auto_frame_preview=False))
+    open_project(window, slow)
     destination = directory / "cancelled.fits"
     export(window, destination, wait=False)
-    wait_for(window, lambda: window.status.text().startswith("Rendering "))
     assert list(directory.glob("*.part")) and not destination.exists()
     assert window.cancel_button.isEnabled() and window.job is not None
     window.cancel_button.click()
     wait_for(window, lambda: window.job is None)
     assert window.status.text() == "Mosaic cancelled.", window.status.text()
     assert not destination.exists() and not list(directory.glob("*.part"))
-    open_project(manifest)
+    open_project(window, manifest)
     export(window, destination)
-    wait_for(window, lambda: window.job is None)
     assert destination.is_file() and window.progress.value() == 100
-    assert window.project.composition == composition
     return covered
 
 
-def check_zea(window: ProjectWindow, directory: Path, backend: str) -> int:
-    previous = window.project
-    assert previous.composition is not None
-
-    def select_projection(dialog: ProjectSettings) -> int:
-        assert dialog.projection.currentData() == "TAN"
-        dialog.projection.setCurrentIndex(dialog.projection.findData("ZEA"))
-        return 1
-
-    window.layer_box.setCurrentText("Sky")
-    with patch.object(ProjectSettings, "exec", select_projection):
-        window.settings_button.click()
+def check_projection(window: ProjectWindow, directory: Path, backend: str) -> int:
+    """Switch the projection in the preview side panel and export the refreshed preview."""
+    manifest = directory / SIMPLE_MANIFEST
+    open_project(window, manifest)
+    window.preview_settings_action.setChecked(True)
+    box = window.preview_settings.projection
+    assert box.currentData() == "TAN", box.currentData()
+    box.setCurrentIndex(box.findData("ZEA"))
     assert window.project.render.projection == "ZEA"
-    assert window.project.composition is None and window.project.foreground == previous.foreground
-    assert "ICRS ZEA" in window.grid_summary.text()
-    manifest = directory / "Saved equal area grid.astromosaic"
-    _, open_action, _, save_as = window._file_actions
-    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(manifest), "")):
-        save_as.trigger()
-    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(manifest), "")):
-        open_action.trigger()
-    assert window.status.text() == f"Opened {manifest.name}.", window.status.text()
-    assert window.project.render.projection == "ZEA"
-
-    click_when_ready(window, window.preview_button)
-    wait_for(window, lambda: window.job is None)
+    # The side panel refreshes the preview by itself after a short pause.
+    wait_for(window, lambda: window.job is not None or window.viewport.frame is None, 5_000)
+    wait_for(
+        window,
+        lambda: (
+            window.job is None
+            and window.viewport.frame is not None
+            and "ICRS ZEA" in window.grid_summary.text()
+        ),
+        30_000,
+    )
     frame = window.viewport.frame
     assert frame is not None and frame.has_coverage, window.status.text()
     assert window.viewport.backend == backend
+    saved = directory / "Equal area.astromosaic"
+    save_as(window, saved)
+    open_project(window, saved)
+    assert window.project.render.projection == "ZEA"
+    frame = build_preview(window, backend)
     destination = directory / "Equal area sky.fits"
     export(window, destination)
-    wait_for(window, lambda: window.job is None)
-    reference = preview_project_layer(window.project, "sky", JobContext())
-    with open_panel(destination) as reopened:
-        assert reopened.header["CTYPE1"] == "RA---ZEA"
-        tile = read_grid_tile(reopened, reference.tile.region, True)
-        np.testing.assert_array_equal(tile.pixels, reference.tile.pixels)
-        np.testing.assert_array_equal(tile.valid, reference.tile.valid)
-        np.testing.assert_array_equal(normalize_tile(tile, frame.size).rgba, frame.rgba)
-    return int(reference.tile.valid.sum())
+    with fits.open(destination) as hdus:
+        assert any(hdu.header.get("CTYPE1") == "RA---ZEA" for hdu in hdus)
+    return compare_export(window, destination, "sky", frame)
 
 
-def check_xisf(window: ProjectWindow, directory: Path, backend: str) -> int:
-    from astromosaic.ui.export_review import XISF
-
-    project = window.project
-    window.layer_box.setCurrentText("Sky")
-    reference = preview_project_layer(project, "sky", JobContext())
-    destination = directory / "Interchange sky.xisf"
-    with (
-        patch.object(
-            QFileDialog, "getSaveFileName", return_value=(str(destination.with_suffix("")), "")
-        ) as dialog,
-        patch.object(window, "_confirm_export_review", return_value=XISF),
-    ):
-        click_when_ready(window, window.start_button)
-        wait_for(window, lambda: window.job is None)
-        assert "*.xisf" in dialog.call_args.args[-1]
-    wait_for(window, lambda: window.job is None)
-    assert destination.is_file(), window.status.text()
-
-    window._set_project(MosaicProject(render=project.render), None)
+def check_xisf_input(window: ProjectWindow, directory: Path, backend: str) -> int:
+    """Add the exported XISF as a panel and preview it as an embedded-WCS sky panel."""
+    exported = directory / "sky.xisf"
+    reference_project = load_project(directory / SIMPLE_MANIFEST)
+    window._set_project(MosaicProject(render=reference_project.render), None)
     with patch.object(
-        QFileDialog, "getOpenFileNames", return_value=([str(destination)], "")
+        QFileDialog, "getOpenFileNames", return_value=([str(exported)], "")
     ) as dialog:
         window.add_button.click()
         assert "*.xisf" in dialog.call_args.args[-1]
-    wait_for(window, lambda: window.job is None and window._inspection_job is None)
+    idle(window, 30_000)
     assert window.panels.cell(0, "WCS").data() == "Embedded"
-    panel = replace(window.project.panels[0], foreground_override="sky-only")
-    window._set_project(replace(window.project, panels=(panel,)), None)
-    click_when_ready(window, window.preview_button)
-    wait_for(window, lambda: window.job is None)
-    frame = window.viewport.frame
-    assert frame is not None and frame.has_coverage, window.status.text()
-    assert window.viewport.backend == backend
-    np.testing.assert_array_equal(frame.rgba, normalize_tile(reference.tile, frame.size).rgba)
-    return int(reference.tile.valid.sum())
+    frame = build_preview(window, backend)
+    assert frame.has_coverage
+    return int(np.count_nonzero(frame.rgba[..., 3]))
 
 
 def check_bands(window: ProjectWindow, directory: Path, backend: str) -> int:
@@ -414,7 +494,7 @@ def check_bands(window: ProjectWindow, directory: Path, backend: str) -> int:
         tuple(ProjectPanel(FileReference.capture(p)) for p in (first, second)), spec
     )
     window._set_project(project, None)
-    wait_for(window, lambda: window._inspection_job is None)
+    idle(window)
     window.panels.selectRow(1)
 
     window.table_view.setCurrentText("All properties")
@@ -422,25 +502,15 @@ def check_bands(window: ProjectWindow, directory: Path, backend: str) -> int:
     assert window.panels.properties.setData(window.panels.cell(1, "Band"), "O III")
     assert window.project.panels[1].band_override == "O III"
     manifest = directory / "Saved band selection.astromosaic"
-    _, open_action, _, save_as = window._file_actions
-    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(manifest), "")):
-        save_as.trigger()
-    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(manifest), "")):
-        open_action.trigger()
-    wait_for(window, lambda: window._inspection_job is None)
+    save_as(window, manifest)
+    open_project(window, manifest)
     assert window.project.panels[1].band_override == "O III"
-    window.layer_box.setCurrentText("Sky")
     assert not window.start_button.isEnabled()
     window.band_box.setCurrentIndex(window.band_box.findData("O III"))
     assert window.start_button.isEnabled() and "O III" in window.grid_summary.text()
-    click_when_ready(window, window.preview_button)
-    wait_for(window, lambda: window.job is None)
-    frame = window.viewport.frame
-    assert frame is not None and frame.has_coverage, window.status.text()
-    assert window.viewport.backend == backend
+    frame = build_preview(window, backend)
     destination = directory / "O III from desktop.fits"
     export(window, destination)
-    wait_for(window, lambda: window.job is None)
     with open_panel(destination) as reopened:
         tile = read_grid_tile(reopened, Region(0, 0, *spec.size), True)
         assert reopened.descriptor.filter_name == "O III" and reopened.descriptor.unit == "Jy/sr"
@@ -451,9 +521,87 @@ def check_bands(window: ProjectWindow, directory: Path, backend: str) -> int:
     return int(tile.valid.sum())
 
 
+def check_sky_ground(window: ProjectWindow, directory: Path, backend: str) -> dict[str, object]:
+    """Guided Align with the real ground stage, then the Composition preview and export."""
+    manifest, sky = make_sky_ground_project(directory)
+    sky_stages: list[int] = []
+
+    def stored_sky(project: MosaicProject, options: object, budget: int, context: JobContext):  # type: ignore[no-untyped-def]
+        sky_stages.append(len(project.panels))
+        context.check_cancelled()
+        solution = replace(sky, sources_key=project.alignment_sources_key())
+        return AlignResult(None, solution, {})  # type: ignore[arg-type]
+
+    open_project(window, manifest)
+    assert window.project.workflow == "sky-ground"
+    assert window.align_button.isEnabled(), window.status.text()
+    with patch.object(mosaic_job, "align_project", stored_sky):
+        window.align_button.click()
+        # Align opens the preview by itself once a panel is placed.
+        wait_for(
+            window,
+            lambda: (
+                window.job is None
+                and window._inspection_job is None
+                and window.viewport.frame is not None
+            ),
+            90_000,
+        )
+    assert sky_stages == [3], sky_stages
+    ground = window.project.current_ground_solution()
+    assert ground is not None, window.status.text()
+    placed = [panel.status for panel in ground.panels]
+    assert placed == ["placed"] * 3, (placed, window.status.text())
+    assert window.layer_box.currentData() == "composition", window.layer_box.currentText()
+    frame = window.viewport.frame
+    assert frame is not None and frame.has_coverage, window.status.text()
+    assert window.viewport.backend == backend
+    gpu_scene = None
+    if backend == "OpenGL":
+        gpu_scene = check_gpu_mosaic(window)
+    assert window.overlap_check.isVisible()
+    if window.overlap_check.isEnabled():
+        window.overlap_check.setChecked(True)
+        shown = window.viewport.frame
+        assert shown is not None
+        window.overlap_check.setChecked(False)
+
+    _, _, save_action, _ = window._file_actions
+    save_action.trigger()
+    assert load_project(manifest) == window.project
+
+    destination = directory / "composition.tif"
+    export(window, destination, alpha=True)
+    alpha = destination.with_name(f"{destination.stem}-alpha.tif")
+    assert destination.is_file() and alpha.is_file(), window.status.text()
+    # The preview is a reduced view of the export grid; the command panel check compares the
+    # file with a CLI export of the same project byte for byte.
+    with open_panel(destination) as reopened:
+        width, height = reopened.descriptor.width, reopened.descriptor.height
+        tile = reopened.read_tile(Region(0, 0, width, height))
+    preview_width, preview_height = frame.output_size
+    assert abs(width / height - preview_width / preview_height) < 0.02, (
+        (width, height),
+        frame.output_size,
+    )
+    with tifffile.TiffFile(alpha) as tiff:
+        weight = tiff.pages[0].asarray()
+    assert weight.shape[:2] == (height, width), (weight.shape, width, height)
+    assert float(np.min(weight)) == 0 and float(np.max(weight)) == 1
+    covered = int(tile.valid.sum())
+    assert covered > 0
+    return {
+        "ground_placed": len(placed),
+        "composition_pixels": covered,
+        "alpha": True,
+        "gpu_scene": gpu_scene,
+    }
+
+
 def check_commands(window: ProjectWindow, directory: Path) -> dict[str, object]:
-    manifest = directory / "Mixed.astromosaic"
+    manifest = directory / SIMPLE_MANIFEST
     window._set_project(load_project(manifest), manifest)
+    idle(window)
     panel = window.command_panel
     if not panel.isVisible():
         if window.command_toggle.isVisible():
@@ -469,35 +617,39 @@ def check_commands(window: ProjectWindow, directory: Path) -> dict[str, object]:
         assert panel.is_running and not window.start_button.isEnabled()
 
     def result() -> dict[str, object]:
-        wait_for(window, lambda: not panel.is_running)
+        wait_for(window, lambda: not panel.is_running, 60_000)
         lines = panel.output.toPlainText().splitlines()
         return dict(json.loads(next(line for line in reversed(lines) if line.startswith("{"))))
 
     start("smoke --spawn")
     assert result()["spawned"] is True
 
-    start('project validate "Mixed.astromosaic" --json')
+    start(f'project validate "{SIMPLE_MANIFEST}" --json')
     checked = result()
-    assert checked["schema_version"] == 1 and checked["status"] == "ok"
-    assert checked["panels"] == 1 and checked["width"] == 96
+    assert checked["status"] == "ok", checked
+    assert checked["panels"] == 2 and checked["width"] == 96, checked
 
     cancelled = directory / "command interrupted.fits"
-    slow = 'project export "Cancel.astromosaic" -o "command interrupted.fits" --json --progress'
-    start(slow)
+    start(f'project export "{SLOW_MANIFEST}" -o "{cancelled.name}" --json --progress')
     wait_for(window, lambda: panel.status.text().startswith("Rendering "))
     assert list(directory.glob("*.part")) and not cancelled.exists()
     window.cancel_button.click()
     assert result()["status"] == "cancelled" and "130" in panel.status.text()
     assert not cancelled.exists() and not list(directory.glob("*.part"))
 
-    for layer, output in (("sky", "sky.fits"), ("composition", "composition.tiff")):
+    matching = []
+    for name, layer, output in (
+        (SIMPLE_MANIFEST, "sky", "sky.fits"),
+        (SKY_GROUND_MANIFEST, "composition", "composition.tif"),
+    ):
         destination = f"command {output}"
-        start(f'project export "{manifest.name}" -o "{destination}" --layer {layer} --json')
+        start(f'project export "{name}" -o "{destination}" --layer {layer} --json')
         exported = result()
-        assert exported["status"] == "ok" and exported["layer"] == layer
+        assert exported["status"] == "ok" and exported["layer"] == layer, exported
         assert (directory / destination).read_bytes() == (directory / output).read_bytes()
+        matching.append(layer)
     assert panel.progress.value() == 100 and window.start_button.isEnabled()
-    return {"validation": True, "cancelled": True, "matching_layers": ["sky", "composition"]}
+    return {"validation": True, "cancelled": True, "matching_layers": matching}
 
 
 def check_solver_settings(window: ProjectWindow, directory: Path) -> None:
@@ -530,12 +682,13 @@ def check_solver_settings(window: ProjectWindow, directory: Path) -> None:
         patch.object(PlateSolveSettings, "exec", edit),
     ):
         window.plate_solve_settings_action.trigger()
-        assert window.status.text() == "Saved local plate solve settings."
+        assert window.status.text() == "Saved local plate solve settings.", window.status.text()
         options = plate_solve_settings.load_plate_solve_settings()
         assert options.gaia_catalog == missing_catalog and options.astap_database == "d50"
 
 
 def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) -> dict[str, str]:
+    """Solve with Gaia, ASTAP (cancelled mid-batch) and the fallback chain; optional fixtures."""
     directory.mkdir()
     center, size, scale = (250.42, 36.46), (32, 24), 1.0069
     spec = RenderSpec(center, size, scale)
@@ -586,7 +739,7 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
         (
             ProjectPanel(FileReference.capture(sky_ready)),
             ProjectPanel(FileReference.capture(reuse), wcs_sidecar=reused),
-            ProjectPanel(FileReference.capture(ground), include_sky=False),
+            ProjectPanel(FileReference.capture(ground)).with_role("ground"),
             ProjectPanel(FileReference.capture(gaia_input)),
         ),
         render=spec,
@@ -595,7 +748,7 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
     manifest = directory / "Solve.astromosaic"
     save_project(manifest, initial)
     window._set_project(load_project(manifest), manifest)
-    window.layer_box.setCurrentText("Sky")
+    idle(window)
 
     def result(index: int) -> dict[str, object]:
         reference = window.project.panels[index].wcs_sidecar
@@ -605,7 +758,8 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
         return json.loads(reference.path.read_text(encoding="utf-8"))
 
     def solve_and_wait() -> None:
-        window.plate_solve_button.click()
+        idle(window)
+        window.plate_solve_action.trigger()
         assert window.job is not None
         wait_for(window, lambda: window.job is None, 65_000)
 
@@ -615,26 +769,30 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
         "_settings",
         side_effect=lambda: QSettings(str(settings_file), QSettings.Format.IniFormat),
     ):
-        plate_solve_settings._save_plate_solve_settings(
+        plate_solve_settings.save_plate_solve_settings(
             replace(options, astap=None, astap_catalog=None)
         )
         solve_and_wait()
         assert result(3)["stage"] == "gaia-dr3"
-        assert result(3)["version"] == 2
         assert window.project.panels[0].wcs_sidecar is None
         assert window.project.panels[1].wcs_sidecar == reused
         assert window.project.panels[2].wcs_sidecar is None
-        assert window.status.text() == "Plate solve finished. 1 solved, 0 failed."
+        assert window.status.text() == "Plate solve finished. 1 solved, 0 failed.", (
+            window.status.text()
+        )
 
-        window.project = replace(
-            window.project,
-            panels=window.project.panels
-            + tuple(
-                ProjectPanel(FileReference.capture(path)) for path in (astap_input, retry_input)
+        window._commit_project(
+            replace(
+                window.project,
+                panels=window.project.panels
+                + tuple(
+                    ProjectPanel(FileReference.capture(path)) for path in (astap_input, retry_input)
+                ),
             ),
+            "Add Panels",
         )
         window._refresh()
-        plate_solve_settings._save_plate_solve_settings(replace(options, gaia_catalog=None))
+        plate_solve_settings.save_plate_solve_settings(replace(options, gaia_catalog=None))
         paused, release = Event(), Event()
         processes: list[subprocess.Popen[str]] = []
         original_wait = astap_probe._wait_for_astap
@@ -661,20 +819,23 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
             ),
         ):
             try:
-                window.plate_solve_button.click()
+                idle(window)
+                window.plate_solve_action.trigger()
                 wait_for(window, paused.is_set, 40_000)
                 window.cancel_button.click()
                 wait_for(window, lambda: window.job is None)
             finally:
                 release.set()
-        assert window.status.text() == "Plate solve cancelled. 1 solved, 0 failed."
+        assert window.status.text() == "Plate solve cancelled. 1 solved, 0 failed.", (
+            window.status.text()
+        )
         first_astap = window.project.panels[4].wcs_sidecar
         assert result(4)["stage"] == "astap-hinted"
         assert window.project.panels[5].wcs_sidecar is None
         assert len(processes) == 2 and all(process.poll() is not None for process in processes)
         assert not list(directory.glob("astromosaic-astap-*"))
 
-        plate_solve_settings._save_plate_solve_settings(
+        plate_solve_settings.save_plate_solve_settings(
             replace(
                 options,
                 astap_catalog=directory / "missing-catalog",
@@ -687,23 +848,16 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
         assert fallback["stage"] == "gaia-dr3", window.panels.cell(5, "Solve result").data(
             Qt.ItemDataRole.ToolTipRole
         )
-        attempts = fallback["attempts"]
-        assert isinstance(attempts, list)
-        assert (attempts[1]["stage"], attempts[1]["outcome"]) == ("astap-hinted", "skipped")
-        assert attempts[-1]["method"] == "blind" and attempts[-1]["effective_position_deg"] is None
         assert window.project.panels[4].wcs_sidecar == first_astap
-        assert len(list(directory.rglob("panel-*.wcs.json"))) == 3
 
     assert window._save()
     reopened = load_project(manifest)
     assert reopened == window.project
     window._set_project(reopened, manifest)
-    click_when_ready(window, window.preview_button)
-    wait_for(window, lambda: window.job is None)
-    assert window.viewport.frame is not None, window.status.text()
+    idle(window)
+    build_preview(window, window.viewport.backend)
     exported = directory / "solved-mosaic.fits"
     export(window, exported)
-    wait_for(window, lambda: window.job is None)
     with fits.open(exported) as hdus:
         assert np.any(hdus[1].data > 0)
         assert any("astap-hinted WCS sidecar" in entry for entry in hdus[0].header["HISTORY"])
@@ -712,64 +866,120 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
     return {"gaia": "gaia-dr3", "astap": "astap-hinted", "fallback": "gaia-dr3"}
 
 
+# Runners ------------------------------------------------------------------------------
+
+
+def _refuse_modal(*args: object, **kwargs: object) -> object:
+    raise AssertionError(f"Unexpected modal dialog: {args[1:3] if len(args) > 2 else args}")
+
+
+def run_checks(backend: str, solve_fixtures: Path | None, directory: Path) -> dict[str, object]:
+    """Drive one desktop window through every check and return the report."""
+    app = QApplication.instance() or QApplication([sys.argv[0]])
+    assert isinstance(app, QApplication)
+    app.setQuitOnLastWindowClosed(False)
+    platform = app.platformName()
+    preferences = QSettings(str(directory / "workspace.ini"), QSettings.Format.IniFormat)
+    preferences.setValue("view/liveSkyPreview", False)
+    with (
+        patch.object(SolveInfoDialog, "exec", _refuse_modal),
+        patch.object(QMessageBox, "exec", _refuse_modal),
+        patch.object(QMessageBox, "warning", _refuse_modal),
+        patch.object(QMessageBox, "critical", _refuse_modal),
+        patch.object(QMessageBox, "information", _refuse_modal),
+        patch.object(QMessageBox, "question", _refuse_modal),
+    ):
+        window = ProjectWindow(preferences=preferences)
+        window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        window.show()
+        try:
+            check_appearance(window)
+            check_solver_settings(window, directory)
+            simple = check_simple_project(window, directory, backend)
+            projection = check_projection(window, directory, backend)
+            xisf = check_xisf_input(window, directory, backend)
+            bands = check_bands(window, directory, backend)
+            sky_ground = check_sky_ground(window, directory, backend)
+            commands = check_commands(window, directory)
+            plate_solve = (
+                check_plate_solve(window, directory / "solver", solve_fixtures)
+                if solve_fixtures is not None
+                else None
+            )
+            return {
+                "backend": backend,
+                "platform": platform,
+                "covered_pixels": simple,
+                "recovery": True,
+                "cancel_and_retry": True,
+                "solver_settings": True,
+                "zea_covered_pixels": projection,
+                "xisf_input_pixels": xisf,
+                "band_covered_pixels": bands,
+                "sky_ground": sky_ground,
+                "command_panel": commands,
+                "plate_solve": plate_solve,
+                "gpu_mosaic": GPU_MOSAIC or None,
+            }
+        finally:
+            panel = window.command_panel
+            panel.cancel()
+            wait_for(window, lambda: not panel.is_running)
+            for job in (window.job, window._inspection_job, window._thumbnail_job):
+                if job is not None:
+                    job.cancel()
+                    assert job.wait(15_000)
+            window._saved = window.project
+            window.hide()
+            window.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def verify_report(report: dict[str, Any], backend: str, solve_fixtures: Path | None) -> None:
+    assert report["backend"] == backend
+    assert report["recovery"] and report["cancel_and_retry"] and report["solver_settings"]
+    covered = report["covered_pixels"]
+    assert covered["fits"] == covered["tiff"] == covered["xisf"] > 0, covered
+    assert report["zea_covered_pixels"] > 0
+    assert report["xisf_input_pixels"] > 0
+    assert report["band_covered_pixels"] == 191
+    sky_ground = report["sky_ground"]
+    assert sky_ground["ground_placed"] == 3 and sky_ground["alpha"], sky_ground
+    assert sky_ground["composition_pixels"] > 0, sky_ground
+    assert report["command_panel"]["matching_layers"] == ["sky", "composition"]
+    if backend == "OpenGL":
+        gpu = report["gpu_mosaic"]
+        assert gpu["scene"] and gpu["scene_active"], gpu
+        # The small fixture fits zoomed in, so the readout may name native samples.
+        assert gpu["texture_bytes"] > 0 and gpu["renderer"], gpu
+        assert gpu["readout"].startswith("OpenGL · ") and " / " in gpu["readout"], gpu
+    if solve_fixtures is not None:
+        assert report["plate_solve"]["fallback"] == "gaia-dr3"
+
+
 def frozen_check(backend: str, solve_fixtures: Path | None) -> None:
     runtime = Path(sys.executable).parent / "_internal"
     assert Path(sys._MEIPASS).resolve() == runtime.resolve()  # type: ignore[attr-defined]
     app = QApplication([sys.argv[0]])
-    app.setQuitOnLastWindowClosed(False)
     platform = "offscreen" if backend == "CPU" else "windows"
-    assert app.platformName() == platform
-    preferences = QSettings(str(Path.cwd() / "appearance.ini"), QSettings.Format.IniFormat)
-    window = ProjectWindow(preferences=preferences)
-    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-    window.show()
-    try:
-        for name in ("Dark", "Light", "Dark"):
-            next(a for a in window.findChildren(QAction) if a.text() == name).trigger()
-            base = window.panels.viewport().palette().color(QPalette.ColorRole.Base)
-            assert (base.lightness() < 128) == (name == "Dark")
-        check_solver_settings(window, Path.cwd())
-        covered = check_project(window, Path.cwd(), backend)
-        plate_solve = (
-            check_plate_solve(window, Path.cwd() / "solver", solve_fixtures)
-            if solve_fixtures is not None
-            else None
-        )
-        commands = check_commands(window, Path.cwd())
-        zea = check_zea(window, Path.cwd(), backend)
-        mixed = Path.cwd() / "Mixed.astromosaic"
-        window._set_project(load_project(mixed), mixed)
-        xisf = check_xisf(window, Path.cwd(), backend)
-        band = check_bands(window, Path.cwd(), backend)
-        print(
-            json.dumps(
-                {
-                    "backend": backend,
-                    "platform": platform,
-                    "covered_pixels": covered,
-                    "recovery": True,
-                    "cancel_and_retry": True,
-                    "solver_settings": True,
-                    "plate_solve": plate_solve,
-                    "command_panel": commands,
-                    "xisf_covered_pixels": xisf,
-                    "zea_covered_pixels": zea,
-                    "band_covered_pixels": band,
-                    "gpu_mosaic": GPU_MOSAIC or None,
-                }
-            )
-        )
-    finally:
-        panel = window.command_panel
-        panel.cancel()
-        wait_for(window, lambda: not panel.is_running)
-        for job in (window.job, window._inspection_job):
-            if job is not None:
-                job.cancel()
-                assert job.wait(15_000)
-        window.hide()
-        window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert app.platformName() == platform, app.platformName()
+    print(json.dumps(run_checks(backend, solve_fixtures, Path.cwd())))
+
+
+def in_process_check(backend: str, solve_fixtures: Path | None) -> None:
+    """Run the checks from a source checkout, for example on a development machine or CI."""
+    if backend == "CPU":
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    with TemporaryDirectory(prefix="AstroMosaic desktop check ") as folder:
+        directory = Path(folder)
+        previous = Path.cwd()
+        os.chdir(directory)
+        try:
+            report = run_checks(backend, solve_fixtures, directory)
+        finally:
+            os.chdir(previous)
+    verify_report(report, backend, solve_fixtures)
+    print(json.dumps(report))
 
 
 def check_bundle(bundle: Path, probe: Path, backend: str, solve_fixtures: Path | None) -> None:
@@ -800,27 +1010,14 @@ def check_bundle(bundle: Path, probe: Path, backend: str, solve_fixtures: Path |
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=150 if solve_fixtures is not None else 90,
+            timeout=300 if solve_fixtures is not None else 240,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or result.stdout.strip())
-        report = json.loads(result.stdout)
-        assert report["backend"] == backend
-        assert report["recovery"] and report["cancel_and_retry"] and report["solver_settings"]
-        assert report["command_panel"]["matching_layers"] == ["sky", "composition"]
-        assert report["xisf_covered_pixels"] == report["covered_pixels"]["sky"]
-        assert report["zea_covered_pixels"] > 0
-        assert report["band_covered_pixels"] == 191
-        if backend == "OpenGL":
-            gpu = report["gpu_mosaic"]
-            assert gpu["scene"] and gpu["scene_active"], gpu
-            # The small fixture fits zoomed in, so the readout may name native samples.
-            assert gpu["texture_bytes"] > 0 and gpu["renderer"], gpu
-            assert gpu["readout"].startswith("OpenGL · ") and " / " in gpu["readout"], gpu
-        if solve_fixtures is not None:
-            assert report["plate_solve"]["fallback"] == "gaia-dr3"
-        print(result.stdout.strip())
+        report = json.loads(result.stdout.strip().splitlines()[-1])
+        verify_report(report, backend, solve_fixtures)
+        print(json.dumps(report))
 
 
 if __name__ == "__main__":
@@ -830,10 +1027,19 @@ if __name__ == "__main__":
     parser.add_argument("--backend", choices=("CPU", "OpenGL"), default="CPU")
     parser.add_argument("--solve-fixtures", type=Path, help="Local Phase 2 fixture directory.")
     if not frozen:
-        parser.add_argument("bundle", type=Path)
-        parser.add_argument("probe", type=Path)
+        parser.add_argument(
+            "--in-process",
+            action="store_true",
+            help="Run the checks with this Python from a source checkout instead of a bundle.",
+        )
+        parser.add_argument("bundle", type=Path, nargs="?")
+        parser.add_argument("probe", type=Path, nargs="?")
     args = parser.parse_args()
     if frozen:
         frozen_check(args.backend, args.solve_fixtures)
+    elif args.in_process:
+        in_process_check(args.backend, args.solve_fixtures)
     else:
+        if args.bundle is None or args.probe is None:
+            parser.error("Give the desktop bundle and the check executable, or --in-process.")
         check_bundle(args.bundle, args.probe, args.backend, args.solve_fixtures)

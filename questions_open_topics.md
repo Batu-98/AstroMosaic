@@ -808,4 +808,5 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Opened / updated** 2026-12-09
 - **Affected workflow** Windows beta handoff: [`packaging/check-windows-desktop.py`](packaging/check-windows-desktop.py).
 - **Problem:** Since `58d564f` (Phase 3E 2D foreground workflow removed from the desktop) the check fails on import (`CompositionSettings`) and still drives Align Foreground, Propose Placement, Composition Settings and the `foreground` layer. It also predates the R6a guided Align and one-step export dialog. Beta 46 could not run it; the check passed CPU and OpenGL on `12db722` with the beta 46 packaging files and the same `poetry.lock` instead.
-- **Next action:** Rewrite the check for the current desktop (Simple and Sky + Ground projects, guided Align, export dialog), then run it on the next beta.
+- **Next action:** Run the rewritten check (branch `claude/project-thread-4yblov`) on the next beta, CPU and OpenGL, then close.
+- **Progress (2026-12-09):** The check now drives the R6 desktop (Simple and Sky + Ground projects, guided Align with the real ground stage, preview side panel, one-step export dialog with alpha, command panel). `--in-process` runs it from source; it passed on CPU offscreen (Linux, source). Not yet run against a frozen bundle or on OpenGL.

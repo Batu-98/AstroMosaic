@@ -24,6 +24,8 @@ poetry run python packaging/check-windows-desktop.py dist/windows/AstroMosaic bu
 
 The CPU check uses Qt's offscreen platform with the application's ordinary backend selection. The OpenGL check uses a hidden window with the native Windows driver and reads its framebuffer. Use `--test-secondary-screen` on the desktop launcher for a visible test when a second monitor is available. [Desktop checker](../packaging/check-windows-desktop.py) · [CLI checker](../packaging/check-windows-cli.py)
 
+The desktop check drives the current window: a Simple sky project (open, relink, failed save, preview, the one-step export dialog for FITS, TIFF and XISF, cancel and retry, the preview side panel's ZEA projection, an XISF input and bands), a Sky + Ground project (Align with the real ground stage, the Composition preview and export with the alpha raster), the command panel and the solver settings. The sky stage of that Align returns the fixture's known alignment, because no synthetic star field passes the real sky stage; real sky alignment is covered by the real-data runs. To run the same checks from a source checkout without a bundle, use `poetry run python packaging/check-windows-desktop.py --in-process` (CPU, offscreen).
+
 To include the real desktop plate solve acceptance cases, add `--solve-fixtures .tooling` to either desktop check. The fixture directory supplies `phase2-solve-evidence/m13-primary.fits`, `phase2-gaia/stars-gaia.bin`, `astap/cli/astap_cli.exe`, and `astap/catalog`. The checker creates project inputs from the reference image in its scratch workspace. [M13 reference and catalog setup](phase-2.md#offline-solvers)
 
 ## Windows Evidence
