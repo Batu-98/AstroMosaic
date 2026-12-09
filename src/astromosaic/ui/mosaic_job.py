@@ -32,6 +32,7 @@ from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, build_detail
 from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
 from astromosaic.pipeline.masking import (
     DETECTION_EDGE,
+    MATCHING_EDGE,
     read_thumbnail,
     suggest_foreground,
 )
@@ -184,11 +185,15 @@ class PlateSolveJob(_ProjectJob[None]):
         parent: QObject,
         *,
         selected_panel: int | None = None,
+        indices: tuple[int, ...] | None = None,
     ) -> None:
+        if selected_panel is not None and indices is not None:
+            raise ValueError("Pass either selected_panel or indices, not both.")
         super().__init__(project, parent)
         self.options = options
         self.directory = directory
         self.selected_panel = selected_panel
+        self.indices = indices
         self.batch_budget = (
             SolveBudget.begin(options.job_seconds, scope="job")
             if options.job_seconds is not None
@@ -197,7 +202,13 @@ class PlateSolveJob(_ProjectJob[None]):
         self.queued_at = monotonic()
         self.queue_seconds = self.eligibility_seconds = self.elapsed_seconds = 0.0
         self.total = 0
-        self.scope = 1 if selected_panel is not None else len(project.sky_indices())
+        self.scope = (
+            1
+            if selected_panel is not None
+            else len(indices)
+            if indices is not None
+            else len(project.sky_indices())
+        )
         self.reused: int | None = None
         self.outcomes: list[PanelSolveOutcome] = []
 
@@ -261,10 +272,12 @@ class PlateSolveJob(_ProjectJob[None]):
         try:
             try:
                 context.check_cancelled()
-                if self.selected_panel is None:
-                    indices = panels_needing_wcs(self.project, context, on_inspected=self._checking)
+                if self.selected_panel is not None:
+                    indices: tuple[int, ...] = (self.selected_panel,)
+                elif self.indices is not None:
+                    indices = self.indices
                 else:
-                    indices = (self.selected_panel,)
+                    indices = panels_needing_wcs(self.project, context, on_inspected=self._checking)
                 context.check_cancelled()
             finally:
                 self.eligibility_seconds = monotonic() - started
@@ -653,3 +666,50 @@ class MaskEditorJob(_ProjectJob[MaskEditorFrame]):
         image = normalize_tile(thumb, size)
         context.check_cancelled()
         return MaskEditorFrame(image, saved, proposed, attachment_error)
+
+
+# Thumbnail edge of the control point editor: the ground matching view (about 8 source px per
+# thumbnail px on a 6000 px panel); Align snaps sky clicks to detected stars.
+CONTROL_EDGE = MATCHING_EDGE
+
+
+@dataclass(frozen=True, slots=True)
+class ControlPointFrames:
+    left: DisplayFrame
+    right: DisplayFrame
+
+
+class ControlPointJob(_ProjectJob[ControlPointFrames]):
+    """Read the two panel thumbnails of the control point editor (R6b)."""
+
+    label = "control points"
+    progress_label = "Reading panel previews"
+
+    def __init__(
+        self, project: MosaicProject, left: int, right: int, layer: str, parent: QObject
+    ) -> None:
+        super().__init__(project, parent)
+        self.left = left
+        self.right = right
+        self.layer = layer
+
+    def _frame(self, index: int, context: JobContext) -> DisplayFrame:
+        panel = self.project.panels[index]
+        budget = self.project.render.working_bytes
+        with open_panel(panel.source.path, max_tile_bytes=budget) as source:
+            if source.descriptor.fingerprint != panel.source.fingerprint:
+                raise ValueError(f"Source file changed: {panel.source.path.name}")
+            size = (source.descriptor.width, source.descriptor.height)
+            thumb = read_thumbnail(
+                source,
+                CONTROL_EDGE,
+                budget,
+                JobContext(context.is_cancelled),
+                complete_support=True,
+            )
+        return normalize_tile(thumb, size)
+
+    def perform(self, context: JobContext) -> ControlPointFrames:
+        left = self._frame(self.left, context)
+        context.check_cancelled()
+        return ControlPointFrames(left, self._frame(self.right, context))

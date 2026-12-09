@@ -1,16 +1,21 @@
-"""Review the effective desktop export before choosing a filename."""
+"""Review the effective desktop export and choose its destination."""
 
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -45,6 +50,7 @@ class OutputFormat:
 TIFF = OutputFormat("TIFF", (".tiff", ".tif"))
 FITS = OutputFormat("FITS", (".fits", ".fit", ".fts"))
 XISF = OutputFormat("XISF", (".xisf",))
+_ALL_FORMAT_SUFFIXES = frozenset(suffix for fmt in (TIFF, FITS, XISF) for suffix in fmt.suffixes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +112,12 @@ class ExportRequest:
         formats = (TIFF,) if photo else (TIFF, FITS, XISF) if layout.channels == 1 else (TIFF, XISF)
         alpha = self.layer == "composition" and self.project.workflow == "sky-ground"
         return ExportDescription(
-            tuple(fields), formats, photo, self.layer == "composition", alpha=alpha
+            tuple(fields),
+            formats,
+            photo,
+            self.layer == "composition",
+            alpha=alpha,
+            layer=self.layer,
         )
 
 
@@ -117,6 +128,7 @@ class ExportDescription:
     photo: bool
     layers: bool
     alpha: bool = False  # the ground blend weight can be written beside the composition
+    layer: Layer = "sky"
 
     def coverage(self, output: OutputFormat) -> str:
         if self.photo:
@@ -131,7 +143,13 @@ class ExportDescription:
 
 
 class ExportReview(QDialog):
-    def __init__(self, description: ExportDescription, parent: QWidget) -> None:
+    def __init__(
+        self,
+        description: ExportDescription,
+        parent: QWidget | None = None,
+        *,
+        destination: Path | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Review Mosaic Export")
         self._description = description
@@ -149,8 +167,6 @@ class ExportReview(QDialog):
         self._coverage = QLabel()
         self._coverage.setWordWrap(True)
         form.addRow("Coverage", self._coverage)
-        self.formats.currentIndexChanged.connect(self._update_coverage)
-        self._update_coverage()
         self.alpha_box: QCheckBox | None = None
         if description.alpha:
             self.alpha_box = QCheckBox("Also write the ground blend weight")
@@ -158,14 +174,41 @@ class ExportReview(QDialog):
                 "A single-channel TIFF beside the export, named <file>-alpha.tif: 1 where the "
                 "ground layer shows, 0 where the sky shows."
             )
+            self.alpha_box.toggled.connect(lambda _checked: self._clear_error())
             form.addRow("Alpha", self.alpha_box)
+        self.destination_edit = QLineEdit()
+        self.destination_edit.setAccessibleName("Export destination")
+        browse = QPushButton("Browse…")
+        browse.setAccessibleName("Browse for export destination")
+        browse.clicked.connect(self._browse)
+        destination_row = QHBoxLayout()
+        destination_row.setContentsMargins(0, 0, 0, 0)
+        destination_row.addWidget(self.destination_edit, 1)
+        destination_row.addWidget(browse)
+        self.error_label = QLabel()
+        self.error_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet("color: #c62828;")
+        self.error_label.hide()
+        destination_box = QVBoxLayout()
+        destination_box.setContentsMargins(0, 0, 0, 0)
+        destination_box.addLayout(destination_row)
+        destination_box.addWidget(self.error_label)
+        form.addRow("Save as", destination_box)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Choose File…")
+        self._export_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self._export_button.setText("Export")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+        self.formats.currentIndexChanged.connect(self._format_changed)
+        self.destination_edit.textChanged.connect(self._destination_changed)
+        default_path = destination if destination is not None else self._default_destination(parent)
+        self.destination_edit.setText(str(default_path))
+        self._update_coverage()
+        self._destination_changed()
 
     @property
     def output(self) -> OutputFormat:
@@ -174,6 +217,78 @@ class ExportReview(QDialog):
     @property
     def write_alpha(self) -> bool:
         return self.alpha_box is not None and self.alpha_box.isChecked()
+
+    def destination(self) -> Path:
+        text = self.destination_edit.text().strip()
+        if not text:
+            raise ValueError("Choose an export destination.")
+        return self.output.destination(Path(text))
+
+    def accept(self) -> None:
+        try:
+            path = self.destination()
+        except ValueError as error:
+            self._show_error(str(error))
+            return
+        if path.exists() or path.is_symlink():
+            self._show_error(f"The output file already exists: {path}")
+            return
+        if self.write_alpha:
+            alpha = alpha_path(path)
+            if alpha.exists() or alpha.is_symlink():
+                self._show_error(f"The alpha file already exists: {alpha}. Choose another name.")
+                return
+        self._clear_error()
+        super().accept()
+
+    def _default_destination(self, parent: QWidget | None) -> Path:
+        project_path = getattr(parent, "project_path", None)
+        if isinstance(project_path, Path):
+            folder = project_path.parent
+            stem = project_path.stem or "mosaic"
+        else:
+            pictures = QStandardPaths.writableLocation(
+                QStandardPaths.StandardLocation.PicturesLocation
+            )
+            folder = Path(pictures) if pictures else Path.cwd()
+            stem = "mosaic"
+        return folder / f"{stem}-{self._description.layer}{self.output.suffixes[0]}"
+
+    def _browse(self) -> None:
+        title = "Export Photo Mosaic" if self._description.photo else "Export Mosaic"
+        name, _ = QFileDialog.getSaveFileName(
+            self,
+            title,
+            self.destination_edit.text().strip(),
+            self.output.file_filter,
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if name:
+            self.destination_edit.setText(name)
+
+    def _format_changed(self) -> None:
+        self._update_coverage()
+        self._clear_error()
+        text = self.destination_edit.text().strip()
+        if not text:
+            return
+        path = Path(text)
+        suffix = path.suffix.casefold()
+        if suffix and suffix not in self.output.suffixes and suffix in _ALL_FORMAT_SUFFIXES:
+            self.destination_edit.setText(str(path.with_suffix(self.output.suffixes[0])))
+
+    def _destination_changed(self) -> None:
+        self._export_button.setEnabled(bool(self.destination_edit.text().strip()))
+        self._clear_error()
+
+    def _show_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.show()
+
+    def _clear_error(self) -> None:
+        if self.error_label.isVisible() or self.error_label.text():
+            self.error_label.clear()
+            self.error_label.hide()
 
     def _update_coverage(self) -> None:
         self._coverage.setText(self._description.coverage(self.output))

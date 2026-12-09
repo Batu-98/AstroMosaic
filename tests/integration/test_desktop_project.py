@@ -140,14 +140,6 @@ def test_desktop_decimal_input_uses_its_locale(
         updated = mosaic.settings()
         assert updated.render.scale_arcsec == 1.5 and updated.render.rotation_deg == 2.25
         assert updated.refinement is not None and updated.refinement.max_shift_px == 2.75
-        # The tonal terms follow Standard brightness, the default.
-        assert mosaic.photo_gradient.isEnabled()
-        mosaic.photo_gradient.setChecked(False)
-        updated = mosaic.settings()
-        assert updated.photo_settings.gradient is False and updated.photo_settings.vignetting
-        mosaic.photo_brightness.setCurrentIndex(mosaic.photo_brightness.findData("off"))
-        assert not mosaic.photo_gradient.isEnabled()
-        mosaic.photo_brightness.setCurrentIndex(mosaic.photo_brightness.findData("standard"))
         manifest = tmp_path / "localized.astromosaic"
         save_project(manifest, updated)
         assert load_project(manifest) == updated
@@ -257,8 +249,9 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
     pytest.importorskip("PySide6")
     from PySide6.QtCore import QEvent, QPointF, QSettings, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from PySide6.QtWidgets import QApplication
 
+    from astromosaic.ui.export_review import ExportReview
     from astromosaic.ui.project_settings import ProjectSettings
     from astromosaic.ui.project_window import ProjectWindow
 
@@ -337,8 +330,12 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
             for button in (window.settings_button, window.preview_button, window.start_button):
                 assert button.width() >= button.sizeHint().width()
         assert window.viewport.tone_box.currentText() == "Preserve Tone"
-        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(desktop), ""))
-        monkeypatch.setattr(window, "_confirm_export_review", lambda review: review.formats[0])
+        def accept_export(dialog: ExportReview) -> int:
+            dialog.destination_edit.setText(str(desktop))
+            dialog.accept()
+            return dialog.result()
+
+        monkeypatch.setattr(ExportReview, "exec", accept_export)
         window.start_button.click()
         wait_idle()
         assert desktop.is_file(), window.status.text()
@@ -475,21 +472,26 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
             dialog = app.activeModalWidget()
             assert isinstance(dialog, ProjectSettings)
             dialog.photo_profile.mode.setCurrentIndex(dialog.photo_profile.mode.findData("srgb"))
-            dialog.photo_exposure.setCurrentIndex(dialog.photo_exposure.findData("manual"))
-            dialog.photo_brightness.setCurrentIndex(dialog.photo_brightness.findData("standard"))
             dialog.accept()
 
         QTimer.singleShot(0, set_photo_options)
         window.settings_button.click()
+        profiled = window.project
+        assert profiled.photo_settings == PhotoSettings(PhotoProfile("srgb"), "metadata", "standard")
+        assert profiled.render == cropped_project.render
+        assert profiled.frame_locks == cropped_project.frame_locks
+        assert window.undo_action.text() == "&Undo Change Mosaic Settings"
+        wait_for_live_preview()
+        window.preview_settings.photo_exposure.setCurrentIndex(
+            window.preview_settings.photo_exposure.findData("manual")
+        )
         changed = window.project
         assert changed.photo_settings == PhotoSettings(PhotoProfile("srgb"), "manual", "standard")
-        assert changed.render == cropped_project.render
-        assert changed.frame_locks == cropped_project.frame_locks
-        assert window.undo_action.text() == "&Undo Change Mosaic Settings"
+        assert window.undo_action.text() == "&Undo Change Light Settings"
         wait_for_live_preview()
         assert window.start_button.text() == "Export Photo Mosaic…"
         window.undo_action.trigger()
-        assert window.project == cropped_project
+        assert window.project == profiled
         wait_for_live_preview()
         window.redo_action.trigger()
         assert window.project == changed
@@ -527,6 +529,7 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
     from PySide6.QtWidgets import QApplication, QFileDialog
 
     from astromosaic.ui import mosaic_job
+    from astromosaic.ui.export_review import ExportReview
     from astromosaic.ui.project_settings import PanelSettings, ProjectSettings
     from astromosaic.ui.project_window import ProjectWindow
 
@@ -570,7 +573,16 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
     )
 
     window = ProjectWindow()
-    monkeypatch.setattr(window, "_confirm_export_review", lambda review: review.formats[0])
+    export_errors: list[str] = []
+
+    def accept_export(dialog: ExportReview) -> int:
+        dialog.destination_edit.setText(str(save_target))
+        dialog.accept()
+        if dialog.error_label.text():
+            export_errors.append(dialog.error_label.text())
+        return dialog.result()
+
+    monkeypatch.setattr(ExportReview, "exec", accept_export)
     entered = Event()
     release = Event()
     main_thread = get_ident()
@@ -757,7 +769,8 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
 
         click(window.start_button)
         until(lambda: window.job is None)
-        assert "output file already exists" in window.status.text()
+        assert export_errors and "output file already exists" in export_errors[-1]
+        assert window.status.text() == "Export review cancelled."
         log = window.command_panel.output.toPlainText()
         for summary in (
             "Added 2 panel(s).",
@@ -773,7 +786,7 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
             "Saved mosaic.tiff",
         ):
             assert summary in log
-        assert log.splitlines()[-1] == "Mosaic failed."
+        assert log.splitlines()[-1] == "Export review cancelled."
         assert str(tmp_path) not in log
 
         # Closing during a render waits asynchronously for cancellation and cleanup.

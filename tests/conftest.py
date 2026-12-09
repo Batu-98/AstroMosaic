@@ -1,5 +1,6 @@
 """Session-wide test settings."""
 
+import gc
 import os
 from collections.abc import Iterator
 
@@ -19,3 +20,21 @@ def _session_decode_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[
         os.environ.pop(CACHE_ENV, None)
     else:
         os.environ[CACHE_ENV] = previous
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _main_thread_garbage_collection() -> Iterator[None]:
+    """Collect cycles on the test thread only, as the desktop does.
+
+    A worker thread that runs the collector can destroy Qt objects created on
+    the GUI thread and crash the process.
+    """
+    gc.disable()
+    yield
+    gc.enable()
+
+
+@pytest.fixture(autouse=True)
+def _collect_after_each_test() -> Iterator[None]:
+    yield
+    gc.collect()

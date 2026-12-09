@@ -77,10 +77,11 @@ def _match_radius(value: str) -> float | Literal["auto"]:
     return "auto" if value == "auto" else float(value)
 
 
-def add_render_options(parser: ArgumentParser) -> None:
+def add_render_options(parser: ArgumentParser, *, grid_required: bool = True) -> None:
     parser.add_argument(
         "--center",
-        required=True,
+        required=grid_required,
+        default=None,
         type=float,
         nargs=2,
         metavar=("RA", "DEC"),
@@ -108,14 +109,16 @@ def add_render_options(parser: ArgumentParser) -> None:
     )
     parser.add_argument(
         "--scale",
-        required=True,
+        required=grid_required,
+        default=None,
         type=float,
         metavar="ARCSEC",
         help="Output pixel scale in arcseconds per pixel.",
     )
     parser.add_argument(
         "--size",
-        required=True,
+        required=grid_required,
+        default=None,
         type=int,
         nargs=2,
         metavar=("WIDTH", "HEIGHT"),
@@ -189,7 +192,9 @@ def add_render_options(parser: ArgumentParser) -> None:
     )
 
 
-def render_options(arguments: Namespace) -> tuple[RenderSpec, RefinementSpec | None]:
+def project_render_options(
+    arguments: Namespace,
+) -> tuple[RenderSpec, RefinementSpec | None, bool]:
     from astromosaic.core import Region
     from astromosaic.pipeline.mosaic import (
         DEFAULT_OUTPUT_BYTES,
@@ -198,10 +203,18 @@ def render_options(arguments: Namespace) -> tuple[RenderSpec, RefinementSpec | N
     )
     from astromosaic.pipeline.refinement import DEFAULT_MATCH_RADIUS, RefinementSpec
 
+    given = (
+        arguments.center is not None,
+        arguments.scale is not None,
+        arguments.size is not None,
+    )
+    if any(given) and not all(given):
+        raise ValueError("Give --center, --scale and --size together, or none of them.")
+    auto_frame = not any(given)
     spec = RenderSpec(
-        center=tuple(arguments.center),
-        size=tuple(arguments.size),
-        scale_arcsec=arguments.scale,
+        center=(0.0, 0.0) if auto_frame else tuple(arguments.center),
+        size=(1024, 1024) if auto_frame else tuple(arguments.size),
+        scale_arcsec=2.0 if auto_frame else arguments.scale,
         rotation_deg=arguments.rotation,
         projection=arguments.projection,
         panini_distance=arguments.panini_distance,
@@ -225,4 +238,9 @@ def render_options(arguments: Namespace) -> tuple[RenderSpec, RefinementSpec | N
         )
     elif arguments.match_radius is not None or arguments.background is not None:
         raise ValueError("Use --refine with --match-radius or --background.")
+    return spec, refinement, auto_frame
+
+
+def render_options(arguments: Namespace) -> tuple[RenderSpec, RefinementSpec | None]:
+    spec, refinement, _ = project_render_options(arguments)
     return spec, refinement

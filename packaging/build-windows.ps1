@@ -44,7 +44,8 @@ try {
         '--hidden-import', 'imagecodecs._cms',
         '--hidden-import', 'imagecodecs._deflate',
         '--hidden-import', 'imagecodecs._shared',
-        '--hidden-import', 'imagecodecs._shared_cython'
+        '--hidden-import', 'imagecodecs._shared_cython',
+        '--exclude-module', 'tkinter'
     )
     if ($DesktopCheck) {
         & $Python @common --console --name astromosaic-desktop-check packaging/check-windows-desktop.py
@@ -58,6 +59,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The CLI bundle failed to build.' }
     foreach ($bundle in @('AstroMosaic', 'astromosaic-cli')) {
         $bundlePath = Join-Path $distPath $bundle
+        # OpenCV loads its FFmpeg video plugin lazily. AstroMosaic does not use
+        # video I/O, so the LGPL FFmpeg build is left out of the distribution.
+        Get-ChildItem -LiteralPath (Join-Path $bundlePath '_internal') -Recurse -File |
+            Where-Object { $_.Name -like 'opencv_videoio_ffmpeg*.dll' } |
+            Remove-Item -Force
+        foreach ($excluded in @('opencv_videoio_ffmpeg*.dll', '_tkinter.pyd', 'tcl86t.dll', 'tk86t.dll')) {
+            $found = Get-ChildItem -LiteralPath (Join-Path $bundlePath '_internal') -Recurse -File -Filter $excluded
+            if ($found) { throw "Excluded native file is still in ${bundle}: $($found[0].FullName)" }
+        }
         Copy-Item -LiteralPath LICENSE -Destination (Join-Path $bundlePath 'LICENSE')
         & $Python packaging/write-windows-notices.py $bundlePath
         if ($LASTEXITCODE -ne 0) { throw "Could not collect notices for $bundle." }

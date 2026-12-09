@@ -12,11 +12,16 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from astromosaic.cli.project import add_project_commands, run_project
+from astromosaic.cli.project import (
+    add_project_commands,
+    add_tone_options,
+    resolve_tone,
+    run_project,
+)
 from astromosaic.cli.render_options import (
     add_render_options,
     panel_files,
-    render_options,
+    project_render_options,
     with_render_reporting,
 )
 from astromosaic.cli.solve_options import add_solve_options, solve_options
@@ -114,7 +119,11 @@ def _run_mosaic(
     from astromosaic.pipeline.mosaic import render_mosaic
     from astromosaic.pipeline.refinement import RefinementRejected
 
-    spec, refinement = render_options(arguments)
+    if arguments.tone is not None or arguments.midtones is not None:
+        raise ValueError("--tone and --midtones require a .astromosaic project.")
+    spec, refinement, auto_frame = project_render_options(arguments)
+    if auto_frame:
+        raise ValueError("Give --center, --scale and --size together.")
     if refinement is not None and arguments.progress:
         print("Measuring sky stars and fitting overlaps.", file=sys.stderr)
     try:
@@ -242,7 +251,25 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
     mosaic.add_argument(
         "-o", "--output", required=True, type=Path, help="A new FITS (mono), TIFF, or XISF path."
     )
-    add_render_options(mosaic)
+    add_render_options(mosaic, grid_required=False)
+    mosaic.add_argument("--astap", type=Path, help="Local ASTAP executable for project flow.")
+    mosaic.add_argument(
+        "--astap-catalog", type=Path, help="Local ASTAP star catalog directory for project flow."
+    )
+    mosaic.add_argument(
+        "--astap-database",
+        default="auto",
+        choices=("auto", "d05", "d20", "d50", "d80"),
+        help="Use Automatic selection or pin an installed D-series catalog.",
+    )
+    mosaic.add_argument(
+        "--gaia-catalog", type=Path, help="Local Seiza Gaia DR3 catalog file for project flow."
+    )
+    mosaic.add_argument(
+        "--gaia-index", type=Path, help="Matching local Gaia DR3 blind index for project flow."
+    )
+    add_tone_options(mosaic)
+    mosaic.add_argument("--json", action="store_true", help="Emit a JSON result for project flow.")
     mosaic.add_argument("--progress", action="store_true", help="Report tile progress to stderr.")
     align = commands.add_parser(
         "align",
@@ -343,6 +370,29 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
                 }
             job.check_cancelled()
         elif arguments.command == "mosaic":
+            if (
+                len(arguments.panels) == 1
+                and arguments.panels[0].suffix.lower() == ".astromosaic"
+            ):
+                from astromosaic.astrometry.solve import SolveOptions
+                from astromosaic.cli.flow import run_flow
+
+                _, tone = resolve_tone(arguments)
+                options = SolveOptions(
+                    gaia_catalog=arguments.gaia_catalog,
+                    gaia_index=arguments.gaia_index,
+                    astap=arguments.astap,
+                    astap_catalog=arguments.astap_catalog,
+                    astap_database=arguments.astap_database,
+                )
+                return run_flow(
+                    arguments.panels[0],
+                    arguments.output,
+                    options,
+                    tone=tone,
+                    json_output=arguments.json,
+                    context=with_render_reporting(job, arguments.progress),
+                )
             result, status = _run_mosaic(arguments, job)
         elif arguments.command == "solve":
             result, status = _run_solve(arguments, job)

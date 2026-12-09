@@ -3,6 +3,7 @@
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt
 from PySide6.QtGui import QActionGroup, QColor, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication, QBoxLayout, QHBoxLayout, QMenu, QWidget
+from shiboken6 import isValid
 
 _STYLE = """
     QWidget { font-size: BODY_SIZE; }
@@ -58,12 +59,22 @@ class ResponsiveRow(QWidget):
         self._layout.addLayout(actions, 1)
 
     def minimumSizeHint(self) -> QSize:
+        if not (isValid(self) and isValid(self._first) and isValid(self._actions)):
+            return QSize()
         size = super().minimumSizeHint()
         size.setWidth(max(self._first.minimumSizeHint().width(), self._actions.minimumSize().width()))
         return size
 
     def event(self, event: QEvent) -> bool:
-        if event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+        if not isValid(self):
+            return False
+        if (
+            event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest)
+            and isValid(self._first)
+            and isValid(self._actions)
+            and isValid(self._layout)
+            and isValid(self.window())
+        ):
             row_width = (
                 self._first.minimumSizeHint().width()
                 + self._actions.minimumSize().width()

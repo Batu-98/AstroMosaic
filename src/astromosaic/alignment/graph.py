@@ -12,6 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.control_points import ControlPair, manual_sky_link, pair_points
 from astromosaic.alignment.features import StarList, detect_stars
 from astromosaic.alignment.links import PairLink, match_pair
 from astromosaic.astrometry.hints import read_optics
@@ -134,7 +135,11 @@ def group_lens(lens: LensIntrinsics, links: Sequence[PairLink]) -> LensIntrinsic
     Uses inlier-weighted medians of the per-pair fits; returns ``None`` when fewer
     than three links have enough inliers to have refined their lens.
     """
-    strong = [link for link in links if link.accepted and link.inliers >= _GROUP_LENS_INLIERS]
+    strong = [
+        link
+        for link in links
+        if link.accepted and link.inliers >= _GROUP_LENS_INLIERS and link.reason == "linked"
+    ]
     if len(strong) < _GROUP_LENS_LINKS:
         return None
     weights = np.array([link.inliers for link in strong], dtype=np.float64)
@@ -157,6 +162,7 @@ def _link_pass(
     all_pairs: bool,
     fit_lens: bool,
     on_stage: Callable[[str], None] | None,
+    manual: Mapping[tuple[int, int], FloatArray],
 ) -> tuple[list[PairLink], int]:
     poses = _Poses()
     links: list[PairLink] = []
@@ -165,8 +171,10 @@ def _link_pass(
         context.check_cancelled()
         lens = lenses[first.index]
         shared = poses.component(first.index)
+        points = manual.get((first.index, second.index))
         if (
             not all_pairs
+            and points is None
             and shared is not None
             and shared == poses.component(second.index)
             and predicted_overlap(lens, poses.relative(first.index, second.index))
@@ -184,6 +192,15 @@ def _link_pass(
             lens,
             fit_lens=fit_lens,
         )
+        if not link.accepted and points is not None:
+            link = manual_sky_link(
+                first.index,
+                second.index,
+                cast(StarList, first.stars),
+                cast(StarList, second.stars),
+                lens,
+                points,
+            )
         links.append(link)
         if link.accepted:
             poses.join(link)
@@ -196,6 +213,8 @@ def link_panels(
     *,
     all_pairs: bool = False,
     on_stage: Callable[[str], None] | None = None,
+    control_pairs: Sequence[ControlPair] = (),
+    lens_groups: Mapping[int, str] | None = None,
 ) -> tuple[list[PairLink], int, dict[int, LensIntrinsics]]:
     """Match panel pairs in a lens group, nearest in project order first.
 
@@ -206,29 +225,46 @@ def link_panels(
     The first pass lets each strong pair fit its own focal scale and k1. When a group
     has enough strong links, a second pass re-matches every pair with the group's
     shared lens held fixed, so that rotations composed along the graph agree.
+    Sky ``control_pairs`` recover a pair whose automatic match is rejected, and such a
+    pair is never skipped (ADR-0042). Panels named in ``lens_groups`` form groups by name.
     Returns the tried links, the number of skipped pairs and each panel's lens.
     """
+    names = dict(lens_groups or {})
+
+    def grouped(first: PanelFeatures, second: PanelFeatures) -> bool:
+        left, right = cast(LensIntrinsics, first.lens), cast(LensIntrinsics, second.lens)
+        if first.index in names or second.index in names:
+            return names.get(first.index) == names.get(second.index) and (
+                left.width,
+                left.height,
+                left.projection,
+            ) == (right.width, right.height, right.projection)
+        return _same_group(left, right)
+
     usable = [item for item in features if item.stars is not None and item.lens is not None]
-    pairs = [
-        (first, second)
-        for first, second in combinations(usable, 2)
-        if _same_group(cast(LensIntrinsics, first.lens), cast(LensIntrinsics, second.lens))
-    ]
+    pairs = [(first, second) for first, second in combinations(usable, 2) if grouped(first, second)]
+    manual = {
+        (first.index, second.index): points
+        for first, second in pairs
+        if (points := pair_points(control_pairs, "sky", first.index, second.index)).size
+    }
     pairs.sort(key=lambda pair: (pair[1].index - pair[0].index, pair[0].index))
     lenses = {item.index: cast(LensIntrinsics, item.lens) for item in usable}
     links, skipped = _link_pass(
-        pairs, lenses, context, all_pairs=all_pairs, fit_lens=True, on_stage=on_stage
+        pairs,
+        lenses,
+        context,
+        all_pairs=all_pairs,
+        fit_lens=True,
+        on_stage=on_stage,
+        manual=manual,
     )
     refined = dict(lenses)
     changed = False
     for item in usable:
         if refined[item.index] is not lenses[item.index]:
             continue  # already set from its group
-        members = [
-            other.index
-            for other in usable
-            if _same_group(cast(LensIntrinsics, item.lens), cast(LensIntrinsics, other.lens))
-        ]
+        members = [other.index for other in usable if other is item or grouped(item, other)]
         group = set(members)
         shared = group_lens(
             lenses[item.index],
@@ -241,7 +277,13 @@ def link_panels(
     if not changed:
         return links, skipped, refined
     second, skipped = _link_pass(
-        pairs, refined, context, all_pairs=all_pairs, fit_lens=False, on_stage=on_stage
+        pairs,
+        refined,
+        context,
+        all_pairs=all_pairs,
+        fit_lens=False,
+        on_stage=on_stage,
+        manual=manual,
     )
     return second, skipped, refined
 
@@ -307,7 +349,18 @@ def build_panel_graph(
             context.on_progress(index + 1, len(project.panels))
     detected = perf_counter()
 
-    links, skipped, lenses = link_panels(features, context, all_pairs=all_pairs, on_stage=on_stage)
+    links, skipped, lenses = link_panels(
+        features,
+        context,
+        all_pairs=all_pairs,
+        on_stage=on_stage,
+        control_pairs=project.control_pairs,
+        lens_groups={
+            index: panel.lens_group
+            for index, panel in enumerate(project.panels)
+            if panel.lens_group is not None
+        },
+    )
     return PanelGraph(
         tuple(features),
         tuple(links),
@@ -377,6 +430,7 @@ def graph_report(graph: PanelGraph) -> dict[str, object]:
                 "panels": [link.left + 1, link.right + 1],
                 "accepted": link.accepted,
                 "reason": link.reason,
+                "manual": link.reason.startswith("manual"),
                 "inliers": link.inliers,
                 "expected_chance": rounded(link.expected_chance, 1),
                 "triangle_matches": link.triangle_matches,

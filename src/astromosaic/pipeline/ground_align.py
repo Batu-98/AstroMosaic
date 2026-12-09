@@ -18,7 +18,13 @@ from time import perf_counter
 import numpy as np
 from numpy.typing import NDArray
 
-from astromosaic.alignment.ground_links import candidate_pairs, match_ground_pair
+from astromosaic.alignment.control_points import pair_points
+from astromosaic.alignment.ground_links import (
+    candidate_pairs,
+    manual_ground_link,
+    match_ground_pair,
+    with_manual_points,
+)
 from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
 from astromosaic.alignment.ground_solve import solve_ground
 from astromosaic.alignment.links import PairLink
@@ -114,6 +120,30 @@ def _detect(
         return detect_ground_features(source, mask, lens, index, budget, context)
 
 
+def _manual_link(
+    features: dict[int, GroundFeatures],
+    left: int,
+    right: int,
+    points: FloatArray,
+    lens: LensIntrinsics,
+) -> PairLink:
+    """Link a pair from its ground control points; keep the added points only if it is accepted.
+
+    The manual points enter the features with zero descriptors. A rejected link must not leave
+    them behind, or later pairs of the same panels could match those zero rows.
+    """
+    left_features, manual_left = with_manual_points(
+        features[left], points[:, 0], points[:, 1], lens
+    )
+    right_features, manual_right = with_manual_points(
+        features[right], points[:, 2], points[:, 3], lens
+    )
+    link = manual_ground_link(left_features, right_features, manual_left, manual_right, lens)
+    if link.accepted:
+        features[left], features[right] = left_features, right_features
+    return link
+
+
 def _progress(context: JobContext, done: int, total: int) -> None:
     if context.on_progress is not None:
         context.on_progress(done, total)
@@ -203,6 +233,14 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
         assert frame is not None
         roles = {index: project.panels[index].role for index in panels}
         pairs = _pairs(panels, roles, _sky_rotations(project, panels, frame), lens)
+        # Pairs with ground control points are always tried (ADR-0042).
+        members = set(panels)
+        forced = {
+            (pair.left, pair.right)
+            for pair in project.control_pairs
+            if pair.layer == "ground" and {pair.left, pair.right} <= members
+        }
+        pairs = sorted(set(pairs) | forced)
         total = len(panels) + len(pairs)
         # The detector reads thumbnails with its own progress; report ours only.
         quiet = JobContext(context.is_cancelled, checkpoint=context.checkpoint)
@@ -220,7 +258,11 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
             context.on_stage("ground matching")
         for done, (left, right) in enumerate(pairs, start=len(panels) + 1):
             if left in features and right in features:
-                links.append(match_ground_pair(features[left], features[right], lens=lens))
+                link = match_ground_pair(features[left], features[right], lens=lens)
+                points = pair_points(project.control_pairs, "ground", left, right)
+                if not link.accepted and points.size:
+                    link = _manual_link(features, left, right, points, lens)
+                links.append(link)
             _progress(context, done, total)
             context.check_cancelled()
 

@@ -63,7 +63,8 @@ def load_plate_solve_settings() -> SolveOptions:
     )
 
 
-def _save_plate_solve_settings(options: SolveOptions) -> None:
+def save_plate_solve_settings(options: SolveOptions) -> None:
+    """Save local backend paths and limits for desktop plate solving."""
     settings = _settings()
     settings.setValue(
         _SETTINGS_KEY,
@@ -260,7 +261,7 @@ class PlateSolveSettings(QDialog):
         if self._job is not None:
             return
         try:
-            _save_plate_solve_settings(self._options())
+            save_plate_solve_settings(self._options())
         except OSError as error:
             self.message.setText(str(error))
             self.operation_summary.emit("Could not save local plate solve settings.")

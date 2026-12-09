@@ -10,6 +10,7 @@ not mistaken for a registration.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from itertools import combinations
 
 import numpy as np
@@ -222,3 +223,78 @@ def candidate_pairs(
         if predicted_overlap(lens, relative) >= _MIN_PREDICTED_OVERLAP:
             pairs.append((first, second))
     return pairs
+
+
+def with_manual_points(
+    features: GroundFeatures, x: FloatArray, y: FloatArray, lens: LensIntrinsics
+) -> tuple[GroundFeatures, IndexArray]:
+    """``features`` with manual points appended (zero descriptors) and the new indices."""
+    rays, _ = lens.pixels_to_rays(np.asarray(x, np.float64), np.asarray(y, np.float64))
+    start = features.x.size
+    extended = replace(
+        features,
+        x=np.r_[features.x, x],
+        y=np.r_[features.y, y],
+        descriptors=np.vstack(
+            (features.descriptors, np.zeros((x.size, features.descriptors.shape[1]), np.float32))
+        ),
+        rays=np.vstack((features.rays.reshape(-1, 3), rays)),
+    )
+    return extended, np.arange(start, start + x.size, dtype=np.intp)
+
+
+def manual_ground_link(
+    left: GroundFeatures,
+    right: GroundFeatures,
+    manual_left: IndexArray,
+    manual_right: IndexArray,
+    lens: LensIntrinsics,
+) -> PairLink:
+    """Link two ground panels from manual point pairs and descriptor matches that agree."""
+    from astromosaic.alignment.control_points import MANUAL_REASON, MIN_GROUND_POINTS
+
+    pair = (left.panel, right.panel)
+    if manual_left.size < MIN_GROUND_POINTS:
+        return PairLink(*pair, False, f"manual: {MIN_GROUND_POINTS} ground points needed")
+    threshold = _INLIER_RADIUS_PX / lens.focal_px
+    ml, mr = left.rays[manual_left], right.rays[manual_right]
+    rotation = _fit(ml, mr)
+    error = np.linalg.norm(ml @ rotation.T - mr, axis=1)
+    if np.any(error > 3 * threshold):
+        worst = int(np.argmax(error))
+        return PairLink(
+            *pair,
+            False,
+            f"manual: point {worst + 1} disagrees by {error[worst] * lens.focal_px:.0f} px",
+        )
+    li, ri = _ratio_matches(left, right)
+    automatic = ~np.isin(li, manual_left) & ~np.isin(ri, manual_right)
+    li, ri = li[automatic], ri[automatic]
+    inliers = np.empty(0, dtype=np.intp)
+    for _ in range(_REFIT_ROUNDS):
+        updated = np.flatnonzero(
+            np.linalg.norm(left.rays[li] @ rotation.T - right.rays[ri], axis=1) < threshold
+        )
+        rotation = _fit(
+            np.vstack((ml, left.rays[li[updated]])), np.vstack((mr, right.rays[ri[updated]]))
+        )
+        if np.array_equal(updated, inliers):
+            break
+        inliers = updated
+    li = np.r_[manual_left, li[inliers]].astype(np.intp)
+    ri = np.r_[manual_right, ri[inliers]].astype(np.intp)
+    residual = np.linalg.norm(left.rays[li] @ rotation.T - right.rays[ri], axis=1) * lens.focal_px
+    rotvec = Rotation.from_matrix(rotation).as_rotvec()
+    return PairLink(
+        *pair,
+        True,
+        MANUAL_REASON,
+        candidates=int(manual_left.size),
+        inliers=int(li.size),
+        overlap_fraction=predicted_overlap(lens, rotation),
+        rotation_vector=(float(rotvec[0]), float(rotvec[1]), float(rotvec[2])),
+        residual_p50_px=float(np.percentile(residual, 50)),
+        residual_p95_px=float(np.percentile(residual, 95)),
+        left_indices=li,
+        right_indices=ri,
+    )
