@@ -217,6 +217,7 @@ def test_overlap_toggle_recolors_the_displayed_detail(
         pytest.skip("Set ASTROMOSAIC_TEST_OPENGL=1 on a native desktop with OpenGL 3.2.")
 
     from PySide6.QtCore import QEvent, QSettings
+    from PySide6.QtGui import QImage
     from PySide6.QtWidgets import QApplication
 
     from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
@@ -255,9 +256,16 @@ def test_overlap_toggle_recolors_the_displayed_detail(
     def row_colors() -> list[tuple[int, int, int]]:
         app.processEvents()
         canvas = viewport.canvas
-        image = (
-            canvas.grabFramebuffer() if isinstance(canvas, OpenGLPreview) else canvas.grab().toImage()
-        )
+
+        def grab() -> QImage:
+            if isinstance(canvas, OpenGLPreview):
+                return canvas.grabFramebuffer()
+            return canvas.grab().toImage()
+
+        image = grab()
+        if image.size() != canvas.size() * image.devicePixelRatio():
+            # The first grab after show can carry a pending resize; it is applied by now.
+            image = grab()
         assert not image.isNull()
         rect = viewport.image_rect()
         y = int((rect.y() + rect.height() / 4) * image.height() / canvas.height())
