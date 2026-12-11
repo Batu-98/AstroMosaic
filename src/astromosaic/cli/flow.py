@@ -189,13 +189,10 @@ def run_flow(
         ground_message = f"Ground not placed: {reason}; exported the sky layer."
         lines.append(ground_message)
         steps.append({"step": "ground", "message": ground_message})
-    export_project = replace(project, auto_frame_preview=True)
     if layer == "sky":
-        render_project_photo(export_project, output, context, tone=tone)
+        render_project_photo(project, output, context, tone=tone)
     else:
-        render_project_composition_photo(
-            export_project, output, context, tone=tone, layer="composition"
-        )
+        render_project_composition_photo(project, output, context, tone=tone, layer="composition")
     export_message = f"Export: {output}"
     lines.append(export_message)
     steps.append(

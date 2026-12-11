@@ -233,3 +233,65 @@ def test_studio_widgets_icons_histogram_and_export_preview(
         assert dialog._format_buttons[0].isChecked()
     finally:
         dialog.deleteLater()
+
+
+def test_panel_inspector_non_square_pixels_keep_pitch_on_focal_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _app(monkeypatch)
+    from astromosaic.astrometry.hints import PanelOptics
+    from astromosaic.ui.panel_inspector import PanelInspector
+
+    (tmp_path / "nonsquare.fits").write_bytes(b"x")
+    panel = ProjectPanel(
+        FileReference.capture(tmp_path / "nonsquare.fits"),
+        optics=PanelOptics(24.0, 4.0, 5.0),
+    )
+    inspector = PanelInspector()
+    edited: list[tuple[int, ProjectPanel]] = []
+    inspector.panel_edited.connect(lambda idx, updated: edited.append((idx, updated)))
+    try:
+        inspector.set_panel(0, panel, None)
+        assert "×" in inspector.pixel_edit.text()
+
+        inspector.focal_edit.setText("35")
+        inspector._commit_optics()
+
+        assert len(edited) == 1
+        assert edited[0][0] == 0
+        assert edited[0][1].optics == PanelOptics(35.0, 4.0, 5.0)
+        assert not inspector.focal_edit.property("invalid")
+        assert not inspector.pixel_edit.property("invalid")
+    finally:
+        inspector.deleteLater()
+
+
+def test_panel_inspector_invalid_focal_does_not_emit_and_restores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _app(monkeypatch)
+    from astromosaic.astrometry.hints import PanelOptics
+    from astromosaic.ui.panel_inspector import PanelInspector
+
+    (tmp_path / "panel.fits").write_bytes(b"x")
+    panel = ProjectPanel(
+        FileReference.capture(tmp_path / "panel.fits"),
+        optics=PanelOptics(24.0, 4.5, 4.5),
+    )
+    inspector = PanelInspector()
+    edited: list[tuple[int, ProjectPanel]] = []
+    inspector.panel_edited.connect(lambda idx, updated: edited.append((idx, updated)))
+    try:
+        inspector.set_panel(0, panel, None)
+        expected_focal = inspector.focal_edit.text()
+
+        for bad_value in ("abc", "0", "-5"):
+            inspector.focal_edit.setText(bad_value)
+            inspector._commit_optics()
+
+            assert edited == []
+            assert inspector.focal_edit.text() == expected_focal
+            assert inspector.focal_edit.property("invalid") is True
+            assert inspector.focal_edit.toolTip()
+    finally:
+        inspector.deleteLater()

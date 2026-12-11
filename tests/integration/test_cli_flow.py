@@ -757,3 +757,67 @@ def test_mosaic_tone_preview_passes_midtones(
 
     assert status == 0
     assert received_tones == [PhotoTone(0.4)]
+
+
+def test_mosaic_flow_keeps_fixed_grid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p1 = _write_fits(tmp_path / "p1.fits", wcs=True)
+    p2 = _write_fits(tmp_path / "p2.fits", wcs=True)
+    project_path = tmp_path / "fixed.astromosaic"
+    output = tmp_path / "out.tif"
+    assert (
+        main(
+            [
+                "project",
+                "create",
+                str(p1),
+                str(p2),
+                "-o",
+                str(project_path),
+                "--center",
+                "180",
+                "0",
+                "--scale",
+                "3.6",
+                "--size",
+                "32",
+                "32",
+            ]
+        )
+        == 0
+    )
+
+    exported_projects: list[MosaicProject] = []
+
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+        *,
+        links_only: bool = False,
+    ) -> SimpleNamespace:
+        return SimpleNamespace(solution=None, summary=lambda: "Placed 2 of 2 panel(s).")
+
+    def fake_export(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        *,
+        tone: PhotoTone | None,
+        band: str | None = None,
+        grid: RenderSpec | None = None,
+    ) -> None:
+        exported_projects.append(project)
+        destination.write_bytes(b"tiff")
+
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export)
+
+    status = main(["mosaic", str(project_path), "-o", str(output)])
+
+    assert status == 0
+    assert len(exported_projects) == 1
+    assert exported_projects[0].auto_frame_preview is False
+    assert exported_projects[0].render.center == (180.0, 0.0)
+    assert exported_projects[0].render.scale_arcsec == 3.6
+    assert exported_projects[0].render.size == (32, 32)

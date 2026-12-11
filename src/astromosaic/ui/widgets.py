@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astromosaic.display import DisplayFrame
+from astromosaic.display import DisplayFrame, luma_histogram_bins
 from astromosaic.geometry import SkyProjection
 from astromosaic.ui.appearance import theme_tokens
 
@@ -374,29 +374,13 @@ class StretchHistogram(QWidget):
         self.setCursor(Qt.CursorShape.SizeHorCursor)
 
     def set_frame(self, frame: DisplayFrame | None) -> None:
-        if frame is None or frame.rgba.size == 0:
+        bins = None if frame is None else luma_histogram_bins(frame.rgba)
+        if bins is None:
             self._bins = np.zeros(64, dtype=np.float32)
             self._has_data = False
-            self.update()
-            return
-        rgba = frame.rgba
-        step_y = max(1, rgba.shape[0] // 96)
-        step_x = max(1, rgba.shape[1] // 96)
-        sample = rgba[::step_y, ::step_x]
-        valid = sample[..., 3] > 0.5
-        if not np.any(valid):
-            self._bins = np.zeros(64, dtype=np.float32)
-            self._has_data = False
-            self.update()
-            return
-        rgb = sample[valid, :3]
-        luma = np.clip(0.2126 * rgb[:, 0] + 0.7152 * rgb[:, 1] + 0.0722 * rgb[:, 2], 0.0, 1.0)
-        counts, _ = np.histogram(luma, bins=64, range=(0.0, 1.0))
-        # Log-compress peaks so faint nebulosity tails stay readable beside dark sky spikes
-        logged = np.log1p(counts.astype(np.float32))
-        peak = float(logged.max())
-        self._bins = logged / peak if peak > 0 else np.zeros(64, dtype=np.float32)
-        self._has_data = True
+        else:
+            self._bins = bins
+            self._has_data = True
         self.update()
 
     def set_midtones(self, value: int) -> None:

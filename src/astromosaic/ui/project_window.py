@@ -68,6 +68,7 @@ from shiboken6 import isValid
 
 from astromosaic.alignment.control_points import (
     ControlLayer,
+    ControlPoint,
     make_pair,
     pair_points,
     reindexed,
@@ -285,7 +286,6 @@ class ProjectWindow(QMainWindow):
         self.active_mask_editor: MaskEditorView | None = None
         self.active_control_points: ControlPointsView | None = None
         self._mask_editor_context: tuple[int, int, object] | None = None
-        self._points_editor_context: tuple[int, int, int, ControlLayer] | None = None
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
         self._saved: MosaicProject | None = self.project
         self.project_path: Path | None = None
@@ -2416,11 +2416,9 @@ class ProjectWindow(QMainWindow):
     def _open_control_points_pair(self, first: int, other: int, layer: ControlLayer) -> None:
         if self._is_running() or first == other:
             return
-        left, right = sorted((first, other))
-        self._points_editor_context = (first, left, right, layer)
         self._launch_job(
-            ControlPointJob(self.project, left, right, layer, self),
-            f"Preparing control points for panels {left + 1} and {right + 1}…",
+            ControlPointJob(self.project, first, other, layer, self),
+            f"Preparing control points for panels {first + 1} and {other + 1}…",
         )
 
     def _finish_control_points(self, job: ControlPointJob) -> None:
@@ -2429,24 +2427,23 @@ class ProjectWindow(QMainWindow):
             return
         self.progress.setValue(100)
         layer = cast(ControlLayer, job.layer)
+        first = job.left
+        other = job.right
         names = (
-            self.project.panels[job.left].source.path.name,
-            self.project.panels[job.right].source.path.name,
+            self.project.panels[first].source.path.name,
+            self.project.panels[other].source.path.name,
         )
         all_names = [panel.source.path.name for panel in self.project.panels]
-        current = pair_points(self.project.control_pairs, layer, job.left, job.right)
-        first = (
-            self._points_editor_context[0]
-            if self._points_editor_context is not None
-            else job.left
+        current = pair_points(self.project.control_pairs, layer, first, other)
+        initial_points: tuple[ControlPoint, ...] = tuple(
+            (float(row[0]), float(row[1]), float(row[2]), float(row[3])) for row in current
         )
-        other = job.right if first == job.left else job.left
         self._close_inline_editors(return_to_panels=False)
         view = ControlPointsView(
             names,
             layer,
             (job.result.left, job.result.right),
-            [tuple(map(float, row)) for row in current],  # type: ignore[misc]
+            initial_points,
             inline=True,
             all_names=all_names,
             first_index=first,
@@ -2456,12 +2453,18 @@ class ProjectWindow(QMainWindow):
         )
         revision = self._revision
         view.applied.connect(
-            lambda: self._commit_inline_control_points(job.left, job.right, layer, revision)
+            lambda: self._commit_inline_control_points(first, other, layer, revision)
         )
         view.cancelled.connect(lambda: self._close_inline_editor("Control point editing cancelled."))
         view.pair_change_requested.connect(
-            lambda new_other, new_layer: self._open_control_points_pair(
-                first, new_other, cast(ControlLayer, new_layer)
+            lambda new_other, new_layer: self._switch_control_points_pair(
+                first,
+                other,
+                layer,
+                revision,
+                initial_points,
+                new_other,
+                cast(ControlLayer, new_layer),
             )
         )
         self.active_control_points = view
@@ -2470,20 +2473,52 @@ class ProjectWindow(QMainWindow):
         self.pages.setCurrentIndex(_POINTS_STUDIO)
         self._refresh_history_actions()
         self.status.setText(
-            f"Editing {layer} control points for panels {job.left + 1} and {job.right + 1}."
+            f"Editing {layer} control points for panels {first + 1} and {other + 1}."
         )
 
-    def _commit_inline_control_points(
-        self, left: int, right: int, layer: ControlLayer, revision: int
+    def _switch_control_points_pair(
+        self,
+        first: int,
+        other: int,
+        layer: ControlLayer,
+        revision: int,
+        initial_points: tuple[ControlPoint, ...],
+        new_other: int,
+        new_layer: ControlLayer,
     ) -> None:
         view = self.active_control_points
         if view is None:
             return
+        if self._is_running():
+            view.reset_pair_selectors()
+            return
+        if view.points != initial_points:
+            response = QMessageBox.question(
+                self,
+                "Unsaved control points",
+                "Apply changes to the current control point pair before switching?",
+                _Button.Apply | _Button.Discard | _Button.Cancel,
+                _Button.Apply,
+            )
+            if response == _Button.Cancel:
+                view.reset_pair_selectors()
+                return
+            if response == _Button.Apply:
+                if not self._commit_inline_control_points(first, other, layer, revision):
+                    return
+        self._open_control_points_pair(first, new_other, new_layer)
+
+    def _commit_inline_control_points(
+        self, left: int, right: int, layer: ControlLayer, revision: int
+    ) -> bool:
+        view = self.active_control_points
+        if view is None:
+            return False
         points = view.points
         self._close_inline_editors(return_to_panels=True)
         if revision != self._revision:
             self._report_operation("Control point editing cancelled.")
-            return
+            return False
         try:
             pairs = (
                 with_pair(
@@ -2497,13 +2532,15 @@ class ProjectWindow(QMainWindow):
             )
         except ValueError as error:
             self._error("Could not save control points", error)
-            return
+            return False
         if self._commit_project(replace(self.project, control_pairs=pairs), "Edit Control Points"):
             self._refresh(self.panels.currentIndex().row())
             self._report_operation(
                 f"Saved {len(points)} control point pair(s) for panels {left + 1} and "
                 f"{right + 1}. Run Align to use them."
             )
+            return True
+        return False
 
     def _close_inline_editors(self, *, return_to_panels: bool) -> None:
         for attr in ("active_mask_editor", "active_control_points"):

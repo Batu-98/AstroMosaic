@@ -304,6 +304,19 @@ class ControlPointsView(QWidget):
 
         self._show()
 
+    def reset_pair_selectors(self) -> None:
+        """Restore the header pair and layer selectors to the currently loaded pair."""
+        if self.other_box is not None:
+            with QSignalBlocker(self.other_box):
+                pos = self.other_box.findData(self.second_index)
+                if pos >= 0:
+                    self.other_box.setCurrentIndex(pos)
+        if self.layer_box is not None:
+            with QSignalBlocker(self.layer_box):
+                lpos = self.layer_box.findData(self.layer)
+                if lpos >= 0:
+                    self.layer_box.setCurrentIndex(lpos)
+
     def _pair_selector_changed(self) -> None:
         if self.other_box is None or self.layer_box is None:
             return

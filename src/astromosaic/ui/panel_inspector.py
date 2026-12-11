@@ -34,6 +34,8 @@ _ROLES: tuple[tuple[PanelRole, str], ...] = (
     ("sky-ground", "Sky + Ground"),
     ("ground", "Ground"),
 )
+_FOCAL_TOOLTIP = "Lens focal length in mm. Clear to inherit file metadata."
+_PIXEL_TOOLTIP = "Sensor pixel pitch in µm. Clear to inherit metadata or catalog estimate."
 
 
 class PanelInspector(QFrame):
@@ -58,6 +60,7 @@ class PanelInspector(QFrame):
         self._index: int = -1
         self._panel: ProjectPanel | None = None
         self._info: PanelInspection | None = None
+        self._pixel_text: str = ""
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -184,13 +187,13 @@ class PanelInspector(QFrame):
 
         self.focal_edit = QLineEdit(self.optics_section.body)
         self.focal_edit.setAccessibleName("Inspector focal length (mm)")
-        self.focal_edit.setToolTip("Lens focal length in mm. Clear to inherit file metadata.")
+        self.focal_edit.setToolTip(_FOCAL_TOOLTIP)
         self.focal_edit.editingFinished.connect(self._commit_optics)
         optics_form.addRow("Focal (mm)", self.focal_edit)
 
         self.pixel_edit = QLineEdit(self.optics_section.body)
         self.pixel_edit.setAccessibleName("Inspector pixel size (µm)")
-        self.pixel_edit.setToolTip("Sensor pixel pitch in µm. Clear to inherit metadata or catalog estimate.")
+        self.pixel_edit.setToolTip(_PIXEL_TOOLTIP)
         self.pixel_edit.editingFinished.connect(self._commit_optics)
         optics_form.addRow("Pixel (µm)", self.pixel_edit)
 
@@ -296,6 +299,7 @@ class PanelInspector(QFrame):
         self.empty_label.setVisible(not has_panel)
         self._scroll.setVisible(has_panel)
         if not has_panel or panel is None:
+            self._pixel_text = ""
             self.status_badge.setVisible(False)
             return
 
@@ -352,6 +356,9 @@ class PanelInspector(QFrame):
         self.optics_cta.setVisible(needs_optics)
 
         embedded = info.embedded_optics if info else PanelOptics()
+        focal_text = self._formatted_focal_text(panel)
+        pixel_text = self._formatted_pixel_text(panel)
+        self._pixel_text = pixel_text
         with (
             QSignalBlocker(self.include_sky),
             QSignalBlocker(self.focal_edit),
@@ -361,11 +368,7 @@ class PanelInspector(QFrame):
             QSignalBlocker(self.ev_box),
         ):
             self.include_sky.setChecked(panel.include_sky)
-            self.focal_edit.setText(
-                format_decimal(panel.optics.focal_length_mm, self.locale())
-                if panel.optics.focal_length_mm is not None
-                else ""
-            )
+            self.focal_edit.setText(focal_text)
             focal_placeholder = (
                 f"{format_decimal(embedded.focal_length_mm, self.locale())} (metadata)"
                 if embedded.focal_length_mm is not None
@@ -373,16 +376,7 @@ class PanelInspector(QFrame):
             )
             self.focal_edit.setPlaceholderText(focal_placeholder)
 
-            pitch_override = axis_value(
-                panel.optics.pixel_size_x_um, panel.optics.pixel_size_y_um, self.locale()
-            )
-            self.pixel_edit.setText(
-                pitch_override
-                if isinstance(pitch_override, str)
-                else format_decimal(pitch_override, self.locale())
-                if pitch_override is not None
-                else ""
-            )
+            self.pixel_edit.setText(pixel_text)
             embedded_pitch = axis_value(
                 embedded.pixel_size_x_um, embedded.pixel_size_y_um, self.locale()
             )
@@ -411,6 +405,8 @@ class PanelInspector(QFrame):
             else "Needs optics"
         )
         self.color_section.set_summary(f"{panel.photo_ev:+.2f} EV" if panel.photo_ev else "0 EV")
+        self._set_field_invalid(self.focal_edit, None, _FOCAL_TOOLTIP)
+        self._set_field_invalid(self.pixel_edit, None, _PIXEL_TOOLTIP)
 
     def _emit_if_changed(self, updated: ProjectPanel) -> None:
         if self._panel is not None and self._index >= 0 and updated != self._panel:
@@ -437,19 +433,75 @@ class PanelInspector(QFrame):
             if round(self._panel.photo_ev, 2) != round(value, 2):
                 self._emit_if_changed(replace(self._panel, photo_ev=value))
 
+    def _formatted_focal_text(self, panel: ProjectPanel) -> str:
+        if panel.optics.focal_length_mm is None:
+            return ""
+        return format_decimal(panel.optics.focal_length_mm, self.locale())
+
+    def _formatted_pixel_text(self, panel: ProjectPanel) -> str:
+        pitch_override = axis_value(
+            panel.optics.pixel_size_x_um, panel.optics.pixel_size_y_um, self.locale()
+        )
+        if isinstance(pitch_override, str):
+            return pitch_override
+        if pitch_override is not None:
+            return format_decimal(pitch_override, self.locale())
+        return ""
+
+    @staticmethod
+    def _set_field_invalid(edit: QLineEdit, error: str | None, default_tooltip: str) -> None:
+        is_invalid = error is not None
+        edit.setToolTip(error if error is not None else default_tooltip)
+        if bool(edit.property("invalid")) != is_invalid:
+            edit.setProperty("invalid", is_invalid)
+            edit.style().unpolish(edit)
+            edit.style().polish(edit)
+
+    def _parse_positive_decimal(self, text: str, label: str) -> float | None:
+        if not text:
+            return None
+        value = parse_decimal(text, self.locale())
+        if value <= 0:
+            raise ValueError(f"{label} must be greater than zero.")
+        return value
+
     def _commit_optics(self) -> None:
         if self._panel is None:
             return
         focal_text = self.focal_edit.text().strip()
         pixel_text = self.pixel_edit.text().strip()
+
+        focal: float | None = self._panel.optics.focal_length_mm
+        focal_error: str | None = None
         try:
-            focal = parse_decimal(focal_text, self.locale()) if focal_text else None
-            if focal is not None and focal <= 0:
-                return
-            pixel = parse_decimal(pixel_text, self.locale()) if pixel_text else None
-            if pixel is not None and pixel <= 0:
-                return
-        except ValueError:
+            focal = self._parse_positive_decimal(focal_text, "Focal length")
+        except ValueError as error:
+            focal_error = str(error)
+
+        pixel_x = self._panel.optics.pixel_size_x_um
+        pixel_y = self._panel.optics.pixel_size_y_um
+        pixel_error: str | None = None
+        if pixel_text != self._pixel_text:
+            try:
+                pixel = self._parse_positive_decimal(pixel_text, "Pixel size")
+            except ValueError as error:
+                pixel_error = str(error)
+            else:
+                pixel_x = pixel
+                pixel_y = pixel
+
+        self._set_field_invalid(self.focal_edit, focal_error, _FOCAL_TOOLTIP)
+        self._set_field_invalid(self.pixel_edit, pixel_error, _PIXEL_TOOLTIP)
+
+        if focal_error is not None:
+            with QSignalBlocker(self.focal_edit):
+                self.focal_edit.setText(self._formatted_focal_text(self._panel))
+        if pixel_error is not None:
+            with QSignalBlocker(self.pixel_edit):
+                self.pixel_edit.setText(self._formatted_pixel_text(self._panel))
+        if focal_error is not None or pixel_error is not None:
             return
-        optics = PanelOptics(focal, pixel, pixel)
+
+        optics = PanelOptics(focal, pixel_x, pixel_y)
         self._emit_if_changed(replace(self._panel, optics=optics))
+        self._pixel_text = self._formatted_pixel_text(self._panel)

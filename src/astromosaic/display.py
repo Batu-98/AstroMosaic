@@ -118,3 +118,22 @@ def stretch_rgba(
     rgba[..., :3] = np.rint(255.0 * stretched)
     rgba[..., 3] = 255 * frame.rgba[..., 3]
     return rgba
+
+
+def luma_histogram_bins(rgba: np.ndarray, bins: int = 64) -> np.ndarray | None:
+    """Compute log-compressed Rec.709 luminance histogram bins normalized to peak 1.0."""
+    if rgba.size == 0:
+        return None
+    step_y = max(1, rgba.shape[0] // 96)
+    step_x = max(1, rgba.shape[1] // 96)
+    sample = rgba[::step_y, ::step_x]
+    valid = sample[..., 3] > 0.5
+    if not np.any(valid):
+        return None
+    rgb = sample[valid, :3]
+    luma = np.clip(0.2126 * rgb[:, 0] + 0.7152 * rgb[:, 1] + 0.0722 * rgb[:, 2], 0.0, 1.0)
+    counts, _ = np.histogram(luma, bins=bins, range=(0.0, 1.0))
+    # Log-compress peaks so faint nebulosity tails stay readable beside dark sky spikes
+    logged = np.log1p(counts.astype(np.float32))
+    peak = float(logged.max())
+    return logged / np.float32(peak) if peak > 0 else np.zeros(bins, dtype=np.float32)
