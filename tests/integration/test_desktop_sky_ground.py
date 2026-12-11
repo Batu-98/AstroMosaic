@@ -192,22 +192,21 @@ def test_preview_outlines_follow_the_role_colors_in_sky_ground_mode(app, tmp_pat
 
 def _with_mask_editor(window, trigger: Callable[[], None], edit: Callable[[object], None]) -> None:  # type: ignore[no-untyped-def]
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
 
-    from astromosaic.ui.mask_editor import MaskEditor
+    from astromosaic.ui.mask_editor import MaskEditorView
 
     timer = QTimer()
     completed: list[Exception | None] = []
 
     def interact() -> None:
-        dialog = QApplication.activeModalWidget()
-        if isinstance(dialog, MaskEditor):
+        editor = window.active_mask_editor
+        if isinstance(editor, MaskEditorView):
             timer.stop()
             try:
-                edit(dialog)
+                edit(editor)
             except Exception as error:
                 completed.append(error)
-                dialog.reject()
+                editor.reject()
             else:
                 completed.append(None)
 
@@ -215,7 +214,10 @@ def _with_mask_editor(window, trigger: Callable[[], None], edit: Callable[[objec
     timer.start(10)
     try:
         trigger()
-        _until(window, lambda: bool(completed) and window.job is None)
+        _until(
+            window,
+            lambda: bool(completed) and window.job is None and window.active_mask_editor is None,
+        )
         if completed[0] is not None:
             raise completed[0]
     finally:

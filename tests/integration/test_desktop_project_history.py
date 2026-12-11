@@ -237,7 +237,7 @@ def test_mask_draft_history_and_external_wcs_restoration(
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QToolButton
 
-    from astromosaic.ui.mask_editor import MaskEditor
+    from astromosaic.ui.mask_editor import MaskEditorView
     from astromosaic.ui.project_window import ProjectWindow
 
     if "QT_QPA_PLATFORM" not in os.environ:
@@ -284,21 +284,21 @@ def test_mask_draft_history_and_external_wcs_restoration(
             QTest.qWait(1)
             sleep(0.01)  # qWait holds the GIL; job threads run meanwhile
 
-    def edit_mask(edit: Callable[[MaskEditor], None]) -> None:
+    def edit_mask(edit: Callable[[MaskEditorView], None]) -> None:
         timer = QTimer()
         results: list[Exception | None] = []
 
         def interact() -> None:
-            dialog = app.activeModalWidget()
-            if not isinstance(dialog, MaskEditor):
+            editor = window.active_mask_editor
+            if not isinstance(editor, MaskEditorView):
                 return
             timer.stop()
             try:
-                assert secondary_name is None or dialog.screen().name() == secondary_name
-                edit(dialog)
+                assert secondary_name is None or editor.screen().name() == secondary_name
+                edit(editor)
             except Exception as error:
                 results.append(error)
-                dialog.reject()
+                editor.reject()
             else:
                 results.append(None)
 
@@ -307,13 +307,18 @@ def test_mask_draft_history_and_external_wcs_restoration(
         try:
             window.mask_action.trigger()
             wait_until_idle()
+            deadline = monotonic() + 8
+            while not results or window.active_mask_editor is not None:
+                assert monotonic() < deadline, window.status.text()
+                QTest.qWait(1)
+                sleep(0.01)
         finally:
             timer.stop()
         assert results
         if results[0] is not None:
             raise results[0]
 
-    def stroke(dialog: MaskEditor, start: tuple[int, int], end: tuple[int, int]) -> None:
+    def stroke(dialog: MaskEditorView, start: tuple[int, int], end: tuple[int, int]) -> None:
         rect = dialog.canvas.image_rect()
 
         def point(cell: tuple[int, int]) -> QPoint:
@@ -328,10 +333,10 @@ def test_mask_draft_history_and_external_wcs_restoration(
         QTest.mouseMove(dialog.canvas, point(end))
         QTest.mouseRelease(dialog.canvas, left, pos=point(end))
 
-    def snapshot(dialog: MaskEditor) -> SourceMask:
+    def snapshot(dialog: MaskEditorView) -> SourceMask:
         return SourceMask((16, 12), dialog.canvas.grid.tobytes())
 
-    def edit(dialog: MaskEditor) -> None:
+    def edit(dialog: MaskEditorView) -> None:
         base = snapshot(dialog)
         np.testing.assert_array_equal(base.grid(), np.where(external, SKY, UNCLASSIFIED))
         assert not dialog.undo_action.isEnabled()
@@ -370,12 +375,12 @@ def test_mask_draft_history_and_external_wcs_restoration(
         applied.append(SourceMask((16, 12), labels.tobytes()))
         dialog.apply_button.click()
 
-    def cancel(dialog: MaskEditor) -> None:
+    def cancel(dialog: MaskEditorView) -> None:
         dialog.tool.setCurrentText("Erase Sky")
         stroke(dialog, (7, 5), (9, 5))
         assert dialog.undo_action.isEnabled()
         QTest.keyClick(dialog.canvas, Qt.Key.Key_Y, control)
-        assert window.project == original and window.redo_action.isEnabled()
+        assert window.project == original and not window.redo_action.isEnabled()
         dialog.reject()
 
     try:

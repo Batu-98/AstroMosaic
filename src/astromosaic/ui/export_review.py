@@ -1,10 +1,12 @@
-"""Review the effective desktop export and choose its destination."""
+"""Review the effective desktop export with live preview thumbnail, format cards, and validation."""
 
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt
+from PySide6.QtCore import QSignalBlocker, QStandardPaths, Qt
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -16,19 +18,31 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from astromosaic.core.job import JobContext
+from astromosaic.display import DEFAULT_MIDTONES, DisplayFrame, stretch_rgba
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import Layer, MosaicProject, inspect_project_export
+from astromosaic.ui.icons import ui_icon
+from astromosaic.ui.widgets import ToggleSwitch
 
 
 def alpha_path(destination: Path) -> Path:
     """The ground blend weight TIFF written beside a composition export."""
     return destination.with_name(f"{destination.stem}-alpha.tif")
+
+
+def _format_size(num_bytes: int) -> str:
+    if num_bytes < 1024**2:
+        return f"~{max(1, num_bytes // 1024):,} KiB"
+    if num_bytes < 1024**3:
+        return f"~{num_bytes / 1024**2:.1f} MiB"
+    return f"~{num_bytes / 1024**3:.2f} GiB"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,10 +82,14 @@ class ExportRequest:
         )
         grid = self.photo_grid or self.project.render
         photo = self.photo_grid is not None
+        bytes_per_sample = 2 if photo else 4
+        total_channels = (layout.channels + 1) if photo else layout.channels
+        estimated_bytes = layout.width * layout.height * total_channels * bytes_per_sample
         fields = [
             ("Intent", "sRGB photo" if photo else "Linear mosaic"),
             ("Layer", self.layer.capitalize()),
             ("Dimensions", f"{layout.width:,} × {layout.height:,} px"),
+            ("Estimated size", f"{_format_size(estimated_bytes)} uncompressed"),
         ]
         if self.layer == "sky":
             ra, dec = grid.center
@@ -150,20 +168,63 @@ class ExportReview(QDialog):
         parent: QWidget | None = None,
         *,
         destination: Path | None = None,
+        preview_frame: DisplayFrame | None = None,
+        midtones: float = DEFAULT_MIDTONES / 100.0,
+        preserve_tone: bool = True,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Review Mosaic Export")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(620 if preview_frame is not None else 540)
         self._description = description
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 14)
         outer.setSpacing(12)
 
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(8)
+        title = QLabel("Photo Export (sRGB)" if description.photo else "Scientific Mosaic Export")
+        title.setProperty("sectionTitle", True)
+        header.addWidget(title)
+        badge = QLabel(description.layer.capitalize())
+        badge.setProperty("badgeState", "active")
+        header.addWidget(badge)
+        header.addStretch(1)
+        outer.addLayout(header)
+
         intro = QLabel("Verify output parameters and choose where to save the rendered mosaic.")
         intro.setProperty("muted", True)
         intro.setWordWrap(True)
         outer.addWidget(intro)
+
+        columns = QHBoxLayout()
+        columns.setSpacing(12)
+
+        if preview_frame is not None:
+            thumb_card = QFrame(self)
+            thumb_card.setProperty("cardSubtle", True)
+            thumb_layout = QVBoxLayout(thumb_card)
+            thumb_layout.setContentsMargins(10, 10, 10, 10)
+            thumb_layout.setSpacing(6)
+            pixels = stretch_rgba(preview_frame, midtones, preserve_tone=preserve_tone)
+            w, h = preview_frame.size
+            image = QImage(pixels.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+            pixmap = QPixmap.fromImage(image).scaled(
+                240,
+                190,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            thumb = QLabel(thumb_card)
+            thumb.setPixmap(pixmap)
+            thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            thumb_layout.addWidget(thumb, 1)
+            caption = QLabel("Current preview", thumb_card)
+            caption.setProperty("muted", True)
+            caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            thumb_layout.addWidget(caption)
+            columns.addWidget(thumb_card)
 
         summary_card = QFrame(self)
         summary_card.setProperty("cardSubtle", True)
@@ -180,31 +241,56 @@ class ExportReview(QDialog):
         self._coverage.setProperty("muted", True)
         self._coverage.setWordWrap(True)
         summary_form.addRow("Coverage", self._coverage)
-        outer.addWidget(summary_card)
+        columns.addWidget(summary_card, 1)
+        outer.addLayout(columns)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         form.setVerticalSpacing(8)
         form.setHorizontalSpacing(12)
+
         self.formats = QComboBox()
         self.formats.setAccessibleName("Export file format")
         self.formats.setToolTip("Select the output file format for the rendered mosaic.")
         for output in description.formats:
             self.formats.addItem(output.name)
-        form.addRow("Format", self.formats)
+
+        # Visual segmented format buttons synced with self.formats
+        format_row = QHBoxLayout()
+        format_row.setContentsMargins(0, 0, 0, 0)
+        format_row.setSpacing(6)
+        self._format_group = QButtonGroup(self)
+        self._format_group.setExclusive(True)
+        self._format_buttons: list[QToolButton] = []
+        for idx, output in enumerate(description.formats):
+            btn = QToolButton(self)
+            btn.setText(output.name)
+            btn.setCheckable(True)
+            btn.setProperty("segmented", True)
+            btn.setToolTip(f"Export as {output.name} ({', '.join(output.suffixes)}).")
+            btn.clicked.connect(lambda _c=False, i=idx: self.formats.setCurrentIndex(i))
+            self._format_group.addButton(btn)
+            self._format_buttons.append(btn)
+            format_row.addWidget(btn)
+        format_row.addStretch(1)
+        self.formats.hide()
+        form.addRow("Format", format_row)
+
         self.alpha_box: QCheckBox | None = None
         if description.alpha:
-            self.alpha_box = QCheckBox("Also write the ground blend weight")
+            self.alpha_box = ToggleSwitch("Also write the ground blend weight")
             self.alpha_box.setToolTip(
                 "A single-channel TIFF beside the export, named <file>-alpha.tif: 1 where the "
                 "ground layer shows, 0 where the sky shows."
             )
             self.alpha_box.toggled.connect(lambda _checked: self._clear_error())
             form.addRow("Alpha", self.alpha_box)
+
         self.destination_edit = QLineEdit()
         self.destination_edit.setAccessibleName("Export destination")
         self.destination_edit.setToolTip("Full file path for the exported mosaic.")
         browse = QPushButton("Browse…")
+        browse.setIcon(ui_icon("open", size=14))
         browse.setProperty("subtle", True)
         browse.setAccessibleName("Browse for export destination")
         browse.clicked.connect(self._browse)
@@ -231,16 +317,25 @@ class ExportReview(QDialog):
         )
         self._export_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._export_button.setText("Export")
+        self._export_button.setIcon(ui_icon("export", size=14))
         self._export_button.setProperty("primary", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
+
         self.formats.currentIndexChanged.connect(self._format_changed)
         self.destination_edit.textChanged.connect(self._destination_changed)
         default_path = destination if destination is not None else self._default_destination(parent)
         self.destination_edit.setText(str(default_path))
+        self._sync_format_buttons()
         self._update_coverage()
         self._destination_changed()
+
+    def _sync_format_buttons(self) -> None:
+        current = self.formats.currentIndex()
+        for idx, btn in enumerate(self._format_buttons):
+            with QSignalBlocker(btn):
+                btn.setChecked(idx == current)
 
     @property
     def output(self) -> OutputFormat:
@@ -299,6 +394,7 @@ class ExportReview(QDialog):
             self.destination_edit.setText(name)
 
     def _format_changed(self) -> None:
+        self._sync_format_buttons()
         self._update_coverage()
         self._clear_error()
         text = self.destination_edit.text().strip()

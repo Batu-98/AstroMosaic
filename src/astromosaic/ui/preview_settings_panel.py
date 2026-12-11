@@ -1,13 +1,12 @@
-"""Collapsible preview side inspector for projection, light, and ground settings."""
+"""Collapsible preview side inspector for display/histogram, visual projections, light, and ground."""
 
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -16,11 +15,14 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSlider,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from astromosaic.alignment.ground_offset import GroundOffset
+from astromosaic.display import DEFAULT_MIDTONES, MAX_MIDTONES, MIN_MIDTONES, DisplayFrame
 from astromosaic.geometry import SkyProjection
 from astromosaic.photometry.photo_settings import (
     BRIGHTNESS_LABELS,
@@ -30,7 +32,16 @@ from astromosaic.photometry.photo_settings import (
 )
 from astromosaic.pipeline.mosaic import reprojected_grid
 from astromosaic.storage.project import MosaicProject
-from astromosaic.ui.widgets import CollapsibleSection
+from astromosaic.ui.icons import ui_icon
+from astromosaic.ui.widgets import (
+    CollapsibleSection,
+    ProjectionCardPicker,
+    StretchHistogram,
+    ToggleSwitch,
+)
+
+if TYPE_CHECKING:
+    from astromosaic.ui.sky_viewport import SkyViewport
 
 _PROJECTIONS: tuple[tuple[str, SkyProjection], ...] = (
     ("TAN (Gnomonic)", "TAN"),
@@ -47,7 +58,7 @@ _PROJECTION_TOOLTIP = (
     "Panini preserves verticals on wide scenes but exports without celestial WCS."
 )
 _EXPOSURE_TOOLTIP = (
-    "Match panel exposures automatically from camera metadata, or enter manual EV per panel in Panel Settings."
+    "Match panel exposures automatically from camera metadata, or enter manual EV per panel in Panel Inspector."
 )
 _BRIGHTNESS_TOOLTIP = (
     "Equalize brightness across overlapping panels (Standard fits gains and sky background; Off keeps raw levels)."
@@ -124,7 +135,7 @@ class GroundOffsetFields:
 
 
 class PreviewSettingsPanel(QFrame):
-    """Right-hand Preview inspector for projection, light, and ground layer settings."""
+    """Right-hand Preview inspector for display/histogram, projection, light, and ground."""
 
     changed = Signal(object)
     mosaic_settings_requested = Signal()
@@ -140,8 +151,9 @@ class PreviewSettingsPanel(QFrame):
         self._project = MosaicProject()
         self._projection_keeps_grid = True
         self._panini_kept: tuple[float, float] = (1.0, 1.0)
-        self.setMinimumWidth(252)
-        self.setMaximumWidth(320)
+        self._viewport: SkyViewport | None = None
+        self.setMinimumWidth(264)
+        self.setMaximumWidth(326)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -169,7 +181,73 @@ class PreviewSettingsPanel(QFrame):
         content_layout.setContentsMargins(0, 0, 2, 0)
         content_layout.setSpacing(8)
 
-        # Projection section
+        # Display & Histogram section (shown when bound to a SkyViewport)
+        self.display_section = CollapsibleSection(
+            "Display & Stretch",
+            settings_key=f"{_SIDE_PANEL_SECTION_PREFIX}/display",
+            preferences=preferences,
+            default_expanded=True,
+            tooltip="Live luminance histogram, non-destructive display stretch, tone, and preview scale.",
+            parent=self,
+        )
+        self.histogram = StretchHistogram(self.display_section.body)
+        self.display_section.body_layout.addWidget(self.histogram)
+
+        stretch_row = QHBoxLayout()
+        stretch_row.setContentsMargins(0, 0, 0, 0)
+        stretch_row.setSpacing(6)
+        stretch_lbl = QLabel("Stretch", self.display_section.body)
+        stretch_lbl.setProperty("fieldLabel", True)
+        self.stretch_slider = QSlider(Qt.Orientation.Horizontal, self.display_section.body)
+        self.stretch_slider.setRange(MIN_MIDTONES, MAX_MIDTONES)
+        self.stretch_slider.setValue(DEFAULT_MIDTONES)
+        self.stretch_slider.setAccessibleName("Inspector preview stretch")
+        self.stretch_slider.setToolTip(
+            "Adjust preview midtones to inspect faint sky signal without changing exported pixels."
+        )
+        self.stretch_value = QLabel(f"{DEFAULT_MIDTONES}%", self.display_section.body)
+        self.stretch_value.setProperty("muted", True)
+        self.stretch_value.setMinimumWidth(34)
+        self.stretch_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.reset_stretch_button = QToolButton(self.display_section.body)
+        self.reset_stretch_button.setIcon(ui_icon("reset", size=14))
+        self.reset_stretch_button.setAccessibleName("Reset preview stretch")
+        self.reset_stretch_button.setToolTip(f"Reset preview stretch to default ({DEFAULT_MIDTONES}%).")
+        self.reset_stretch_button.clicked.connect(
+            lambda: self.stretch_slider.setValue(DEFAULT_MIDTONES)
+        )
+        stretch_row.addWidget(stretch_lbl)
+        stretch_row.addWidget(self.stretch_slider, 1)
+        stretch_row.addWidget(self.stretch_value)
+        stretch_row.addWidget(self.reset_stretch_button)
+        self.display_section.body_layout.addLayout(stretch_row)
+
+        display_form = QFormLayout()
+        display_form.setContentsMargins(0, 0, 0, 0)
+        display_form.setVerticalSpacing(6)
+        display_form.setHorizontalSpacing(8)
+        self.display_tone = QComboBox(self.display_section.body)
+        self.display_tone.setAccessibleName("Inspector photo tone")
+        self.display_tone.setToolTip(
+            "Preserve Tone keeps linear balance; Use Preview Tone applies the Stretch curve."
+        )
+        self.display_tone.addItems(["Use Preview Tone", "Preserve Tone"])
+        self.display_tone.setCurrentIndex(1)
+        display_form.addRow("Tone", self.display_tone)
+
+        self.display_scale = QComboBox(self.display_section.body)
+        self.display_scale.setAccessibleName("Inspector preview scale")
+        self.display_scale.setToolTip("Preview detail relative to the viewport (lower renders faster).")
+        for percent in (25, 50, 75, 100):
+            self.display_scale.addItem(f"{percent}%", percent)
+        self.display_scale.setCurrentIndex(1)
+        display_form.addRow("Detail", self.display_scale)
+
+        self.display_section.body_layout.addLayout(display_form)
+        self.display_section.setVisible(False)
+        content_layout.addWidget(self.display_section)
+
+        # Projection section with visual schematic cards + combo box
         self.projection_section = CollapsibleSection(
             "Projection",
             settings_key=f"{_SIDE_PANEL_SECTION_PREFIX}/projection",
@@ -178,6 +256,9 @@ class PreviewSettingsPanel(QFrame):
             tooltip="Choose the sky map projection and wide-angle distortion geometry.",
             parent=self,
         )
+        self.projection_cards = ProjectionCardPicker(self.projection_section.body)
+        self.projection_section.body_layout.addWidget(self.projection_cards)
+
         proj_form = QFormLayout()
         proj_form.setContentsMargins(0, 0, 0, 0)
         proj_form.setVerticalSpacing(6)
@@ -187,7 +268,7 @@ class PreviewSettingsPanel(QFrame):
         self.projection.setToolTip(_PROJECTION_TOOLTIP)
         for label, code in _PROJECTIONS:
             self.projection.addItem(label, code)
-        proj_form.addRow("Sky projection", self.projection)
+        proj_form.addRow("Grid", self.projection)
 
         self.panini_distance = QDoubleSpinBox(self.projection_section.body)
         self.panini_distance.setLocale(self.locale())
@@ -203,7 +284,7 @@ class PreviewSettingsPanel(QFrame):
         self.projection_section.body_layout.addLayout(proj_form)
         content_layout.addWidget(self.projection_section)
 
-        # Light section
+        # Light section with ToggleSwitches
         self.light_section = CollapsibleSection(
             "Light & Color",
             settings_key=f"{_SIDE_PANEL_SECTION_PREFIX}/light",
@@ -230,18 +311,18 @@ class PreviewSettingsPanel(QFrame):
             self.photo_brightness.addItem(label, brightness)
         light_form.addRow("Brightness", self.photo_brightness)
 
-        self.photo_vignetting = QCheckBox("Vignetting", self.light_section.body)
+        self.photo_vignetting = ToggleSwitch("Vignetting", self.light_section.body)
         self.photo_vignetting.setToolTip("Compensate lens light falloff toward the frame corners.")
         light_form.addRow(self.photo_vignetting)
 
-        self.photo_gradient = QCheckBox("Sky gradient", self.light_section.body)
+        self.photo_gradient = ToggleSwitch("Sky gradient", self.light_section.body)
         self.photo_gradient.setToolTip("Fit and smooth sky brightness slopes across each panel.")
         light_form.addRow(self.photo_gradient)
 
         self.light_section.body_layout.addLayout(light_form)
         content_layout.addWidget(self.light_section)
 
-        # Ground section (progressive disclosure: collapsed by default when no custom preference)
+        # Ground section (progressive disclosure)
         self.ground_section = CollapsibleSection(
             "Ground Layer",
             settings_key=f"{_SIDE_PANEL_SECTION_PREFIX}/ground",
@@ -293,6 +374,7 @@ class PreviewSettingsPanel(QFrame):
         footer_layout.addWidget(self.export_button)
         outer.addWidget(self._footer)
 
+        self.projection_cards.projection_selected.connect(self._projection_card_selected)
         self.projection.currentIndexChanged.connect(self._projection_changed)
         self.panini_distance.valueChanged.connect(self._projection_changed)
         self.photo_exposure.currentIndexChanged.connect(self._light_changed)
@@ -304,6 +386,58 @@ class PreviewSettingsPanel(QFrame):
         self.reset_ground.clicked.connect(self._reset_ground_clicked)
 
         self.set_project(self._project)
+
+    def bind_viewport(self, viewport: SkyViewport) -> None:
+        """Bind Display & Stretch controls and live histogram bidirectionally to SkyViewport."""
+        self._viewport = viewport
+        self.display_section.setVisible(True)
+
+        def sync_from_viewport() -> None:
+            val = viewport.midtones.value()
+            enabled = viewport.midtones.isEnabled()
+            with QSignalBlocker(self.stretch_slider):
+                self.stretch_slider.setValue(val)
+            self.stretch_slider.setEnabled(enabled)
+            self.reset_stretch_button.setEnabled(enabled)
+            self.histogram.setEnabled(enabled)
+            self.histogram.set_midtones(val)
+            self.stretch_value.setText(f"{val}%")
+            with QSignalBlocker(self.display_tone):
+                self.display_tone.setCurrentIndex(viewport.tone_box.currentIndex())
+            self.display_tone.setEnabled(viewport.tone_box.isEnabled())
+            self.display_tone.setVisible(viewport.tone_box.isVisible())
+            with QSignalBlocker(self.display_scale):
+                self.display_scale.setCurrentIndex(viewport.resolution_box.currentIndex())
+            self.display_scale.setEnabled(viewport.resolution_box.isEnabled())
+            self.display_section.set_summary(
+                "Preserve" if viewport.tone_box.isVisible() and viewport.tone_box.currentIndex() == 1
+                else f"{val}%"
+            )
+
+        self.stretch_slider.valueChanged.connect(viewport.midtones.setValue)
+        self.histogram.midtones_dragged.connect(viewport.midtones.setValue)
+        self.display_tone.currentIndexChanged.connect(viewport.tone_box.setCurrentIndex)
+        self.display_scale.currentIndexChanged.connect(viewport.resolution_box.setCurrentIndex)
+
+        viewport.midtones.valueChanged.connect(lambda _v: sync_from_viewport())
+        viewport.tone_box.currentIndexChanged.connect(lambda _i: sync_from_viewport())
+        viewport.resolution_box.currentIndexChanged.connect(lambda _i: sync_from_viewport())
+        viewport.view_changed.connect(sync_from_viewport)
+        sync_from_viewport()
+
+    def set_preview_frame(self, frame: DisplayFrame | None) -> None:
+        """Update the live luminance histogram whenever a preview frame arrives or clears."""
+        self.histogram.set_frame(frame)
+        if self._viewport is not None:
+            enabled = self._viewport.midtones.isEnabled()
+            self.stretch_slider.setEnabled(enabled)
+            self.reset_stretch_button.setEnabled(enabled)
+            self.histogram.setEnabled(enabled)
+            self.display_tone.setVisible(self._viewport.tone_box.isVisible())
+            self.display_tone.setEnabled(self._viewport.tone_box.isEnabled())
+
+    def refresh_icons(self) -> None:
+        self.reset_stretch_button.setIcon(ui_icon("reset", size=14))
 
     def set_footer_visible(self, visible: bool) -> None:
         """Hide duplicate footer buttons when the host toolbar already displays them."""
@@ -322,6 +456,7 @@ class PreviewSettingsPanel(QFrame):
         with QSignalBlocker(self.projection), QSignalBlocker(self.panini_distance):
             self.projection.setCurrentIndex(self.projection.findData(project.render.projection))
             self.panini_distance.setValue(project.render.panini_distance)
+        self.projection_cards.set_projection(project.render.projection)
         self._panini_kept = (project.render.panini_distance, self.panini_distance.value())
         self._projection_form.setRowVisible(
             self.panini_distance, project.render.projection == "PANINI"
@@ -360,8 +495,14 @@ class PreviewSettingsPanel(QFrame):
         self.photo_vignetting.setEnabled(standard)
         self.photo_gradient.setEnabled(standard)
 
+    def _projection_card_selected(self, code: str) -> None:
+        index = self.projection.findData(code)
+        if index >= 0 and index != self.projection.currentIndex():
+            self.projection.setCurrentIndex(index)
+
     def _projection_changed(self) -> None:
         projection = cast(SkyProjection, self.projection.currentData())
+        self.projection_cards.set_projection(projection)
         self._projection_form.setRowVisible(self.panini_distance, projection == "PANINI")
         saved_panini, shown_panini = self._panini_kept
         typed_panini = self.panini_distance.value()

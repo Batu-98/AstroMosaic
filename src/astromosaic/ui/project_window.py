@@ -25,10 +25,19 @@ from PySide6.QtCore import (
     QStandardPaths,
     Qt,
     QTimer,
+    QUrl,
     Signal,
     Slot,
 )
-from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence, QScreen
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDesktopServices,
+    QDragEnterEvent,
+    QDropEvent,
+    QKeyEvent,
+    QKeySequence,
+    QScreen,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -41,6 +50,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListView,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -97,8 +107,7 @@ from astromosaic.storage.project import (
 from astromosaic.ui.appearance import ResponsiveRow, add_theme_menu
 from astromosaic.ui.command_panel import CommandPanel
 from astromosaic.ui.control_points_dialog import (
-    ControlPairChooser,
-    ControlPointsDialog,
+    ControlPointsView,
     LensGroupsDialog,
 )
 from astromosaic.ui.edit_history import EditHistory
@@ -109,8 +118,9 @@ from astromosaic.ui.export_review import (
     OutputFormat,
     alpha_path,
 )
+from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.layer_view import LayerViewBar
-from astromosaic.ui.mask_editor import MaskEditor
+from astromosaic.ui.mask_editor import MaskEditorView
 from astromosaic.ui.mosaic_job import (
     AlignJob,
     AutoMaskJob,
@@ -128,6 +138,7 @@ from astromosaic.ui.mosaic_job import (
     PreviewJob,
     SceneDetailJob,
 )
+from astromosaic.ui.panel_inspector import PanelInspector
 from astromosaic.ui.panel_links import PanelLinksDialog
 from astromosaic.ui.panel_table import COLUMNS, VIEWS, PanelTable, panel_row
 from astromosaic.ui.plate_solve_details import PlateSolveDetails
@@ -142,7 +153,13 @@ from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectS
 from astromosaic.ui.role_colors import ROLE_COLORS, ROLE_LABELS
 from astromosaic.ui.sky_viewport import SkyViewport
 from astromosaic.ui.solve_info_dialog import SolveInfoDialog, camera_rows
-from astromosaic.ui.widgets import EmptyProjectCard, SidebarSummary, StepState, WorkflowStepper
+from astromosaic.ui.widgets import (
+    EmptyProjectCard,
+    SidebarSummary,
+    StepState,
+    ToggleSwitch,
+    WorkflowStepper,
+)
 from astromosaic.ui.workspace_settings import (
     LAYOUT_KEY,
     RECENT_KEY,
@@ -156,7 +173,8 @@ _PROJECT_FILTER = "AstroMosaic project (*.astromosaic)"
 _GPU_ACCELERATION_SETTING = "preview/gpuAcceleration"
 _PROJECTION_KEEPS_GRID_SETTING = "preview/projectionKeepsGrid"
 _PREVIEW_SETTINGS_PANEL_SETTING = "view/previewSettingsPanel"
-_PANELS, _PREVIEW = range(2)
+_PANEL_INSPECTOR_SETTING = "view/panelInspector"
+_PANELS, _PREVIEW, _MASK_STUDIO, _POINTS_STUDIO = range(4)
 _PANEL_SUFFIXES = frozenset((".fits", ".fit", ".fts", ".tif", ".tiff", ".xisf"))
 _Button = QMessageBox.StandardButton
 _Job = (
@@ -195,22 +213,51 @@ _ALIGN_NEXT_TOOLTIP = "Next step: align the sky panels."
 
 
 class _WorkspaceNavigation(QListWidget):
+    """Compact horizontal tab switcher placed in the top workspace header bar."""
+
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("workspaceNavigation")
         self.setAccessibleName("Workspace views")
+        self.setFlow(QListView.Flow.LeftToRight)
+        self.setWrapping(False)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
         self.addItems(["Panels", "Preview"])
+        self.item(0).setIcon(ui_icon("panels", size=14))
+        self.item(1).setIcon(ui_icon("preview", size=14))
+        self.setIconSize(QSize(14, 14))
         self.setCurrentRow(_PANELS)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
+    def refresh_icons(self) -> None:
+        self.item(0).setIcon(ui_icon("panels", size=14))
+        self.item(1).setIcon(ui_icon("preview", size=14))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Right):
+            self.setCurrentRow(min(self.count() - 1, self.currentRow() + 1))
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Left):
+            self.setCurrentRow(max(0, self.currentRow() - 1))
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def sizeHint(self) -> QSize:
-        item_height = self.fontMetrics().height() + 22
-        return QSize(self.fontMetrics().horizontalAdvance("Preview") + 36, item_height * 2 + 8)
+        metrics = self.fontMetrics()
+        width = (
+            metrics.horizontalAdvance("Panels")
+            + metrics.horizontalAdvance("Preview")
+            + 96
+        )
+        height = max(30, metrics.height() + 14)
+        return QSize(width, height)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(self.sizeHint().width(), self.sizeHint().height())
+        return self.sizeHint()
 
 
 class _CommandDock(QDockWidget):
@@ -230,6 +277,11 @@ class ProjectWindow(QMainWindow):
         self._app_title = f"AstroMosaic {app_version}{beta_label}"
         self._history = EditHistory(MosaicProject(auto_frame_preview=True))
         self._export_folder: Path | None = None
+        self._last_export_path: Path | None = None
+        self.active_mask_editor: MaskEditorView | None = None
+        self.active_control_points: ControlPointsView | None = None
+        self._mask_editor_context: tuple[int, int, object] | None = None
+        self._points_editor_context: tuple[int, int, int, ControlLayer] | None = None
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
         self._saved: MosaicProject | None = self.project
         self.project_path: Path | None = None
@@ -314,7 +366,7 @@ class ProjectWindow(QMainWindow):
         self.live_preview_action.toggled.connect(
             lambda enabled: self._preferences.setValue("view/liveSkyPreview", enabled)
         )
-        add_theme_menu(view_menu, self._preferences)
+        add_theme_menu(view_menu, self._preferences, on_changed=self._refresh_theme_icons)
         self.focus_mode_action = view_menu.addAction("Preview Focus Mode")
         self.focus_mode_action.setCheckable(True)
         self.focus_mode_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
@@ -354,6 +406,7 @@ class ProjectWindow(QMainWindow):
         self.command_dock.hide()
         self.command_dock.closed.connect(lambda: self._show_command_panel(False))
         self.command_panel_action = tools_menu.addAction("Command Panel")
+        self.command_panel_action.setShortcut(QKeySequence("Ctrl+`"))
         self.command_panel_action.setCheckable(True)
         self.command_panel_action.setChecked(True)
         self.command_panel_action.toggled.connect(self._show_command_panel)
@@ -367,38 +420,36 @@ class ProjectWindow(QMainWindow):
         body = QWidget(self)
         self.setCentralWidget(body)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(8)
-        workspace = QHBoxLayout()
-        workspace.setSpacing(10)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(6)
 
-        self._sidebar = QWidget(body)
-        self._sidebar.setObjectName("sidebarShell")
-        self._sidebar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        self._sidebar.setMinimumWidth(136)
-        self._sidebar.setMaximumWidth(164)
-        sidebar_layout = QVBoxLayout(self._sidebar)
-        sidebar_layout.setContentsMargins(8, 10, 8, 10)
-        sidebar_layout.setSpacing(10)
-        brand = QLabel("AstroMosaic", self._sidebar)
+        # Single horizontal top workspace header bar (reclaims full window width!)
+        self._header_bar = QFrame(body)
+        self._header_bar.setObjectName("workspaceHeader")
+        header_row = QHBoxLayout(self._header_bar)
+        header_row.setContentsMargins(10, 4, 10, 4)
+        header_row.setSpacing(10)
+
+        brand_icon = QLabel(self._header_bar)
+        brand_icon.setPixmap(ui_icon("brand", size=18).pixmap(18, 18))
+        header_row.addWidget(brand_icon)
+        brand = QLabel("AstroMosaic", self._header_bar)
         brand.setProperty("brandTitle", True)
-        sidebar_layout.addWidget(brand)
-        self.navigation = _WorkspaceNavigation()
-        sidebar_layout.addWidget(self.navigation)
-        sidebar_layout.addStretch(1)
-        self._sidebar_summary = SidebarSummary(self._sidebar)
-        sidebar_layout.addWidget(self._sidebar_summary)
-        workspace.addWidget(self._sidebar)
+        header_row.addWidget(brand)
 
-        main_column = QVBoxLayout()
-        main_column.setContentsMargins(0, 0, 0, 0)
-        main_column.setSpacing(8)
-        self._stepper = WorkflowStepper(body)
-        main_column.addWidget(self._stepper)
+        self.navigation = _WorkspaceNavigation()
+        header_row.addWidget(self.navigation)
+        header_row.addSpacing(4)
+
+        self._stepper = WorkflowStepper(self._header_bar)
+        header_row.addWidget(self._stepper, 1)
+
+        self._sidebar_summary = SidebarSummary(self._header_bar)
+        header_row.addWidget(self._sidebar_summary)
+        layout.addWidget(self._header_bar)
+
         self.pages = QStackedWidget()
-        main_column.addWidget(self.pages, 1)
-        workspace.addLayout(main_column, 1)
-        layout.addLayout(workspace, 1)
+        layout.addWidget(self.pages, 1)
 
         self.viewport = SkyViewport(use_gpu=self._use_gpu_preview)
         self.viewport.resolution_box.currentIndexChanged.connect(self._resolution_changed)
@@ -414,12 +465,12 @@ class ProjectWindow(QMainWindow):
         self._editor = QWidget(body)
         controls = QVBoxLayout(self._editor)
         controls.setContentsMargins(0, 0, 0, 0)
-        controls.setSpacing(8)
+        controls.setSpacing(6)
 
         panels_bar = QFrame(self._editor)
         panels_bar.setObjectName("panelsToolbar")
         panels_bar_layout = QVBoxLayout(panels_bar)
-        panels_bar_layout.setContentsMargins(10, 7, 10, 7)
+        panels_bar_layout.setContentsMargins(10, 6, 10, 6)
         panels_bar_layout.setSpacing(0)
 
         main_panel_controls = QWidget()
@@ -432,15 +483,18 @@ class ProjectWindow(QMainWindow):
         self.panel_heading.setProperty("sectionTitle", True)
         main_panel_row.addWidget(self.panel_heading)
         self.open_button = QPushButton("Open Project…")
+        self.open_button.setIcon(ui_icon("open", size=14))
         self.open_button.setProperty("subtle", True)
         self.open_button.setToolTip("Open an existing .astromosaic project file (Ctrl+O).")
         self.open_button.clicked.connect(self._open)
         main_panel_row.addWidget(self.open_button)
         self.add_button = QPushButton("Add Panels…")
+        self.add_button.setIcon(ui_icon("add", size=14))
         self.add_button.setToolTip("Add linear FITS, TIFF, or XISF panels to this mosaic.")
         self.add_button.clicked.connect(self._add)
         main_panel_row.addWidget(self.add_button)
         self.align_button = QPushButton("Align")
+        self.align_button.setIcon(ui_icon("align", size=14))
         self.align_button.setToolTip(_ALIGN_TOOLTIP)
         self.align_button.clicked.connect(self._align_sky)
         main_panel_row.addWidget(self.align_button)
@@ -471,11 +525,27 @@ class ProjectWindow(QMainWindow):
         buttons.addWidget(self.table_view)
 
         self.panel_button = QPushButton("Panel Settings…")
+        self.panel_button.setIcon(ui_icon("settings", size=14))
         self.panel_button.setToolTip(
-            "Edit blend weight, optics overrides, WCS sidecar, mask, and exposure for the selected panel."
+            "Open full settings dialog for the selected panel (or edit inline in the Inspector)."
         )
         self.panel_button.clicked.connect(self._panel_settings)
         buttons.addWidget(self.panel_button)
+
+        self.panel_inspector_toggle = QToolButton()
+        self.panel_inspector_toggle.setText("Inspector")
+        self.panel_inspector_toggle.setIcon(ui_icon("inspector", size=14))
+        self.panel_inspector_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.panel_inspector_toggle.setCheckable(True)
+        self.panel_inspector_toggle.setProperty("segmented", True)
+        self.panel_inspector_toggle.setChecked(
+            bool(self._preferences.value(_PANEL_INSPECTOR_SETTING, True, type=bool))
+        )
+        self.panel_inspector_toggle.setToolTip(
+            "Show or hide the inline Panel Inspector beside the panel table."
+        )
+        self.panel_inspector_toggle.toggled.connect(self._toggle_panel_inspector)
+        buttons.addWidget(self.panel_inspector_toggle)
 
         more = QToolButton()
         more.setText("More")
@@ -615,13 +685,28 @@ class ProjectWindow(QMainWindow):
         self._mask_displays: dict[tuple[Path, SourceFingerprint], NDArray[np.uint8]] = {}
         self._mask_previews: dict[tuple[Path, SourceFingerprint, str], tuple[bytes, int, int]] = {}
         controls.addWidget(self.mode_banner)
+
+        panels_body = QHBoxLayout()
+        panels_body.setContentsMargins(0, 0, 0, 0)
+        panels_body.setSpacing(8)
         self.panel_content = QStackedWidget()
         self.panel_content.addWidget(self.panels)
         self.panel_content.addWidget(self.recent_list)
-        controls.addWidget(self.panel_content, 1)
+        panels_body.addWidget(self.panel_content, 1)
+
+        self.panel_inspector = PanelInspector(self._preferences, self._editor)
+        self.panel_inspector.panel_edited.connect(self._update_panel)
+        self.panel_inspector.role_selected.connect(self._set_role)
+        self.panel_inspector.edit_mask_requested.connect(self._edit_mask)
+        self.panel_inspector.control_points_requested.connect(self._edit_control_points)
+        self.panel_inspector.solve_info_requested.connect(self._complete_solve_info)
+        self.panel_inspector.full_settings_requested.connect(self._panel_settings)
+        self.panel_inspector.hide()
+        panels_body.addWidget(self.panel_inspector)
+        controls.addLayout(panels_body, 1)
         self.pages.addWidget(self._editor)
 
-        # Preview page: consolidated top bar, wide central viewport, collapsible right inspector
+        # Preview page: ultra-clean top bar, edge-to-edge canvas with floating tools, right inspector
         preview = QWidget()
         preview_layout = QVBoxLayout(preview)
         preview_layout.setContentsMargins(0, 0, 0, 0)
@@ -630,7 +715,7 @@ class ProjectWindow(QMainWindow):
         preview_toolbar = QFrame(preview)
         preview_toolbar.setObjectName("previewToolbar")
         preview_toolbar_layout = QVBoxLayout(preview_toolbar)
-        preview_toolbar_layout.setContentsMargins(10, 6, 10, 6)
+        preview_toolbar_layout.setContentsMargins(10, 5, 10, 5)
         preview_toolbar_layout.setSpacing(0)
 
         preview_heading = QWidget()
@@ -666,24 +751,31 @@ class ProjectWindow(QMainWindow):
         heading_layout.addWidget(self.band_label)
         heading_layout.addWidget(self.band_box)
 
-        self.auto_frame_check = QCheckBox("Auto Frame")
+        self.auto_frame_check = ToggleSwitch("Auto Frame")
         self.auto_frame_check.setToolTip(
             "Automatically fit output bounds and orientation to the aligned sky panels."
         )
         self.auto_frame_check.toggled.connect(self._set_auto_frame)
         heading_layout.addWidget(self.auto_frame_check)
 
-        self.panel_outlines = QCheckBox("Panel Outlines")
+        # Panel Outlines & Highlight Overlap live cleanly inside the unified Overlays popover
+        self.panel_outlines = QCheckBox("Panel Outlines", preview)
         self.panel_outlines.setToolTip("Overlay each panel's projected detector boundary.")
         self.panel_outlines.toggled.connect(self._update_outlines)
-        heading_layout.addWidget(self.panel_outlines)
+        self.panel_outlines.hide()
+        self._outlines_overlay_action = self.viewport.add_overlay_toggle(
+            "Panel Outlines", self.panel_outlines
+        )
 
-        self.overlap_check = QCheckBox("Highlight Overlap")
+        self.overlap_check = QCheckBox("Highlight Overlap", preview)
         self.overlap_check.setToolTip(
             "Highlight where sky and ground layers share common coverage."
         )
         self.overlap_check.toggled.connect(self._paint_display)
-        heading_layout.addWidget(self.overlap_check)
+        self.overlap_check.hide()
+        self._overlap_overlay_action = self.viewport.add_overlay_toggle(
+            "Highlight Overlap", self.overlap_check
+        )
 
         self.exit_focus_button = QPushButton("Exit Focus Mode")
         self.exit_focus_button.setProperty("subtle", True)
@@ -703,13 +795,15 @@ class ProjectWindow(QMainWindow):
         self.use_preview_grid_button.clicked.connect(self._adopt_preview_grid)
         preview_actions.addWidget(self.use_preview_grid_button)
 
-        self.edit_crop_button = QPushButton("Edit Crop…")
+        self.edit_crop_button = QPushButton("Crop")
+        self.edit_crop_button.setIcon(ui_icon("crop", size=14))
         self.edit_crop_button.setProperty("subtle", True)
         self.edit_crop_button.setToolTip("Interactively adjust the output crop rectangle.")
         self.edit_crop_button.clicked.connect(self._start_crop)
         preview_actions.addWidget(self.edit_crop_button)
 
         self.settings_button = QPushButton("Mosaic Settings…")
+        self.settings_button.setIcon(ui_icon("settings", size=14))
         self.settings_button.setProperty("subtle", True)
         self.settings_button.setToolTip(
             "Configure sky grid coordinates, resolution, locks, and color profile."
@@ -718,11 +812,13 @@ class ProjectWindow(QMainWindow):
         preview_actions.addWidget(self.settings_button)
 
         self.preview_button = QPushButton("Build Preview")
+        self.preview_button.setIcon(ui_icon("refresh", size=14))
         self.preview_button.setToolTip("Render or refresh the interactive mosaic preview.")
         self.preview_button.clicked.connect(self._preview)
         preview_actions.addWidget(self.preview_button)
 
         self.start_button = QPushButton("Export Mosaic…")
+        self.start_button.setIcon(ui_icon("export", size=14))
         self.start_button.setToolTip("Review output parameters and export the full-resolution mosaic.")
         self.start_button.clicked.connect(self._start)
         preview_actions.addWidget(self.start_button)
@@ -792,6 +888,7 @@ class ProjectWindow(QMainWindow):
 
         self.preview_settings = PreviewSettingsPanel(self._preferences, preview)
         self.preview_settings.set_footer_visible(False)
+        self.preview_settings.bind_viewport(self.viewport)
         self.preview_settings.set_projection_keeps_grid(self._projection_keeps_grid_preference())
         self.preview_settings.changed.connect(self._preview_settings_changed)
         self.preview_settings.mosaic_settings_requested.connect(self._settings)
@@ -800,6 +897,17 @@ class ProjectWindow(QMainWindow):
         self._sync_preview_settings_visibility()
         preview_layout.addLayout(preview_body, 1)
         self.pages.addWidget(preview)
+
+        # Inline studio pages for Mask Editor and Control Points (no modal popup chains!)
+        self._mask_studio_page = QWidget(body)
+        self._mask_studio_layout = QVBoxLayout(self._mask_studio_page)
+        self._mask_studio_layout.setContentsMargins(0, 0, 0, 0)
+        self.pages.addWidget(self._mask_studio_page)
+
+        self._points_studio_page = QWidget(body)
+        self._points_studio_layout = QVBoxLayout(self._points_studio_page)
+        self._points_studio_layout.setContentsMargins(0, 0, 0, 0)
+        self.pages.addWidget(self._points_studio_page)
 
         self.navigation.itemSelectionChanged.connect(self._switch_workspace)
         self._workspace_focus: dict[int, QWidget] = {}
@@ -835,7 +943,7 @@ class ProjectWindow(QMainWindow):
         status_frame = QFrame(body)
         status_frame.setObjectName("statusBarFrame")
         status_frame_layout = QVBoxLayout(status_frame)
-        status_frame_layout.setContentsMargins(10, 5, 10, 5)
+        status_frame_layout.setContentsMargins(10, 4, 10, 4)
         status_frame_layout.setSpacing(0)
         self.status = QLabel("Add linear FITS, TIFF, or XISF panels to begin.")
         self.status.setAccessibleName("Workspace status")
@@ -843,9 +951,17 @@ class ProjectWindow(QMainWindow):
         self.status.setWordWrap(True)
         status_row = QHBoxLayout()
         status_row.setSpacing(8)
-        self.command_toggle = QPushButton("Expand Command Panel")
+        self.open_export_folder_button = QPushButton("Open Folder")
+        self.open_export_folder_button.setIcon(ui_icon("open", size=14))
+        self.open_export_folder_button.setProperty("subtle", True)
+        self.open_export_folder_button.setToolTip("Open the folder containing the last exported mosaic.")
+        self.open_export_folder_button.clicked.connect(self._open_last_export_folder)
+        self.open_export_folder_button.hide()
+        status_row.addWidget(self.open_export_folder_button)
+        self.command_toggle = QPushButton("Console")
+        self.command_toggle.setIcon(ui_icon("terminal", size=14))
         self.command_toggle.setProperty("subtle", True)
-        self.command_toggle.setToolTip("Show or hide the built-in CLI command console.")
+        self.command_toggle.setToolTip("Show or hide the built-in CLI command console (Ctrl+`).")
         self.command_toggle.clicked.connect(self._toggle_command_panel)
         status_row.addWidget(self.command_toggle)
         status_row.addWidget(self.progress_elapsed)
@@ -855,6 +971,12 @@ class ProjectWindow(QMainWindow):
         self._show_job_progress(False)
         status_frame_layout.addWidget(ResponsiveRow(self.status, status_row))
         layout.addWidget(status_frame)
+
+        # Preserve logical Tab chain: filter -> panel table -> console toggle -> panel inspector
+        QWidget.setTabOrder(self.wcs_filter, self.panels)
+        QWidget.setTabOrder(self.panels, self.command_toggle)
+        QWidget.setTabOrder(self.command_toggle, self.panel_inspector.mask_button)
+
         self.panels.properties.invalidEdit.connect(self._invalid_panel_edit)
         self._refresh_recent()
         self._refresh()
@@ -969,6 +1091,8 @@ class ProjectWindow(QMainWindow):
             and not self.command_panel.is_running
             and (self.job is None or isinstance(self.job, PreviewJob))
             and self._preview_state.crop is None
+            and self.active_mask_editor is None
+            and self.active_control_points is None
         )
 
     def _refresh_history_actions(self) -> None:
@@ -1315,10 +1439,11 @@ class ProjectWindow(QMainWindow):
         self.band_label.setVisible(show_band)
         self.band_box.setVisible(show_band)
         self.band_box.setEnabled(idle and show_band)
-        self.overlap_check.setVisible(layer == "composition")
         self.overlap_check.setEnabled(frame is not None and frame.common_coverage is not None)
+        self._overlap_overlay_action.setVisible(layer == "composition")
+        self._overlap_overlay_action.setEnabled(self.overlap_check.isEnabled())
         self.auto_frame_check.setVisible(layer == "sky")
-        self.panel_outlines.setVisible(layer == "sky")
+        self._outlines_overlay_action.setVisible(layer == "sky")
         self.auto_frame_check.setEnabled(idle and layer == "sky")
         with QSignalBlocker(self.auto_frame_check):
             self.auto_frame_check.setChecked(self.project.auto_frame_preview)
@@ -1515,6 +1640,45 @@ class ProjectWindow(QMainWindow):
             )
         )
         self.solve_summary_details.setEnabled(self.solve_details_action.isEnabled())
+        self._sync_panel_inspector(index, info, source_ready=source_ready, can_link=len(rows) >= 2)
+
+    @Slot(bool)
+    def _toggle_panel_inspector(self, visible: bool) -> None:
+        self._preferences.setValue(_PANEL_INSPECTOR_SETTING, visible)
+        self._sync_panel_inspector_visibility()
+
+    def _sync_panel_inspector_visibility(self) -> None:
+        show = bool(self.project.panels) and self.panel_inspector_toggle.isChecked()
+        self.panel_inspector.setVisible(show)
+
+    def _sync_panel_inspector(
+        self,
+        index: int,
+        info: PanelInspection | None,
+        *,
+        source_ready: bool,
+        can_link: bool,
+    ) -> None:
+        self._sync_panel_inspector_visibility()
+        rows = self.panels.properties.rows
+        if not (0 <= index < len(rows)):
+            self.panel_inspector.set_panel(-1, None, None)
+            return
+        row = rows[index]
+        status_val = row.values.get("Status")
+        align_val = row.values.get("Alignment")
+        needs_optics = status_val in ("Needs focal length", "Needs pixel size")
+        self.panel_inspector.set_panel(
+            index,
+            row.panel,
+            info,
+            status_text=str(status_val) if status_val else None,
+            alignment_text=str(align_val) if align_val else None,
+            preview=row.preview,
+            can_link=can_link,
+            source_ready=source_ready,
+            needs_optics=needs_optics,
+        )
 
     @Slot(QPoint)
     def _popup_panel_context(self, position: QPoint) -> None:
@@ -1571,6 +1735,9 @@ class ProjectWindow(QMainWindow):
         return response == _Button.Discard or (response == _Button.Save and self._save())
 
     def _set_project(self, project: MosaicProject, path: Path | None) -> None:
+        self._close_inline_editors(return_to_panels=False)
+        self._last_export_path = None
+        self.open_export_folder_button.hide()
         self._preview_timer.stop()
         self._settings_preview_timer.stop()
         self.preview_settings.set_pending_update(False)
@@ -1643,6 +1810,7 @@ class ProjectWindow(QMainWindow):
         empty = self.project_path is None and not self.project.panels
         self.open_button.setVisible(empty)
         self.empty_card.setVisible(not self.project.panels)
+        self._sync_panel_inspector_visibility()
         self.panel_content.setCurrentWidget(
             self.recent_list if empty and self._recent_projects else self.panels
         )
@@ -2171,16 +2339,14 @@ class ProjectWindow(QMainWindow):
         index = self.panels.currentIndex().row()
         if index < 0 or self._is_running() or len(self.project.panels) < 2:
             return
-        names = [panel.source.path.name for panel in self.project.panels]
-        ground = self.project.workflow == "sky-ground"
-        chooser = ControlPairChooser(names, index, ground, self)
-        try:
-            if not chooser.exec():
-                return
-            other, layer = chooser.choice()
-        finally:
-            chooser.deleteLater()
-        left, right = sorted((index, other))
+        other = index + 1 if index + 1 < len(self.project.panels) else index - 1
+        self._open_control_points_pair(index, other, "sky")
+
+    def _open_control_points_pair(self, first: int, other: int, layer: ControlLayer) -> None:
+        if self._is_running() or first == other:
+            return
+        left, right = sorted((first, other))
+        self._points_editor_context = (first, left, right, layer)
         self._launch_job(
             ControlPointJob(self.project, left, right, layer, self),
             f"Preparing control points for panels {left + 1} and {right + 1}…",
@@ -2196,32 +2362,66 @@ class ProjectWindow(QMainWindow):
             self.project.panels[job.left].source.path.name,
             self.project.panels[job.right].source.path.name,
         )
+        all_names = [panel.source.path.name for panel in self.project.panels]
         current = pair_points(self.project.control_pairs, layer, job.left, job.right)
-        dialog = ControlPointsDialog(
+        first = (
+            self._points_editor_context[0]
+            if self._points_editor_context is not None
+            else job.left
+        )
+        other = job.right if first == job.left else job.left
+        self._close_inline_editors(return_to_panels=False)
+        view = ControlPointsView(
             names,
             layer,
             (job.result.left, job.result.right),
             [tuple(map(float, row)) for row in current],  # type: ignore[misc]
-            self,
+            inline=True,
+            all_names=all_names,
+            first_index=first,
+            second_index=other,
+            ground_available=self.project.workflow == "sky-ground",
+            parent=self._points_studio_page,
         )
         revision = self._revision
-        try:
-            accepted = dialog.exec()
-            points = dialog.points
-        finally:
-            dialog.deleteLater()
-        if not accepted or revision != self._revision:
+        view.applied.connect(
+            lambda: self._commit_inline_control_points(job.left, job.right, layer, revision)
+        )
+        view.cancelled.connect(lambda: self._close_inline_editor("Control point editing cancelled."))
+        view.pair_change_requested.connect(
+            lambda new_other, new_layer: self._open_control_points_pair(
+                first, new_other, cast(ControlLayer, new_layer)
+            )
+        )
+        self.active_control_points = view
+        self._points_studio_layout.addWidget(view)
+        self.navigation.setEnabled(False)
+        self.pages.setCurrentIndex(_POINTS_STUDIO)
+        self._refresh_history_actions()
+        self.status.setText(
+            f"Editing {layer} control points for panels {job.left + 1} and {job.right + 1}."
+        )
+
+    def _commit_inline_control_points(
+        self, left: int, right: int, layer: ControlLayer, revision: int
+    ) -> None:
+        view = self.active_control_points
+        if view is None:
+            return
+        points = view.points
+        self._close_inline_editors(return_to_panels=True)
+        if revision != self._revision:
             self._report_operation("Control point editing cancelled.")
             return
         try:
             pairs = (
                 with_pair(
                     self.project.control_pairs,
-                    make_pair(layer, job.left, job.right, points),
+                    make_pair(layer, left, right, points),
                 )
                 if points
                 else without_pairs(
-                    self.project.control_pairs, layer=layer, panels=(job.left, job.right)
+                    self.project.control_pairs, layer=layer, panels=(left, right)
                 )
             )
         except ValueError as error:
@@ -2230,9 +2430,27 @@ class ProjectWindow(QMainWindow):
         if self._commit_project(replace(self.project, control_pairs=pairs), "Edit Control Points"):
             self._refresh(self.panels.currentIndex().row())
             self._report_operation(
-                f"Saved {len(points)} control point pair(s) for panels {job.left + 1} and "
-                f"{job.right + 1}. Run Align to use them."
+                f"Saved {len(points)} control point pair(s) for panels {left + 1} and "
+                f"{right + 1}. Run Align to use them."
             )
+
+    def _close_inline_editors(self, *, return_to_panels: bool) -> None:
+        for attr in ("active_mask_editor", "active_control_points"):
+            widget = getattr(self, attr)
+            if widget is not None:
+                setattr(self, attr, None)
+                widget.setParent(None)
+                widget.deleteLater()
+        self._mask_editor_context = None
+        self.navigation.setEnabled(True)
+        if return_to_panels:
+            self.navigation.setCurrentRow(_PANELS)
+            self.pages.setCurrentIndex(_PANELS)
+        self._refresh_history_actions()
+
+    def _close_inline_editor(self, message: str) -> None:
+        self._close_inline_editors(return_to_panels=True)
+        self._report_operation(message)
 
     def _edit_lens_groups(self) -> None:
         if self._is_running() or not self.project.panels:
@@ -2318,6 +2536,7 @@ class ProjectWindow(QMainWindow):
             self.preview_settings_action.isChecked() and not self.focus_mode_action.isChecked()
         )
         self.preview_settings.setVisible(visible)
+        self.viewport.set_display_bar_visible(not visible)
 
     def _can_start_settings_preview(self, had_preview: bool) -> bool:
         if self._close_after_job or not self.project.panels or self._preview_state.crop is not None:
@@ -2653,7 +2872,14 @@ class ProjectWindow(QMainWindow):
             stem = self.project_path.stem if self.project_path is not None else "mosaic"
             suffix = description.formats[0].suffixes[0]
             destination = self._export_folder / f"{stem}-{description.layer}{suffix}"
-        dialog = ExportReview(description, self, destination=destination)
+        dialog = ExportReview(
+            description,
+            self,
+            destination=destination,
+            preview_frame=self.viewport.frame,
+            midtones=self.viewport.midtones.value() / 100.0,
+            preserve_tone=self.viewport.tone_box.currentIndex() == 1,
+        )
         try:
             if not dialog.exec():
                 return None
@@ -2728,6 +2954,7 @@ class ProjectWindow(QMainWindow):
         self.overlap_check.setEnabled(False)
         self.viewport.set_crop(None)
         self.viewport.set_frame(None)
+        self.preview_settings.set_preview_frame(None)
         self.viewport.set_outlines(())
         self._update_outlines()
 
@@ -3133,8 +3360,10 @@ class ProjectWindow(QMainWindow):
         frame = self._preview_state.frame
         if frame is not None:
             self.viewport.set_frame(frame, highlight_common=self.overlap_check.isChecked())
+        self.preview_settings.set_preview_frame(frame)
 
     def _launch_job(self, job: _Job, message: str) -> None:
+        self.open_export_folder_button.hide()
         self._adaptive_timer.stop()
         self._detail_timer.stop()
         self.job = job
@@ -3249,8 +3478,7 @@ class ProjectWindow(QMainWindow):
             or (focused is not None and self.command_dock.isAncestorOf(focused))
         )
         self.exit_focus_button.setVisible(active)
-        self._sidebar.setVisible(not active)
-        self._stepper.setVisible(not active)
+        self._header_bar.setVisible(not active)
         self._sync_preview_settings_visibility()
         self._sync_command_display()
         if restore_focus and not self._focus_workspace():
@@ -3298,7 +3526,7 @@ class ProjectWindow(QMainWindow):
             self.resizeDocks(
                 [self.command_dock], [self._dock_size or dock_height], self._dock_orientation(area)
             )
-        self.command_toggle.setText("Collapse Command Panel" if expand else "Expand Command Panel")
+        self.command_toggle.setText("Hide Console" if expand else "Console")
         self.command_toggle.setVisible(display != "hidden")
         with QSignalBlocker(self.command_panel_action):
             self.command_panel_action.setChecked(display != "hidden")
@@ -3453,6 +3681,8 @@ class ProjectWindow(QMainWindow):
             self._finish_align(job)
         elif job.result is not None:
             self.progress.setValue(100)
+            self._last_export_path = job.destination
+            self.open_export_folder_button.show()
             text = f"Saved {job.destination.name} · {job.result.covered_pixels:,} covered pixels."
             if job.result.common_pixels is not None:
                 text += f" Both layers cover {job.result.common_pixels:,} pixels."
@@ -3789,6 +4019,27 @@ class ProjectWindow(QMainWindow):
             self._refresh(self.panels.currentIndex().row())
         self._advance_workflow()
 
+    def _open_last_export_folder(self) -> None:
+        if self._last_export_path is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._last_export_path.parent)))
+
+    def _refresh_theme_icons(self) -> None:
+        self.navigation.refresh_icons()
+        self.viewport.refresh_icons()
+        self.preview_settings.refresh_icons()
+        self.panel_inspector.refresh_icons()
+        self.open_button.setIcon(ui_icon("open", size=14))
+        self.add_button.setIcon(ui_icon("add", size=14))
+        self.align_button.setIcon(ui_icon("align", size=14))
+        self.panel_button.setIcon(ui_icon("settings", size=14))
+        self.panel_inspector_toggle.setIcon(ui_icon("inspector", size=14))
+        self.edit_crop_button.setIcon(ui_icon("crop", size=14))
+        self.settings_button.setIcon(ui_icon("settings", size=14))
+        self.preview_button.setIcon(ui_icon("refresh", size=14))
+        self.start_button.setIcon(ui_icon("export", size=14))
+        self.command_toggle.setIcon(ui_icon("terminal", size=14))
+        self.open_export_folder_button.setIcon(ui_icon("open", size=14))
+
     def _finish_mask_editor(self, job: MaskEditorJob) -> None:
         if job.display is not None:
             self._keep_mask_displays(job.project, {job.index: job.display})
@@ -3801,23 +4052,38 @@ class ProjectWindow(QMainWindow):
         self.progress.setValue(100)
         panel = self.project.panels[job.index]
         self.status.setText(f"Edit the sky mask for {panel.source.path.name}.")
-        dialog = MaskEditor(
+        self._close_inline_editors(return_to_panels=False)
+        view = MaskEditorView(
             panel.source.path.name,
             job.result,
             proposed=job.propose,
             attached=panel.sky_mask is not None,
-            parent=self,
+            inline=True,
+            parent=self._mask_studio_page,
         )
         revision = self._revision
-        try:
-            accepted = dialog.exec()
-            mask = dialog.result_mask
-        finally:
-            dialog.deleteLater()
-        if not accepted or revision != self._revision:
+        self._mask_editor_context = (job.index, revision, job.result.saved)
+        view.applied.connect(self._commit_inline_mask)
+        view.cancelled.connect(lambda: self._close_inline_editor("Sky mask editing cancelled."))
+        self.active_mask_editor = view
+        self._mask_studio_layout.addWidget(view)
+        self.navigation.setEnabled(False)
+        self.pages.setCurrentIndex(_MASK_STUDIO)
+        self._refresh_history_actions()
+
+    def _commit_inline_mask(self) -> None:
+        view = self.active_mask_editor
+        context = self._mask_editor_context
+        if view is None or context is None:
+            return
+        index, revision, saved_mask = context
+        mask = view.result_mask
+        self._close_inline_editors(return_to_panels=True)
+        if revision != self._revision or not (0 <= index < len(self.project.panels)):
             self._report_operation("Sky mask editing cancelled.")
             return
-        if (panel.sky_mask is not None and mask is not None and mask == job.result.saved) or (
+        panel = self.project.panels[index]
+        if (panel.sky_mask is not None and mask is not None and mask == saved_mask) or (
             panel.sky_mask is None and mask == panel.source_mask and panel.mask_state is None
         ):
             self._report_operation("Sky mask kept.")
@@ -3831,7 +4097,7 @@ class ProjectWindow(QMainWindow):
         if override == "sky-only" and mask is not None and FOREGROUND in mask.labels:
             override = None
         self._update_panel(
-            job.index,
+            index,
             replace(
                 panel,
                 source_mask=mask,

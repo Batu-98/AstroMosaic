@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt
@@ -131,10 +132,25 @@ _STYLE = """
         background: BG;
         color: TEXT;
     }
-    QWidget#sidebarShell {
+    QFrame#workspaceHeader {
         background: SURFACE;
         border: 1px solid BORDER;
         border-radius: 8px;
+    }
+    QFrame#inlineEditorHeader {
+        background: SURFACE;
+        border: 1px solid BORDER;
+        border-radius: 8px;
+    }
+    QFrame#panelInspector {
+        background: SURFACE;
+        border: 1px solid BORDER;
+        border-radius: 8px;
+    }
+    QFrame#floatingCanvasBar {
+        background: FLOATING_BG;
+        border: 1px solid BORDER_STRONG;
+        border-radius: 18px;
     }
     QFrame[card="true"] {
         background: SURFACE;
@@ -542,17 +558,17 @@ _STYLE = """
         color: HIGHLIGHTED_TEXT;
     }
     QListWidget#workspaceNavigation {
-        background: transparent;
-        border: none;
-        padding: 0;
+        background: BASE;
+        border: 1px solid BORDER;
+        border-radius: 6px;
+        padding: 2px;
     }
     QListWidget#workspaceNavigation:focus {
         border: 1px solid LINK;
-        border-radius: 5px;
     }
     QListWidget#workspaceNavigation::item {
-        padding: 8px 10px;
-        margin: 2px 0;
+        padding: 4px 12px;
+        margin: 0;
         border-left: 3px solid transparent;
         border-radius: 4px;
         font-weight: 500;
@@ -775,6 +791,7 @@ def apply_theme(name: str) -> None:
         "SUCCESS_BG": tokens.success_bg,
         "SUCCESS": tokens.success,
         "CANVAS_BG": tokens.canvas_bg,
+        "FLOATING_BG": "rgba(18, 22, 30, 224)" if dark else "rgba(255, 255, 255, 235)",
     }
     style = _STYLE
     for placeholder, value in replacements.items():
@@ -782,7 +799,9 @@ def apply_theme(name: str) -> None:
     app.setStyleSheet(style)
 
 
-def add_theme_menu(view: QMenu, settings: QSettings) -> None:
+def add_theme_menu(
+    view: QMenu, settings: QSettings, *, on_changed: Callable[[], None] | None = None
+) -> None:
     name = settings.value("appearance/theme", "Dark")
     if name not in ("Dark", "Light"):
         name = "Dark"
@@ -798,5 +817,7 @@ def add_theme_menu(view: QMenu, settings: QSettings) -> None:
     def select(option: str) -> None:
         apply_theme(option)
         settings.setValue("appearance/theme", option)
+        if on_changed is not None:
+            on_changed()
 
     group.triggered.connect(lambda action: select(action.text()))

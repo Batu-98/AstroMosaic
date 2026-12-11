@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-066 - Adaptive interface modes for Nightscape vs. Deep-Sky workflows
+
+- **Status / priority:** Deferred / P2
+- **Opened / updated:** 2026-12-11 / 2026-12-11
+- **Affected phase:** Desktop UI/UX follow-on after `ui-redesign`.
+- **Impact and evidence:** AstroMosaic serves both nightscape photographers (camera TIFFs, Sky + Ground layers, Panini projection, sRGB photo exports) and deep-sky scientific users (linear FITS, spectral bands, surface-brightness units, mono refinement, XISF). Exposing scientific terminology (`ICRS`, `RA/Dec`, `arcsec/px`, `BUNIT`, `WCS sidecar`, `Mono refinement`) by default increases cognitive load for nightscape users.
+- **Current assumption:** A lightweight workspace profile toggle (`Nightscape` vs. `Deep-Sky`) can adapt visible labels, default inspector sections, and export presets without changing any underlying project manifest or numerical pipeline behavior.
+- **Next action / responsibility:** Revisit after the `ui-redesign` layout, inline editors, and visual controls are reviewed and merged. Define the exact field visibility map and terminology mapping for both profiles before implementation.
+- **Closure condition:** Both profiles are implemented, tested across `Simple` and `Sky + Ground` projects, and verified to preserve full access to scientific controls when switching profiles.
+
 ### Q-065 - Smart App Control blocks the unsigned Windows launchers
 
 - **Status / priority:** Open / P1

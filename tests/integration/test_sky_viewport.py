@@ -361,7 +361,7 @@ def test_plain_drags_move_and_roll_the_panorama_and_other_drags_pan(
         app.processEvents()
         canvas = viewport.canvas
         rect = viewport.image_rect()
-        start = rect.center().toPoint()
+        start = rect.center().toPoint() + QPoint(12, -8)
         end = start + QPoint(40, 6)
 
         def drag(button: Qt.MouseButton, modifier: Qt.KeyboardModifier) -> None:

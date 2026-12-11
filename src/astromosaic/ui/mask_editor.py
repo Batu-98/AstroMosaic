@@ -1,11 +1,20 @@
-"""Edit a source-coordinate mask over a bounded panel preview."""
+"""Edit a source-coordinate mask over a bounded panel preview (inline workspace or dialog)."""
 
 from functools import partial
 from typing import Literal
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QKeySequence,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -25,6 +34,7 @@ from astromosaic.display import DEFAULT_MIDTONES, stretch_rgba
 from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.draft_history import add_draft_history_controls
 from astromosaic.ui.edit_history import EditHistory
+from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.mosaic_job import MaskEditorFrame
 
 _COLORS = np.array([(246, 161, 67, 78), (64, 183, 231, 110), (246, 161, 67, 78)], dtype=np.uint8)
@@ -194,23 +204,50 @@ class _MaskCanvas(QWidget):
             self.edited.emit()
 
 
-class MaskEditor(QDialog):
+class MaskEditorView(QWidget):
+    """Inline full-canvas Sky Mask studio view (can also be embedded in MaskEditor dialog)."""
+
+    applied = Signal()
+    cancelled = Signal()
+
     def __init__(
-        self, name: str, frame: MaskEditorFrame, *, proposed: bool, attached: bool, parent: QWidget
+        self,
+        name: str,
+        frame: MaskEditorFrame,
+        *,
+        proposed: bool,
+        attached: bool,
+        inline: bool = True,
+        parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Sky mask — {name}")
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
-        work = parent.screen().availableGeometry()
-        self.resize(min(1440, round(work.width() * 0.9)), min(960, round(work.height() * 0.88)))
+        self.title_text = f"Sky mask — {name}"
         self._saved = frame.saved
         self._proposal = frame.proposed
         self.result_mask: SourceMask | None = None
         self.canvas = _MaskCanvas(frame, self)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setContentsMargins(0 if inline else 14, 0 if inline else 12, 0 if inline else 14, 0 if inline else 12)
         layout.setSpacing(8)
+
+        if inline:
+            header = QFrame(self)
+            header.setObjectName("inlineEditorHeader")
+            h_row = QHBoxLayout(header)
+            h_row.setContentsMargins(10, 6, 10, 6)
+            h_row.setSpacing(8)
+            back = QPushButton("Back", header)
+            back.setIcon(ui_icon("back"))
+            back.setProperty("subtle", True)
+            back.setToolTip("Cancel mask editing and return to Panels (Esc).")
+            back.clicked.connect(self.reject)
+            h_row.addWidget(back)
+            title = QLabel(self.title_text, header)
+            title.setProperty("sectionTitle", True)
+            h_row.addWidget(title, 1)
+            layout.addWidget(header)
+
         if frame.attachment_error is not None or attached:
             message = (
                 f"Attached FITS mask could not be displayed. {frame.attachment_error}"
@@ -271,7 +308,7 @@ class MaskEditor(QDialog):
         self.reset_button = QPushButton("Reset Edits")
         self.reset_button.setProperty("subtle", True)
         self.reset_button.setAutoDefault(False)
-        self.reset_button.setToolTip("Discard unsaved brush strokes in this dialog.")
+        self.reset_button.setToolTip("Discard unsaved brush strokes in this session.")
         self.reset_button.clicked.connect(self.canvas.reset_edits)
         controls.addWidget(self.reset_button)
         self.grow_sky_button = QPushButton("Grow Sky")
@@ -289,19 +326,24 @@ class MaskEditor(QDialog):
             button.clicked.connect(partial(self.canvas.grow, label))
             controls.addWidget(button)
         layout.addWidget(toolbar)
+
         self.guidance = QLabel("Select the sky. The remaining valid area becomes foreground.")
         self.guidance.setProperty("muted", True)
         self.guidance.setWordWrap(True)
         layout.addWidget(self.guidance)
         layout.addWidget(self.canvas, 1)
 
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(8)
         width, height = frame.image.size
         legend = QLabel(
             '<span style="color: #40b7e7">■</span> Sky &nbsp; '
             '<span style="color: #f6a143">■</span> Outside sky'
             f" &nbsp;&nbsp; {width} × {height} mask cells"
         )
-        layout.addWidget(legend)
+        footer.addWidget(legend, 1)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -312,14 +354,29 @@ class MaskEditor(QDialog):
         apply.setProperty("primary", True)
         buttons.accepted.connect(self._apply)
         buttons.rejected.connect(self.reject)
+        self.remove_button: QPushButton | None = None
         if frame.saved is not None or attached:
             remove = buttons.addButton("Remove Mask", QDialogButtonBox.ButtonRole.ResetRole)
             remove.clicked.connect(self._remove)
-        layout.addWidget(buttons)
+            self.remove_button = remove
+        footer.addWidget(buttons)
+        layout.addLayout(footer)
+
+        if inline:
+            esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+            esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            esc.activated.connect(self.reject)
+
         self.canvas.edited.connect(self._update_actions)
         if proposed:
             self._use_proposal()
         self._update_actions()
+
+    def windowTitle(self) -> str:  # noqa: N802 - mirrors QDialog API for uniform callers
+        return self.title_text
+
+    def reject(self) -> None:
+        self.cancelled.emit()
 
     def _tool_changed(self, index: int) -> None:
         self.canvas.tool = _TOOLS[index]
@@ -366,8 +423,46 @@ class MaskEditor(QDialog):
         else:
             labels = np.where(self.canvas.grid == SKY, SKY, FOREGROUND).astype(np.uint8)
             self.result_mask = SourceMask(self.canvas.source_size, labels.tobytes())
-        self.accept()
+        self.applied.emit()
 
     def _remove(self) -> None:
         self.result_mask = None
+        self.applied.emit()
+
+
+class MaskEditor(QDialog):
+    """Standalone modal wrapper around MaskEditorView."""
+
+    def __init__(
+        self, name: str, frame: MaskEditorFrame, *, proposed: bool, attached: bool, parent: QWidget
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Sky mask — {name}")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+        work = parent.screen().availableGeometry()
+        self.resize(min(1440, round(work.width() * 0.9)), min(960, round(work.height() * 0.88)))
+        self.view = MaskEditorView(name, frame, proposed=proposed, attached=attached, inline=False, parent=self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.view)
+
+        self.canvas = self.view.canvas
+        self.auto_button = self.view.auto_button
+        self.tool = self.view.tool
+        self.radius = self.view.radius
+        self.undo_action = self.view.undo_action
+        self.redo_action = self.view.redo_action
+        self.reset_button = self.view.reset_button
+        self.grow_sky_button = self.view.grow_sky_button
+        self.grow_ground_button = self.view.grow_ground_button
+        self.guidance = self.view.guidance
+        self.apply_button = self.view.apply_button
+        self.view.applied.connect(self._on_applied)
+        self.view.cancelled.connect(self.reject)
+
+    @property
+    def result_mask(self) -> SourceMask | None:
+        return self.view.result_mask
+
+    def _on_applied(self) -> None:
         self.accept()

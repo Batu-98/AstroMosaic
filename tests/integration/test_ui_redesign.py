@@ -112,13 +112,35 @@ def test_empty_state_stepper_and_preview_inspector(
         assert not window.empty_card.isVisible()
         assert "1 panel" in window._sidebar_summary.panels_label.text()
 
-        # Preview inspector shows summary badges and instant pending feedback on change
+        # Preview inspector shows summary badges, visual projection cards, and histogram
         window.navigation.setCurrentRow(1)
         assert window.preview_settings.projection_section.summary_badge.text() == "TAN"
-        window.preview_settings.projection.setCurrentIndex(
-            window.preview_settings.projection.findData("CAR")
-        )
+        window.preview_settings.projection_cards._picked("CAR")
+        assert window.project.render.projection == "CAR"
         assert window.preview_settings.projection_section.summary_badge.text() == "CAR"
+        assert window.preview_settings.display_section.isVisibleTo(window.preview_settings)
+        assert window.viewport.floating_bar.isVisibleTo(window.viewport)
+        assert not window.viewport._display_bar.isVisibleTo(window.viewport)
+
+        # Overlays popover stays synced with overlay checkboxes
+        window.viewport.grid_box.setChecked(True)
+        grid_action = next(
+            a for a in window.viewport.overlays_menu.actions() if a.text() == "Grid"
+        )
+        assert grid_action.isChecked()
+        grid_action.setChecked(False)
+        assert not window.viewport.grid_box.isChecked()
+
+        # Inline Panel Inspector edits panel weight directly without opening a modal
+        window.navigation.setCurrentRow(0)
+        window.panels.selectRow(0)
+        app.processEvents()
+        assert window.panel_inspector.isVisible()
+        window.panel_inspector.weight_box.setValue(2.5)
+        window.panel_inspector._commit_weight()
+        assert window.project.panels[0].weight == 2.5
+        window.undo_action.trigger()
+        assert window.project.panels[0].weight == 1.0
 
         # Dialogs use progressive disclosure for advanced sections
         mosaic_dialog = ProjectSettings(window.project, window)
@@ -139,3 +161,40 @@ def test_empty_state_stepper_and_preview_inspector(
         window.close()
         window.deleteLater()
         app.processEvents()
+
+
+def test_studio_widgets_icons_histogram_and_export_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _app(monkeypatch)
+    from astromosaic.display import DisplayFrame
+    from astromosaic.ui.export_review import TIFF, ExportDescription, ExportReview
+    from astromosaic.ui.icons import ui_icon
+    from astromosaic.ui.widgets import StretchHistogram, ToggleSwitch
+
+    assert not ui_icon("align").isNull()
+    assert not ui_icon("brand").isNull()
+
+    toggle = ToggleSwitch("Auto Frame")
+    toggle.setChecked(True)
+    assert toggle.isChecked()
+    toggle.deleteLater()
+
+    rgba = np.full((16, 24, 4), 0.35, dtype=np.float32)
+    rgba[..., 3] = 1.0
+    frame = DisplayFrame((24, 16), rgba, True)
+    hist = StretchHistogram()
+    hist.set_frame(frame)
+    assert hist._has_data
+    hist.set_frame(None)
+    assert not hist._has_data
+    hist.deleteLater()
+
+    desc = ExportDescription((("Intent", "sRGB photo"),), (TIFF,), True, False, layer="sky")
+    dialog = ExportReview(desc, preview_frame=frame)
+    try:
+        assert dialog.output == TIFF
+        assert len(dialog._format_buttons) == 1
+        assert dialog._format_buttons[0].isChecked()
+    finally:
+        dialog.deleteLater()
