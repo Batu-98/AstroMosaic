@@ -680,6 +680,7 @@ class ProjectWindow(QMainWindow):
         role_menu.addSeparator()
         self.automatic_role_action = role_menu.addAction("Automatic", self._set_automatic_role)
         self.automatic_role_action.setToolTip("Let ground detection choose the role.")
+        self._panel_context_menu.addAction(self.control_points_action)
         self._panel_context_menu.addSeparator()
         self._context_panel_settings = self._panel_context_menu.addAction(
             self.panel_button.text(), self._panel_settings

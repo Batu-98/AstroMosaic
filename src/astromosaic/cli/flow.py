@@ -45,6 +45,7 @@ def run_flow(
     from astromosaic.pipeline.alignment import AlignOptions, align_project
     from astromosaic.pipeline.sky_ground import (
         apply_mask_estimates,
+        detect_workflow,
         estimate_panel_masks,
         needs_estimate,
     )
@@ -71,7 +72,21 @@ def run_flow(
     steps: list[dict[str, object]] = []
     lines: list[str] = []
 
-    if project.workflow == "sky-ground":
+    if project.workflow == "simple":
+        indices = [i for i, panel in enumerate(project.panels) if needs_estimate(panel)]
+        if indices:
+            estimates, problems = estimate_panel_masks(project, indices, context)
+            if not estimates:
+                raise ValueError("No panel could be read. " + " ".join(problems))
+            project = apply_mask_estimates(project, estimates)
+            detected = detect_workflow(project)
+            if detected != project.workflow:
+                project = replace(project, workflow=detected)
+                message = f"Mode: {detected}."
+                lines.append(message)
+                steps.append({"step": "mode", "workflow": detected, "message": message})
+
+    elif project.workflow == "sky-ground":
         indices = [i for i, panel in enumerate(project.panels) if needs_estimate(panel)]
         if indices:
             estimates, problems = estimate_panel_masks(project, indices, context)

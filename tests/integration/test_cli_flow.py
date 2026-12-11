@@ -34,7 +34,9 @@ from astromosaic.storage.project import (
     Layer,
     MosaicProject,
     PanelSolveOutcome,
+    ProjectPanel,
     load_project,
+    save_project,
 )
 
 
@@ -821,3 +823,89 @@ def test_mosaic_flow_keeps_fixed_grid(tmp_path: Path, monkeypatch: pytest.Monkey
     assert exported_projects[0].render.center == (180.0, 0.0)
     assert exported_projects[0].render.scale_arcsec == 3.6
     assert exported_projects[0].render.size == (32, 32)
+
+
+def test_flow_detects_sky_ground_mode_from_mask_estimates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    p1 = _write_fits(tmp_path / "p1.fits", wcs=True)
+    p2 = _write_fits(tmp_path / "p2.fits", wcs=True)
+    project_path = tmp_path / "auto.astromosaic"
+    output = tmp_path / "out.tif"
+    save_project(
+        project_path,
+        MosaicProject(
+            (ProjectPanel(FileReference.capture(p1)), ProjectPanel(FileReference.capture(p2))),
+            auto_frame_preview=True,
+        ),
+    )
+    assert load_project(project_path).workflow == "simple"
+
+    calls: list[str] = []
+    mask = SourceMask((16, 16), bytes([SKY] * 128 + [FOREGROUND] * 128))
+
+    def fake_masks(
+        project: MosaicProject,
+        indices: Iterable[int],
+        context: JobContext,
+        on_thumbnail: Callable[[int, Tile], None] | None = None,
+    ) -> tuple[dict[int, MaskEstimate], tuple[str, ...]]:
+        calls.append("masks")
+        return {
+            0: MaskEstimate("mixed", mask, "auto", 0.0),
+            1: MaskEstimate("sky-only", None, "auto", 0.0),
+        }, ()
+
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+        *,
+        links_only: bool = False,
+    ) -> SimpleNamespace:
+        calls.append("align")
+        return SimpleNamespace(
+            solution=_dummy_alignment(project),
+            summary=lambda: "Placed 2 of 2 panel(s).",
+        )
+
+    def fake_ground(
+        project: MosaicProject,
+        budget: int,
+        context: JobContext,
+    ) -> SimpleNamespace:
+        calls.append("ground")
+        return SimpleNamespace(solution=_dummy_ground_solution(project, placed=True), report={})
+
+    def fake_export_comp(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        *,
+        tone: PhotoTone | None,
+        layer: Layer = "composition",
+        alpha_destination: Path | None = None,
+    ) -> None:
+        calls.append("export-composition")
+        assert layer == "composition"
+        destination.write_bytes(b"tiff")
+
+    _checked_stub(monkeypatch, "astromosaic.pipeline.sky_ground.estimate_panel_masks", fake_masks)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.pipeline.ground_align.align_ground", fake_ground)
+    _checked_stub(
+        monkeypatch,
+        "astromosaic.storage.project.render_project_composition_photo",
+        fake_export_comp,
+    )
+
+    status = main(["mosaic", str(project_path), "-o", str(output), "--json"])
+
+    assert status == 0
+    assert calls == ["masks", "align", "ground", "export-composition"]
+    payload = json.loads(capsys.readouterr().out)
+    assert [step["step"] for step in payload["steps"]] == ["mode", "align", "export"]
+    assert payload["steps"][0]["workflow"] == "sky-ground"
+    flow_project = load_project(tmp_path / "auto.flow.astromosaic")
+    assert flow_project.workflow == "sky-ground"

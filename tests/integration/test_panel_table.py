@@ -308,3 +308,39 @@ def test_panel_grid_edits_and_appearance(
     finally:
         window._saved = window.project
         window.close()
+
+
+def test_solve_failed_status_tooltip_shows_detail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.storage.project import PanelSolveOutcome
+    from astromosaic.ui.panel_table import PanelTable, panel_row
+
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance()
+    if not isinstance(app, QApplication):
+        app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+
+    source = tmp_path / "failed.fits"
+    fits.writeto(source, np.ones((8, 12), dtype=np.float32))
+    panel = ProjectPanel(FileReference.capture(source))
+    outcome = PanelSolveOutcome(0, status="failed", error="No stars found in image.")
+    failed_row = panel_row(panel, None, outcome, None, status="Solve failed")
+    waiting_row = panel_row(panel, None, None, None, status="Waiting to solve")
+
+    table = PanelTable()
+    try:
+        table.properties.refresh([failed_row, waiting_row])
+        failed_tooltip = table.cell(0, "Status").data(Qt.ItemDataRole.ToolTipRole)
+        assert isinstance(failed_tooltip, str)
+        assert "No stars found in image." in failed_tooltip
+        assert failed_tooltip == failed_row.detail
+        assert table.cell(1, "Status").data(Qt.ItemDataRole.ToolTipRole) == "Waiting to solve"
+    finally:
+        table.deleteLater()

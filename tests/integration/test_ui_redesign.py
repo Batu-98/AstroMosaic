@@ -295,3 +295,25 @@ def test_panel_inspector_invalid_focal_does_not_emit_and_restores(
             assert inspector.focal_edit.toolTip()
     finally:
         inspector.deleteLater()
+
+
+def test_panel_context_menu_includes_control_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _app(monkeypatch)
+    from PySide6.QtCore import QSettings
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    prefs = QSettings(str(tmp_path / "workspace.ini"), QSettings.Format.IniFormat)
+    window = ProjectWindow(use_gpu=False, preferences=prefs)
+    try:
+        actions = window._panel_context_menu.actions()
+        assert window.control_points_action in actions
+        cp_index = actions.index(window.control_points_action)
+        role_index = next(i for i, action in enumerate(actions) if action.text() == "Role")
+        assert cp_index == role_index + 1
+        assert actions[cp_index + 1].isSeparator()
+    finally:
+        window.close()
+        window.deleteLater()

@@ -368,7 +368,9 @@ class PanelTableModel(QAbstractTableModel):
                 return format_decimal(value, self._view.locale(), 9)
             return "—" if value is None else str(value)
         if role == _Role.ToolTipRole:
-            if key in ("Panel", "WCS", "Link", "Solve result"):
+            if key in ("Panel", "WCS", "Link", "Solve result") or (
+                key == "Status" and value == "Solve failed"
+            ):
                 return row.detail
             if key in (_PIXEL_SIZE, _FOCAL_LENGTH, "Band"):
                 optics = row.panel.optics
