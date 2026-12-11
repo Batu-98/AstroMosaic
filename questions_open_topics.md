@@ -14,6 +14,17 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-065 - Smart App Control blocks the unsigned Windows launchers
+
+- **Status / priority:** Open / P1
+- **Opened / updated:** 2026-12-11 / 2026-12-11
+- **Affected phase:** Windows distribution of release 0.1.0 and later ([clean-machine procedure](docs/phase-3f.md#clean-machine-procedure)); related to [Q-005](#q-005---application-licensing-and-distribution-model).
+- **Impact and evidence:** The 2026-12-11 recheck of the published `v0.1.0` ZIPs in Windows Sandbox (build 26100.10248, `VerifiedAndReputablePolicyState` = 1) could not start `astromosaic-cli.exe`, `AstroMosaic.exe` or the desktop probe: Code Integrity events 3033 and 3077 under policy `{0283ac0f-fff1-49ae-ada1-8a933130cad6}` with event 3118 "Smart App Control Block Details". The block held with networking on and off and with the GPU passed through or not. Users on a fresh Windows 11 with Smart App Control on cannot run 0.1.0 at all, and Smart App Control has no per-app override. [Recheck result](docs/phase-3f.md#010-published-release-recheck-2026-12-11-blocked-by-smart-app-control)
+- **Current assumption:** Smart App Control allows a file that is signed with a trusted code-signing certificate or has cloud reputation; an unsigned PyInstaller launcher with its unsigned `_internal` DLLs has neither.
+- **Recommended fix:** Sign the Windows launchers and the bundled unsigned binaries through SignPath Foundation (free code signing for open-source projects) or Azure Trusted Signing if the owner is eligible. Until signed builds ship, state in the release notes and the user guide that Smart App Control blocks the unsigned builds.
+- **Next action / responsibility:** Owner: apply for one of the signing services. Lead: the Smart App Control note is in the user guide (2026-12-11); add it to the release notes. A rerun with Smart App Control off was tried on 2026-12-11 and was not possible: the Windows Security app does not open inside the sandbox, and the scripted change was not run. Rerun the clean-machine check on the first signed build, with vGPU disabled to cover the software OpenGL path.
+- **Closure condition:** Signed launchers start in a sandbox with Smart App Control on, or the owner accepts the documented limitation and the check passes with Smart App Control off.
+
 ### Q-059 - S1 roles/masks review findings (code quality)
 
 - **Status / priority:** Open / P2
