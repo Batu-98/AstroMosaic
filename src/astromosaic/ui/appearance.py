@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt
-from PySide6.QtGui import QActionGroup, QColor, QFontDatabase, QPalette
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication, QBoxLayout, QHBoxLayout, QMenu, QWidget
 from shiboken6 import isValid
 
@@ -657,6 +657,18 @@ _STYLE = """
     QSplitter::handle {
         background: BORDER;
     }
+    QMainWindow::separator {
+        background: BORDER;
+        width: 4px;
+        height: 4px;
+    }
+    QMainWindow::separator:hover {
+        background: ACCENT;
+    }
+    QDockWidget#workspaceHeaderDock,
+    QDockWidget#panelInspectorDock {
+        border: none;
+    }
 """
 
 
@@ -801,18 +813,20 @@ def apply_theme(name: str) -> None:
 
 def add_theme_menu(
     view: QMenu, settings: QSettings, *, on_changed: Callable[[], None] | None = None
-) -> None:
+) -> dict[str, QAction]:
     name = settings.value("appearance/theme", "Dark")
     if name not in ("Dark", "Light"):
         name = "Dark"
     apply_theme(name)
     menu = view.addMenu("Theme")
     group = QActionGroup(menu)
+    actions: dict[str, QAction] = {}
     for option in ("Dark", "Light"):
         action = menu.addAction(option)
         group.addAction(action)
         action.setCheckable(True)
         action.setChecked(option == name)
+        actions[option] = action
 
     def select(option: str) -> None:
         apply_theme(option)
@@ -821,3 +835,4 @@ def add_theme_menu(
             on_changed()
 
     group.triggered.connect(lambda action: select(action.text()))
+    return actions

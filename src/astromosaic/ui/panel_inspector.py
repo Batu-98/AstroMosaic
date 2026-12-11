@@ -53,8 +53,8 @@ class PanelInspector(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("panelInspector")
-        self.setMinimumWidth(276)
-        self.setMaximumWidth(332)
+        self.setMinimumWidth(264)
+        self.setMaximumWidth(540)
         self._index: int = -1
         self._panel: ProjectPanel | None = None
         self._info: PanelInspection | None = None

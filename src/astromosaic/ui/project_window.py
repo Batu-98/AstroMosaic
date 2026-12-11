@@ -157,6 +157,7 @@ from astromosaic.ui.widgets import (
     EmptyProjectCard,
     SidebarSummary,
     StepState,
+    ThemeSwitch,
     ToggleSwitch,
     WorkflowStepper,
 )
@@ -369,7 +370,9 @@ class ProjectWindow(QMainWindow):
         self.live_preview_action.toggled.connect(
             lambda enabled: self._preferences.setValue("view/liveSkyPreview", enabled)
         )
-        add_theme_menu(view_menu, self._preferences, on_changed=self._refresh_theme_icons)
+        self._theme_actions = add_theme_menu(
+            view_menu, self._preferences, on_changed=self._refresh_theme_icons
+        )
         self.focus_mode_action = view_menu.addAction("Preview Focus Mode")
         self.focus_mode_action.setCheckable(True)
         self.focus_mode_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
@@ -426,8 +429,18 @@ class ProjectWindow(QMainWindow):
         layout.setContentsMargins(10, 6, 10, 6)
         layout.setSpacing(6)
 
-        # Single horizontal top workspace header bar (reclaims full window width!)
-        self._header_bar = QFrame(body)
+        # Full-width top workspace header dock so RightDockWidgetArea starts cleanly below it
+        self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.TopDockWidgetArea)
+        self.setCorner(Qt.Corner.TopRightCorner, Qt.DockWidgetArea.TopDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+
+        header_container = QWidget(self)
+        header_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        header_outer = QVBoxLayout(header_container)
+        header_outer.setContentsMargins(10, 6, 10, 0)
+        header_outer.setSpacing(0)
+
+        self._header_bar = QFrame(header_container)
         self._header_bar.setObjectName("workspaceHeader")
         header_row = QHBoxLayout(self._header_bar)
         header_row.setContentsMargins(10, 4, 10, 4)
@@ -450,7 +463,21 @@ class ProjectWindow(QMainWindow):
 
         self._sidebar_summary = SidebarSummary(self._header_bar)
         header_row.addWidget(self._sidebar_summary)
-        layout.addWidget(self._header_bar)
+
+        self.theme_switch = ThemeSwitch(self._header_bar)
+        with QSignalBlocker(self.theme_switch):
+            self.theme_switch.setChecked(self._theme_actions["Dark"].isChecked())
+        self.theme_switch.toggled.connect(self._on_theme_switch_toggled)
+        header_row.addWidget(self.theme_switch)
+
+        header_outer.addWidget(self._header_bar)
+        self._header_dock = QDockWidget(self)
+        self._header_dock.setObjectName("workspaceHeaderDock")
+        self._header_dock.setTitleBarWidget(QWidget(self._header_dock))
+        self._header_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+        self._header_dock.setAllowedAreas(Qt.DockWidgetArea.TopDockWidgetArea)
+        self._header_dock.setWidget(header_container)
+        self.addDockWidget(Qt.DockWidgetArea.TopDockWidgetArea, self._header_dock)
 
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
@@ -691,25 +718,36 @@ class ProjectWindow(QMainWindow):
         self._mask_previews: dict[tuple[Path, SourceFingerprint, str], tuple[bytes, int, int]] = {}
         controls.addWidget(self.mode_banner)
 
-        panels_body = QHBoxLayout()
-        panels_body.setContentsMargins(0, 0, 0, 0)
-        panels_body.setSpacing(8)
         self.panel_content = QStackedWidget()
         self.panel_content.addWidget(self.panels)
         self.panel_content.addWidget(self.recent_list)
-        panels_body.addWidget(self.panel_content, 1)
+        controls.addWidget(self.panel_content, 1)
+        self.pages.addWidget(self._editor)
 
-        self.panel_inspector = PanelInspector(self._preferences, self._editor)
+        # Full-height resizable right dock for Panel Inspector (extends beside Command Panel)
+        inspector_container = QWidget(self)
+        inspector_outer = QVBoxLayout(inspector_container)
+        inspector_outer.setContentsMargins(0, 6, 10, 6)
+        inspector_outer.setSpacing(0)
+        self.panel_inspector = PanelInspector(self._preferences, inspector_container)
         self.panel_inspector.panel_edited.connect(self._update_panel)
         self.panel_inspector.role_selected.connect(self._set_role)
         self.panel_inspector.edit_mask_requested.connect(self._edit_mask)
         self.panel_inspector.control_points_requested.connect(self._edit_control_points)
         self.panel_inspector.solve_info_requested.connect(self._complete_solve_info)
         self.panel_inspector.full_settings_requested.connect(self._panel_settings)
+        inspector_outer.addWidget(self.panel_inspector, 1)
+
+        self.panel_inspector_dock = QDockWidget("Panel Inspector", self)
+        self.panel_inspector_dock.setObjectName("panelInspectorDock")
+        self.panel_inspector_dock.setTitleBarWidget(QWidget(self.panel_inspector_dock))
+        self.panel_inspector_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+        self.panel_inspector_dock.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea)
+        self.panel_inspector_dock.setWidget(inspector_container)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel_inspector_dock)
+        self.panel_inspector_dock.hide()
         self.panel_inspector.hide()
-        panels_body.addWidget(self.panel_inspector)
-        controls.addLayout(panels_body, 1)
-        self.pages.addWidget(self._editor)
+        self.pages.currentChanged.connect(lambda _index: self._sync_panel_inspector_visibility())
 
         # Preview page: ultra-clean top bar, edge-to-edge canvas with floating tools, right inspector
         preview = QWidget()
@@ -1673,8 +1711,16 @@ class ProjectWindow(QMainWindow):
         self._sync_panel_inspector_visibility()
 
     def _sync_panel_inspector_visibility(self) -> None:
-        show = bool(self.project.panels) and self.panel_inspector_toggle.isChecked()
+        show = (
+            self.pages.currentIndex() == _PANELS
+            and bool(self.project.panels)
+            and self.panel_inspector_toggle.isChecked()
+        )
+        was_hidden = self.panel_inspector_dock.isHidden()
         self.panel_inspector.setVisible(show)
+        self.panel_inspector_dock.setVisible(show)
+        if show and was_hidden:
+            self.resizeDocks([self.panel_inspector_dock], [312], Qt.Orientation.Horizontal)
 
     def _sync_panel_inspector(
         self,
@@ -3503,6 +3549,7 @@ class ProjectWindow(QMainWindow):
             or (focused is not None and self.command_dock.isAncestorOf(focused))
         )
         self.exit_focus_button.setVisible(active)
+        self._header_dock.setVisible(not active)
         self._header_bar.setVisible(not active)
         self._sync_preview_settings_visibility()
         self._sync_command_display()
@@ -4052,7 +4099,16 @@ class ProjectWindow(QMainWindow):
         if self._last_export_path is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._last_export_path.parent)))
 
+    @Slot(bool)
+    def _on_theme_switch_toggled(self, dark: bool) -> None:
+        target = self._theme_actions["Dark" if dark else "Light"]
+        if not target.isChecked():
+            target.trigger()
+
     def _refresh_theme_icons(self) -> None:
+        with QSignalBlocker(self.theme_switch):
+            self.theme_switch.setChecked(self._theme_actions["Dark"].isChecked())
+        self.theme_switch.update()
         self.navigation.refresh_icons()
         self.viewport.refresh_icons()
         self.preview_settings.refresh_icons()

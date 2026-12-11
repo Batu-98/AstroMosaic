@@ -85,8 +85,9 @@ def test_empty_state_stepper_and_preview_inspector(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app(monkeypatch)
-    from PySide6.QtCore import QSettings
+    from PySide6.QtCore import QSettings, Qt
 
+    from astromosaic.ui.appearance import theme_tokens
     from astromosaic.ui.project_settings import PanelSettings, ProjectSettings
     from astromosaic.ui.project_window import ProjectWindow
 
@@ -139,16 +140,42 @@ def test_empty_state_stepper_and_preview_inspector(
         grid_action.setChecked(False)
         assert not window.viewport.grid_box.isChecked()
 
-        # Inline Panel Inspector edits panel weight directly without opening a modal
+        # Inline Panel Inspector sits in a full-height right dock beside Command Panel
         window.navigation.setCurrentRow(0)
         window.panels.selectRow(0)
         app.processEvents()
+        assert window.dockWidgetArea(window.panel_inspector_dock) == (
+            Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        assert window.corner(Qt.Corner.BottomRightCorner) == Qt.DockWidgetArea.RightDockWidgetArea
+        assert window.panel_inspector_dock.isVisible()
         assert window.panel_inspector.isVisible()
         window.panel_inspector.weight_box.setValue(2.5)
         window.panel_inspector._commit_weight()
         assert window.project.panels[0].weight == 2.5
         window.undo_action.trigger()
         assert window.project.panels[0].weight == 1.0
+
+        # Switching to Preview hides the Panels right dock automatically
+        window.navigation.setCurrentRow(1)
+        app.processEvents()
+        assert not window.panel_inspector_dock.isVisible()
+        window.navigation.setCurrentRow(0)
+        app.processEvents()
+        assert window.panel_inspector_dock.isVisible()
+
+        # Top-right theme switch toggles Dark <-> Light and syncs with QSettings & menu
+        assert window.theme_switch.isChecked()
+        window.theme_switch.click()
+        app.processEvents()
+        assert not window.theme_switch.isChecked()
+        assert prefs.value("appearance/theme") == "Light"
+        assert not theme_tokens().dark
+        window.theme_switch.click()
+        app.processEvents()
+        assert window.theme_switch.isChecked()
+        assert prefs.value("appearance/theme") == "Dark"
+        assert theme_tokens().dark
 
         # Dialogs use progressive disclosure for advanced sections
         mosaic_dialog = ProjectSettings(window.project, window)

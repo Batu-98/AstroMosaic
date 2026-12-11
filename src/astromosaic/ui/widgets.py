@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import cos, pi, sin
 from typing import Literal
 
 import numpy as np
@@ -16,6 +17,7 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QCheckBox,
     QFrame,
     QGridLayout,
@@ -114,6 +116,93 @@ class ToggleSwitch(QCheckBox):
                     text_rect,
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                     self.text(),
+                )
+        finally:
+            painter.end()
+
+
+class ThemeSwitch(QAbstractButton):
+    """Compact Dark / Light theme pill switch with moon and sun glyphs for the top header bar."""
+
+    _W = 50
+    _H = 26
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("themeSwitch")
+        self.setCheckable(True)
+        self.setChecked(True)  # True = Dark, False = Light
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setAccessibleName("Dark theme")
+        self._sync_tooltip()
+        self.toggled.connect(lambda _checked: self._sync_tooltip())
+
+    def _sync_tooltip(self) -> None:
+        self.setToolTip(
+            "Switch to Light theme" if self.isChecked() else "Switch to Dark theme"
+        )
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._W, self._H)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        del event
+        tokens = theme_tokens()
+        dark = self.isChecked()
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            track = QRectF(1.0, 1.0, self._W - 2.0, self._H - 2.0)
+            radius = track.height() / 2.0
+
+            border = QColor(tokens.accent if self.underMouse() else tokens.border_strong)
+            painter.setPen(QPen(border, 1.15))
+            painter.setBrush(QColor(tokens.base))
+            painter.drawRoundedRect(track, radius, radius)
+
+            if self.hasFocus():
+                painter.setPen(QPen(QColor(tokens.link), 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(track.adjusted(-0.5, -0.5, 0.5, 0.5), radius + 0.5, radius + 0.5)
+
+            # Sliding circular thumb under the active icon (left = Dark moon, right = Light sun)
+            margin = 3.0
+            diameter = track.height() - 2 * margin
+            knob_x = track.left() + margin if dark else track.right() - margin - diameter
+            knob_rect = QRectF(knob_x, track.top() + margin, diameter, diameter)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(tokens.accent))
+            painter.drawEllipse(knob_rect)
+
+            # Moon icon (left slot)
+            moon_cx = track.left() + margin + diameter / 2.0
+            moon_cy = track.center().y()
+            moon_color = QColor(tokens.accent_text if dark else tokens.text_muted)
+            moon_path = QPainterPath()
+            moon_path.addEllipse(QPointF(moon_cx, moon_cy), 4.8, 4.8)
+            cut = QPainterPath()
+            cut.addEllipse(QPointF(moon_cx + 2.3, moon_cy - 1.4), 4.0, 4.0)
+            painter.setBrush(moon_color)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPath(moon_path.subtracted(cut))
+
+            # Sun icon (right slot)
+            sun_cx = track.right() - margin - diameter / 2.0
+            sun_cy = track.center().y()
+            sun_color = QColor(tokens.accent_text if not dark else tokens.text_muted)
+            painter.setBrush(sun_color)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(sun_cx, sun_cy), 2.7, 2.7)
+            painter.setPen(QPen(sun_color, 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for idx in range(8):
+                angle = idx * pi / 4.0
+                painter.drawLine(
+                    QPointF(sun_cx + cos(angle) * 4.1, sun_cy + sin(angle) * 4.1),
+                    QPointF(sun_cx + cos(angle) * 5.6, sun_cy + sin(angle) * 5.6),
                 )
         finally:
             painter.end()
