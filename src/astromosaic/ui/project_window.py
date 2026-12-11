@@ -11,7 +11,7 @@ from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -104,7 +104,7 @@ from astromosaic.storage.project import (
     load_project,
     save_project,
 )
-from astromosaic.ui.appearance import ResponsiveRow, add_theme_menu
+from astromosaic.ui.appearance import ResponsiveRow, add_theme_menu, theme_tokens
 from astromosaic.ui.command_panel import CommandPanel
 from astromosaic.ui.control_points_dialog import (
     ControlPointsView,
@@ -221,7 +221,9 @@ class _WorkspaceNavigation(QListWidget):
         self.setAccessibleName("Workspace views")
         self.setFlow(QListView.Flow.LeftToRight)
         self.setWrapping(False)
+        self.setAutoScroll(False)
         self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setHorizontalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.addItems(["Panels", "Preview"])
         self.item(0).setIcon(ui_icon("panels", size=14))
         self.item(1).setIcon(ui_icon("preview", size=14))
@@ -247,14 +249,15 @@ class _WorkspaceNavigation(QListWidget):
         super().keyPressEvent(event)
 
     def sizeHint(self) -> QSize:
-        metrics = self.fontMetrics()
-        width = (
-            metrics.horizontalAdvance("Panels")
-            + metrics.horizontalAdvance("Preview")
-            + 96
-        )
-        height = max(30, metrics.height() + 14)
-        return QSize(width, height)
+        width = 0
+        height = max(30, self.fontMetrics().height() + 14)
+        for row in range(self.count()):
+            hint = self.sizeHintForIndex(self.model().index(row, 0))
+            width += max(hint.width(), self.fontMetrics().horizontalAdvance(self.item(row).text()) + 48)
+            height = max(height, hint.height() + 6)
+        margins = self.contentsMargins()
+        frame = 2 * self.frameWidth() + margins.left() + margins.right() + 2
+        return QSize(width + frame, height + 2 * self.frameWidth())
 
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
@@ -439,10 +442,11 @@ class ProjectWindow(QMainWindow):
 
         self.navigation = _WorkspaceNavigation()
         header_row.addWidget(self.navigation)
-        header_row.addSpacing(4)
+        header_row.addStretch(1)
 
         self._stepper = WorkflowStepper(self._header_bar)
-        header_row.addWidget(self._stepper, 1)
+        header_row.addWidget(self._stepper)
+        header_row.addStretch(1)
 
         self._sidebar_summary = SidebarSummary(self._header_bar)
         header_row.addWidget(self._sidebar_summary)
@@ -498,6 +502,7 @@ class ProjectWindow(QMainWindow):
         self.align_button.setToolTip(_ALIGN_TOOLTIP)
         self.align_button.clicked.connect(self._align_sky)
         main_panel_row.addWidget(self.align_button)
+        main_panel_row.addStretch(1)
 
         buttons.addStretch()
         mode_label = QLabel("Mode")
@@ -926,7 +931,8 @@ class ProjectWindow(QMainWindow):
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
         self.progress.setMinimumHeight(24)
-        self.progress.setMinimumWidth(90)
+        self.progress.setMinimumWidth(110)
+        self.progress.setMaximumWidth(240)
         self.progress_percent = QLabel("0%")
         self.progress_percent.setObjectName("jobPercentage")
         self.progress_percent.setAlignment(
@@ -942,15 +948,18 @@ class ProjectWindow(QMainWindow):
 
         status_frame = QFrame(body)
         status_frame.setObjectName("statusBarFrame")
-        status_frame_layout = QVBoxLayout(status_frame)
-        status_frame_layout.setContentsMargins(10, 4, 10, 4)
-        status_frame_layout.setSpacing(0)
+        status_row = QHBoxLayout(status_frame)
+        status_row.setContentsMargins(10, 4, 10, 4)
+        status_row.setSpacing(8)
         self.status = QLabel("Add linear FITS, TIFF, or XISF panels to begin.")
         self.status.setAccessibleName("Workspace status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        status_row = QHBoxLayout()
-        status_row.setSpacing(8)
+        status_row.addWidget(self.status, 1)
+        status_row.addWidget(self.progress_elapsed)
+        status_row.addWidget(self.progress)
+        status_row.addWidget(self.progress_percent)
+        status_row.addWidget(self.cancel_button)
         self.open_export_folder_button = QPushButton("Open Folder")
         self.open_export_folder_button.setIcon(ui_icon("open", size=14))
         self.open_export_folder_button.setProperty("subtle", True)
@@ -964,12 +973,7 @@ class ProjectWindow(QMainWindow):
         self.command_toggle.setToolTip("Show or hide the built-in CLI command console (Ctrl+`).")
         self.command_toggle.clicked.connect(self._toggle_command_panel)
         status_row.addWidget(self.command_toggle)
-        status_row.addWidget(self.progress_elapsed)
-        status_row.addWidget(self.progress, 1)
-        status_row.addWidget(self.progress_percent)
-        status_row.addWidget(self.cancel_button)
         self._show_job_progress(False)
-        status_frame_layout.addWidget(ResponsiveRow(self.status, status_row))
         layout.addWidget(status_frame)
 
         # Preserve logical Tab chain: filter -> panel table -> console toggle -> panel inspector
@@ -1551,9 +1555,29 @@ class ProjectWindow(QMainWindow):
         self.viewport.set_empty_hint(hint)
         self._update_outlines()
 
+    def _sync_button_icon(self, button: QPushButton) -> None:
+        icon_map = {
+            self.add_button: "add",
+            self.align_button: "align",
+            self.preview_button: "refresh",
+            self.start_button: "export",
+        }
+        name = icon_map.get(button)
+        if name is None:
+            return
+        tokens = theme_tokens()
+        color = (
+            tokens.accent_text
+            if bool(button.property("primary")) and button.isEnabled()
+            else tokens.text
+        )
+        button.setIcon(ui_icon(name, color=color, size=14))
+
     def _set_primary_action(self, button: QPushButton | None) -> None:
         previous = self._primary_action
         if previous is button:
+            if button is not None:
+                self._sync_button_icon(button)
             return
         self._primary_action = button
         for action in (previous, button):
@@ -1561,6 +1585,7 @@ class ProjectWindow(QMainWindow):
                 action.setProperty("primary", action is button)
                 action.style().unpolish(action)
                 action.style().polish(action)
+                self._sync_button_icon(action)
                 action.update()
 
     @Slot()
@@ -3886,6 +3911,7 @@ class ProjectWindow(QMainWindow):
         alignment = self.project.current_alignment()
         aligned = alignment is not None and any(p.status != "unplaced" for p in alignment.panels)
 
+        align_state: Literal["neutral", "active", "done"] = "neutral"
         if count == 0:
             states: tuple[StepState, StepState, StepState] = ("active", "pending", "pending")
             hint = "Add panels or open a project to begin."
@@ -3902,6 +3928,7 @@ class ProjectWindow(QMainWindow):
             states = ("done", "active", "pending")
             hint = "Next: click Align to register panels."
             align_summary = "Ready to align"
+            align_state = "active"
         elif aligned or ready or has_frame:
             states = ("done", "done", "active")
             hint = (
@@ -3910,6 +3937,7 @@ class ProjectWindow(QMainWindow):
                 else "Next: open Preview to inspect and export."
             )
             align_summary = "Aligned" if aligned else "Ready to preview"
+            align_state = "done" if aligned else "active"
         else:
             states = ("active", "pending", "pending")
             hint = "Check panel links and masks."
@@ -3917,7 +3945,7 @@ class ProjectWindow(QMainWindow):
 
         self._stepper.set_states(states, hint, panel_count=count)
         self._sidebar_summary.update_summary(
-            mode=mode, panel_count=count, align_status=align_summary
+            mode=mode, panel_count=count, align_status=align_summary, align_state=align_state
         )
 
     def _refresh_solve_info_action(self, state: WorkflowState) -> None:
@@ -3940,6 +3968,7 @@ class ProjectWindow(QMainWindow):
         self.align_button.setDefault(highlight)
         self.align_button.setProperty("primary", highlight)
         self.align_button.setToolTip(_ALIGN_NEXT_TOOLTIP if highlight else _ALIGN_TOOLTIP)
+        self._sync_button_icon(self.align_button)
         if changed:
             self.align_button.style().unpolish(self.align_button)
             self.align_button.style().polish(self.align_button)
@@ -4029,14 +4058,14 @@ class ProjectWindow(QMainWindow):
         self.preview_settings.refresh_icons()
         self.panel_inspector.refresh_icons()
         self.open_button.setIcon(ui_icon("open", size=14))
-        self.add_button.setIcon(ui_icon("add", size=14))
-        self.align_button.setIcon(ui_icon("align", size=14))
+        self._sync_button_icon(self.add_button)
+        self._sync_button_icon(self.align_button)
         self.panel_button.setIcon(ui_icon("settings", size=14))
         self.panel_inspector_toggle.setIcon(ui_icon("inspector", size=14))
         self.edit_crop_button.setIcon(ui_icon("crop", size=14))
         self.settings_button.setIcon(ui_icon("settings", size=14))
-        self.preview_button.setIcon(ui_icon("refresh", size=14))
-        self.start_button.setIcon(ui_icon("export", size=14))
+        self._sync_button_icon(self.preview_button)
+        self._sync_button_icon(self.start_button)
         self.command_toggle.setIcon(ui_icon("terminal", size=14))
         self.open_export_folder_button.setIcon(ui_icon("open", size=14))
 

@@ -114,6 +114,14 @@ def test_empty_state_stepper_and_preview_inspector(
 
         # Preview inspector shows summary badges, visual projection cards, and histogram
         window.navigation.setCurrentRow(1)
+        app.processEvents()
+        # Both Panels and Preview tabs remain side-by-side without horizontal scrolling
+        assert window.navigation.horizontalScrollBar().maximum() == 0
+        assert window.navigation.visualItemRect(window.navigation.item(0)).left() >= 0
+        assert (
+            window.navigation.visualItemRect(window.navigation.item(1)).left()
+            >= window.navigation.visualItemRect(window.navigation.item(0)).right()
+        )
         assert window.preview_settings.projection_section.summary_badge.text() == "TAN"
         window.preview_settings.projection_cards._picked("CAR")
         assert window.project.render.projection == "CAR"

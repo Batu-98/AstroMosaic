@@ -152,8 +152,8 @@ class PreviewSettingsPanel(QFrame):
         self._projection_keeps_grid = True
         self._panini_kept: tuple[float, float] = (1.0, 1.0)
         self._viewport: SkyViewport | None = None
-        self.setMinimumWidth(264)
-        self.setMaximumWidth(326)
+        self.setMinimumWidth(276)
+        self.setMaximumWidth(336)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)

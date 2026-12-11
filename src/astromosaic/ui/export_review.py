@@ -28,6 +28,7 @@ from astromosaic.display import DEFAULT_MIDTONES, DisplayFrame, stretch_rgba
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import Layer, MosaicProject, inspect_project_export
+from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import ToggleSwitch
 
@@ -317,7 +318,7 @@ class ExportReview(QDialog):
         )
         self._export_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._export_button.setText("Export")
-        self._export_button.setIcon(ui_icon("export", size=14))
+        self._export_button.setIcon(ui_icon("export", color=theme_tokens().accent_text, size=14))
         self._export_button.setProperty("primary", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)

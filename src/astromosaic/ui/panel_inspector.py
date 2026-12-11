@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.core.masks import PanelRole
 from astromosaic.storage.project import PanelInspection, ProjectPanel
+from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import CollapsibleSection, ToggleSwitch
@@ -52,8 +53,8 @@ class PanelInspector(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("panelInspector")
-        self.setMinimumWidth(264)
-        self.setMaximumWidth(316)
+        self.setMinimumWidth(276)
+        self.setMaximumWidth(332)
         self._index: int = -1
         self._panel: ProjectPanel | None = None
         self._info: PanelInspection | None = None
@@ -245,7 +246,7 @@ class PanelInspector(QFrame):
         self.color_section.body_layout.addLayout(color_form)
         layout.addWidget(self.color_section)
 
-        self.more_settings_button = QPushButton("Attachments & Profile…", content)
+        self.more_settings_button = QPushButton("Attachments && Profile…", content)
         self.more_settings_button.setProperty("subtle", True)
         self.more_settings_button.setToolTip("Open full panel settings for ICC profiles and external WCS/FITS masks.")
         self.more_settings_button.clicked.connect(self.full_settings_requested)
@@ -257,9 +258,23 @@ class PanelInspector(QFrame):
 
         self.set_panel(-1, None, None)
 
+    def _sync_action_icons(self) -> None:
+        accent_ink = theme_tokens().accent_text
+        mask_color = (
+            accent_ink
+            if bool(self.mask_button.property("primary")) and self.mask_button.isEnabled()
+            else None
+        )
+        link_color = (
+            accent_ink
+            if bool(self.link_button.property("primary")) and self.link_button.isEnabled()
+            else None
+        )
+        self.mask_button.setIcon(ui_icon("mask", color=mask_color))
+        self.link_button.setIcon(ui_icon("points", color=link_color))
+
     def refresh_icons(self) -> None:
-        self.mask_button.setIcon(ui_icon("mask"))
-        self.link_button.setIcon(ui_icon("points"))
+        self._sync_action_icons()
 
     def set_panel(
         self,
@@ -332,6 +347,7 @@ class PanelInspector(QFrame):
         self.link_button.setProperty("primary", unlinked and source_ready and can_link)
         self.link_button.style().unpolish(self.link_button)
         self.link_button.style().polish(self.link_button)
+        self._sync_action_icons()
 
         self.optics_cta.setVisible(needs_optics)
 

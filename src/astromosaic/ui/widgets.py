@@ -130,8 +130,14 @@ class _ProjectionTile(QToolButton):
         self.setAccessibleName(f"{title} projection")
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumSize(54, 48)
+        self.setMinimumSize(50, 48)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        return QSize(56, 48)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(50, 48)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         del event
@@ -415,7 +421,7 @@ class CollapsibleSection(QFrame):
 
         self.toggle = QToolButton(self)
         self.toggle.setObjectName("collapsibleToggle")
-        self.toggle.setText(title)
+        self.toggle.setText(title.replace("&", "&&"))
         self.toggle.setCheckable(True)
         self.toggle.setAutoRaise(True)
         self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -475,9 +481,10 @@ class WorkflowStepper(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("Workflow steps")
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(6)
 
         self._steps: list[QLabel] = []
         titles = (
@@ -489,9 +496,11 @@ class WorkflowStepper(QWidget):
             if index > 0:
                 arrow = QLabel("›", self)
                 arrow.setProperty("muted", True)
+                arrow.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
                 layout.addWidget(arrow)
             pill = QLabel(label, self)
             pill.setProperty("stepState", "pending")
+            pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             pill.setToolTip(tip)
             layout.addWidget(pill)
             self._steps.append(pill)
@@ -609,11 +618,18 @@ class SidebarSummary(QWidget):
         layout.addWidget(self.panels_label)
 
         self.align_label = QLabel("", self)
-        self.align_label.setProperty("badgeState", "done")
+        self.align_label.setProperty("badge", True)
         self.align_label.setVisible(False)
         layout.addWidget(self.align_label)
 
-    def update_summary(self, *, mode: str, panel_count: int, align_status: str) -> None:
+    def update_summary(
+        self,
+        *,
+        mode: str,
+        panel_count: int,
+        align_status: str,
+        align_state: Literal["neutral", "active", "done"] = "neutral",
+    ) -> None:
         self.mode_badge.setText(mode)
         if panel_count == 0:
             self.panels_label.setText("No panels")
@@ -623,3 +639,10 @@ class SidebarSummary(QWidget):
             self.panels_label.setText(f"{panel_count} panels")
         self.align_label.setText(align_status)
         self.align_label.setVisible(bool(align_status))
+        if align_state == "neutral":
+            self.align_label.setProperty("badge", True)
+            self.align_label.setProperty("badgeState", None)
+        else:
+            self.align_label.setProperty("badge", False)
+            self.align_label.setProperty("badgeState", align_state)
+        _repolish(self.align_label)
