@@ -1,0 +1,78 @@
+name: Windows build
+
+# Builds the portable Windows desktop and CLI bundles from the locked
+# environment, runs the packaged CLI check and uploads the ZIPs. This is the
+# build that a code-signing service (Q-065) will sign.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/windows-build.yml"
+      - "pyproject.toml"
+      - "poetry.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Portable Windows bundles
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pipx install poetry
+      - run: poetry check --lock
+      - name: Sync the locked build environment
+        run: poetry sync --only main,build -E desktop -E gaia
+      - name: Build both bundles
+        run: .\packaging\build-windows.ps1
+      - name: Check the packaged CLI
+        run: |
+          poetry install --only dev --no-root
+          poetry run python packaging/check-windows-cli.py dist/windows/astromosaic-cli
+      - name: Check excluded native files and version
+        run: |
+          $version = poetry version --short
+          $reported = & dist/windows/astromosaic-cli/astromosaic-cli.exe --version
+          if ($LASTEXITCODE -ne 0 -or "$reported" -notmatch [regex]::Escape($version)) {
+            throw "CLI reported '$reported', expected $version"
+          }
+          foreach ($bundle in 'AstroMosaic', 'astromosaic-cli') {
+            foreach ($name in 'opencv_videoio_ffmpeg*.dll', '_tkinter.pyd', 'tcl86t.dll', 'tk86t.dll') {
+              if (Get-ChildItem "dist/windows/$bundle/_internal" -Recurse -File -Filter $name) {
+                throw "$name found in $bundle"
+              }
+            }
+          }
+      - name: Archive
+        run: |
+          $version = poetry version --short
+          Compress-Archive -LiteralPath dist/windows/AstroMosaic -DestinationPath "dist/AstroMosaic-$version-windows-x64.zip"
+          Compress-Archive -LiteralPath dist/windows/astromosaic-cli -DestinationPath "dist/astromosaic-cli-$version-windows-x64.zip"
+          Get-FileHash -Algorithm SHA256 dist/*-windows-x64.zip |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding ascii dist/SHA256SUMS-windows.txt
+          Get-Content dist/SHA256SUMS-windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: astromosaic-windows-x64
+          path: |
+            dist/*-windows-x64.zip
+            dist/SHA256SUMS-windows.txt
+          if-no-files-found: error
+          retention-days: 30
