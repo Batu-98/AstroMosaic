@@ -4,12 +4,12 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QToolButton
+from PySide6.QtWidgets import QHBoxLayout, QToolButton, QWidget
 
 
 def add_draft_history_controls(
     layout: QHBoxLayout,
-    dialog: QDialog,
+    dialog: QWidget,
     undo: Callable[[], None],
     redo: Callable[[], None],
 ) -> tuple[QAction, QAction]:

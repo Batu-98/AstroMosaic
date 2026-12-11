@@ -6,8 +6,18 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPointF,
+    QRectF,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QImage,
     QKeyEvent,
@@ -28,9 +38,11 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSlider,
     QStackedLayout,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -66,6 +78,7 @@ from astromosaic.pipeline.rulers import (
 from astromosaic.pipeline.sky_drag import DragMode, SkyDrag, pose_text
 from astromosaic.ui.appearance import ResponsiveRow
 from astromosaic.ui.gpu_mosaic import GpuResources
+from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
 from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
 from astromosaic.ui.preview_rulers import RulerBar
@@ -122,7 +135,7 @@ class _RasterPreview(QWidget):
         self.hint.setTextFormat(Qt.TextFormat.PlainText)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color: #b9c4d2")
+        self.hint.setProperty("muted", True)
         self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 4, 12, 4)
@@ -237,69 +250,162 @@ class SkyViewport(QWidget):
         ruled.setColumnStretch(1, 1)
         layout.addLayout(ruled, 1)
 
-        navigation = QWidget()
-        navigation_row = QHBoxLayout(navigation)
-        navigation_row.setContentsMargins(0, 0, 0, 0)
-        controls = QHBoxLayout()
-        self.fit_button = QPushButton("Fit View")
+        # Translucent floating pill toolbar overlaid on the bottom-center of the preview canvas
+        self.floating_bar = QFrame(self)
+        self.floating_bar.setObjectName("floatingCanvasBar")
+        floating_layout = QHBoxLayout(self.floating_bar)
+        floating_layout.setContentsMargins(10, 4, 10, 4)
+        floating_layout.setSpacing(6)
+
+        self.fit_button = QPushButton("Fit View", self.floating_bar)
+        self.fit_button.setIcon(ui_icon("fit", size=14))
+        self.fit_button.setProperty("subtle", True)
+        self.fit_button.setToolTip("Zoom and center the mosaic to fit the viewport (Home).")
         self.fit_button.clicked.connect(self.fit)
-        navigation_row.addWidget(self.fit_button)
-        self.actual_size_button = QPushButton("1:1")
+        floating_layout.addWidget(self.fit_button)
+
+        self.actual_size_button = QPushButton("1:1", self.floating_bar)
+        self.actual_size_button.setProperty("subtle", True)
         self.actual_size_button.setAccessibleName("Actual size, one device pixel per output pixel")
+        self.actual_size_button.setToolTip("Inspect the preview at 100% actual output pixels.")
         self.actual_size_button.clicked.connect(self.actual_size)
-        navigation_row.addWidget(self.actual_size_button)
-        self.resolution_box = QComboBox()
+        floating_layout.addWidget(self.actual_size_button)
+
+        self.resolution_box = QComboBox(self.floating_bar)
         self.resolution_box.setAccessibleName("Preview resolution scale")
-        self.resolution_box.setToolTip("Percentage of the normal viewport-based preview resolution")
+        self.resolution_box.setToolTip(
+            "Preview detail level relative to the viewport. Lower values render faster."
+        )
         for percent in (25, 50, 75, 100):
             self.resolution_box.addItem(f"{percent}%", percent)
         self.resolution_box.setCurrentIndex(self.resolution_box.findData(50))
-        resolution_label = QLabel("Resolution Scale")
-        resolution_label.setBuddy(self.resolution_box)
-        navigation_row.addWidget(resolution_label)
-        navigation_row.addWidget(self.resolution_box)
+        floating_layout.addWidget(self.resolution_box)
+
+        self._zoom_readout = QLabel(self.floating_bar)
+        self._zoom_readout.setProperty("muted", True)
+        self._zoom_readout.setAccessibleName("Actual preview zoom")
+        floating_layout.addWidget(self._zoom_readout)
+
+        self._pose_readout = QLabel(self.floating_bar)
+        self._pose_readout.setProperty("muted", True)
+        self._pose_readout.setAccessibleName("Panorama center and roll while dragging")
+        self._pose_readout.hide()
+        floating_layout.addWidget(self._pose_readout)
+
+        self.overlays_button = QToolButton(self.floating_bar)
+        self.overlays_button.setText("Overlays")
+        self.overlays_button.setIcon(ui_icon("overlays", size=14))
+        self.overlays_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.overlays_button.setAccessibleName("Preview overlays menu")
+        self.overlays_button.setToolTip("Toggle rulers, degree grid, horizon line, and panel boundaries.")
+        self.overlays_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.overlays_menu = QMenu(self.overlays_button)
+        self.overlays_button.setMenu(self.overlays_menu)
+        floating_layout.addWidget(self.overlays_button)
+
+        self._backend = QLabel(self.floating_bar)
+        self._backend.setProperty("badge", True)
+        self._backend.setAccessibleName("Preview renderer")
+        self._backend_reason = ""  # why the CPU preview replaced OpenGL, if it did
+        floating_layout.addWidget(self._backend)
+        self.floating_bar.raise_()
+
+        # Keep hidden-by-default checkboxes synced with the Overlays popover for full API compat
+        self.rulers_box = QCheckBox("Rulers", self)
+        self.rulers_box.setChecked(True)
+        self.rulers_box.setToolTip("Show pixel and degree rulers; drag from a ruler to add a guide.")
+        self.grid_box = QCheckBox("Grid", self)
+        self.grid_box.setToolTip("Overlay degree grid lines and a center crosshair.")
+        self.horizon_box = QCheckBox("Horizon", self)
+        self.horizon_box.setToolTip("Show the level horizon line of the panorama's pan axis.")
+        for box in (self.rulers_box, self.grid_box, self.horizon_box):
+            box.hide()
+            box.toggled.connect(self._overlays_toggled)
+            self.add_overlay_toggle(box.text(), box)
+
+        # Compact display strip below the canvas (hidden automatically when inspector hosts controls)
+        self._display_bar = QFrame(self)
+        self._display_bar.setObjectName("previewBottomBar")
+        bar_layout = QHBoxLayout(self._display_bar)
+        bar_layout.setContentsMargins(8, 5, 8, 5)
+        bar_layout.setSpacing(6)
+
+        navigation = QWidget()
+        navigation_row = QHBoxLayout(navigation)
+        navigation_row.setContentsMargins(0, 0, 0, 0)
+        navigation_row.setSpacing(6)
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
         self.midtones = QSlider(Qt.Orientation.Horizontal)
         self.midtones.setRange(MIN_MIDTONES, MAX_MIDTONES)
         self.midtones.setValue(DEFAULT_MIDTONES)
-        self.midtones.setMaximumWidth(180)
+        self.midtones.setMaximumWidth(160)
+        self.midtones.setMinimumWidth(84)
         self.midtones.setAccessibleName("Preview midtones")
+        self.midtones.setToolTip(
+            "Adjust display stretch to reveal faint nebulosity without changing exported pixel data."
+        )
         self.midtones.valueChanged.connect(self._update_display)
-        label = QLabel("Midtones")
+        label = QLabel("Stretch")
+        label.setProperty("fieldLabel", True)
         label.setBuddy(self.midtones)
-        controls.addWidget(label)
-        controls.addWidget(self.midtones)
+        navigation_row.addWidget(label)
+        navigation_row.addWidget(self.midtones)
         self.tone_box = QComboBox()
         self.tone_box.setAccessibleName("Photo mosaic tone")
+        self.tone_box.setToolTip(
+            "Preserve Tone keeps original exposure balance; Use Preview Tone applies the Stretch slider."
+        )
         self.tone_box.addItem("Use Preview Tone")
         self.tone_box.addItem("Preserve Tone")
         self.tone_box.setCurrentIndex(1)
         self.tone_box.currentIndexChanged.connect(self._update_display)
         controls.addWidget(self.tone_box)
-        self.rulers_box = QCheckBox("Rulers")
-        self.rulers_box.setChecked(True)
-        self.rulers_box.setToolTip("Rulers in output pixels and degrees from the grid center.")
-        self.grid_box = QCheckBox("Grid")
-        self.grid_box.setToolTip("Lines at the ruler's degree ticks and a cross at the grid center.")
-        self.horizon_box = QCheckBox("Horizon")
-        self.horizon_box.setToolTip("The level horizon of the panels' pan axis.")
-        for box in (self.rulers_box, self.grid_box, self.horizon_box):
-            box.toggled.connect(self._overlays_toggled)
-            controls.addWidget(box)
         controls.addStretch()
-        self._backend = QLabel()
-        self._backend.setAccessibleName("Preview renderer")
-        self._backend_reason = ""  # why the CPU preview replaced OpenGL, if it did
-        controls.addWidget(self._backend)
-        self._zoom_readout = QLabel()
-        self._zoom_readout.setAccessibleName("Actual preview zoom")
-        navigation_row.addWidget(self._zoom_readout)
-        self._pose_readout = QLabel()
-        self._pose_readout.setAccessibleName("Panorama center and roll while dragging")
-        navigation_row.addWidget(self._pose_readout)
-        layout.addWidget(ResponsiveRow(navigation, controls))
+        bar_layout.addWidget(ResponsiveRow(navigation, controls))
+        layout.addWidget(self._display_bar)
+
+        QWidget.setTabOrder(self._surface, self.fit_button)
+        QWidget.setTabOrder(self.fit_button, self.actual_size_button)
+        QWidget.setTabOrder(self.actual_size_button, self.overlays_button)
         self.view_changed.connect(self._update_readout)
         self.view_changed.connect(self._update_rulers)
+        self.view_changed.connect(self._position_floating_bar)
         self.set_frame(None)
+
+    def add_overlay_toggle(self, label: str, checkbox: QCheckBox) -> QAction:
+        """Bind a checkbox into the unified Overlays popover menu."""
+        action = self.overlays_menu.addAction(label)
+        action.setCheckable(True)
+        action.setChecked(checkbox.isChecked())
+        action.setToolTip(checkbox.toolTip())
+        action.toggled.connect(checkbox.setChecked)
+        checkbox.toggled.connect(action.setChecked)
+        return action
+
+    def set_display_bar_visible(self, visible: bool) -> None:
+        """Hide the bottom stretch/tone strip when the right Inspector hosts those controls."""
+        self._display_bar.setVisible(visible)
+        self._position_floating_bar()
+
+    def refresh_icons(self) -> None:
+        self.fit_button.setIcon(ui_icon("fit", size=14))
+        self.overlays_button.setIcon(ui_icon("overlays", size=14))
+
+    def _position_floating_bar(self) -> None:
+        if not isValid(self) or not isValid(self.floating_bar) or not isValid(self._surface):
+            return
+        self._pose_readout.setVisible(bool(self._pose_readout.text()))
+        self.floating_bar.adjustSize()
+        surface_rect = self._surface.geometry()
+        bar_size = self.floating_bar.sizeHint()
+        max_w = max(120, surface_rect.width() - 24)
+        width = min(bar_size.width(), max_w)
+        height = bar_size.height()
+        x = surface_rect.x() + max(8, (surface_rect.width() - width) // 2)
+        y = surface_rect.bottom() - height - 10
+        self.floating_bar.setGeometry(x, max(surface_rect.y() + 8, y), width, height)
+        self.floating_bar.raise_()
 
     @property
     def frame(self) -> DisplayFrame | None:
@@ -436,6 +542,7 @@ class SkyViewport(QWidget):
         self._pose_readout.setText(
             f"Ground yaw {offset.yaw:+.2f}°, pitch {offset.pitch:+.2f}°, roll {offset.roll:+.2f}°"
         )
+        self._position_floating_bar()
         self._show_ground(offset)
 
     def shows_layered_scene(self) -> bool:
@@ -1033,8 +1140,13 @@ class SkyViewport(QWidget):
         frame = self._frame
         if frame is None:
             self._backend.clear()
+            self._backend.hide()
             self._zoom_readout.clear()
+            self._zoom_readout.hide()
+            self._position_floating_bar()
             return
+        self._backend.show()
+        self._zoom_readout.show()
         zoom = 100 * self.image_rect().width() * self.canvas.devicePixelRatioF() / frame.output_size[0]
         self._zoom_readout.setText(f"{self.locale().toString(zoom, 'f', 1)}%")
         self._zoom_readout.setToolTip("Device pixels per output pixel, expressed as a percentage.")
@@ -1147,10 +1259,14 @@ class SkyViewport(QWidget):
         )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if not isValid(self):
+            return False
         pages = getattr(self, "_pages", None)
         if pages is not None and not isValid(pages):
             return False  # the surface outlives its page layout while the window is destroyed
         kind = event.type()
+        if watched is self._surface and kind in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._position_floating_bar()
         if watched is self._gl and kind == QEvent.Type.Show:
             QTimer.singleShot(0, self._check_context)
         if self._frame is None:

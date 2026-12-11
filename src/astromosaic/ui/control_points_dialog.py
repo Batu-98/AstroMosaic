@@ -1,16 +1,27 @@
-"""Desktop editors for R6b: manual control points between two panels, and lens groups."""
+"""Desktop editors for R6b: manual control points (inline studio or dialog) and lens groups."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen, QWheelEvent
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QKeySequence,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QShortcut,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -23,8 +34,10 @@ from PySide6.QtWidgets import (
 
 from astromosaic.alignment.control_points import MAX_POINTS, ControlLayer, ControlPoint
 from astromosaic.display import DEFAULT_MIDTONES, DisplayFrame, stretch_rgba
+from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.draft_history import add_draft_history_controls
 from astromosaic.ui.edit_history import EditHistory
+from astromosaic.ui.icons import ui_icon
 
 _MAX_ZOOM = 8.0
 _PENDING = QColor("#f6a143")
@@ -38,7 +51,7 @@ class PointCanvas(QWidget):
 
     def __init__(self, frame: DisplayFrame, name: str, parent: QWidget) -> None:
         super().__init__(parent)
-        self.setMinimumSize(420, 300)
+        self.setMinimumSize(360, 260)
         self.setAccessibleName(f"Control points in {name}")
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.source_size = frame.output_size
@@ -120,7 +133,7 @@ class PointCanvas(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         try:
-            painter.fillRect(self.rect(), QColor("#131b25"))
+            painter.fillRect(self.rect(), QColor(theme_tokens().canvas_bg))
             painter.drawImage(self.image_rect(), self._image)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             marks = [(point, _PAIRED, str(n)) for n, point in enumerate(self.points, start=1)]
@@ -136,8 +149,12 @@ class PointCanvas(QWidget):
             painter.end()
 
 
-class ControlPointsDialog(QDialog):
-    """Pick point pairs between two panels; the result is ``points`` in source pixels."""
+class ControlPointsView(QWidget):
+    """Inline full-canvas Control Points studio (also embeddable inside ControlPointsDialog)."""
+
+    applied = Signal()
+    cancelled = Signal()
+    pair_change_requested = Signal(int, str)  # (other_panel_index, layer)
 
     def __init__(
         self,
@@ -145,14 +162,18 @@ class ControlPointsDialog(QDialog):
         layer: ControlLayer,
         frames: tuple[DisplayFrame, DisplayFrame],
         points: Sequence[ControlPoint],
-        parent: QWidget,
+        *,
+        inline: bool = True,
+        all_names: Sequence[str] = (),
+        first_index: int = 0,
+        second_index: int = 1,
+        ground_available: bool = False,
+        parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        kind = "sky" if layer == "sky" else "ground"
-        self.setWindowTitle(f"Control points ({kind}) — {names[0]} and {names[1]}")
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
-        work = parent.screen().availableGeometry()
-        self.resize(min(1600, round(work.width() * 0.9)), min(960, round(work.height() * 0.85)))
+        self.layer = layer
+        self.first_index = first_index
+        self.second_index = second_index
         self.history: EditHistory[tuple[ControlPoint, ...]] = EditHistory(tuple(points))
         self.points: tuple[ControlPoint, ...] = tuple(points)
         self.left = PointCanvas(frames[0], names[0], self)
@@ -162,32 +183,100 @@ class ControlPointsDialog(QDialog):
         self._pending: tuple[int, float, float] | None = None
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0 if inline else 14, 0 if inline else 12, 0 if inline else 14, 0 if inline else 12)
+        layout.setSpacing(8)
+
+        self.other_box: QComboBox | None = None
+        self.layer_box: QComboBox | None = None
+        if inline:
+            header = QFrame(self)
+            header.setObjectName("inlineEditorHeader")
+            h_row = QHBoxLayout(header)
+            h_row.setContentsMargins(10, 6, 10, 6)
+            h_row.setSpacing(8)
+            back = QPushButton("Back", header)
+            back.setIcon(ui_icon("back"))
+            back.setProperty("subtle", True)
+            back.setToolTip("Discard unsaved point edits and return to Panels (Esc).")
+            back.clicked.connect(self.cancelled)
+            h_row.addWidget(back)
+
+            title = QLabel(f"Control Points · {names[0]}", header)
+            title.setProperty("sectionTitle", True)
+            h_row.addWidget(title)
+            h_row.addStretch(1)
+
+            if all_names:
+                with_label = QLabel("Compare with", header)
+                with_label.setProperty("fieldLabel", True)
+                self.other_box = QComboBox(header)
+                self.other_box.setAccessibleName("Second panel")
+                self.other_box.setToolTip("Switch the comparison panel without leaving this editor.")
+                with QSignalBlocker(self.other_box):
+                    for idx, pname in enumerate(all_names):
+                        if idx != first_index:
+                            self.other_box.addItem(f"{idx + 1}: {pname}", idx)
+                    pos = self.other_box.findData(second_index)
+                    if pos >= 0:
+                        self.other_box.setCurrentIndex(pos)
+                self.other_box.currentIndexChanged.connect(self._pair_selector_changed)
+                h_row.addWidget(with_label)
+                h_row.addWidget(self.other_box)
+
+                layer_label = QLabel("Layer", header)
+                layer_label.setProperty("fieldLabel", True)
+                self.layer_box = QComboBox(header)
+                self.layer_box.setAccessibleName("Control point layer")
+                self.layer_box.setToolTip("Choose whether to match stars (Sky) or terrain features (Ground).")
+                with QSignalBlocker(self.layer_box):
+                    self.layer_box.addItem("Sky (stars)", "sky")
+                    if ground_available:
+                        self.layer_box.addItem("Ground (features)", "ground")
+                    lpos = self.layer_box.findData(layer)
+                    if lpos >= 0:
+                        self.layer_box.setCurrentIndex(lpos)
+                self.layer_box.currentIndexChanged.connect(self._pair_selector_changed)
+                h_row.addWidget(layer_label)
+                h_row.addWidget(self.layer_box)
+
+            layout.addWidget(header)
+
         target = "the same star" if layer == "sky" else "the same ground feature"
         needed = "two or three" if layer == "sky" else "three or more"
         self.hint = QLabel(
             f"Click {target} in the left and then the right panel. Add {needed} pairs spread "
             "across the overlap, then run Align. Wheel zooms; right-drag pans."
         )
+        self.hint.setProperty("muted", True)
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
+
         canvases = QHBoxLayout()
+        canvases.setSpacing(10)
         for canvas, name in ((self.left, names[0]), (self.right, names[1])):
             column = QVBoxLayout()
-            column.addWidget(QLabel(name))
+            column.setSpacing(4)
+            heading = QLabel(name)
+            heading.setProperty("sectionTitle", True)
+            column.addWidget(heading)
             column.addWidget(canvas, 1)
             canvases.addLayout(column, 1)
         layout.addLayout(canvases, 1)
 
         self.list = QListWidget()
         self.list.setAccessibleName("Control point pairs")
-        self.list.setMaximumHeight(140)
+        self.list.setMaximumHeight(116)
         layout.addWidget(self.list)
+
         controls = QHBoxLayout()
+        controls.setSpacing(6)
         self.remove_button = QPushButton("Remove Pair")
+        self.remove_button.setProperty("subtle", True)
         self.remove_button.setAutoDefault(False)
         self.remove_button.clicked.connect(self._remove)
         controls.addWidget(self.remove_button)
         self.clear_button = QPushButton("Clear All")
+        self.clear_button.setProperty("subtle", True)
         self.clear_button.setAutoDefault(False)
         self.clear_button.clicked.connect(self._clear)
         controls.addWidget(self.clear_button)
@@ -198,11 +287,30 @@ class ControlPointsDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        assert ok_button is not None
+        self.apply_button = ok_button
+        ok_button.setText("Save Points" if inline else "OK")
+        ok_button.setProperty("primary", True)
+        buttons.accepted.connect(self.applied)
+        buttons.rejected.connect(self.cancelled)
         controls.addWidget(buttons)
         layout.addLayout(controls)
+
+        if inline:
+            esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+            esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            esc.activated.connect(self.cancelled)
+
         self._show()
+
+    def _pair_selector_changed(self) -> None:
+        if self.other_box is None or self.layer_box is None:
+            return
+        other = int(self.other_box.currentData())
+        layer = str(self.layer_box.currentData())
+        if other != self.second_index or layer != self.layer:
+            self.pair_change_requested.emit(other, layer)
 
     def _pick(self, side: int, x: float, y: float) -> None:
         if len(self.points) >= MAX_POINTS:
@@ -264,6 +372,58 @@ class ControlPointsDialog(QDialog):
         self.right.update()
 
 
+class ControlPointsDialog(QDialog):
+    """Standalone modal wrapper around ControlPointsView."""
+
+    def __init__(
+        self,
+        names: tuple[str, str],
+        layer: ControlLayer,
+        frames: tuple[DisplayFrame, DisplayFrame],
+        points: Sequence[ControlPoint],
+        parent: QWidget,
+    ) -> None:
+        super().__init__(parent)
+        kind = "sky" if layer == "sky" else "ground"
+        self.setWindowTitle(f"Control points ({kind}) — {names[0]} and {names[1]}")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+        work = parent.screen().availableGeometry()
+        self.resize(min(1600, round(work.width() * 0.9)), min(960, round(work.height() * 0.85)))
+        self.view = ControlPointsView(names, layer, frames, points, inline=False, parent=self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.view)
+
+        self.history = self.view.history
+        self.left = self.view.left
+        self.right = self.view.right
+        self.hint = self.view.hint
+        self.list = self.view.list
+        self.remove_button = self.view.remove_button
+        self.clear_button = self.view.clear_button
+        self.undo_action = self.view.undo_action
+        self.redo_action = self.view.redo_action
+        self.view.applied.connect(self.accept)
+        self.view.cancelled.connect(self.reject)
+
+    @property
+    def points(self) -> tuple[ControlPoint, ...]:
+        return self.view.points
+
+    @property
+    def _pending(self) -> tuple[int, float, float] | None:
+        return self.view._pending
+
+    def _pick(self, side: int, x: float, y: float) -> None:
+        self.view._pick(side, x, y)
+
+    def _undo(self) -> None:
+        self.view._undo()
+
+    def _redo(self) -> None:
+        self.view._redo()
+
+
 class ControlPairChooser(QDialog):
     """Choose the second panel and the layer before the point editor opens."""
 
@@ -271,7 +431,12 @@ class ControlPairChooser(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Control Points")
         layout = QFormLayout(self)
-        layout.addRow(QLabel(f"Panel {current + 1}: {names[current]}"))
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setVerticalSpacing(8)
+        layout.setHorizontalSpacing(10)
+        header = QLabel(f"Panel {current + 1}: {names[current]}")
+        header.setProperty("sectionTitle", True)
+        layout.addRow(header)
         self.other = QComboBox()
         self.other.setAccessibleName("Second panel")
         for index, name in enumerate(names):
@@ -289,6 +454,9 @@ class ControlPairChooser(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setProperty("primary", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
@@ -305,10 +473,13 @@ class LensGroupsDialog(QDialog):
         self.setWindowTitle("Lens Groups")
         self.resize(560, 420)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         hint = QLabel(
             "Panels with the same group name are linked as one lens. Leave the name empty to "
             "group the panel automatically by image size and focal length. Run Align afterwards."
         )
+        hint.setProperty("muted", True)
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.table = QTableWidget(len(names), 2)
@@ -325,6 +496,9 @@ class LensGroupsDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setProperty("primary", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

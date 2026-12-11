@@ -60,7 +60,8 @@ def _close(app, window) -> None:  # type: ignore[no-untyped-def]
 def test_control_points_are_picked_saved_and_undone(  # type: ignore[no-untyped-def]
     app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from astromosaic.ui.control_points_dialog import ControlPairChooser, ControlPointsDialog
+    del monkeypatch
+    from astromosaic.ui.control_points_dialog import ControlPointsView
 
     window = _window(app, tmp_path)
     try:
@@ -68,25 +69,23 @@ def test_control_points_are_picked_saved_and_undone(  # type: ignore[no-untyped-
         _wait_idle(app, window)
         window.panels.selectRow(0)
         assert window.control_points_action.isEnabled()
-        monkeypatch.setattr(ControlPairChooser, "exec", lambda self: 1)
-        monkeypatch.setattr(ControlPairChooser, "choice", lambda self: (1, "sky"))
-        shown: list[ControlPointsDialog] = []
 
-        def pick(self: ControlPointsDialog) -> int:
-            shown.append(self)
-            self.right.picked.emit(30.0, 40.0)  # either side may come first
-            self.left.picked.emit(10.0, 20.0)
-            self.left.picked.emit(50.0, 60.0)
-            self.right.picked.emit(70.0, 80.0)
-            self._undo()
-            self._redo()
-            return 1
-
-        monkeypatch.setattr(ControlPointsDialog, "exec", pick)
         window.control_points_action.trigger()
         _wait_idle(app, window)
 
-        assert shown and shown[0].left.source_size == shown[0].right.source_size
+        view = window.active_control_points
+        assert isinstance(view, ControlPointsView)
+        assert view.left.source_size == view.right.source_size
+        view.right.picked.emit(30.0, 40.0)  # either side may come first
+        view.left.picked.emit(10.0, 20.0)
+        view.left.picked.emit(50.0, 60.0)
+        view.right.picked.emit(70.0, 80.0)
+        view._undo()
+        view._redo()
+        view.apply_button.click()
+        app.processEvents()
+        assert window.active_control_points is None
+
         pairs = window.project.control_pairs
         assert [(p.layer, p.left, p.right) for p in pairs] == [("sky", 0, 1)]
         assert pairs[0].points == ((10.0, 20.0, 30.0, 40.0), (50.0, 60.0, 70.0, 80.0))

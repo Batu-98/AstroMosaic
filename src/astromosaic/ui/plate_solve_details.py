@@ -66,7 +66,10 @@ class PlateSolveDetails(QDialog):
         self.quality = quality
         self.attempts = attempts
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         summary = QLabel()
+        summary.setProperty("sectionTitle", True)
         summary.setTextFormat(Qt.TextFormat.PlainText)
         summary.setWordWrap(True)
         layout.addWidget(summary)

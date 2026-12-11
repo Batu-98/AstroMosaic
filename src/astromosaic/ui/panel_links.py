@@ -153,7 +153,10 @@ class PanelLinksDialog(QDialog):
         self.setWindowTitle("Panel Links")
         self.resize(760, 560)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
         self.summary = QLabel(_summary(graph))
+        self.summary.setProperty("sectionTitle", True)
         self.summary.setWordWrap(True)
         self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.summary)
@@ -161,6 +164,7 @@ class PanelLinksDialog(QDialog):
             "Links come from star patterns only; no plate solve is used. "
             "Placing panels on the sky needs verified catalog solves."
         )
+        note.setProperty("muted", True)
         note.setWordWrap(True)
         layout.addWidget(note)
         splitter = QSplitter(Qt.Orientation.Vertical, self)

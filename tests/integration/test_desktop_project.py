@@ -825,7 +825,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
     from PySide6.QtWidgets import QApplication, QFileDialog
 
     from astromosaic.pipeline import sky_ground
-    from astromosaic.ui.mask_editor import MaskEditor
+    from astromosaic.ui.mask_editor import MaskEditorView
     from astromosaic.ui.project_settings import PanelSettings
     from astromosaic.ui.project_window import ProjectWindow
 
@@ -873,19 +873,19 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         QTimer.singleShot(0, change)
         QTest.mouseClick(window.panel_button, left)
 
-    def with_mask_dialog(trigger: Callable[[], None], edit: Callable[[MaskEditor], None]) -> None:
+    def with_mask_dialog(trigger: Callable[[], None], edit: Callable[[MaskEditorView], None]) -> None:
         timer = QTimer()
         completed: list[Exception | None] = []
 
         def interact() -> None:
-            dialog = QApplication.activeModalWidget()
-            if isinstance(dialog, MaskEditor):
+            editor = window.active_mask_editor
+            if isinstance(editor, MaskEditorView):
                 timer.stop()
                 try:
-                    edit(dialog)
+                    edit(editor)
                 except Exception as error:
                     completed.append(error)
-                    dialog.reject()
+                    editor.reject()
                 else:
                     completed.append(None)
 
@@ -893,20 +893,20 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         timer.start(10)
         try:
             trigger()
-            until(lambda: bool(completed) and window.job is None)
+            until(lambda: bool(completed) and window.job is None and window.active_mask_editor is None)
             if completed[0] is not None:
                 raise completed[0]
         finally:
             timer.stop()
 
-    def point(dialog: MaskEditor, x: int, y: int) -> QPoint:
+    def point(dialog: MaskEditorView, x: int, y: int) -> QPoint:
         rect = dialog.canvas.image_rect()
         return QPoint(
             round(rect.x() + (x + 0.5) * rect.width() / width),
             round(rect.y() + (y + 0.5) * rect.height() / height),
         )
 
-    def adjust_proposal(dialog: MaskEditor) -> None:
+    def adjust_proposal(dialog: MaskEditorView) -> None:
         assert dialog.canvas.grid[15, 30] == SKY and dialog.canvas.grid[86, 58] == FOREGROUND
         dialog.undo_action.trigger()
         assert not dialog.apply_button.isEnabled()
@@ -927,7 +927,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         assert dialog.canvas.grid[15, 30] == FOREGROUND
         QTest.mouseClick(dialog.apply_button, left)
 
-    def trace_mask(dialog: MaskEditor) -> None:
+    def trace_mask(dialog: MaskEditorView) -> None:
         assert not dialog.apply_button.isEnabled() and dialog.tool.currentIndex() == 0
         QTest.mousePress(dialog.canvas, left, pos=point(dialog, 0, 65))
         QTest.mouseRelease(dialog.canvas, left, pos=point(dialog, width - 1, 65))
@@ -1023,7 +1023,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         assert window.project.panels[1].source_mask == second_mask
         assert window.project.panels[1].foreground_override == "mixed"
 
-        def check_reopened(dialog: MaskEditor) -> None:
+        def check_reopened(dialog: MaskEditorView) -> None:
             assert dialog.canvas.grid[15, 30] == FOREGROUND
             assert dialog.canvas.grid[20, 60] == SKY and dialog.canvas.grid[86, 58] == FOREGROUND
             dialog.reject()
@@ -1031,7 +1031,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         with_mask_dialog(window.mask_action.trigger, check_reopened)
         assert originals == (source.read_bytes(), tiff.read_bytes())
 
-        def exclude_all_sky(dialog: MaskEditor) -> None:
+        def exclude_all_sky(dialog: MaskEditorView) -> None:
             dialog.tool.setCurrentText("Trace Horizon")
             QTest.mousePress(dialog.canvas, left, pos=point(dialog, 0, 0))
             QTest.mouseRelease(dialog.canvas, left, pos=point(dialog, width - 1, 0))
