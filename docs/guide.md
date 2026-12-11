@@ -18,6 +18,8 @@ AstroMosaic assembles calibrated, integrated, linear astrophotography panels int
 
 AstroMosaic is in beta. Windows 11 x64 is the tested platform. Run these source setup commands from the repository root in PowerShell with CPython 3.13 and Poetry 2.5 installed. Portable Windows distribution awaits redistribution review and clean-machine validation. [Release process](windows-release.md)
 
+The portable Windows ZIPs are not code-signed yet. On Windows 11 with Smart App Control turned on, Windows blocks the unsigned launchers and offers no per-app exception, so the ZIPs run only where Smart App Control is off. On other PCs, SmartScreen may show "Windows protected your PC"; choose **More info › Run anyway** after checking the ZIP against `SHA256SUMS.txt`. Signed builds are tracked in [Q-065](../questions_open_topics.md#q-065---smart-app-control-blocks-the-unsigned-windows-launchers).
+
 ### Run the Desktop App
 
 ```powershell
