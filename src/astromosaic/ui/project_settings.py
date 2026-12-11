@@ -38,6 +38,7 @@ from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.sky_pose import ViewAngles, pose_from_angles, view_angles
 from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
+from astromosaic.ui.widgets import CollapsibleSection
 
 PANEL_FILES = "Linear panels (*.fits *.fit *.fts *.tif *.tiff *.xisf);;All files (*)"
 _OVERRIDES: tuple[ForegroundTag | None, ...] = (None, "mixed", "sky-only")
@@ -52,9 +53,14 @@ class _SettingsDialog(QDialog):
         self.outer = None
         if tab is None:
             self.form = QFormLayout(self)
+            self.form.setContentsMargins(14, 14, 14, 14)
+            self.form.setVerticalSpacing(8)
+            self.form.setHorizontalSpacing(12)
         else:
             self.tabs = QTabWidget(self)
             self.outer = QVBoxLayout(self)
+            self.outer.setContentsMargins(14, 14, 14, 14)
+            self.outer.setSpacing(10)
             self.outer.addWidget(self.tabs)
             self.form = self.tab_form(tab)
 
@@ -62,13 +68,18 @@ class _SettingsDialog(QDialog):
         assert self.tabs is not None
         page = QWidget(self.tabs)
         self.tabs.addTab(page, label)
-        return QFormLayout(page)
+        form = QFormLayout(page)
+        form.setContentsMargins(12, 12, 12, 12)
+        form.setVerticalSpacing(8)
+        form.setHorizontalSpacing(12)
+        return form
 
-    def field(self, label: str, value: object) -> QLineEdit:
-        edit = QLineEdit(self.form.parentWidget())
+    def field(self, label: str, value: object, *, form: QFormLayout | None = None) -> QLineEdit:
+        target = form if form is not None else self.form
+        edit = QLineEdit(target.parentWidget())
         edit.setAccessibleName(label)
         edit.setText(format_decimal(value, edit.locale()) if isinstance(value, float) else str(value))
-        self.form.addRow(label, edit)
+        target.addRow(label, edit)
         return edit
 
     @staticmethod
@@ -82,6 +93,9 @@ class _SettingsDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setProperty("primary", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         if self.outer is None:
@@ -158,27 +172,28 @@ class ProjectSettings(_SettingsDialog):
         self.project = project
         self.visible_grid = spec = preview_grid or project.render
         self.auto_frame = QCheckBox("Auto Frame")
-        self.auto_frame.setChecked(project.auto_frame_preview)
-        self.projection_keeps_grid = QCheckBox("Keep center and scale when the projection changes")
-        self.projection_keeps_grid.setChecked(projection_keeps_grid)
-        self.projection_keeps_grid.setToolTip(
-            "When Auto Frame is off, changing the projection in the preview panel keeps the "
-            "current center, scale and size; clear this to turn Auto Frame back on."
+        self.auto_frame.setToolTip(
+            "Automatically fit center, size, and scale to the solved sky panels."
         )
-        framing_row = QHBoxLayout()
-        framing_row.addWidget(self.auto_frame)
-        framing_row.addWidget(self.projection_keeps_grid)
-        framing_row.addStretch(1)
-        self.form.addRow(framing_row)
+        self.auto_frame.setChecked(project.auto_frame_preview)
+        self.form.addRow(self.auto_frame)
+
         self.ra = self.field("Right ascension (°)", spec.center[0])
+        self.ra.setToolTip("Celestial right ascension of the output mosaic center in degrees.")
         self.dec = self.field("Declination (°)", spec.center[1])
+        self.dec.setToolTip("Celestial declination of the output mosaic center in degrees.")
         self.output_width = self.field("Width (px)", spec.size[0])
+        self.output_width.setToolTip("Output mosaic canvas width in pixels.")
         self.output_height = self.field("Height (px)", spec.size[1])
+        self.output_height.setToolTip("Output mosaic canvas height in pixels.")
         self.scale = self.field("Pixel scale (arcsec/px)", spec.scale_arcsec)
+        self.scale.setToolTip("Angular resolution of each output pixel in arcseconds.")
         self.rotation = self.field("Rotation (°)", spec.rotation_deg)
+        self.rotation.setToolTip("Orientation roll angle of the output sky grid in degrees.")
         if suggested_rotation is not None:
             angle = self.locale().toString(suggested_rotation, "f", 1)
             suggestion = QPushButton(f"Use suggested rotation ({angle}°)")
+            suggestion.setProperty("subtle", True)
             suggestion.setToolTip("Use a rotation that reduces the fitted footprint's rectangle.")
             suggestion.clicked.connect(lambda: self.rotation.setText(
                 format_decimal(suggested_rotation, self.rotation.locale())
@@ -193,7 +208,38 @@ class ProjectSettings(_SettingsDialog):
             "Crop (x, y, width, height)",
             f"{crop.x}, {crop.y}, {crop.width}, {crop.height}" if crop else "",
         )
+        self.crop.setPlaceholderText("Full grid (leave blank)")
+        self.crop.setToolTip("Optional output crop rectangle in pixels: x, y, width, height.")
+
+        # Progressive disclosure: tuck specialized framing locks & mono refinement inside Advanced
+        has_advanced = bool(
+            project.frame_locks
+            or project.filter_name
+            or project.assume_surface_brightness
+            or project.refinement is not None
+            or not projection_keeps_grid
+        )
+        self.advanced_section = CollapsibleSection(
+            "Advanced Grid & Photometry",
+            default_expanded=has_advanced,
+            tooltip="Auto Frame locks, projection behavior, common filter, and mono background refinement.",
+            parent=self,
+        )
+        adv_form = QFormLayout()
+        adv_form.setContentsMargins(0, 0, 0, 0)
+        adv_form.setVerticalSpacing(6)
+        adv_form.setHorizontalSpacing(10)
+
+        self.projection_keeps_grid = QCheckBox("Keep center and scale when the projection changes")
+        self.projection_keeps_grid.setChecked(projection_keeps_grid)
+        self.projection_keeps_grid.setToolTip(
+            "When Auto Frame is off, changing the projection in the preview panel keeps the "
+            "current center, scale and size; clear this to turn Auto Frame back on."
+        )
+        adv_form.addRow(self.projection_keeps_grid)
+
         locks = QHBoxLayout()
+        locks.setSpacing(8)
         self.locks: dict[FrameLock, QCheckBox] = {}
         fields: tuple[FrameLock, ...] = ("center", "projection", "size", "scale", "crop")
         for field in fields:
@@ -201,13 +247,15 @@ class ProjectSettings(_SettingsDialog):
             lock.setAccessibleName(f"Lock {field} for Auto Frame")
             if field == "crop":
                 lock.setToolTip("A fixed pixel crop also keeps its full grid size.")
+            else:
+                lock.setToolTip(f"Prevent Auto Frame from changing the saved {field}.")
             lock.setChecked(field in project.frame_locks)
             self.locks[field] = lock
             locks.addWidget(lock)
-        self.form.addRow("Auto Frame locks", locks)
+        adv_form.addRow("Auto Frame locks", locks)
         self.auto_frame.toggled.connect(self._update_locks)
         self._update_locks(project.auto_frame_preview)
-        self.filter = self.field("Common filter", project.filter_name or "")
+        self.filter = self.field("Common filter", project.filter_name or "", form=adv_form)
         self.filter.setPlaceholderText(DEFAULT_SKY_BAND)
         self.filter.setToolTip("Assign a known label to panels without a filter or band override.")
         self.assume = QCheckBox("Declare a common surface-brightness scale")
@@ -215,10 +263,11 @@ class ProjectSettings(_SettingsDialog):
         self.assume.setChecked(project.assume_surface_brightness)
         if input_metadata:
             metadata = QLabel(input_metadata)
+            metadata.setProperty("muted", True)
             metadata.setTextFormat(Qt.TextFormat.PlainText)
             metadata.setWordWrap(True)
-            self.form.addRow("Selected sky inputs", metadata)
-        self.form.addRow(self.assume)
+            adv_form.addRow("Selected sky inputs", metadata)
+        adv_form.addRow(self.assume)
         self.background = QComboBox()
         self.background.addItems(["Disabled", "Auto", "None", "Offset", "Plane"])
         self.background.setToolTip(
@@ -227,17 +276,20 @@ class ProjectSettings(_SettingsDialog):
         self.background.setCurrentText(
             project.refinement.background.title() if project.refinement else "Disabled"
         )
-        self.form.addRow("Mono refinement background", self.background)
+        adv_form.addRow("Mono refinement background", self.background)
         self.match = self.field(
             "Stellar match radius (px)",
             "Auto" if project.refinement is None or project.refinement.max_shift_px is None
             else project.refinement.max_shift_px,
+            form=adv_form,
         )
         self.match.setToolTip("Auto uses qualified WCS errors with a 1–6 output pixel limit.")
         self.match.setEnabled(project.refinement is not None)
         self.background.currentTextChanged.connect(
             lambda value: self.match.setEnabled(value != "Disabled")
         )
+        self.advanced_section.body_layout.addLayout(adv_form)
+        self.form.addRow(self.advanced_section)
         photo = self.tab_form("Photo")
         self.photo_profile = _PhotoProfileFields(
             photo, self, project.photo_settings.profile, inherit=False
@@ -413,9 +465,13 @@ class PanelSettings(_SettingsDialog):
         source.setText(panel.source.path.name)
         self.form.addRow("Source", source)
         self.weight = self.field("Blend weight", panel.weight)
+        self.weight.setToolTip("Relative weight of this panel when blending overlapping areas.")
         self.band_override = self.field("Sky band override", panel.band_override or "")
         self.band_override.setToolTip("Assign a saved filter label for this panel's sky samples.")
         self.foreground_override = QComboBox()
+        self.foreground_override.setToolTip(
+            "Override automatic foreground detection for this panel."
+        )
         self.foreground_override.addItems(
             ["Use suggestion", "Mixed sky and foreground", "Sky only"]
         )
@@ -429,6 +485,7 @@ class PanelSettings(_SettingsDialog):
         self.form.addRow(self.include_sky)
         self.focal_length = self._optical_field("Focal length (mm)", panel.optics.focal_length_mm)
         self.camera_model = QLabel("Not available")
+        self.camera_model.setProperty("muted", True)
         self.camera_model.setTextFormat(Qt.TextFormat.PlainText)
         self.form.addRow("Camera (metadata)", self.camera_model)
         pitch = axis_value(
@@ -436,10 +493,25 @@ class PanelSettings(_SettingsDialog):
         )
         self.pixel_size = self._optical_field("Pixel size (µm)", pitch)
         self._legacy_pitch = pitch if isinstance(pitch, str) else None
-        self.wcs = self._attachment("WCS sidecar", panel.wcs_sidecar, "WCS sidecar (*.json)")
-        self.sky_mask = self._attachment(
-            "FITS sky mask", panel.sky_mask, "FITS image (*.fits *.fit *.fts)"
+
+        self.attachments_section = CollapsibleSection(
+            "Manual Attachments (Advanced)",
+            default_expanded=True,
+            tooltip="Attach an external WCS sidecar JSON or FITS sky mask file.",
+            parent=self,
         )
+        attach_form = QFormLayout()
+        attach_form.setContentsMargins(0, 0, 0, 0)
+        attach_form.setVerticalSpacing(6)
+        attach_form.setHorizontalSpacing(10)
+        self.wcs = self._attachment(
+            "WCS sidecar", panel.wcs_sidecar, "WCS sidecar (*.json)", form=attach_form
+        )
+        self.sky_mask = self._attachment(
+            "FITS sky mask", panel.sky_mask, "FITS image (*.fits *.fit *.fts)", form=attach_form
+        )
+        self.attachments_section.body_layout.addLayout(attach_form)
+        self.form.addRow(self.attachments_section)
         photo = self.tab_form("Photo")
         self.photo_source_info = QLabel("Checking source metadata…")
         self.photo_source_info.setTextFormat(Qt.TextFormat.PlainText)
@@ -487,13 +559,22 @@ class PanelSettings(_SettingsDialog):
             return None
         return self.decimal(field)
 
-    def _attachment(self, label: str, reference: FileReference | None, names: str) -> QLineEdit:
+    def _attachment(
+        self,
+        label: str,
+        reference: FileReference | None,
+        names: str,
+        *,
+        form: QFormLayout | None = None,
+    ) -> QLineEdit:
         path = QLineEdit(str(reference.path) if reference else "")
         path.setReadOnly(True)
         path.setAccessibleName(label)
         browse = QPushButton("Browse…")
+        browse.setProperty("subtle", True)
         browse.setAccessibleName(f"Browse for {label}")
         clear = QPushButton("Clear")
+        clear.setProperty("subtle", True)
         clear.setAccessibleName(f"Clear {label}")
 
         def choose() -> None:
@@ -505,10 +586,11 @@ class PanelSettings(_SettingsDialog):
         browse.clicked.connect(choose)
         clear.clicked.connect(path.clear)
         row = QHBoxLayout()
+        row.setSpacing(6)
         row.addWidget(path, 1)
         row.addWidget(browse)
         row.addWidget(clear)
-        self.form.addRow(label, row)
+        (form if form is not None else self.form).addRow(label, row)
         return path
 
     def settings(self) -> ProjectPanel:

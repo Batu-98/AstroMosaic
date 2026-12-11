@@ -41,6 +41,7 @@ from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.pipeline.mask_preview import PREVIEW_SIZE
 from astromosaic.pipeline.workflow import STATUS_TEXT
 from astromosaic.storage.project import PanelInspection, PanelSolveOutcome, ProjectPanel
+from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 from astromosaic.ui.role_colors import MASK_LABELS, REVIEW_COLOR, ROLE_COLORS, ROLE_LABELS
 
@@ -108,6 +109,14 @@ VIEWS = {
         "Camera",
         "Size (px)",
     ),
+    "Essential": (
+        "Panel",
+        "Status",
+        "Role",
+        "Sky mask",
+        "Alignment",
+        "Ground",
+    ),
     "Optics": (
         "Panel",
         "Camera",
@@ -141,6 +150,24 @@ _STAGES = {
     "astap-hinted": "ASTAP hinted",
     "astap-blind": "ASTAP recovery",
     "camera-model": "Alignment camera model",
+}
+_HEADER_TOOLTIPS: dict[str, str] = {
+    "Panel": "Source image filename. Double-click to open settings or edit mask.",
+    "Status": "Current readiness step for plate solving and alignment.",
+    "Role": "Whether this panel contributes sky, ground, or both layers.",
+    "Mask": "Thumbnail preview of the panel's sky/ground mask.",
+    "Sky": "Include this panel in the sky layer mosaic.",
+    "Sky mask": "Automatic, edited, or attached sky/ground mask state.",
+    "WCS": "Celestial coordinate solution state (Embedded, Sidecar, or Missing).",
+    "Solve result": "Outcome of the most recent local plate solve.",
+    "Alignment": "Sky bundle-adjustment placement status after running Align.",
+    "Weight": "Relative blend weight of this panel in overlap regions.",
+    "Band": "Filter or spectral band used to group sky panels.",
+    "Ground": "Ground-layer stitching placement status in Sky + Ground mode.",
+    _PIXEL_SIZE: "Camera sensor pixel pitch in micrometers (used for plate solving).",
+    _FOCAL_LENGTH: "Lens or telescope focal length in millimeters (used for plate solving).",
+    "Camera": "Camera model detected from FITS/EXIF metadata.",
+    "Size (px)": "Image width and height in pixels.",
 }
 _Role = Qt.ItemDataRole
 _Index = QModelIndex | QPersistentModelIndex
@@ -295,8 +322,11 @@ class PanelTableModel(QAbstractTableModel):
     def headerData(
         self, section: int, orientation: Qt.Orientation, role: int = _Role.DisplayRole
     ) -> Any:
-        if orientation == Qt.Orientation.Horizontal and role == _Role.DisplayRole:
-            return COLUMNS[section]
+        if orientation == Qt.Orientation.Horizontal:
+            if role == _Role.DisplayRole:
+                return COLUMNS[section]
+            if role == _Role.ToolTipRole:
+                return _HEADER_TOOLTIPS.get(COLUMNS[section])
         return super().headerData(section, orientation, role)
 
     def flags(self, index: _Index) -> Qt.ItemFlag:
@@ -363,6 +393,17 @@ class PanelTableModel(QAbstractTableModel):
                     "Choose Align to stitch the ground again."
                 )
             return str(value) if value is not None else None
+        if role == _Role.ForegroundRole and key == "Status" and isinstance(value, str):
+            tokens = theme_tokens()
+            if value in ("Solved", "WCS in file"):
+                return QColor(tokens.success)
+            if value in ("Solve failed",):
+                return QColor(tokens.danger)
+            if value in ("Needs focal length", "Needs pixel size", "Not solved", "Waiting to solve"):
+                return QColor(tokens.warning)
+            if value in ("Checking…", "Solving…"):
+                return QColor(tokens.accent)
+            return None
         if role == _Role.TextAlignmentRole and isinstance(value, int | float):
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         return None
@@ -555,6 +596,21 @@ class PanelTable(QTableView):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._update_pin()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if self.properties.rowCount() == 0:
+            painter = QPainter(self.viewport())
+            try:
+                tokens = theme_tokens()
+                painter.setPen(QColor(tokens.text_muted))
+                painter.drawText(
+                    self.viewport().rect().adjusted(24, 16, -24, -16),
+                    Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                    "No panels loaded yet.\nDrop FITS, TIFF, or XISF files here, or click Add Panels… above.",
+                )
+            finally:
+                painter.end()
 
     def indexAt(self, point: QPoint) -> QModelIndex:
         if self.horizontalScrollBar().value() > 0 and 0 <= point.x() < self.columnWidth(0):

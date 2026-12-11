@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -152,21 +153,45 @@ class ExportReview(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Review Mosaic Export")
+        self.setMinimumWidth(520)
         self._description = description
-        form = QFormLayout(self)
-        self.formats = QComboBox()
-        self.formats.setAccessibleName("Export file format")
-        for output in description.formats:
-            self.formats.addItem(output.name)
-        form.addRow("Format", self.formats)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(12)
+
+        intro = QLabel("Verify output parameters and choose where to save the rendered mosaic.")
+        intro.setProperty("muted", True)
+        intro.setWordWrap(True)
+        outer.addWidget(intro)
+
+        summary_card = QFrame(self)
+        summary_card.setProperty("cardSubtle", True)
+        summary_form = QFormLayout(summary_card)
+        summary_form.setContentsMargins(12, 10, 12, 10)
+        summary_form.setVerticalSpacing(6)
+        summary_form.setHorizontalSpacing(14)
         for name, value in description.fields:
             label = QLabel(value)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
-            form.addRow(name, label)
+            summary_form.addRow(name, label)
         self._coverage = QLabel()
+        self._coverage.setProperty("muted", True)
         self._coverage.setWordWrap(True)
-        form.addRow("Coverage", self._coverage)
+        summary_form.addRow("Coverage", self._coverage)
+        outer.addWidget(summary_card)
+
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setVerticalSpacing(8)
+        form.setHorizontalSpacing(12)
+        self.formats = QComboBox()
+        self.formats.setAccessibleName("Export file format")
+        self.formats.setToolTip("Select the output file format for the rendered mosaic.")
+        for output in description.formats:
+            self.formats.addItem(output.name)
+        form.addRow("Format", self.formats)
         self.alpha_box: QCheckBox | None = None
         if description.alpha:
             self.alpha_box = QCheckBox("Also write the ground blend weight")
@@ -178,31 +203,38 @@ class ExportReview(QDialog):
             form.addRow("Alpha", self.alpha_box)
         self.destination_edit = QLineEdit()
         self.destination_edit.setAccessibleName("Export destination")
+        self.destination_edit.setToolTip("Full file path for the exported mosaic.")
         browse = QPushButton("Browse…")
+        browse.setProperty("subtle", True)
         browse.setAccessibleName("Browse for export destination")
         browse.clicked.connect(self._browse)
         destination_row = QHBoxLayout()
         destination_row.setContentsMargins(0, 0, 0, 0)
+        destination_row.setSpacing(6)
         destination_row.addWidget(self.destination_edit, 1)
         destination_row.addWidget(browse)
         self.error_label = QLabel()
         self.error_label.setTextFormat(Qt.TextFormat.PlainText)
         self.error_label.setWordWrap(True)
-        self.error_label.setStyleSheet("color: #c62828;")
+        self.error_label.setProperty("errorText", True)
         self.error_label.hide()
         destination_box = QVBoxLayout()
         destination_box.setContentsMargins(0, 0, 0, 0)
+        destination_box.setSpacing(6)
         destination_box.addLayout(destination_row)
         destination_box.addWidget(self.error_label)
         form.addRow("Save as", destination_box)
+        outer.addLayout(form)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         self._export_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._export_button.setText("Export")
+        self._export_button.setProperty("primary", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
+        outer.addWidget(buttons)
         self.formats.currentIndexChanged.connect(self._format_changed)
         self.destination_edit.textChanged.connect(self._destination_changed)
         default_path = destination if destination is not None else self._default_destination(parent)

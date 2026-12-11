@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from astromosaic.core.masks import FOREGROUND, SKY, SourceMask, paint_stroke, shift_boundary
 from astromosaic.display import DEFAULT_MIDTONES, stretch_rgba
+from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.draft_history import add_draft_history_controls
 from astromosaic.ui.edit_history import EditHistory
 from astromosaic.ui.mosaic_job import MaskEditorFrame
@@ -113,7 +115,7 @@ class _MaskCanvas(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         try:
-            painter.fillRect(self.rect(), QColor("#131b25"))
+            painter.fillRect(self.rect(), QColor(theme_tokens().canvas_bg))
             rect = self.image_rect()
             painter.drawImage(rect, self._base)
             if self.show_overlay:
@@ -207,6 +209,8 @@ class MaskEditor(QDialog):
         self.canvas = _MaskCanvas(frame, self)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
         if frame.attachment_error is not None or attached:
             message = (
                 f"Attached FITS mask could not be displayed. {frame.attachment_error}"
@@ -214,26 +218,41 @@ class MaskEditor(QDialog):
                 else "Applying edits replaces the FITS attachment in this project."
             )
             notice = QLabel(message, self)
+            notice.setProperty("muted", True)
             notice.setTextFormat(Qt.TextFormat.PlainText)
             notice.setWordWrap(True)
             layout.addWidget(notice)
 
-        controls = QHBoxLayout()
+        toolbar = QFrame(self)
+        toolbar.setObjectName("previewToolbar")
+        controls = QHBoxLayout(toolbar)
+        controls.setContentsMargins(10, 6, 10, 6)
+        controls.setSpacing(8)
         self.auto_button = QPushButton("Auto Sky Mask")
         self.auto_button.setAutoDefault(False)
+        self.auto_button.setToolTip("Apply the automatic sky/horizon mask proposal.")
         self.auto_button.clicked.connect(self._use_proposal)
         controls.addWidget(self.auto_button)
+        tool_label = QLabel("Tool")
+        tool_label.setProperty("fieldLabel", True)
         self.tool = QComboBox()
         self.tool.addItems(["Trace Horizon", "Paint Sky", "Erase Sky"])
         self.tool.setAccessibleName("Mask tool")
+        self.tool.setToolTip(
+            "Trace Horizon marks sky above your stroke; Paint Sky and Erase Sky brush regions directly."
+        )
+        tool_label.setBuddy(self.tool)
         self.tool.currentIndexChanged.connect(self._tool_changed)
+        controls.addWidget(tool_label)
         controls.addWidget(self.tool)
         self.radius = QSpinBox()
         self.radius.setRange(1, 80)
         self.radius.setValue(self.canvas.radius)
         self.radius.setSuffix(" cells")
         self.radius.setAccessibleName("Brush radius")
+        self.radius.setToolTip("Brush size in mask grid cells for Paint Sky and Erase Sky.")
         radius_label = QLabel("Radius")
+        radius_label.setProperty("fieldLabel", True)
         radius_label.setBuddy(self.radius)
         controls.addWidget(radius_label)
         self.radius.valueChanged.connect(self._set_radius)
@@ -242,6 +261,7 @@ class MaskEditor(QDialog):
         self._tool_changed(self.tool.currentIndex())
         controls.addStretch()
         overlay = QCheckBox("Show mask")
+        overlay.setToolTip("Toggle visibility of the colored sky/ground overlay.")
         overlay.setChecked(True)
         overlay.toggled.connect(self._show_overlay)
         controls.addWidget(overlay)
@@ -249,12 +269,16 @@ class MaskEditor(QDialog):
             controls, self, self.canvas.undo, self.canvas.redo
         )
         self.reset_button = QPushButton("Reset Edits")
+        self.reset_button.setProperty("subtle", True)
         self.reset_button.setAutoDefault(False)
+        self.reset_button.setToolTip("Discard unsaved brush strokes in this dialog.")
         self.reset_button.clicked.connect(self.canvas.reset_edits)
         controls.addWidget(self.reset_button)
         self.grow_sky_button = QPushButton("Grow Sky")
+        self.grow_sky_button.setProperty("subtle", True)
         self.grow_sky_button.setToolTip("Move the horizon down by one mask cell.")
         self.grow_ground_button = QPushButton("Grow Ground")
+        self.grow_ground_button.setProperty("subtle", True)
         self.grow_ground_button.setToolTip("Move the horizon up by one mask cell.")
         grow: tuple[tuple[QPushButton, Literal["sky", "ground"]], ...] = (
             (self.grow_sky_button, "sky"),
@@ -264,8 +288,9 @@ class MaskEditor(QDialog):
             button.setAutoDefault(False)
             button.clicked.connect(partial(self.canvas.grow, label))
             controls.addWidget(button)
-        layout.addLayout(controls)
+        layout.addWidget(toolbar)
         self.guidance = QLabel("Select the sky. The remaining valid area becomes foreground.")
+        self.guidance.setProperty("muted", True)
         self.guidance.setWordWrap(True)
         layout.addWidget(self.guidance)
         layout.addWidget(self.canvas, 1)
@@ -284,6 +309,7 @@ class MaskEditor(QDialog):
         assert apply is not None
         self.apply_button = apply
         apply.setText("Apply Mask")
+        apply.setProperty("primary", True)
         buttons.accepted.connect(self._apply)
         buttons.rejected.connect(self.reject)
         if frame.saved is not None or attached:

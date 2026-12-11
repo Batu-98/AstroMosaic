@@ -106,26 +106,45 @@ class PlateSolveSettings(QDialog):
 
         options = load_plate_solve_settings()
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        intro = QLabel(
+            "Configure local offline plate solvers (ASTAP and optional Gaia DR3). "
+            "No images are uploaded."
+        )
+        intro.setProperty("muted", True)
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
         self._fields = QWidget(self)
         fields = QVBoxLayout(self._fields)
         fields.setContentsMargins(0, 0, 0, 0)
+        fields.setSpacing(10)
         layout.addWidget(self._fields)
 
         astap = QGroupBox("ASTAP")
         fields.addWidget(astap)
         astap_form = QFormLayout(astap)
+        astap_form.setVerticalSpacing(8)
+        astap_form.setHorizontalSpacing(10)
         self.astap = self._path_row(astap_form, "CLI executable", options.astap, "Programs (*.exe)")
+        self.astap.setToolTip("Path to astap_cli.exe installed on this machine.")
         self.astap_catalog = self._path_row(astap_form, "Catalog folder", options.astap_catalog)
+        self.astap_catalog.setToolTip("Folder containing the ASTAP D-series star database files.")
         self.astap_database = QComboBox()
+        self.astap_database.setToolTip("Pick a specific ASTAP catalog or leave on Automatic.")
         self.astap_database.addItems(
             ["Automatic", *(name.upper() for name in ASTAP_DATABASE_CHOICES[1:])]
         )
         self.astap_database.setCurrentIndex(ASTAP_DATABASE_CHOICES.index(options.astap_database))
         astap_form.addRow("Database", self.astap_database)
 
-        gaia = QGroupBox("Gaia DR3")
+        gaia = QGroupBox("Gaia DR3 (Optional)")
         fields.addWidget(gaia)
         gaia_form = QFormLayout(gaia)
+        gaia_form.setVerticalSpacing(8)
+        gaia_form.setHorizontalSpacing(10)
         self.gaia_catalog = self._path_row(
             gaia_form, "Star catalog", options.gaia_catalog, "Seiza star catalogs (*.bin)"
         )
@@ -136,9 +155,11 @@ class PlateSolveSettings(QDialog):
             "Choose the matching index for panels without pointing and plate scale hints."
         )
 
-        solve_limits = QGroupBox("Solve Limits")
+        solve_limits = QGroupBox("Solve Limits (Advanced)")
         fields.addWidget(solve_limits)
         limits = QFormLayout(solve_limits)
+        limits.setVerticalSpacing(6)
+        limits.setHorizontalSpacing(10)
         self.total_seconds = self._seconds(options.total_seconds)
         self.total_seconds.setToolTip("Includes preparation, searching, validation and saving.")
         limits.addRow("Per panel", self.total_seconds)
@@ -148,10 +169,14 @@ class PlateSolveSettings(QDialog):
         self.job_seconds = self._seconds(options.job_seconds or 0, optional=True)
         limits.addRow("Entire batch", self.job_seconds)
         self.strict_edges = QCheckBox("Require held-out field-edge validation")
+        self.strict_edges.setToolTip(
+            "Reject solutions that lack verified catalog stars near the outer field edges."
+        )
         self.strict_edges.setChecked(options.strict_edges)
         limits.addRow(self.strict_edges)
 
         self.message = QLabel(_CHECK_HINT)
+        self.message.setProperty("muted", True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
@@ -163,7 +188,10 @@ class PlateSolveSettings(QDialog):
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
         self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        if self.save_button is not None:
+            self.save_button.setProperty("primary", True)
         self.check_button = buttons.addButton("Check Paths", QDialogButtonBox.ButtonRole.ActionRole)
+        self.check_button.setProperty("subtle", True)
         self.check_button.clicked.connect(self._start_check)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)

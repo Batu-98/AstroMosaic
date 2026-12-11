@@ -4,7 +4,7 @@ The view is a preview aid: it picks which layer the viewer shows and never reach
 """
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QToolButton, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
 
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.mosaic import LayerReport
@@ -16,11 +16,17 @@ VIEWS: tuple[tuple[LayerView, str], ...] = (
     ("horizon-check", "Horizon check"),
 )
 
+_VIEW_TOOLTIPS: dict[LayerView, str] = {
+    "composite": "Show the blended sky and ground composition. Preview aid only; exports always render the composition.",
+    "sky": "Show only the sky layer to inspect star alignment and masking. Does not change exports.",
+    "ground": "Show only the stitched ground layer. Does not change exports.",
+    "horizon-check": "Highlight the sky/ground seam along the horizon to check alignment and gap fill.",
+}
 
 DRAG_TARGETS: tuple[tuple[str, str], ...] = (("panorama", "Panorama"), ("ground", "Ground layer"))
 
 
-class LayerViewBar(QWidget):
+class LayerViewBar(QFrame):
     """Composite / Sky only / Ground only / Horizon check, what the layers needed, and
     whether a drag in the viewer moves the panorama or the ground layer (S4b)."""
 
@@ -29,8 +35,15 @@ class LayerViewBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("previewBottomBar")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(6)
+
+        view_label = QLabel("View")
+        view_label.setProperty("fieldLabel", True)
+        layout.addWidget(view_label)
+
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._buttons: dict[LayerView, QToolButton] = {}
@@ -38,18 +51,26 @@ class LayerViewBar(QWidget):
             button = QToolButton()
             button.setText(text)
             button.setCheckable(True)
+            button.setProperty("segmented", True)
             button.setAccessibleName(f"{text} view")
-            button.setToolTip("A preview aid; exports always render the composition.")
+            button.setToolTip(_VIEW_TOOLTIPS[key])
             self._group.addButton(button)
             self._buttons[key] = button
             layout.addWidget(button)
             button.toggled.connect(lambda on, name=key: self._toggled(on, name))
         self._buttons["composite"].setChecked(True)
+
         self.report_label = QLabel()
+        self.report_label.setProperty("muted", True)
         self.report_label.setAccessibleName("Layer report")
         layout.addWidget(self.report_label)
+
         layout.addStretch()
-        layout.addWidget(QLabel("Drag:"))
+
+        drag_label = QLabel("Drag")
+        drag_label.setProperty("fieldLabel", True)
+        layout.addWidget(drag_label)
+
         self._targets = QButtonGroup(self)
         self._targets.setExclusive(True)
         self._target_buttons: dict[str, QToolButton] = {}
@@ -57,12 +78,16 @@ class LayerViewBar(QWidget):
             button = QToolButton()
             button.setText(text)
             button.setCheckable(True)
+            button.setProperty("segmented", True)
             button.setAccessibleName(f"Drag the {text.lower()}")
             self._targets.addButton(button)
             self._target_buttons[target] = button
             layout.addWidget(button)
             button.toggled.connect(lambda on, name=target: self._target_toggled(on, name))
         self._target_buttons["panorama"].setChecked(True)
+        self._target_buttons["panorama"].setToolTip(
+            "Drag rotates the entire panorama; right-drag rolls it."
+        )
         self._target_buttons["ground"].setToolTip(
             "Drag moves the ground layer and right-drag rolls it (GPU preview only)."
         )

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from astromosaic.alignment.control_points import MAX_POINTS, ControlLayer, ControlPoint
 from astromosaic.display import DEFAULT_MIDTONES, DisplayFrame, stretch_rgba
+from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.draft_history import add_draft_history_controls
 from astromosaic.ui.edit_history import EditHistory
 
@@ -120,7 +121,7 @@ class PointCanvas(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         try:
-            painter.fillRect(self.rect(), QColor("#131b25"))
+            painter.fillRect(self.rect(), QColor(theme_tokens().canvas_bg))
             painter.drawImage(self.image_rect(), self._image)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             marks = [(point, _PAIRED, str(n)) for n, point in enumerate(self.points, start=1)]
@@ -162,32 +163,42 @@ class ControlPointsDialog(QDialog):
         self._pending: tuple[int, float, float] | None = None
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
         target = "the same star" if layer == "sky" else "the same ground feature"
         needed = "two or three" if layer == "sky" else "three or more"
         self.hint = QLabel(
             f"Click {target} in the left and then the right panel. Add {needed} pairs spread "
             "across the overlap, then run Align. Wheel zooms; right-drag pans."
         )
+        self.hint.setProperty("muted", True)
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
         canvases = QHBoxLayout()
+        canvases.setSpacing(10)
         for canvas, name in ((self.left, names[0]), (self.right, names[1])):
             column = QVBoxLayout()
-            column.addWidget(QLabel(name))
+            column.setSpacing(4)
+            heading = QLabel(name)
+            heading.setProperty("sectionTitle", True)
+            column.addWidget(heading)
             column.addWidget(canvas, 1)
             canvases.addLayout(column, 1)
         layout.addLayout(canvases, 1)
 
         self.list = QListWidget()
         self.list.setAccessibleName("Control point pairs")
-        self.list.setMaximumHeight(140)
+        self.list.setMaximumHeight(130)
         layout.addWidget(self.list)
         controls = QHBoxLayout()
+        controls.setSpacing(6)
         self.remove_button = QPushButton("Remove Pair")
+        self.remove_button.setProperty("subtle", True)
         self.remove_button.setAutoDefault(False)
         self.remove_button.clicked.connect(self._remove)
         controls.addWidget(self.remove_button)
         self.clear_button = QPushButton("Clear All")
+        self.clear_button.setProperty("subtle", True)
         self.clear_button.setAutoDefault(False)
         self.clear_button.clicked.connect(self._clear)
         controls.addWidget(self.clear_button)
@@ -198,6 +209,9 @@ class ControlPointsDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setProperty("primary", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         controls.addWidget(buttons)
@@ -271,7 +285,12 @@ class ControlPairChooser(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Control Points")
         layout = QFormLayout(self)
-        layout.addRow(QLabel(f"Panel {current + 1}: {names[current]}"))
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setVerticalSpacing(8)
+        layout.setHorizontalSpacing(10)
+        header = QLabel(f"Panel {current + 1}: {names[current]}")
+        header.setProperty("sectionTitle", True)
+        layout.addRow(header)
         self.other = QComboBox()
         self.other.setAccessibleName("Second panel")
         for index, name in enumerate(names):
@@ -305,10 +324,13 @@ class LensGroupsDialog(QDialog):
         self.setWindowTitle("Lens Groups")
         self.resize(560, 420)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         hint = QLabel(
             "Panels with the same group name are linked as one lens. Leave the name empty to "
             "group the panel automatically by image size and focal length. Run Align afterwards."
         )
+        hint.setProperty("muted", True)
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.table = QTableWidget(len(names), 2)

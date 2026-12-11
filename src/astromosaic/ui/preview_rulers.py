@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent, QPe
 from PySide6.QtWidgets import QWidget
 
 from astromosaic.pipeline.rulers import degree_step, degree_ticks, pixel_step, pixel_ticks
+from astromosaic.ui.appearance import theme_tokens
 
 if TYPE_CHECKING:
     from astromosaic.ui.sky_viewport import SkyViewport
@@ -16,9 +17,6 @@ if TYPE_CHECKING:
 RULER_SIZE = 34
 _PIXEL_SPACING = 70  # screen pixels between labelled pixel ticks, at least
 _DEGREE_SPACING = 60
-_BACKGROUND = QColor(28, 33, 40)
-_PIXEL_INK = QColor(150, 160, 172)
-_DEGREE_INK = QColor(255, 225, 123)
 
 
 class RulerBar(QWidget):
@@ -47,9 +45,10 @@ class RulerBar(QWidget):
         return self.mapFromGlobal(canvas.mapToGlobal(QPoint(0, 0)))
 
     def paintEvent(self, event: QPaintEvent) -> None:
+        tokens = theme_tokens()
         painter = QPainter(self)
         try:
-            painter.fillRect(self.rect(), _BACKGROUND)
+            painter.fillRect(self.rect(), QColor(tokens.ruler_bg))
             self._paint_ticks(painter)
         finally:
             painter.end()
@@ -75,10 +74,11 @@ class RulerBar(QWidget):
 
         low = (-shift - start) / scale - 0.5
         high = (extent - shift - start) / scale - 0.5
+        tokens = theme_tokens()
         small = QFont(self.font())
         small.setPointSizeF(max(6.5, small.pointSizeF() - 1.5))
         painter.setFont(small)
-        painter.setPen(QPen(_PIXEL_INK, 1))
+        painter.setPen(QPen(QColor(tokens.ruler_pixel), 1))
         step = pixel_step(_PIXEL_SPACING / scale)
         for tick in pixel_ticks(low, high, step / 5):
             position = screen(tick)
@@ -90,7 +90,7 @@ class RulerBar(QWidget):
         if profile is None:
             return
         coords, angles, degrees_per_pixel = profile
-        painter.setPen(QPen(_DEGREE_INK, 1))
+        painter.setPen(QPen(QColor(tokens.ruler_degree), 1))
         bold = QFont(small)
         bold.setBold(True)
         painter.setFont(bold)

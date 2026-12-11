@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -113,20 +114,43 @@ class SolveInfoDialog(QDialog):
         self.estimate_labels: list[QLabel] = []
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        self.setMinimumWidth(460)
+
+        intro = QLabel(
+            "Enter the lens focal length and sensor pixel size to plate solve sky panels "
+            "automatically, or click Skip to align by star patterns alone."
+        )
+        intro.setProperty("muted", True)
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
         for row in rows:
+            card = QFrame(self)
+            card.setProperty("cardSubtle", True)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(12, 10, 12, 10)
+            card_layout.setSpacing(8)
+
             camera_name = row.camera or "Unknown camera"
             count = len(row.panels)
             label = QLabel(f"{camera_name} ({count} {'panel' if count == 1 else 'panels'})")
+            label.setProperty("sectionTitle", True)
             label.setTextFormat(Qt.TextFormat.PlainText)
             self.camera_labels.append(label)
-            layout.addWidget(label)
+            card_layout.addWidget(label)
 
             form = QFormLayout()
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setVerticalSpacing(6)
+            form.setHorizontalSpacing(10)
             focal_text = (
                 format_decimal(row.focal_mm, self.locale()) if row.focal_mm is not None else ""
             )
             focal_edit = QLineEdit(focal_text)
             focal_edit.setAccessibleName(f"{camera_name} focal length (mm)")
+            focal_edit.setToolTip("Effective lens or telescope focal length in millimeters.")
             focal_edit.textChanged.connect(self._update_solve_enabled)
             form.addRow("Focal length (mm)", focal_edit)
 
@@ -135,11 +159,14 @@ class SolveInfoDialog(QDialog):
             )
             pixel_edit = QLineEdit(pixel_text)
             pixel_edit.setAccessibleName(f"{camera_name} pixel size (µm)")
+            pixel_edit.setToolTip("Camera sensor pixel pitch in micrometers.")
             pixel_edit.textChanged.connect(self._update_solve_enabled)
             if row.pixel_estimated and row.pixel_um is not None:
                 pixel_row = QHBoxLayout()
+                pixel_row.setSpacing(6)
                 pixel_row.addWidget(pixel_edit, 1)
                 estimate = QLabel("(camera catalog estimate)")
+                estimate.setProperty("muted", True)
                 estimate.setTextFormat(Qt.TextFormat.PlainText)
                 self.estimate_labels.append(estimate)
                 pixel_row.addWidget(estimate)
@@ -147,7 +174,8 @@ class SolveInfoDialog(QDialog):
             else:
                 form.addRow("Pixel size (µm)", pixel_edit)
 
-            layout.addLayout(form)
+            card_layout.addLayout(form)
+            layout.addWidget(card)
             self._row_fields.append(
                 _RowFields(row, focal_edit, pixel_edit, focal_text.strip(), pixel_text.strip())
             )
@@ -159,6 +187,8 @@ class SolveInfoDialog(QDialog):
         if self._needs_solver:
             astap_box = QGroupBox("ASTAP")
             astap_form = QFormLayout(astap_box)
+            astap_form.setVerticalSpacing(6)
+            astap_form.setHorizontalSpacing(10)
             self.astap = self._path_row(
                 astap_form, "CLI executable", options.astap, "Programs (*.exe)"
             )
@@ -169,7 +199,9 @@ class SolveInfoDialog(QDialog):
 
         buttons = QDialogButtonBox()
         self.solve_button = buttons.addButton("Solve", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.solve_button.setProperty("primary", True)
         self.skip_button = buttons.addButton("Skip", QDialogButtonBox.ButtonRole.RejectRole)
+        self.skip_button.setProperty("subtle", True)
         self.solve_button.setDefault(True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
