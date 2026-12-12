@@ -130,7 +130,7 @@ def test_control_points_redo_does_not_overflow_max_points(  # type: ignore[no-un
 
     from astromosaic.alignment.control_points import MAX_POINTS, ControlPoint
     from astromosaic.display import DisplayFrame
-    from astromosaic.ui.control_points_dialog import ControlPointsDialog
+    from astromosaic.ui.control_points_dialog import ControlPointsView
 
     frame = DisplayFrame(
         output_size=(16, 16),
@@ -141,7 +141,7 @@ def test_control_points_redo_does_not_overflow_max_points(  # type: ignore[no-un
         (float(i), float(i), float(i + 1), float(i + 1)) for i in range(MAX_POINTS - 1)
     ]
     parent = QWidget()
-    dialog = ControlPointsDialog(("Left", "Right"), "sky", (frame, frame), initial, parent)
+    dialog = ControlPointsView(("Left", "Right"), "sky", (frame, frame), initial, parent=parent)
     try:
         assert not dialog.undo_action.isEnabled()
         assert not dialog.redo_action.isEnabled()

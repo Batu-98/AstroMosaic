@@ -2459,7 +2459,6 @@ class ProjectWindow(QMainWindow):
             layer,
             (job.result.left, job.result.right),
             initial_points,
-            inline=True,
             all_names=all_names,
             first_index=first,
             second_index=other,
@@ -4216,7 +4215,6 @@ class ProjectWindow(QMainWindow):
             job.result,
             proposed=job.propose,
             attached=panel.sky_mask is not None,
-            inline=True,
             parent=self._mask_studio_page,
         )
         revision = self._revision

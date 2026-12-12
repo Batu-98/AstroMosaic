@@ -1,4 +1,4 @@
-"""Edit a source-coordinate mask over a bounded panel preview (inline workspace or dialog)."""
+"""Edit a source-coordinate mask over a bounded panel preview in the inline workspace."""
 
 from functools import partial
 from typing import Literal
@@ -18,7 +18,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QFrame,
     QHBoxLayout,
@@ -205,7 +204,7 @@ class _MaskCanvas(QWidget):
 
 
 class MaskEditorView(QWidget):
-    """Inline full-canvas Sky Mask studio view (can also be embedded in MaskEditor dialog)."""
+    """Inline full-canvas Sky Mask studio view."""
 
     applied = Signal()
     cancelled = Signal()
@@ -217,7 +216,6 @@ class MaskEditorView(QWidget):
         *,
         proposed: bool,
         attached: bool,
-        inline: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -228,25 +226,24 @@ class MaskEditorView(QWidget):
         self.canvas = _MaskCanvas(frame, self)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0 if inline else 14, 0 if inline else 12, 0 if inline else 14, 0 if inline else 12)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        if inline:
-            header = QFrame(self)
-            header.setObjectName("inlineEditorHeader")
-            h_row = QHBoxLayout(header)
-            h_row.setContentsMargins(10, 6, 10, 6)
-            h_row.setSpacing(8)
-            back = QPushButton("Back", header)
-            back.setIcon(ui_icon("back"))
-            back.setProperty("subtle", True)
-            back.setToolTip("Cancel mask editing and return to Panels (Esc).")
-            back.clicked.connect(self.reject)
-            h_row.addWidget(back)
-            title = QLabel(self.title_text, header)
-            title.setProperty("sectionTitle", True)
-            h_row.addWidget(title, 1)
-            layout.addWidget(header)
+        header = QFrame(self)
+        header.setObjectName("inlineEditorHeader")
+        h_row = QHBoxLayout(header)
+        h_row.setContentsMargins(10, 6, 10, 6)
+        h_row.setSpacing(8)
+        back = QPushButton("Back", header)
+        back.setIcon(ui_icon("back"))
+        back.setProperty("subtle", True)
+        back.setToolTip("Cancel mask editing and return to Panels (Esc).")
+        back.clicked.connect(self.reject)
+        h_row.addWidget(back)
+        title = QLabel(self.title_text, header)
+        title.setProperty("sectionTitle", True)
+        h_row.addWidget(title, 1)
+        layout.addWidget(header)
 
         if frame.attachment_error is not None or attached:
             message = (
@@ -362,10 +359,9 @@ class MaskEditorView(QWidget):
         footer.addWidget(buttons)
         layout.addLayout(footer)
 
-        if inline:
-            esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
-            esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            esc.activated.connect(self.reject)
+        esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        esc.activated.connect(self.reject)
 
         self.canvas.edited.connect(self._update_actions)
         if proposed:
@@ -428,41 +424,3 @@ class MaskEditorView(QWidget):
     def _remove(self) -> None:
         self.result_mask = None
         self.applied.emit()
-
-
-class MaskEditor(QDialog):
-    """Standalone modal wrapper around MaskEditorView."""
-
-    def __init__(
-        self, name: str, frame: MaskEditorFrame, *, proposed: bool, attached: bool, parent: QWidget
-    ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(f"Sky mask — {name}")
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
-        work = parent.screen().availableGeometry()
-        self.resize(min(1440, round(work.width() * 0.9)), min(960, round(work.height() * 0.88)))
-        self.view = MaskEditorView(name, frame, proposed=proposed, attached=attached, inline=False, parent=self)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.view)
-
-        self.canvas = self.view.canvas
-        self.auto_button = self.view.auto_button
-        self.tool = self.view.tool
-        self.radius = self.view.radius
-        self.undo_action = self.view.undo_action
-        self.redo_action = self.view.redo_action
-        self.reset_button = self.view.reset_button
-        self.grow_sky_button = self.view.grow_sky_button
-        self.grow_ground_button = self.view.grow_ground_button
-        self.guidance = self.view.guidance
-        self.apply_button = self.view.apply_button
-        self.view.applied.connect(self._on_applied)
-        self.view.cancelled.connect(self.reject)
-
-    @property
-    def result_mask(self) -> SourceMask | None:
-        return self.view.result_mask
-
-    def _on_applied(self) -> None:
-        self.accept()
