@@ -16,13 +16,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-070 - Gaia DR4 and bright-star data license for a bundled catalog
 
-- **Status / priority:** Open / P1 (blocks delivery of the R8 catalog, not its development)
+- **Status / priority:** Open / P2 (delivery decided; notices follow with the R8 package)
 - **Opened / updated:** 2026-12-12 / 2026-12-12
 - **Affected phase:** [R8](docs/core_base_update.md#r8--wide-field-star-catalog-and-pattern-anchors) catalog delivery; Windows packages and release notes.
 - **Impact and evidence:** The owner wants the R8 star catalog installed with the application. Gaia data are distributed under CC BY-NC 3.0 IGO with the credit "ESA, Gaia DPAC"; commercial use needs a licence request to data.licences@esa.int ([Gaia license](https://www.cosmos.esa.int/web/gaia-users/license), [ESDC terms](https://www.cosmos.esa.int/web/esdc/terms-and-conditions)). The application is GPL-3.0-only, and until now catalogs were obtained by users under their upstream terms ([Q-005](#q-005---application-licensing-and-distribution-model)). A derived subset stays under the same license. The bright-star supplement (Hipparcos new reduction is also an ESA archive; the Yale Bright Star Catalogue's terms were not found) needs the same check.
 - **Current assumption:** Size is not the obstacle (expected under 50 MB); the non-commercial condition is. Free distribution of the application is non-commercial, but recipients would inherit the NC condition for the data file, which the GPL does not impose on the code.
 - **Options:** (a) ship the catalog as a separately licensed data component inside or beside the Windows package, with its license text and credit in `THIRD_PARTY_NOTICES.md`; (b) ask ESA (data.licences@esa.int) for written permission first; (c) download it on first use from the project's GitHub release.
-- **Next action / responsibility:** Owner: choose (a), (b) or (c). Lead: check the bright-star supplement's terms before the builder fixes its source. Development of R8 continues meanwhile.
+- **Decision (2026-12-12, owner):** Option (a): a separately licensed data component, installed with the application. The component carries its own license text (CC BY-NC 3.0 IGO), the credit "ESA, Gaia DPAC" and its manifest; `THIRD_PARTY_NOTICES.md` and the release notes state that the GPL covers the code and not the catalog. The bright-star supplement is taken from the Hipparcos new reduction table hosted in the ESA Gaia archive ([data model](https://gea.esac.esa.int/archive/documentation/GDR1/datamodel/Ch4/hipparcos_newreduction.html)), queried by the same TAP builder, so the ESA archive terms cover both sources; the general CDS and Springer terms of the Hipparcos catalogue were not found and are not relied on.
+- **Next action / responsibility:** Lead: add the component's license text, credit lines and notices with the R8 package, and record the archive table names and query dates in the component manifest.
 - **Closure condition:** A recorded delivery decision with the license texts, credit lines and notices for every shipped catalog file.
 
 ### Q-069 - Cold Sky + Ground composition preview takes about 9 minutes

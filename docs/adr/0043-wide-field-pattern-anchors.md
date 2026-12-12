@@ -1,7 +1,7 @@
 # ADR-0043 Wide-field pattern anchors from a bundled star catalog
 
 - **Date** 2026-12-12
-- **Status** Accepted for design; delivery of the catalog waits for [Q-070](../../questions_open_topics.md#q-070---gaia-dr4-and-bright-star-data-license-for-a-bundled-catalog). Stage [R8](../core_base_update.md#r8--wide-field-star-catalog-and-pattern-anchors), [design](../superpowers/specs/2026-12-12-r8-wide-field-catalog-design.md).
+- **Status** Accepted. The catalog ships as a separately licensed data component (owner decision 2026-12-12, [Q-070](../../questions_open_topics.md#q-070---gaia-dr4-and-bright-star-data-license-for-a-bundled-catalog)). Stage [R8](../core_base_update.md#r8--wide-field-star-catalog-and-pattern-anchors), [design](../superpowers/specs/2026-12-12-r8-wide-field-catalog-design.md).
 
 ## Context
 
@@ -17,6 +17,6 @@ Anchors come from WCS sidecars or ASTAP solves of a central crop ([plan, Section
 ## Consequences
 
 - Nightscape projects can be anchored without ASTAP. Solve time is bounded at 10 s per panel instead of 30 s per failed ASTAP crop.
-- Gaia data are under CC BY-NC 3.0 IGO, not the GPL. The catalog is a separate data component with its own license and credit ("ESA, Gaia DPAC"), whether it ships inside the Windows package or beside it; Q-070 decides the delivery.
+- Gaia data are under CC BY-NC 3.0 IGO, not the GPL. The catalog is a separate data component with its own license and credit ("ESA, Gaia DPAC"), installed with the Windows package in `catalog/`. The bright-star supplement comes from the Hipparcos new reduction table of the same ESA archive.
 - A new manifest version records `wide-pattern` anchors and the catalog version.
 - A wrong pattern match is the main new risk; the log-odds gate, the frame majority check and a synthetic false-positive test guard it.

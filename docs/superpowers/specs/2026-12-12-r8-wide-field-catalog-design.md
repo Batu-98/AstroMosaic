@@ -1,6 +1,6 @@
 # R8: wide-field star catalog and pattern anchors
 
-Planned stage [R8](../../core_base_update.md#r8--wide-field-star-catalog-and-pattern-anchors). The owner asked on 2026-12-12 for an own Gaia DR4 based catalog for wide-field solving, installed with the application. [ADR-0043](../../adr/0043-wide-field-pattern-anchors.md) records the decision. How the catalog is delivered depends on the data license ([Q-070](../../../questions_open_topics.md#q-070---gaia-dr4-and-bright-star-data-license-for-a-bundled-catalog)).
+Planned stage [R8](../../core_base_update.md#r8--wide-field-star-catalog-and-pattern-anchors). The owner asked on 2026-12-12 for an own Gaia DR4 based catalog for wide-field solving, installed with the application. [ADR-0043](../../adr/0043-wide-field-pattern-anchors.md) records the decision. The catalog ships as a separately licensed data component installed with the application (owner decision, [Q-070](../../../questions_open_topics.md#q-070---gaia-dr4-and-bright-star-data-license-for-a-bundled-catalog)).
 
 ## 1. Intent
 
@@ -23,7 +23,7 @@ R8 adds a third anchor source, `wide-pattern`, and a small bundled catalog that 
 5. **Integration.** `anchor_solve` tries `wide-pattern` after WCS sidecars and before ASTAP crops for panels whose long side spans at least 8° and whose focal length is known; ASTAP crops remain for narrower fields and as a fallback. `catalog_match` gets a `bundled_catalog_query` used when no ASTAP catalog is configured, or by choice.
 6. **Capture time (optional).** Read `DateTimeOriginal` from EXIF where present, so proper motion is applied for the capture epoch and bright planets can be excluded (Section 6). Without a time, the catalog epoch is used and planets are left to the verification.
 7. **Reporting.** The Align report and CLI JSON name the anchor source, matched star count, log-odds and fit; Plate Solve settings show the catalog version and where it was found.
-8. **Delivery** of the component as decided in Q-070.
+8. **Delivery.** The Windows package carries the component in `catalog/` beside the executable, with its own license text (CC BY-NC 3.0 IGO) and credit ("ESA, Gaia DPAC"); `THIRD_PARTY_NOTICES.md` and the release notes say that the GPL covers the code and not the catalog. The component can also be replaced or updated on its own (Section 4, location).
 
 Out of scope: refraction modelling, photometric color calibration from Gaia XP spectra, star names or constellation overlays. Section 9 lists them as later improvements.
 
@@ -40,7 +40,7 @@ Out of scope: refraction modelling, photometric color calibration from Gaia XP s
 ## 4. Catalog component
 
 - **Content.** Gaia DR4 `gaia_source` with `phot_g_mean_mag` below the limiting magnitude, plus the bright supplement. The limit is chosen in the first R8 step from the detection depth of the regression set (expected G 9–10, about 130,000–380,000 stars; to be measured). For DR4 non-single stars without a five-parameter solution (SetiAstro reports 5.7 % at G < 16), the position is kept and the proper motion is zero.
-- **Bright supplement.** Gaia misses or saturates the brightest stars (G below about 3; Sirius and Vega are absent from DR3 XP data). These matter most for a wide field. The supplement comes from Hipparcos (new reduction) for stars brighter than the merge limit, cross-matched by position; its source is settled together with the license in Q-070.
+- **Bright supplement.** Gaia misses or saturates the brightest stars (G below about 3; Sirius and Vega are absent from DR3 XP data). These matter most for a wide field. The supplement comes from the Hipparcos new reduction table in the ESA Gaia archive, queried by the same builder, for stars brighter than the merge limit, cross-matched by position; the ESA archive terms cover it like the Gaia rows.
 - **Columns per star.** Unit vector at the catalog epoch (3 × float32), G magnitude (int16, millimag), BP−RP (int8, 0.05 mag steps, missing flagged), proper motion in RA and Dec (2 × int16, mas/yr, clipped), source flag (Gaia or supplement). About 20 bytes per star.
 - **Spatial index.** A fixed declination-band partition with equal-area RA cells; stars sorted by cell and, within a cell, by brightness. A cone query reads only the cells it touches and stops at a star count, like `query_astap_cone`.
 - **Files.** `stars.bin`, `patterns.bin`, `manifest.json` (catalog version independent of the application version, Gaia release, epochs, limits, counts, hashes, licenses and credit lines) and the data license text. Expected total under 50 MB.
