@@ -1,8 +1,27 @@
 # AstroMosaic
 
-AstroMosaic builds mosaics from calibrated, stacked astrophotography panels in FITS, TIFF, and XISF. It provides a desktop app for interactive previews and editing and a command-line interface for batch exports.
+Free, open-source mosaic software for nightscape and deep-sky astrophotography on Windows. Stitch Milky Way panoramas over a foreground, or deep-sky panels, from calibrated FITS, TIFF and XISF files. The sky is aligned by its stars and the ground by its features, as separate layers, with offline plate solving and a GPU preview.
 
-**Beta.** The current release is a source pre-release for Windows 11 x64. [Release notes and source](https://github.com/Batu-98/AstroMosaic/releases) · [Report an issue](https://github.com/Batu-98/AstroMosaic/issues)
+**[Download AstroMosaic 0.1.0 for Windows 11 x64](https://github.com/Batu-98/AstroMosaic/releases/latest)** · [User guide](docs/guide.md) · [Report an issue or ask a question](https://github.com/Batu-98/AstroMosaic/issues)
+
+## Install
+
+1. Download `AstroMosaic-<version>-windows-x64.zip` from the [latest release](https://github.com/Batu-98/AstroMosaic/releases/latest) and, optionally, check it against `SHA256SUMS.txt`.
+2. Extract the whole folder and open `AstroMosaic.exe`. A command-line version is in the separate `astromosaic-cli` ZIP.
+3. For plate solving, install [ASTAP](https://sourceforge.net/projects/astap-program/) and a star database separately.
+
+The builds are not code-signed yet. SmartScreen may show "Windows protected your PC": choose **More info › Run anyway**. On Windows 11 with **Smart App Control** turned on, Windows blocks unsigned apps and AstroMosaic does not start. [Details](docs/guide.md#quick-start)
+
+## What it does
+
+- **Guided flow:** add panels, Align, preview and export, in the desktop or with `astromosaic mosaic <project>`.
+- **Sky + Ground:** automatic sky masks, star-linked sky and feature-linked ground on one camera model, ground offset and exposure, two-layer composition.
+- **Alignment you can rescue:** manual star or ground control points when an automatic link fails, and lens groups.
+- **Projections:** TAN, ZEA, stereographic, equirectangular, cylindrical, Mercator and Panini, with drag-to-rotate, rulers and guides.
+- **Seams and tone:** joint tonal correction and feathered blending.
+- **Science-friendly output:** float32 FITS, TIFF and XISF exports with WCS, and sRGB photo TIFFs with transparency.
+
+Feedback from real panorama sets is the most useful help right now: open an issue with what worked and what did not.
 
 ## Support the Work
 
@@ -12,7 +31,7 @@ If AstroMosaic helps with your mosaics, you can support its development with a c
 
 AstroMosaic is open source under the GNU General Public License version 3 (`GPL-3.0-only`). [Full license](LICENSE)
 
-## Get Started
+## Run From Source
 
 Windows 11 x64 is the tested platform.
 
