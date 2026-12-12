@@ -161,6 +161,7 @@ from astromosaic.ui.widgets import (
     ThemeSwitch,
     ToggleSwitch,
     WorkflowStepper,
+    _repolish,
 )
 from astromosaic.ui.workspace_settings import (
     LAYOUT_KEY,
@@ -212,6 +213,7 @@ _ALIGN_TOOLTIP = (
     "with ASTAP from Plate Solve Settings."
 )
 _ALIGN_NEXT_TOOLTIP = "Next step: align the sky panels."
+_ALIGN_NEXT_STATUS = "Next: Align"
 
 
 class _WorkspaceNavigation(QListWidget):
@@ -995,6 +997,20 @@ class ProjectWindow(QMainWindow):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         status_row.addWidget(self.status, 1)
+        self.solve_info_link = QLabel('<a href="solve-info">Complete Plate Solve Info…</a>')
+        self.solve_info_link.setAccessibleName("Complete Plate Solve Info")
+        self.solve_info_link.setToolTip(
+            "Enter missing camera optics and solve the remaining sky panels."
+        )
+        self.solve_info_link.setTextFormat(Qt.TextFormat.RichText)
+        self.solve_info_link.setOpenExternalLinks(False)
+        self.solve_info_link.setTextInteractionFlags(
+            Qt.TextInteractionFlag.LinksAccessibleByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+        )
+        self.solve_info_link.linkActivated.connect(lambda _href: self._complete_solve_info())
+        self.solve_info_link.hide()
+        status_row.addWidget(self.solve_info_link)
         status_row.addWidget(self.progress_elapsed)
         status_row.addWidget(self.progress)
         status_row.addWidget(self.progress_percent)
@@ -3825,6 +3841,8 @@ class ProjectWindow(QMainWindow):
             self._commit_project(replace(self.project, panels=tuple(panels)), "Apply Plate Solve")
         self._solved_panels = self.project.panels
         self._solve_outcomes = {outcome.index: outcome for outcome in job.outcomes}
+        # Only the automatic chain (_advance_workflow) passes explicit indices.
+        auto_solve = job.indices is not None and bool(self._auto_solve_paths)
         self._auto_solve_paths.clear()
         self._refresh(self.panels.currentIndex().row())
         completed = len(job.outcomes)
@@ -3853,6 +3871,8 @@ class ProjectWindow(QMainWindow):
         self._set_solve_elapsed(job.elapsed_seconds)
         self._show_job_progress(True, timed=True)
         self._advance_workflow()
+        if auto_solve and not job.cancelled and job.error is None and self.align_button.isDefault():
+            self.status.setText(_ALIGN_NEXT_STATUS)
 
     def _finish_preview(self, job: PreviewJob) -> None:
         request = job.request
@@ -4033,14 +4053,28 @@ class ProjectWindow(QMainWindow):
             mode=mode, panel_count=count, align_status=align_summary, align_state=align_state
         )
 
+    def _solve_info_state(self) -> tuple[WorkflowState, WorkflowFacts]:
+        facts = self._workflow_facts()
+        panels = tuple(
+            replace(item, solve="none" if item.solve == "skipped" else item.solve)
+            for item in facts.panels
+        )
+        manual_facts = replace(facts, panels=panels, auto_solve=True)
+        return workflow_state(self.project, manual_facts), manual_facts
+
     def _refresh_solve_info_action(self, state: WorkflowState) -> None:
         if not hasattr(self, "solve_info_action"):
             return
-        self.solve_info_action.setEnabled(
+        if not (state.missing_optics or state.to_solve):
+            state, _facts = self._solve_info_state()
+        enabled = (
             not self._is_running()
             and self._preview_state.crop is None
             and bool(state.missing_optics or state.to_solve)
         )
+        self.solve_info_action.setEnabled(enabled)
+        if hasattr(self, "solve_info_link"):
+            self.solve_info_link.setVisible(enabled)
 
     def _refresh_align_highlight(self, state: WorkflowState) -> None:
         if not hasattr(self, "align_button"):
@@ -4055,9 +4089,9 @@ class ProjectWindow(QMainWindow):
         self.align_button.setToolTip(_ALIGN_NEXT_TOOLTIP if highlight else _ALIGN_TOOLTIP)
         self._sync_button_icon(self.align_button)
         if changed:
-            self.align_button.style().unpolish(self.align_button)
-            self.align_button.style().polish(self.align_button)
-            self.align_button.update()
+            _repolish(self.align_button)
+            if highlight:
+                self.status.setText(_ALIGN_NEXT_STATUS)
 
     def _advance_workflow(self) -> None:
         facts = self._workflow_facts()
@@ -4081,8 +4115,7 @@ class ProjectWindow(QMainWindow):
     def _complete_solve_info(self) -> None:
         if self._is_running() or self._preview_state.crop is not None:
             return
-        facts = self._workflow_facts()
-        state = workflow_state(self.project, facts)
+        state, facts = self._solve_info_state()
         if not (state.missing_optics or state.to_solve):
             return
         self._open_solve_info_dialog(state, facts)
@@ -4131,6 +4164,10 @@ class ProjectWindow(QMainWindow):
                 if self._solved_panels is previous_panels:
                     self._solved_panels = self.project.panels
             self._refresh(self.panels.currentIndex().row())
+        for index in (*state.missing_optics, *state.to_solve):
+            path = self.project.panels[index].source.path
+            self._skipped_solves.discard(path)
+            self._auto_solve_paths.add(path)
         self._advance_workflow()
 
     def _open_last_export_folder(self) -> None:

@@ -192,6 +192,8 @@ def test_add_with_known_optics_starts_solve_for_sky_only(
         assert window.align_button.isDefault()
         assert window.align_button.property("primary") is True
         assert window.align_button.toolTip() == "Next step: align the sky panels."
+        assert window.status.text() == "Next: Align"
+        assert not window.solve_info_link.isVisibleTo(window)
         window._saved = window.project
     finally:
         _close(app, window)
@@ -280,12 +282,73 @@ def test_dialog_skip_marks_skipped_and_highlights_align(
         assert window.panels.cell(0, "Status").data() == "Not solved"
         assert window.panels.cell(1, "Status").data() == "Not solved"
         assert window.align_button.isDefault()
+        assert window.status.text() == "Next: Align"
+        assert window.solve_info_link.isVisibleTo(window) == window.solve_info_action.isEnabled()
         assert window.align_button.property("primary") is True
         assert window.align_button.toolTip() == "Next step: align the sky panels."
         assert (
             "Plate solve skipped; Align uses star links and its own anchor solves."
             in window.command_panel.output.toPlainText()
         )
+        window._saved = window.project
+    finally:
+        _close(app, window)
+
+
+def test_solve_info_link_reopens_dialog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtWidgets import QDialog
+
+    from astromosaic.ui import mosaic_job, project_window
+    from astromosaic.ui.solve_info_dialog import SolveInfoDialog
+
+    panel_a = _write_sky_fits(tmp_path / "a.fits", focal=None, pixel=4.5)
+    panel_b = _write_sky_fits(tmp_path / "b.fits", focal=None, pixel=4.5)
+    monkeypatch.setattr(
+        project_window, "load_plate_solve_settings", lambda: _ready_options(tmp_path)
+    )
+    dialog_calls = 0
+    solved_batches: list[tuple[int, ...]] = []
+
+    def fake_exec(dialog: SolveInfoDialog) -> int:
+        nonlocal dialog_calls
+        dialog_calls += 1
+        if dialog_calls == 2:
+            dialog.focal_fields[0].setText("14")
+            return int(QDialog.DialogCode.Accepted)
+        return int(QDialog.DialogCode.Rejected)
+
+    def fake_solve(project, indices, options, directory, context, **kwargs):  # type: ignore[no-untyped-def]
+        solved_batches.append(tuple(indices))
+        for index in indices:
+            assert project.panels[index].optics.focal_length_mm == 14.0
+            sidecar = tmp_path / f"solved-{index}.wcs.json"
+            sidecar.write_text("{}", encoding="utf-8")
+            yield PanelSolveOutcome(
+                index, "gaia-dr3", FileReference.capture(sidecar), status="solved"
+            )
+
+    monkeypatch.setattr(SolveInfoDialog, "exec", fake_exec)
+    monkeypatch.setattr(mosaic_job, "solve_project_panels", fake_solve)
+    window = _window(app, tmp_path)
+    try:
+        window._add_paths((panel_a, panel_b))
+        _until(
+            window,
+            lambda: dialog_calls == 1 and window.job is None and window._inspection_job is None,
+        )
+        assert window.solve_info_link.isVisibleTo(window)
+        window.solve_info_link.linkActivated.emit("solve-info")
+        _until(
+            window,
+            lambda: (
+                len(solved_batches) == 1 and window.job is None and window._inspection_job is None
+            ),
+        )
+        assert dialog_calls == 2
+        assert solved_batches == [(0, 1)]
+        assert not window.solve_info_link.isVisibleTo(window)
+        assert window.status.text() == "Next: Align"
         window._saved = window.project
     finally:
         _close(app, window)
