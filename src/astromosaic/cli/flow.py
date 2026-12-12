@@ -51,6 +51,7 @@ def run_flow(
     )
     from astromosaic.pipeline.workflow import (
         WorkflowFacts,
+        catalog_ready,
         panel_facts,
         solver_ready,
         workflow_state,
@@ -109,6 +110,7 @@ def run_flow(
         ),
         solver_ready=solver_ready(options),
         auto_solve=True,
+        catalog_ready=catalog_ready(),
     )
     state = workflow_state(project, facts)
 

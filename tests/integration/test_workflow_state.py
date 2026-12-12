@@ -1,6 +1,7 @@
 """R6a workflow state: what the guided flow does next, without Qt."""
 
 from dataclasses import replace
+from math import atan, degrees
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,7 @@ from composition_scene import scene_project
 
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import SolveOptions
+from astromosaic.core import PanelDescriptor, SourceFingerprint
 from astromosaic.pipeline.workflow import (
     PanelFacts,
     SolveState,
@@ -37,8 +39,10 @@ def _project(tmp_path: Path, count: int = 2) -> MosaicProject:
     return MosaicProject(tuple(panels))
 
 
-def _facts(*panels: PanelFacts, ready: bool = True, auto: bool = True) -> WorkflowFacts:
-    return WorkflowFacts(tuple(panels), ready, auto)
+def _facts(
+    *panels: PanelFacts, ready: bool = True, auto: bool = True, catalog: bool = False
+) -> WorkflowFacts:
+    return WorkflowFacts(tuple(panels), ready, auto, catalog)
 
 
 def test_empty_project_is_add_panels() -> None:
@@ -174,3 +178,47 @@ def test_solver_ready() -> None:
     assert solver_ready(SolveOptions(astap=Path("a.exe"), astap_catalog=Path("d")))
     assert not solver_ready(SolveOptions(astap=Path("a.exe")))
     assert solver_ready(SolveOptions(gaia_catalog=Path("g"), gaia_index=Path("i")))
+
+
+def test_wide_field_panel_anchors_at_align_when_catalog_ready(tmp_path: Path) -> None:
+    wide = replace(KNOWN, focal_mm=24.0, pixel_um=6.0, field_deg=73.74)
+    project = _project(tmp_path, 1)
+
+    with_catalog = workflow_state(project, _facts(wide, ready=False, catalog=True))
+    assert with_catalog.panels == ("catalog-anchor",)
+    assert with_catalog.status_text(0) == "Anchored at Align"
+    assert with_catalog.to_solve == ()
+    assert with_catalog.missing_optics == ()
+    assert with_catalog.step == "align"
+
+    without_catalog = workflow_state(project, _facts(wide, ready=False, catalog=False))
+    assert without_catalog.panels == ("waiting",)
+    assert without_catalog.step == "complete-optics"
+
+
+def test_narrow_panel_and_unknown_focal_are_not_catalog_anchored(tmp_path: Path) -> None:
+    project = _project(tmp_path, 1)
+    narrow = replace(KNOWN, focal_mm=600.0, pixel_um=6.0, field_deg=3.44)
+    unknown_focal = replace(KNOWN, focal_mm=None, pixel_um=6.0, field_deg=None)
+
+    narrow_state = workflow_state(project, _facts(narrow, ready=True, catalog=True))
+    assert narrow_state.panels == ("waiting",)
+    assert narrow_state.step == "solve"
+
+    missing_state = workflow_state(project, _facts(unknown_focal, ready=True, catalog=True))
+    assert missing_state.panels == ("needs-focal",)
+    assert missing_state.step == "complete-optics"
+
+
+def test_panel_facts_computes_field_deg_from_descriptor(tmp_path: Path) -> None:
+    panel = replace(_project(tmp_path, 1).panels[0], optics=PanelOptics(24.0, 6.0, 6.0))
+    descriptor = PanelDescriptor(
+        SourceFingerprint(0, 0), 6000, 4000, "mono", None, None, -32, 1.0, 0.0, None, None, ()
+    )
+    info = PanelInspection("Missing", "", descriptor=descriptor)
+
+    facts = panel_facts(panel, info)
+    assert facts.field_deg == pytest.approx(degrees(2 * atan(6000 * 6.0e-3 / 2 / 24.0)))
+    assert facts.field_deg is not None and 73.0 < facts.field_deg < 74.0
+    assert panel_facts(panel, replace(info, descriptor=None)).field_deg is None
+    assert panel_facts(panel, None).field_deg is None

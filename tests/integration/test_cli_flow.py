@@ -20,6 +20,7 @@ from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.astrometry.solve import SolveOptions
 from astromosaic.astrometry.solve_budget import SolveBudget, SolveBudgetExceeded
+from astromosaic.astrometry.star_catalog import CATALOG_ENV
 from astromosaic.cli import main
 from astromosaic.core import Tile
 from astromosaic.core.job import JobContext
@@ -85,8 +86,9 @@ def _write_fits(
     focal_mm: float | None = None,
     pixel_um: float | None = None,
     wcs: bool = False,
+    shape: tuple[int, int] = (16, 16),
 ) -> Path:
-    hdu = fits.PrimaryHDU(np.zeros((16, 16), dtype=np.float32))
+    hdu = fits.PrimaryHDU(np.zeros(shape, dtype=np.float32))
     if camera is not None:
         hdu.header["INSTRUME"] = camera
     if focal_mm is not None:
@@ -256,6 +258,90 @@ def test_mosaic_flow_stops_without_solver(
     assert "No plate-solve setup" in capsys.readouterr().err
     assert not output.exists()
     assert not (tmp_path / "scene.flow.astromosaic").exists()
+
+
+def test_mosaic_flow_reaches_align_with_bundled_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    (catalog / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv(CATALOG_ENV, str(catalog))
+
+    p1 = _write_fits(tmp_path / "p1.fits", focal_mm=14.0, pixel_um=4.5, shape=(600, 400))
+    project_path = tmp_path / "scene.astromosaic"
+    output = tmp_path / "out.tif"
+    assert main(["project", "create", str(p1), "-o", str(project_path)]) == 0
+
+    calls: list[str] = []
+
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+    ) -> SimpleNamespace:
+        calls.append("align")
+        return SimpleNamespace(solution=None, summary=lambda: "Placed 1 of 1 panel(s).")
+
+    def fake_export(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        **kwargs: object,
+    ) -> None:
+        calls.append("export")
+        destination.write_bytes(b"tiff")
+
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export)
+    capsys.readouterr()
+
+    status = main(["mosaic", str(project_path), "-o", str(output)])
+
+    assert status == 0
+    assert calls == ["align", "export"]
+    assert "No plate-solve setup" not in capsys.readouterr().err
+
+
+def test_align_passes_star_catalog_and_no_pattern_anchors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p1 = _write_fits(tmp_path / "p1.fits")
+    p2 = _write_fits(tmp_path / "p2.fits")
+    project_path = tmp_path / "scene.astromosaic"
+    catalog = tmp_path / "custom-catalog"
+    assert main(["project", "create", str(p1), str(p2), "-o", str(project_path)]) == 0
+
+    seen: list[AlignOptions] = []
+
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+        *,
+        links_only: bool = False,
+    ) -> SimpleNamespace:
+        seen.append(options)
+        return SimpleNamespace(solution=None, report={})
+
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+
+    status = main(
+        [
+            "align",
+            str(project_path),
+            "--star-catalog",
+            str(catalog),
+            "--no-pattern-anchors",
+        ]
+    )
+
+    assert status == 0
+    assert len(seen) == 1
+    assert seen[0].star_catalog == catalog
+    assert seen[0].pattern_anchors is False
 
 
 def test_mosaic_flow_runs_steps_in_order(

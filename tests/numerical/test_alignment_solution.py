@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.anchors import AnchorCheck, FrameAnchoring
 from astromosaic.alignment.bundle import AdjustedComponent, EdgeResidual
 from astromosaic.alignment.solution import AlignmentSolution, solution_from_adjustment
 from astromosaic.geometry.camera import LensIntrinsics
@@ -140,3 +141,28 @@ def test_alignment_solution_rejects_inconsistent_records(tmp_path: Path) -> None
     with pytest.raises(ValueError, match="reference panel"):
         AlignmentSolution.from_json(broken, 3)
     assert AlignmentSolution.from_json(json.loads(json.dumps(data)), 3) == solution
+
+
+def test_pattern_anchor_round_trips_in_manifest_version_20(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    base = solution_from_adjustment(3, [_component()], project.alignment_sources_key(), "0.1")
+    pattern = base.with_anchoring(
+        0, FrameAnchoring(np.eye(3), (AnchorCheck(0, "wide-pattern", True, 1.2),))
+    )
+    manifest = tmp_path / "pattern.astromosaic"
+    save_project(manifest, replace(project, alignment=pattern))
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    assert data["version"] == 20
+    assert load_project(manifest).current_alignment() == pattern
+
+    crop = base.with_anchoring(
+        0, FrameAnchoring(np.eye(3), (AnchorCheck(0, "astap-crop", True, 1.2),))
+    )
+    crop_manifest = tmp_path / "crop.astromosaic"
+    save_project(crop_manifest, replace(project, alignment=crop))
+    assert json.loads(crop_manifest.read_text(encoding="utf-8"))["version"] < 20
+
+    data["version"] = 19
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="version 20"):
+        load_project(manifest)

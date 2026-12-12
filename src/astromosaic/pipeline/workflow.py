@@ -5,8 +5,11 @@ same state. The module inspects no files: callers pass the facts they already kn
 """
 
 from dataclasses import dataclass
+from math import atan, degrees
+from pathlib import Path
 from typing import Literal
 
+from astromosaic.alignment.anchor_solve import PATTERN_MIN_FIELD_DEG
 from astromosaic.astrometry.solve import SolveOptions
 from astromosaic.storage.project import MosaicProject, PanelInspection, ProjectPanel
 
@@ -22,6 +25,7 @@ PanelStep = Literal[
     "wcs-in-file",
     "solve-failed",
     "not-solved",
+    "catalog-anchor",
     "ground-panel",
 ]
 ProjectStep = Literal["add-panels", "complete-optics", "solve", "align", "ready"]
@@ -36,6 +40,7 @@ STATUS_TEXT: dict[PanelStep, str] = {
     "wcs-in-file": "WCS in file",
     "solve-failed": "Solve failed",
     "not-solved": "Not solved",
+    "catalog-anchor": "Anchored at Align",
     "ground-panel": "Ground panel",
 }
 
@@ -50,6 +55,7 @@ class PanelFacts:
     pixel_estimated: bool
     camera: str | None
     solve: SolveState = "none"
+    field_deg: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +63,7 @@ class WorkflowFacts:
     panels: tuple[PanelFacts, ...]
     solver_ready: bool
     auto_solve: bool  # True only in the session chain that follows Add Panels
+    catalog_ready: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +86,18 @@ def panel_facts(
     estimated = (
         info is not None and info.catalog_pixel_size and panel.optics.pixel_size_x_um is None
     )
+    field_deg: float | None = None
+    if (
+        optics.focal_length_mm is not None
+        and optics.focal_length_mm > 0
+        and optics.pixel_size_x_um is not None
+        and info is not None
+        and info.descriptor is not None
+    ):
+        long_px = max(info.descriptor.width, info.descriptor.height)
+        field_deg = degrees(
+            2 * atan(long_px * optics.pixel_size_x_um * 1e-3 / 2 / optics.focal_length_mm)
+        )
     return PanelFacts(
         info.wcs_status if info is not None else None,
         optics.focal_length_mm,
@@ -86,7 +105,15 @@ def panel_facts(
         estimated and optics.pixel_size_x_um is not None,
         info.camera_model if info is not None else None,
         solve,
+        field_deg,
     )
+
+
+def catalog_ready(configured: Path | None = None) -> bool:
+    """Whether a bundled star catalog component can be found."""
+    from astromosaic.astrometry.star_catalog import find_catalog
+
+    return find_catalog(configured) is not None
 
 
 def solver_ready(options: SolveOptions) -> bool:
@@ -96,7 +123,9 @@ def solver_ready(options: SolveOptions) -> bool:
     return astap or gaia
 
 
-def _panel_step(facts: PanelFacts, sky: bool, auto_solve: bool) -> PanelStep:
+def _panel_step(
+    facts: PanelFacts, sky: bool, auto_solve: bool, catalog_ready: bool = False
+) -> PanelStep:
     if not sky:
         return "ground-panel"
     if facts.wcs is None:
@@ -109,6 +138,8 @@ def _panel_step(facts: PanelFacts, sky: bool, auto_solve: bool) -> PanelStep:
         return "solving"
     if facts.solve == "failed":
         return "solve-failed"
+    if catalog_ready and facts.field_deg is not None and facts.field_deg >= PATTERN_MIN_FIELD_DEG:
+        return "catalog-anchor"
     if facts.solve == "skipped" or not auto_solve:
         return "not-solved"
     if facts.focal_mm is None:
@@ -124,7 +155,8 @@ def workflow_state(project: MosaicProject, facts: WorkflowFacts) -> WorkflowStat
         raise ValueError("Give one fact per panel.")
     sky = set(project.sky_indices())
     steps = tuple(
-        _panel_step(item, index in sky, facts.auto_solve) for index, item in enumerate(facts.panels)
+        _panel_step(item, index in sky, facts.auto_solve, facts.catalog_ready)
+        for index, item in enumerate(facts.panels)
     )
     to_solve = tuple(i for i, step in enumerate(steps) if step == "waiting")
     missing = tuple(i for i, step in enumerate(steps) if step in ("needs-focal", "needs-pixel"))

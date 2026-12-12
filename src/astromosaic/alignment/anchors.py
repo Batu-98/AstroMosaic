@@ -26,16 +26,24 @@ from astromosaic.geometry import PanelGeometry
 from astromosaic.geometry.camera import LensIntrinsics, PanelCamera, fit_rotation
 
 FloatArray = NDArray[np.float64]
-type AnchorSource = Literal["wcs-sidecar", "astap-crop"]
-ANCHOR_SOURCES: tuple[AnchorSource, ...] = ("wcs-sidecar", "astap-crop")
+type AnchorSource = Literal["wcs-sidecar", "astap-crop", "wide-pattern"]
+ANCHOR_SOURCES: tuple[AnchorSource, ...] = ("wcs-sidecar", "astap-crop", "wide-pattern")
 
 # A TAN model fits a wide-angle lens on a crop of about this size (Q-044 nine-tile control).
 ANCHOR_FIELD_DEG = 20.0
 # Correct panaroma1 solves fit the adjusted lens at 0.4-3.1 px RMS on the crop.
 MAX_FIT_PX = 4.0
+# A wide-pattern candidate is already verified against chance by its star matches; its fit
+# measures the frame's lens model, which catalog matching refines once the frame is anchored.
+MAX_PATTERN_FIT_PX = 8.0
+
 # Correct panaroma1 solves agree within 0.12 degrees; a wrong solve is off by degrees.
 AGREEMENT_DEG = 0.5
 _GRID = 9
+
+
+def fit_limit_px(source: AnchorSource) -> float:
+    return MAX_PATTERN_FIT_PX if source == "wide-pattern" else MAX_FIT_PX
 
 
 def central_crop(lens: LensIntrinsics, field_deg: float = ANCHOR_FIELD_DEG) -> Region:
@@ -126,7 +134,7 @@ class FrameAnchoring:
 
 def anchor_frame(candidates: Sequence[AnchorCandidate]) -> FrameAnchoring:
     """Run the correctness and consistency checks and fix the frame from the majority."""
-    fitting = [c for c in candidates if c.fit_px <= MAX_FIT_PX]
+    fitting = [c for c in candidates if c.fit_px <= fit_limit_px(c.source)]
     rejected = [
         AnchorCheck(
             c.panel,
@@ -136,7 +144,7 @@ def anchor_frame(candidates: Sequence[AnchorCandidate]) -> FrameAnchoring:
             reason=f"The solve fits the lens model at {c.fit_px:.1f} px RMS on the crop.",
         )
         for c in candidates
-        if c.fit_px > MAX_FIT_PX
+        if c.fit_px > fit_limit_px(c.source)
     ]
     if not fitting:
         return FrameAnchoring(None, tuple(rejected))

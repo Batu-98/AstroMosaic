@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from astropy.coordinates import SkyCoord
 from astropy.wcs.utils import fit_wcs_from_points
@@ -10,9 +12,12 @@ from scipy.spatial.transform import Rotation
 from astromosaic.alignment.anchor_solve import anchor_solution, collect_anchors
 from astromosaic.alignment.anchors import (
     AGREEMENT_DEG,
+    MAX_FIT_PX,
+    MAX_PATTERN_FIT_PX,
     anchor_candidate,
     anchor_frame,
     central_crop,
+    fit_limit_px,
     rotation_angle_deg,
 )
 from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
@@ -254,3 +259,27 @@ def test_the_first_blind_solve_stops_the_other_searches(monkeypatch) -> None:  #
         (1, "blind", "candidate"),
         (0, "hinted", "candidate"),
     ]
+
+
+def test_wide_pattern_anchors_allow_a_looser_lens_fit_than_crop_solves() -> None:
+    assert fit_limit_px("wcs-sidecar") == MAX_FIT_PX
+    assert fit_limit_px("astap-crop") == MAX_FIT_PX
+    assert fit_limit_px("wide-pattern") == MAX_PATTERN_FIT_PX
+
+    window = central_crop(LENS)
+    base = [
+        anchor_candidate(i, _frame_camera(i), _solve(i), "wcs-sidecar", window) for i in range(3)
+    ]
+
+    wide = anchor_frame([replace(c, source="wide-pattern", fit_px=6.0) for c in base])
+    assert wide.rotation is not None
+    assert wide.accepted == (0, 1, 2)
+
+    crop = anchor_frame([replace(c, source="astap-crop", fit_px=6.0) for c in base])
+    assert crop.rotation is None
+    assert crop.accepted == ()
+    assert len(crop.checks) == 3
+    assert all(
+        not check.accepted and "fits the lens model" in (check.reason or "")
+        for check in crop.checks
+    )

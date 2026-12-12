@@ -10,6 +10,7 @@ from time import monotonic, sleep
 import pytest
 
 from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+from astromosaic.astrometry.star_catalog import CATALOG_ENV
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.pipeline.smoke import write_smoke_panel
 from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
@@ -118,6 +119,70 @@ def test_align_action_saves_the_solution_and_shows_each_panel_status(
             "Outdated",
         ]
         window._saved = window.project  # close without the unsaved-changes prompt
+    finally:
+        idle()
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+
+
+def test_align_status_without_astap_omits_warning_when_catalog_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtCore import QSettings
+
+    from astromosaic.pipeline.alignment import AlignResult
+    from astromosaic.ui import mosaic_job, plate_solve_settings, project_window
+    from astromosaic.ui.project_window import ProjectWindow
+
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    (catalog / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv(CATALOG_ENV, str(catalog))
+
+    sources = []
+    for name in ("a.fits", "b.fits"):
+        path = tmp_path / name
+        write_smoke_panel(path)
+        sources.append(ProjectPanel(FileReference.capture(path)))
+    project = MosaicProject(tuple(sources))
+
+    def fake_align(project, options, budget, context):  # type: ignore[no-untyped-def]
+        context.check_cancelled()
+        return AlignResult(None, _solution(project), {})  # type: ignore[arg-type]
+
+    monkeypatch.setattr(mosaic_job, "align_project", fake_align)
+    settings = replace(
+        plate_solve_settings.load_plate_solve_settings(), astap=None, astap_catalog=None
+    )
+    monkeypatch.setattr(project_window, "load_plate_solve_settings", lambda: settings)
+    monkeypatch.setattr(ProjectWindow, "_start_preview", lambda self: None)
+    preferences = QSettings(str(tmp_path / "workspace.ini"), QSettings.Format.IniFormat)
+    preferences.setValue("view/liveSkyPreview", False)
+    window = ProjectWindow(use_gpu=False, preferences=preferences)
+    secondary = next((screen for screen in app.screens() if screen != app.primaryScreen()), None)
+    if secondary is not None:
+        window.move(secondary.availableGeometry().center() - window.rect().center())
+    window.show()
+
+    def idle() -> None:
+        deadline = monotonic() + 20
+        while window.job is not None or window._inspection_job is not None:
+            assert monotonic() < deadline, window.status.text()
+            app.processEvents()
+            sleep(0.005)
+        app.processEvents()
+
+    try:
+        window._set_project(project, None)
+        idle()
+        window.align_button.click()
+        launch_status = window.status.text()
+        assert "Aligning sky panels" in launch_status
+        assert "without ASTAP" not in launch_status
+        idle()
+        window._saved = window.project
     finally:
         idle()
         window.close()
