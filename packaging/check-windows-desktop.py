@@ -559,7 +559,8 @@ def check_sky_ground(window: ProjectWindow, directory: Path, backend: str) -> di
     gpu_scene = None
     if backend == "OpenGL":
         gpu_scene = check_gpu_mosaic(window)
-    assert window.overlap_check.isVisible()
+    # The overlap highlight is a canvas overlay toggle since the UI redesign.
+    assert window._overlap_overlay_action.isVisible()
     if window.overlap_check.isEnabled():
         window.overlap_check.setChecked(True)
         shown = window.viewport.frame
