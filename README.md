@@ -2,7 +2,7 @@
 
 Free, open-source mosaic software for nightscape and deep-sky astrophotography on Windows. Stitch Milky Way panoramas over a foreground, or deep-sky panels, from calibrated FITS, TIFF and XISF files. The sky is aligned by its stars and the ground by its features, as separate layers, with offline plate solving and a GPU preview.
 
-**[Download AstroMosaic 0.1.0 for Windows 11 x64](https://github.com/Batu-98/AstroMosaic/releases/latest)** · [User guide](docs/guide.md) · [Report an issue or ask a question](https://github.com/Batu-98/AstroMosaic/issues)
+**[Download AstroMosaic 0.2.0 for Windows 11 x64](https://github.com/Batu-98/AstroMosaic/releases/latest)** · [User guide](docs/guide.md) · [Report an issue or ask a question](https://github.com/Batu-98/AstroMosaic/issues)
 
 ## Install
 
