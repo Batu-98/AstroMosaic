@@ -79,7 +79,15 @@ Real observational data only ([AGENTS.md §7](../../../AGENTS.md#7-simple-comple
 - Release notes and `THIRD_PARTY_NOTICES.md` gain the data credit lines; the catalog component is versioned and checksummed like the archives.
 - Later: an atmospheric refraction model from capture time and GPS (plan Section 5.1); star and constellation labels in the viewer from the same catalog; photometric color calibration from Gaia DR4 XP spectra (a separate stage; it needs a much deeper and larger catalog).
 
-## 10. Prior art and borrowed code
+## 10. As implemented (2026-12-13)
+
+- **Files.** NumPy arrays instead of `.bin` files: `stars.npy`, `cells.npy` (cell offsets), `quads-0.npy` to `quads-5.npy` (one per A-B arc band, 3.2-53.7 degrees), `manifest.json` and `LICENSE-DATA.txt`; 12.5 MB for G < 10.
+- **Download.** The archive stops anonymous jobs after 60 s, and a magnitude cut scans the whole table, so Gaia is fetched in HEALPix level-2 `source_id` ranges (split further when one times out) and each range's row count is checked against a `COUNT(*)`.
+- **Tolerances.** The A-B arc must agree with the frame focal length within 5 %, not 10 %: the verification fits a rotation only. The four quad stars do not count as evidence in the log-odds. `wide-pattern` candidates have an 8 px fit limit instead of 4 px.
+- **Workflow.** With the catalog installed, wide sky panels skip the per-panel ASTAP solve ("Anchored at Align"). Project manifest version 20 records `wide-pattern` anchors.
+- **Results and open items.** [Progression entry](../../../progression.md#2026-12-13---r8-implemented-bundled-star-catalog-and-wide-pattern-anchors) · [Q-071](../../../questions_open_topics.md#q-071---r8-follow-up-items)
+
+## 11. Prior art and borrowed code
 
 - The pattern method follows tetra3 (ESA, Apache-2.0) and its successor cedar-solve; the log-odds verification follows astrometry.net and SetiAstro Suite Pro's `gaia_blind_solver.py` (GPL-3). Both licenses allow reuse in this GPL-3.0-only project; any copied code keeps its notice, and the plan is an original implementation over the existing camera model.
 - SetiAstro's DR4 libraries are not used: their astrometric tiers go to G < 17, far deeper than needed, and the shipped data should come from ESA directly so its provenance and license have one source.
