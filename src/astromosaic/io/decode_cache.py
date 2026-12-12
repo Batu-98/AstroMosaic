@@ -19,8 +19,8 @@ import shutil
 import time
 import traceback
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -198,13 +198,39 @@ class DecodeCache:
         Builds of different entries may run in parallel threads: each writes its own
         temporary folder and renames it into place.
         """
-        key = cache_key(path, source.descriptor, settings)
-        folder = self.entry(key)
-        if _read_entry(folder) is None:
-            self._build(source, key, build_bytes, context)
-        else:
-            os.utime(folder / _ENTRY_FILE)  # mark as recently used for trimming
-        return key
+        return self.ensure_group(
+            [(source, settings)], path, build_bytes=build_bytes, context=context
+        )[0]
+
+    def ensure_group(
+        self,
+        sources: Sequence[tuple[PanelSource, str]],
+        path: Path,
+        *,
+        build_bytes: int = DEFAULT_BUILD_BYTES,
+        context: JobContext = DEFAULT_JOB_CONTEXT,
+    ) -> list[str]:
+        """Decode the missing entries of several views of one file in one pass; return the
+        keys in order.
+
+        The views (for example a panel's gap-filled sky, plain sky and ground) are read strip
+        by strip in the given order inside the first view's ``build_window``, so views that
+        share their reads decode and refine each strip once. Put the view with the widest
+        reads first.
+        """
+        keys = [cache_key(path, source.descriptor, text) for source, text in sources]
+        missing: list[tuple[PanelSource, str]] = []
+        for (source, _), key in zip(sources, keys, strict=True):
+            folder = self.entry(key)
+            if _read_entry(folder) is not None:
+                os.utime(folder / _ENTRY_FILE)  # mark as recently used for trimming
+            elif key not in (item[1] for item in missing):
+                missing.append((source, key))
+        if missing:
+            window = getattr(missing[0][0], "build_window", None)
+            with window() if window is not None else nullcontext():
+                self._build_group(missing, build_bytes, context)
+        return keys
 
     def trim(self, keep: frozenset[str] = frozenset()) -> int:
         """Delete least recently used entries until the cache fits its limit.
@@ -245,28 +271,46 @@ class DecodeCache:
         return total
 
     def _build(self, source: PanelSource, key: str, build_bytes: int, context: JobContext) -> None:
+        self._build_group([(source, key)], build_bytes, context)
+
+    def _build_group(
+        self, items: Sequence[tuple[PanelSource, str]], build_bytes: int, context: JobContext
+    ) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        final = self.entry(key)
-        if _read_entry(final) is not None:
-            return  # a concurrent build published it meanwhile
-        if final.exists():
-            shutil.rmtree(final)  # an entry without entry.json is incomplete
-        partial = self.root / f".{key}.{uuid.uuid4().hex}.part"
-        partial.mkdir()
+        todo = []
+        for source, key in items:
+            final = self.entry(key)
+            if _read_entry(final) is not None:
+                continue  # a concurrent build published it meanwhile
+            if final.exists():
+                shutil.rmtree(final)  # an entry without entry.json is incomplete
+            todo.append((source, key))
+        if not todo:
+            return
+        partials = [self.root / f".{key}.{uuid.uuid4().hex}.part" for _, key in todo]
         try:
-            shapes = _write_levels(source, partial, build_bytes, context)
-            entry = dict(schema=CACHE_SCHEMA, key=key, levels=shapes)
-            (partial / _ENTRY_FILE).write_text(json.dumps(entry, indent=2), "utf-8")
-            try:
-                partial.rename(final)
-            except OSError:
-                if _read_entry(final) is None:
-                    raise
-                shutil.rmtree(partial)  # a concurrent build published first
+            for partial in partials:
+                partial.mkdir()
+            shapes = _write_group(
+                [(source, partial) for (source, _), partial in zip(todo, partials, strict=True)],
+                build_bytes,
+                context,
+            )
+            for (_, key), partial, levels in zip(todo, partials, shapes, strict=True):
+                entry = dict(schema=CACHE_SCHEMA, key=key, levels=levels)
+                (partial / _ENTRY_FILE).write_text(json.dumps(entry, indent=2), "utf-8")
+                final = self.entry(key)
+                try:
+                    partial.rename(final)
+                except OSError:
+                    if _read_entry(final) is None:
+                        raise
+                    shutil.rmtree(partial)  # a concurrent build published first
         except BaseException as error:
             # Frames in the traceback hold open memory maps; Windows cannot delete them.
             traceback.clear_frames(error.__traceback__)
-            shutil.rmtree(partial, ignore_errors=True)
+            for partial in partials:
+                shutil.rmtree(partial, ignore_errors=True)
             raise
 
 
@@ -332,24 +376,36 @@ def _load_levels(folder: Path) -> tuple[CacheLevel, ...]:
 
 
 def _strip_rows(source: PanelSource, width: int, height: int, budget: int) -> int:
-    """Rows per build strip: tall enough that the source's halo stays a small share of each
-    read, and within ``budget``.
+    """Rows per build strip of one source; see ``_group_strip_rows``."""
+    return _group_strip_rows([source], width, height, budget)
+
+
+def _group_strip_rows(sources: Sequence[PanelSource], width: int, height: int, budget: int) -> int:
+    """Rows per build strip: tall enough that each source's halo stays a small share of its
+    reads, and within ``budget`` for every source.
 
     A source that reads a halo around each tile (edge refinement, horizon gap fill) has a
     fixed cost per strip on top of the cost per row; the two come from ``tile_bytes`` of one
-    and two rows. Strips get at least twice the halo rows, so at most a third of each read
+    and two rows. Strips get at least twice the widest halo, so at most a third of each read
     is halo read again by the next strip.
     """
-    one = source.tile_bytes(Region(0, 0, width, 1))
-    per_row = max(1, source.tile_bytes(Region(0, 0, width, 2)) - one)
-    fixed = max(0, one - per_row)
-    wanted = min(height, max(_MIN_STRIP_ROWS, -(-2 * fixed // per_row)))
-    if source.tile_bytes(Region(0, 0, width, wanted)) <= budget:
-        return wanted
-    low, high = 1, wanted  # the tallest strip within the budget
+
+    def wanted(source: PanelSource) -> int:
+        one = source.tile_bytes(Region(0, 0, width, 1))
+        per_row = max(1, source.tile_bytes(Region(0, 0, width, 2)) - one)
+        fixed = max(0, one - per_row)
+        return max(_MIN_STRIP_ROWS, -(-2 * fixed // per_row))
+
+    def fits(rows: int) -> bool:
+        return all(source.tile_bytes(Region(0, 0, width, rows)) <= budget for source in sources)
+
+    rows = min(height, max(wanted(source) for source in sources))
+    if fits(rows):
+        return rows
+    low, high = 1, rows  # the tallest strip within the budget
     while low < high:
         middle = (low + high + 1) // 2
-        if source.tile_bytes(Region(0, 0, width, middle)) <= budget:
+        if fits(middle):
             low = middle
         else:
             high = middle - 1
@@ -360,34 +416,59 @@ def _write_levels(
     source: PanelSource, folder: Path, build_bytes: int, context: JobContext
 ) -> list[dict[str, Any]]:
     """Write the reduced levels; the 2x level is reduced from source strips directly."""
-    descriptor = source.descriptor
+    return _write_group([(source, folder)], build_bytes, context)[0]
+
+
+def _write_group(
+    items: Sequence[tuple[PanelSource, Path]], build_bytes: int, context: JobContext
+) -> list[list[dict[str, Any]]]:
+    """Write the reduced levels of views of one file, reading each strip of every view in
+    turn; the 2x level is reduced from the strips directly."""
+    descriptor = items[0][0].descriptor
     width, height = descriptor.width, descriptor.height
-    channels = (3,) if descriptor.channel_layout == "rgb" else ()
-    shapes: list[dict[str, Any]] = []
+    if any(
+        (source.descriptor.width, source.descriptor.height) != (width, height)
+        for source, _ in items
+    ):
+        raise ValueError("The views of one cache build must have the same dimensions.")
     if min(width, height) < 2:
-        return shapes
+        return [[] for _ in items]
     first = PYRAMID_FACTORS[0]
-    pixels, valid = _open_level(folder, first, (height + 1) // 2, (width + 1) // 2, channels)
-    rows = _strip_rows(source, width, height, build_bytes)
+    levels = [
+        _open_level(
+            folder,
+            first,
+            (height + 1) // 2,
+            (width + 1) // 2,
+            (3,) if source.descriptor.channel_layout == "rgb" else (),
+        )
+        for source, folder in items
+    ]
+    rows = _group_strip_rows([source for source, _ in items], width, height, build_bytes)
     rows = max(2, rows - rows % 2)  # whole 2 x 2 blocks in every strip but the last
     for top in range(0, height, rows):
-        context.check_cancelled()
         region = Region(0, top, width, min(rows, height - top))
-        tile = source.read_tile(region)
-        mean, has_data = _average_blocks(tile.pixels, tile.valid)
-        pixels[top // 2 : top // 2 + mean.shape[0]] = mean
-        valid[top // 2 : top // 2 + mean.shape[0]] = has_data
-    pixels.flush()
-    valid.flush()
-    shapes.append(dict(factor=first, shape=list(valid.shape)))
-    for factor in PYRAMID_FACTORS[1:]:
-        if min(valid.shape) < 2:
-            break
-        context.check_cancelled()
-        pixels, valid = _reduce(folder, factor, pixels, valid, build_bytes)
-        shapes.append(dict(factor=factor, shape=list(valid.shape)))
-    # Release every memory map so Windows can rename the entry folder.
-    del pixels, valid
+        for (source, _), (pixels, valid) in zip(items, levels, strict=True):
+            context.check_cancelled()
+            tile = source.read_tile(region)
+            mean, has_data = _average_blocks(tile.pixels, tile.valid)
+            pixels[top // 2 : top // 2 + mean.shape[0]] = mean
+            valid[top // 2 : top // 2 + mean.shape[0]] = has_data
+    shapes: list[list[dict[str, Any]]] = []
+    for (_, folder), (pixels, valid) in zip(items, levels, strict=True):
+        pixels.flush()
+        valid.flush()
+        entry = [dict(factor=first, shape=list(valid.shape))]
+        for factor in PYRAMID_FACTORS[1:]:
+            if min(valid.shape) < 2:
+                break
+            context.check_cancelled()
+            pixels, valid = _reduce(folder, factor, pixels, valid, build_bytes)
+            entry.append(dict(factor=factor, shape=list(valid.shape)))
+        shapes.append(entry)
+        # Release every memory map so Windows can rename the entry folder.
+        del pixels, valid
+    levels.clear()
     return shapes
 
 

@@ -309,6 +309,9 @@ class _Panel:
     # The sky pixels without the horizon gap fill, read through the same wrappers as
     # ``source`` (photo decode, decode cache), so a render can tell the fill apart.
     plain: PanelSource | None = None
+    # The ground view of a Sky + Ground sky panel, read through the same wrappers; the decode
+    # cache writes its entry in the same pass as the sky's, for the ground set to open.
+    ground: PanelSource | None = None
     reader: object | None = None  # the file reader ``source`` and ``plain`` share; one lock
     # Where the masked source can return valid pixels; a tile out of its reach is not read.
     reach: ContentReach | None = None
@@ -802,6 +805,7 @@ def _decoded_panels(
 
     A panel's plain sky twin gets its own entry (its mask provenance has no gap fill), so
     both read the same levels; a panel whose twin cannot be cached keeps direct decoding.
+    A Sky + Ground panel's ground view is written in the same pass, for the ground set.
     """
     cache = default_decode_cache()
     if cache is None:
@@ -822,7 +826,15 @@ def _decoded_panels(
             result.append(panel)
             continue
         context.check_cancelled()
+        group = list(openable)
+        if panel.ground is not None and (ground := settings_of(panel.ground)) is not None:
+            group.append((panel.ground, ground))
         try:
+            keys.update(
+                cache.ensure_group(
+                    group, path, build_bytes=max(1, spec.working_bytes // 2), context=context
+                )
+            )
             cached = [
                 inputs.enter_context(
                     cache.open(
@@ -851,7 +863,7 @@ def _decoded_panels(
     return result
 
 
-_CACHE_BUILD_WORKERS = 3  # panels decoded into the cache at once; each gets a budget share
+_CACHE_BUILD_WORKERS = 5  # panels decoded into the cache at once; each gets a budget share
 
 
 def _build_entries(
@@ -864,8 +876,8 @@ def _build_entries(
 ) -> None:
     """Decode the panels' missing cache entries, several panels at a time.
 
-    A panel's sources (its sky and plain sky twin) share one file reader, so they are built
-    one after the other. A build that fails here, for example on its share of the budget,
+    A panel's views (its sky, plain sky twin and ground view) share one file reader; they
+    are written in one pass over the file. A build that fails here, for example on its share of the budget,
     is left to the caller, which opens every entry again with the whole budget and reports
     the error.
     """
@@ -873,18 +885,21 @@ def _build_entries(
     keys: set[str] = set()
     for path, panel in zip(paths, panels, strict=True):
         sources = (panel.source,) if panel.plain is None else (panel.source, panel.plain)
+        texts = [(source, settings_of(source)) for source in sources]
+        if any(text is None for _, text in texts):
+            continue
+        if panel.ground is not None:
+            texts.append((panel.ground, settings_of(panel.ground)))
         missing = []
-        for source in sources:
-            text = settings_of(source)
+        for source, text in texts:
             if text is None:
-                break
+                continue
             key = cache_key(path, source.descriptor, text)
             if key not in keys and not cache.is_complete(key):
                 keys.add(key)
                 missing.append((source, text))
-        else:
-            if missing:
-                jobs.append((path, missing))
+        if missing:
+            jobs.append((path, missing))
     workers = min(_CACHE_BUILD_WORKERS, cpu_workers(), len(jobs))
     if workers < 2:
         return  # the caller builds them in turn
@@ -898,14 +913,13 @@ def _build_entries(
 
     def build(job: tuple[Path, list[tuple[PanelSource, str]]]) -> None:
         path, texts = job
-        for source, text in texts:
-            if not fits(source):
-                return  # the caller builds it with the whole budget
-            try:
-                context.check_cancelled()
-                cache.ensure(source, path, text, build_bytes=share, context=context)
-            except (OSError, ValueError, MosaicCancelled):
-                return
+        if not all(fits(source) for source, _ in texts):
+            return  # the caller builds it with the whole budget
+        try:
+            context.check_cancelled()
+            cache.ensure_group(texts, path, build_bytes=share, context=context)
+        except (OSError, ValueError, MosaicCancelled):
+            return
 
     with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-decode-cache") as pool:
         list(pool.map(build, jobs))
@@ -1386,6 +1400,7 @@ def _open_sky_mosaic(
     ground_masks: Mapping[int, SourceMask] | None = None,
     gap_band_px: int = 0,
     refine_edges: bool = False,
+    ground_views: bool = False,
 ) -> Iterator[_OpenedSky]:
     if not paths:
         raise ValueError("Supply at least one FITS, TIFF, or XISF panel.")
@@ -1517,7 +1532,12 @@ def _open_sky_mosaic(
                 reach=getattr(source, "content_reach", None),
             )
             if isinstance(source, GapFilledSource):
-                panel = replace(panel, plain=source.plain, reader=source.lock_key)
+                panel = replace(
+                    panel,
+                    plain=source.plain,
+                    ground=source.ground if ground_views else None,
+                    reader=source.lock_key,
+                )
             panels.append(panel)
 
         photo_panels = photo_preparation.prepare_panels(
@@ -1612,6 +1632,7 @@ def _prepare_mosaic(
     fixed_grid: bool = False,
     gap_band_px: int = 0,
     refine_edges: bool = False,
+    ground_views: bool = False,
 ) -> Iterator[_PreparedMosaic]:
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -1635,6 +1656,7 @@ def _prepare_mosaic(
         ground_masks=ground_masks,
         gap_band_px=gap_band_px,
         refine_edges=refine_edges,
+        ground_views=ground_views,
     ) as sky:
         panels = sky.panels
         # Counted before the photo decode and the decode cache wrap the gap-filled sources.
@@ -1713,6 +1735,9 @@ def _prepare_mosaic(
                     plain=None
                     if panel.plain is None
                     else PhotoTileSource(panel.plain, item.color, spec.working_bytes),
+                    ground=None
+                    if panel.ground is None
+                    else PhotoTileSource(panel.ground, item.color, spec.working_bytes),
                 )
                 for panel, item, correction in zip(panels, photo_panels, corrections, strict=True)
             ]

@@ -1,16 +1,24 @@
 """Horizon gap fill under the sky boundary of a Sky + Ground panel (S3)."""
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 from astropy.io import fits
+from astropy.io.fits import Header
 
-from astromosaic.core import Region
+from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
-from astromosaic.io import open_panel
+from astromosaic.io import PanelSource, SharedReads, open_panel
+from astromosaic.io.decode_cache import DecodeCache, _group_strip_rows, _strip_rows
+from astromosaic.pipeline.edge_refine import EdgeRefiner
 from astromosaic.pipeline.horizon_gap import GapFilledSource, fit_gap_model
+from astromosaic.pipeline.photo_color import PhotoColor, PhotoTileSource
+
+if TYPE_CHECKING:
+    from astromosaic.io.tiff_metadata import TiffPhotoMetadata
 
 WIDTH, HEIGHT, RIDGE, BAND, NOISE = 480, 320, 200, 16, 5.0
 BUDGET = 64 * 1024**2
@@ -237,3 +245,183 @@ def test_coarse_view_reads_the_saved_sky_cells_without_a_halo(tmp_path: Path) ->
         whole = raw.read_tile(cutout)
         np.testing.assert_array_equal(tile.pixels[expected], whole.pixels[expected])
         assert np.isnan(tile.pixels[~expected]).all()
+
+
+class _CountingSource:
+    def __init__(self, inner: PanelSource) -> None:
+        self._inner = inner
+        self.reads = 0
+
+    @property
+    def descriptor(self) -> PanelDescriptor:
+        return self._inner.descriptor
+
+    @property
+    def header(self) -> Header:
+        return self._inner.header
+
+    @property
+    def sky_mask_fingerprint(self) -> SourceFingerprint | str | None:
+        return self._inner.sky_mask_fingerprint
+
+    @property
+    def photo_metadata(self) -> "TiffPhotoMetadata | None":
+        return self._inner.photo_metadata
+
+    def tile_bytes(self, region: Region) -> int:
+        return self._inner.tile_bytes(region)
+
+    def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
+        self.reads += 1
+        return self._inner.read_tile(region, halo=halo)
+
+
+def test_shared_window_serves_inner_reads_without_the_file(tmp_path: Path) -> None:
+    mask = _mask()
+    with open_panel(_write(tmp_path, _noisy()), max_tile_bytes=BUDGET) as raw:
+        refiner = EdgeRefiner.for_panel(raw, mask, JobContext())
+        assert refiner is not None
+        proxy = _CountingSource(raw)
+        reads = SharedReads(proxy, mask, refiner)
+        outer = Region(20, 40, 300, 220)
+        inner = Region(50, 150, 120, 90)  # straddles the ridge: both labels
+        with reads.window():
+            first_tile, first_labels = reads.read(outer)
+            assert proxy.reads == 1
+            second_tile, second_labels = reads.read(inner)
+            assert proxy.reads == 1
+            rows = slice(inner.y - outer.y, inner.y - outer.y + inner.height)
+            columns = slice(inner.x - outer.x, inner.x - outer.x + inner.width)
+            np.testing.assert_array_equal(second_tile.pixels, first_tile.pixels[rows, columns])
+            np.testing.assert_array_equal(second_tile.valid, first_tile.valid[rows, columns])
+            np.testing.assert_array_equal(second_labels, first_labels[rows, columns])
+            assert not second_tile.pixels.flags.writeable
+            assert not second_tile.valid.flags.writeable
+            assert not second_labels.flags.writeable
+            reads.read(inner, fresh=True)
+            assert proxy.reads == 2
+        reads.read(inner)
+        assert proxy.reads == 3
+
+
+def test_single_pass_matches_separate_builds(tmp_path: Path) -> None:
+    image = _noisy()
+    image[RIDGE:] -= 800.0
+    image[RIDGE - 12 : RIDGE + 12, 100:160] = np.nan
+    path = _write(tmp_path, image)
+    mask = _mask()
+    with open_panel(path, max_tile_bytes=BUDGET) as raw:
+        model = fit_gap_model(raw, mask, BAND, BUDGET, JobContext())
+        refiner = EdgeRefiner.for_panel(raw, mask, JobContext())
+        assert model is not None and refiner is not None
+        source = GapFilledSource(raw, mask, model, BAND, BUDGET, refiner)
+        small = 2 * source.tile_bytes(Region(0, 0, WIDTH, 2 * refiner.halo))
+        cache_a = DecodeCache(tmp_path / "a")
+        keys = cache_a.ensure_group(
+            [(source, "a"), (source.plain, "b"), (source.ground, "c")],
+            path,
+            build_bytes=small,
+        )
+        assert len(set(keys)) == 3 and all(cache_a.is_complete(key) for key in keys)
+        cache_b = DecodeCache(tmp_path / "b")
+        views_b: list[tuple[PanelSource, str]] = [
+            (GapFilledSource(raw, mask, model, BAND, BUDGET, refiner), "a"),
+            (GapFilledSource(raw, mask, model, BAND, BUDGET, refiner).plain, "b"),
+            (GapFilledSource(raw, mask, model, BAND, BUDGET, refiner).ground, "c"),
+        ]
+        views_a: list[tuple[PanelSource, str]] = [
+            (source, "a"),
+            (source.plain, "b"),
+            (source.ground, "c"),
+        ]
+        for (view_a, settings_a), (view_b, settings_b) in zip(views_a, views_b, strict=True):
+            with (
+                cache_a.open(view_a, path, settings_a, build_bytes=small) as a,
+                cache_b.open(view_b, path, settings_b, build_bytes=small) as b,
+            ):
+                assert len(a.levels) == len(b.levels) > 0
+                for x, y in zip(a.levels, b.levels, strict=True):
+                    np.testing.assert_array_equal(x.valid, y.valid)
+                    np.testing.assert_array_equal(x.pixels, y.pixels)
+
+
+def test_single_pass_reads_the_file_once_per_strip(tmp_path: Path) -> None:
+    image = _noisy()
+    image[RIDGE:] -= 800.0
+    image[RIDGE - 12 : RIDGE + 12, 100:160] = np.nan
+    path = _write(tmp_path, image)
+    mask = _mask()
+    with open_panel(path, max_tile_bytes=BUDGET) as raw:
+        model = fit_gap_model(raw, mask, BAND, BUDGET, JobContext())
+        refiner = EdgeRefiner.for_panel(raw, mask, JobContext())
+        assert model is not None and refiner is not None
+        proxy = _CountingSource(raw)
+        source = GapFilledSource(proxy, mask, model, BAND, BUDGET, refiner)
+        small = 2 * source.tile_bytes(Region(0, 0, WIDTH, 2 * refiner.halo))
+        rows = _strip_rows(source, WIDTH, HEIGHT, small)
+        rows = max(2, rows - rows % 2)
+        expected_strips = len(range(0, HEIGHT, rows))
+        assert expected_strips > 1
+        cache = DecodeCache(tmp_path / "cache")
+        keys = cache.ensure_group(
+            [(source, "a"), (source.plain, "b"), (source.ground, "c")],
+            path,
+            build_bytes=small,
+        )
+        assert len(set(keys)) == 3 and all(cache.is_complete(key) for key in keys)
+        assert proxy.reads == expected_strips
+
+
+def test_photo_wrapped_views_share_one_read_per_strip(tmp_path: Path) -> None:
+    image = _noisy()
+    image[RIDGE:] -= 800.0
+    image[RIDGE - 12 : RIDGE + 12, 100:160] = np.nan
+    path = _write(tmp_path, image)
+    mask = _mask()
+    with open_panel(path, max_tile_bytes=BUDGET) as raw:
+        model = fit_gap_model(raw, mask, BAND, BUDGET, JobContext())
+        refiner = EdgeRefiner.for_panel(raw, mask, JobContext())
+        assert model is not None and refiner is not None
+        proxy = _CountingSource(raw)
+        source = GapFilledSource(proxy, mask, model, BAND, BUDGET, refiner)
+        color = PhotoColor("srgb", "embedded")
+        views = [
+            PhotoTileSource(source, color, BUDGET),
+            PhotoTileSource(source.plain, color, BUDGET),
+            PhotoTileSource(source.ground, color, BUDGET),
+        ]
+        small = 2 * views[0].tile_bytes(Region(0, 0, WIDTH, 2 * refiner.halo))
+        rows = _group_strip_rows(views, WIDTH, HEIGHT, small)
+        rows = max(2, rows - rows % 2)
+        expected_strips = len(range(0, HEIGHT, rows))
+        assert expected_strips > 1
+        cache = DecodeCache(tmp_path / "cache")
+        keys = cache.ensure_group(
+            [(views[0], "a"), (views[1], "b"), (views[2], "c")],
+            path,
+            build_bytes=small,
+        )
+        assert len(set(keys)) == 3 and all(cache.is_complete(key) for key in keys)
+        assert proxy.reads == expected_strips
+
+
+class _HaloCost:
+    """``tile_bytes`` of a source that reads ``margin`` rows above and below each strip."""
+
+    def __init__(self, margin: int) -> None:
+        self.margin = margin
+
+    def tile_bytes(self, region: Region) -> int:
+        return 10 * region.width * (region.height + 2 * self.margin)
+
+
+def test_group_strips_follow_the_widest_halo() -> None:
+    wide, narrow = _HaloCost(300), _HaloCost(20)
+    width, height = 1000, 5000
+    group = _group_strip_rows([narrow, wide], width, height, 10**9)  # type: ignore[list-item]
+    assert group == _strip_rows(wide, width, height, 10**9) == 4 * 300  # type: ignore[arg-type]
+    assert _strip_rows(narrow, width, height, 10**9) == 256  # type: ignore[arg-type]
+    assert _group_strip_rows([wide, narrow], width, height, 10**9) == group  # type: ignore[list-item]
+    # A budget below the wide view's wish shrinks the strip until both fit.
+    budget = 10 * width * (600 + 2 * 300)
+    assert _group_strip_rows([narrow, wide], width, height, budget) == 600  # type: ignore[list-item]

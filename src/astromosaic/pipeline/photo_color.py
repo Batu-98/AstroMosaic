@@ -1,5 +1,6 @@
 """Resolve photo color provenance and convert source windows into linear sRGB."""
 
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
@@ -155,6 +156,11 @@ class PhotoTileSource:
         if inner is self._source:
             return self
         return PhotoTileSource(inner, self._color, self._max_tile_bytes)
+
+    def build_window(self) -> AbstractContextManager[None]:
+        """The wrapped source's shared read window for a cache build, when it has one."""
+        window = getattr(self._source, "build_window", None)
+        return window() if window is not None else nullcontext()
 
     @property
     def decode_settings(self) -> str:

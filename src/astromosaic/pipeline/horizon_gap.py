@@ -15,6 +15,7 @@ absolute position. Preview, export and any tiling therefore see the same pixels.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -32,7 +33,7 @@ from astromosaic.core.masks import (
     SourceMask,
     grid_cells,
 )
-from astromosaic.io import LabelRefiner, PanelSource, select_content
+from astromosaic.io import LabelRefiner, PanelSource, SharedReads, select_content
 
 MIN_SAMPLES = 400  # star-free samples needed to fit the 5-term surface (80 per term)
 _STRIP_MIN = 64  # source rows above the boundary that the fit reads
@@ -200,10 +201,12 @@ class GapFilledSource:
         band_px: int,
         max_tile_bytes: int,
         refiner: LabelRefiner | None = None,
+        reads: SharedReads | None = None,
     ) -> None:
         panel = source.descriptor
         if mask.source_size != (panel.width, panel.height):
             raise ValueError("The saved content mask does not match the source dimensions.")
+        self._reads = reads if reads is not None else SharedReads(source, mask, refiner)
         self._band = band_px if model is not None else 0
         provenance: tuple[str, ...] = ("project-sky-mask",)
         if refiner is not None:
@@ -243,10 +246,22 @@ class GapFilledSource:
 
     @property
     def plain(self) -> GapFilledSource:
-        """The same panel's sky pixels without any fill."""
+        """The same panel's sky pixels without any fill; it shares this view's reads."""
         return GapFilledSource(
-            self._source, self._mask, None, 0, self._max_tile_bytes, self._refiner
+            self._source, self._mask, None, 0, self._max_tile_bytes, self._refiner, self._reads
         )
+
+    @property
+    def ground(self) -> PanelSource:
+        """The same panel's ground pixels, as the ground layer selects them; it shares this
+        view's reads, so a cache build can write the ground entry from the sky's strips."""
+        return select_content(
+            self._source, self._mask, FOREGROUND, self._max_tile_bytes, self._refiner, self._reads
+        )
+
+    def build_window(self) -> AbstractContextManager[None]:
+        """Share each read window with the panel's other views during a cache build."""
+        return self._reads.window()
 
     @property
     def content_reach(self) -> ContentReach:
@@ -270,10 +285,9 @@ class GapFilledSource:
         if self.tile_bytes(actual) > self._max_tile_bytes:
             raise ValueError("The gap-filled tile exceeds the configured byte budget.")
         reach = actual.with_halo(panel.width, panel.height, self._margin)
-        tile = self._source.read_tile(reach)
-        labels = self._mask.read_labels(reach)
-        if self._refiner is not None:
-            labels = self._refiner.refine(tile.pixels, tile.valid, labels)
+        # The fill uses every label of the read, so a filled view always reads the file; the
+        # plain view reads only its core labels and may take them from a shared window.
+        tile, labels = self._reads.read(reach, fresh=self._band > 0)
         sky = tile.valid & (labels == SKY)
         inner = (
             slice(actual.y - reach.y, actual.y - reach.y + actual.height),
@@ -281,8 +295,7 @@ class GapFilledSource:
         )
         own = tile.pixels[inner]
         valid = sky[inner].copy()
-        pixels = np.full_like(own, np.nan)
-        pixels[valid] = own[valid]
+        pixels = np.where(valid[..., None] if own.ndim == 3 else valid, own, own.dtype.type(np.nan))
         if self._band > 0 and self._model is not None:
             found = self._fill_pixels(tile.valid, sky, inner)
             if found is not None:

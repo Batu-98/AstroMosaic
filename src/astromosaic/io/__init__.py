@@ -45,6 +45,67 @@ class LabelRefiner(Protocol):
     ) -> NDArray[np.uint8]: ...
 
 
+class SharedReads:
+    """One panel's raw reads with their mask labels, refined when a refiner is given.
+
+    The views of one panel (gap-filled sky, plain sky, ground) read through one instance.
+    Inside ``window()`` the last read window is kept, and a later read that lies inside it
+    is served from it, so a build that reads the views of one strip in turn decodes and
+    refines the file once. A view uses only the labels at least the refiner's halo inside
+    its read (or at the image border), which do not depend on the window they come from.
+    Outside ``window()`` every read goes to the file.
+    """
+
+    def __init__(
+        self, source: PanelSource, mask: SourceMask, refiner: LabelRefiner | None
+    ) -> None:
+        self._source = source
+        self._mask = mask
+        self._refiner = refiner
+        self._keep = False
+        self._last: tuple[Region, Tile, NDArray[np.uint8]] | None = None
+
+    @contextmanager
+    def window(self) -> Iterator[None]:
+        """Keep the last read window for the reads inside this block."""
+        self._keep = True
+        try:
+            yield
+        finally:
+            self._keep = False
+            self._last = None
+
+    def read(self, region: Region, *, fresh: bool = False) -> tuple[Tile, NDArray[np.uint8]]:
+        """The tile and labels of ``region``; ``fresh`` reads the file even inside a window
+        (for a view that uses every label of its read)."""
+        last = self._last
+        if not fresh and last is not None and _inside(region, last[0]):
+            window, tile, labels = last
+            rows = slice(region.y - window.y, region.y - window.y + region.height)
+            columns = slice(region.x - window.x, region.x - window.x + region.width)
+            return Tile(region, tile.pixels[rows, columns], tile.valid[rows, columns]), labels[
+                rows, columns
+            ]
+        tile = self._source.read_tile(region)
+        labels = self._mask.read_labels(region)
+        if self._refiner is not None:
+            labels = self._refiner.refine(tile.pixels, tile.valid, labels)
+        if self._keep:
+            for array in (tile.pixels, tile.valid, labels):
+                array.flags.writeable = False  # served to several views; none may change it
+            self._last = (region, tile, labels)
+        return tile, labels
+
+
+def _inside(region: Region, window: Region) -> bool:
+    return (
+        window.x <= region.x
+        and window.y <= region.y
+        and region.x + region.width <= window.x + window.width
+        and region.y + region.height <= window.y + window.height
+    )
+
+
 class _ContentSelectedSource:
     def __init__(
         self,
@@ -53,6 +114,7 @@ class _ContentSelectedSource:
         label: int,
         max_tile_bytes: int,
         refiner: LabelRefiner | None = None,
+        reads: SharedReads | None = None,
     ) -> None:
         panel = source.descriptor
         if mask.source_size != (panel.width, panel.height):
@@ -69,6 +131,11 @@ class _ContentSelectedSource:
         self._label = label
         self._refiner = refiner
         self._max_tile_bytes = max_tile_bytes
+        self._reads = reads if reads is not None else SharedReads(source, mask, refiner)
+
+    def build_window(self) -> AbstractContextManager[None]:
+        """Share each read window with the panel's other views during a cache build."""
+        return self._reads.window()
 
     @property
     def header(self) -> Header:
@@ -99,21 +166,14 @@ class _ContentSelectedSource:
         actual = region.with_halo(self.descriptor.width, self.descriptor.height, halo)
         if self.tile_bytes(actual) > self._max_tile_bytes:
             raise ValueError("The content-selected tile exceeds the configured byte budget.")
-        if self._refiner is None:
-            tile = self._source.read_tile(actual)
-            np.logical_and(tile.valid, self._mask.read_labels(actual) == self._label, out=tile.valid)
-            tile.pixels[~tile.valid] = np.nan
-            return tile
-        grown = actual.with_halo(
-            self.descriptor.width, self.descriptor.height, self._refiner.halo
-        )
-        wide = self._source.read_tile(grown)
-        labels = self._refiner.refine(wide.pixels, wide.valid, self._mask.read_labels(grown))
+        halo = self._refiner.halo if self._refiner is not None else 0
+        grown = actual.with_halo(self.descriptor.width, self.descriptor.height, halo)
+        wide, labels = self._reads.read(grown)
         rows = slice(actual.y - grown.y, actual.y - grown.y + actual.height)
         columns = slice(actual.x - grown.x, actual.x - grown.x + actual.width)
         valid = wide.valid[rows, columns] & (labels[rows, columns] == self._label)
-        pixels = wide.pixels[rows, columns].copy()
-        pixels[~valid] = np.nan
+        core = wide.pixels[rows, columns]
+        pixels = np.where(valid[..., None] if core.ndim == 3 else valid, core, core.dtype.type(np.nan))
         return Tile(actual, pixels, valid)
 
 
@@ -123,9 +183,14 @@ def select_content(
     label: int,
     max_tile_bytes: int,
     refiner: LabelRefiner | None = None,
+    reads: SharedReads | None = None,
 ) -> PanelSource:
-    """The pixels of ``source`` that ``mask`` gives ``label``, optionally with refined edges."""
-    return _ContentSelectedSource(source, mask, label, max_tile_bytes, refiner)
+    """The pixels of ``source`` that ``mask`` gives ``label``, optionally with refined edges.
+
+    ``reads`` shares the file reads and refined labels with the panel's other views; it
+    must read ``source`` with ``mask`` and ``refiner``.
+    """
+    return _ContentSelectedSource(source, mask, label, max_tile_bytes, refiner, reads)
 
 
 @contextmanager

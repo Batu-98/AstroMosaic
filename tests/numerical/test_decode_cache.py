@@ -348,17 +348,17 @@ def test_duplicate_panels_build_one_entry(tmp_path: Path, monkeypatch: pytest.Mo
     other_path = tmp_path / "p2.tif"
     paths = [shared_path, shared_path, other_path]
     cache = DecodeCache(tmp_path / "cache")
-    original_ensure = cache.ensure
+    original_ensure = cache.ensure_group
     ensure_calls: Counter[str] = Counter()
     lock = threading.Lock()
 
-    def counting(*args: Any, **kwargs: Any) -> str:
-        key = original_ensure(*args, **kwargs)
+    def counting(*args: Any, **kwargs: Any) -> list[str]:
+        keys = original_ensure(*args, **kwargs)
         with lock:
-            ensure_calls[key] += 1
-        return key
+            ensure_calls.update(keys)
+        return keys
 
-    monkeypatch.setattr(cache, "ensure", counting)
+    monkeypatch.setattr(cache, "ensure_group", counting)
     spec = RenderSpec((0.0, 0.0), (64, 64), 1.0, max_working_bytes=1024 * 1024)
     monkeypatch.setattr(mosaic, "cpu_workers", lambda: 4)
 

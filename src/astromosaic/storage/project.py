@@ -1011,6 +1011,8 @@ def _layer_sets(
                     context=context,
                     gap_band_px=band,
                     refine_edges=True,
+                    # The ground entries are written with the sky's, from the same reads.
+                    ground_views=True,
                     intent=intent,
                     # The composition frames like the sky preview, so export matches the view.
                     auto_frame=project.auto_frame_preview,

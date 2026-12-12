@@ -2,6 +2,7 @@
 sRGB preview fallback and the composition/alpha pair (S3 review F4, F6)."""
 
 import sys
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ import astromosaic.pipeline.edge_refine as edge_refine  # noqa: E402
 import astromosaic.storage.project as project_module  # noqa: E402
 from astromosaic.core.job import JobContext, MosaicCancelled  # noqa: E402
 from astromosaic.io import PanelSource  # noqa: E402
+from astromosaic.io.decode_cache import CACHE_ENV, DecodeCache  # noqa: E402
 from astromosaic.pipeline.mosaic import _write_raster as write_raster  # noqa: E402
 from astromosaic.storage.project import (  # noqa: E402
     _layer_sets,
@@ -150,3 +152,72 @@ def test_composition_and_alpha_pair_is_published(tmp_path: Path) -> None:
     )
     assert output.exists() and alpha.exists()
     assert _no_staged_files(output.parent)
+
+
+def test_ground_entries_come_from_the_sky_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    groups: list[tuple[tuple[str, ...], ...]] = []
+    original = DecodeCache._build_group
+
+    def spy(
+        self: DecodeCache,
+        items: Sequence[tuple[PanelSource, str]],
+        build_bytes: int,
+        context: JobContext,
+    ) -> None:
+        groups.append(tuple(source.descriptor.mask_provenance for source, _ in items))
+        original(self, items, build_bytes, context)
+
+    monkeypatch.setattr(DecodeCache, "_build_group", spy)
+    with _layer_sets(scene_project(tmp_path), JobContext(), preview=True) as (sky, ground_set, _):
+        assert len(sky.panels) == len(ground_set.panels) == 3
+
+    ground_groups = [
+        group
+        for group in groups
+        if any("project-foreground-mask" in provenance for provenance in group)
+    ]
+    assert len(ground_groups) == 3
+    for group in ground_groups:
+        assert any("project-sky-mask" in provenance for provenance in group)
+
+
+def test_photo_ground_entries_come_from_the_sky_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    write = tifffile.imwrite
+
+    def with_srgb_profile(*args: Any, **kwargs: Any) -> Any:
+        return write(*args, iccprofile=srgb_icc(), **kwargs)
+
+    monkeypatch.setattr(tifffile, "imwrite", with_srgb_profile)
+    project = scene_project(tmp_path, photo=True)
+    monkeypatch.setattr(tifffile, "imwrite", write)
+
+    groups: list[tuple[tuple[str, ...], ...]] = []
+    original = DecodeCache._build_group
+
+    def spy(
+        self: DecodeCache,
+        items: Sequence[tuple[PanelSource, str]],
+        build_bytes: int,
+        context: JobContext,
+    ) -> None:
+        groups.append(tuple(source.descriptor.mask_provenance for source, _ in items))
+        original(self, items, build_bytes, context)
+
+    monkeypatch.setattr(DecodeCache, "_build_group", spy)
+    with _layer_sets(project, JobContext(), photo=True, preview=True) as (sky, ground_set, _):
+        assert len(sky.panels) == len(ground_set.panels) == 3
+
+    ground_groups = [
+        group
+        for group in groups
+        if any("project-foreground-mask" in provenance for provenance in group)
+    ]
+    assert len(ground_groups) == 3
+    for group in ground_groups:
+        assert any("project-sky-mask" in provenance for provenance in group)
