@@ -182,17 +182,17 @@ def test_solver_ready() -> None:
 
 def test_wide_field_panel_anchors_at_align_when_catalog_ready(tmp_path: Path) -> None:
     wide = replace(KNOWN, focal_mm=24.0, pixel_um=6.0, field_deg=73.74)
-    project = _project(tmp_path, 1)
+    project = _project(tmp_path)
 
-    with_catalog = workflow_state(project, _facts(wide, ready=False, catalog=True))
-    assert with_catalog.panels == ("catalog-anchor",)
+    with_catalog = workflow_state(project, _facts(wide, wide, ready=False, catalog=True))
+    assert with_catalog.panels == ("catalog-anchor", "catalog-anchor")
     assert with_catalog.status_text(0) == "Anchored at Align"
     assert with_catalog.to_solve == ()
     assert with_catalog.missing_optics == ()
     assert with_catalog.step == "align"
 
-    without_catalog = workflow_state(project, _facts(wide, ready=False, catalog=False))
-    assert without_catalog.panels == ("waiting",)
+    without_catalog = workflow_state(project, _facts(wide, wide, ready=False, catalog=False))
+    assert without_catalog.panels == ("waiting", "waiting")
     assert without_catalog.step == "complete-optics"
 
 
@@ -222,3 +222,33 @@ def test_panel_facts_computes_field_deg_from_descriptor(tmp_path: Path) -> None:
     assert facts.field_deg is not None and 73.0 < facts.field_deg < 74.0
     assert panel_facts(panel, replace(info, descriptor=None)).field_deg is None
     assert panel_facts(panel, None).field_deg is None
+
+
+def test_single_sky_panel_is_not_catalog_anchored(tmp_path: Path) -> None:
+    wide = replace(KNOWN, focal_mm=24.0, pixel_um=6.0, field_deg=73.74)
+    two = _project(tmp_path)
+    single = MosaicProject((two.panels[0],))
+
+    no_solver = workflow_state(single, _facts(wide, ready=False, auto=True, catalog=True))
+    assert no_solver.panels == ("waiting",)
+    assert no_solver.step == "complete-optics"
+
+    with_solver = workflow_state(single, _facts(wide, ready=True, auto=True, catalog=True))
+    assert with_solver.panels == ("waiting",)
+    assert with_solver.step == "solve"
+    assert with_solver.to_solve == (0,)
+
+    sky_ground = replace(two, panels=(two.panels[0], two.panels[1].with_role("ground")))
+
+    sg_no_solver = workflow_state(
+        sky_ground, _facts(wide, wide, ready=False, auto=True, catalog=True)
+    )
+    assert sg_no_solver.panels == ("waiting", "ground-panel")
+    assert sg_no_solver.step == "complete-optics"
+
+    sg_with_solver = workflow_state(
+        sky_ground, _facts(wide, wide, ready=True, auto=True, catalog=True)
+    )
+    assert sg_with_solver.panels == ("waiting", "ground-panel")
+    assert sg_with_solver.step == "solve"
+    assert sg_with_solver.to_solve == (0,)

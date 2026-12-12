@@ -154,8 +154,10 @@ def workflow_state(project: MosaicProject, facts: WorkflowFacts) -> WorkflowStat
     if len(facts.panels) != len(project.panels):
         raise ValueError("Give one fact per panel.")
     sky = set(project.sky_indices())
+    # Pattern anchors work on the frames Align places, which need two sky panels.
+    catalog = facts.catalog_ready and len(sky) >= 2
     steps = tuple(
-        _panel_step(item, index in sky, facts.auto_solve, facts.catalog_ready)
+        _panel_step(item, index in sky, facts.auto_solve, catalog)
         for index, item in enumerate(facts.panels)
     )
     to_solve = tuple(i for i, step in enumerate(steps) if step == "waiting")

@@ -268,10 +268,12 @@ def test_mosaic_flow_reaches_align_with_bundled_catalog(
     (catalog / "manifest.json").write_text("{}", encoding="utf-8")
     monkeypatch.setenv(CATALOG_ENV, str(catalog))
 
+    # Pattern anchors work on frames that Align places, so the project has two sky panels.
     p1 = _write_fits(tmp_path / "p1.fits", focal_mm=14.0, pixel_um=4.5, shape=(600, 400))
+    p2 = _write_fits(tmp_path / "p2.fits", focal_mm=14.0, pixel_um=4.5, shape=(600, 400))
     project_path = tmp_path / "scene.astromosaic"
     output = tmp_path / "out.tif"
-    assert main(["project", "create", str(p1), "-o", str(project_path)]) == 0
+    assert main(["project", "create", str(p1), str(p2), "-o", str(project_path)]) == 0
 
     calls: list[str] = []
 
@@ -282,7 +284,7 @@ def test_mosaic_flow_reaches_align_with_bundled_catalog(
         context: JobContext,
     ) -> SimpleNamespace:
         calls.append("align")
-        return SimpleNamespace(solution=None, summary=lambda: "Placed 1 of 1 panel(s).")
+        return SimpleNamespace(solution=None, summary=lambda: "Placed 2 of 2 panel(s).")
 
     def fake_export(
         project: MosaicProject,

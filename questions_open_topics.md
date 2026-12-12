@@ -25,7 +25,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   3. Capture time (EXIF `DateTimeOriginal`) is not read: proper motion uses the catalog epoch 2017.5 and bright planets are not excluded; the verification absorbs them so far.
   4. The design allowed a focal length error of 10 %; rotation-only verification supports about 5 % (Neon review). Projects whose focal length is off by more need a focal search in the pattern solver.
   5. `panaroma1` panels 1 and 8 do not solve blind (log-odds 15 and 18); they are anchored through the frame in Align.
-- **Next action:** Lead: item 1 with the next beta; items 2-4 as small follow-ups; item 5 only if it recurs.
+  6. A sky panel that Align leaves unplaced is not tried by the pattern solver (it needs a frame camera), and with the catalog installed the guided flow no longer plate solves it per panel. Projects with one sky panel keep the per-panel solve. The flow reports unplaced panels in its Align line; a per-panel fallback solve is not implemented.
+- **Next action:** Lead: item 1 with the next beta; items 2-4 and 6 as small follow-ups; item 5 only if it recurs.
 - **Closure condition:** A packaged build that aligns `pano16-denoise` with a sky WCS on a machine without ASTAP, with the component's notices; items 2-4 done or deferred by the owner.
 
 ### Q-070 - Gaia DR4 and bright-star data license for a bundled catalog
