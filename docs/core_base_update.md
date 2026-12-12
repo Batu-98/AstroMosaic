@@ -529,6 +529,15 @@ Requested by the owner on 2026-12-07; design approved the same day. R6 is split 
 - **Scope:** Full regression run, documentation and user guide update, Windows package build and the release records required by [AGENTS.md §10](../AGENTS.md).
 - **Acceptance:** All Section 2.2 targets met or exceptions recorded with owner approval. Packaged build verified on the owner workstation: version, workflows and timings. Clean-machine acceptance remains tracked separately under the existing release procedure.
 
+### R8 — Wide-field star catalog and pattern anchors
+
+Requested by the owner on 2026-12-12 after the Gaia DR4 release.
+
+- **Design:** [R8 wide-field catalog](superpowers/specs/2026-12-12-r8-wide-field-catalog-design.md) · [ADR-0043](adr/0043-wide-field-pattern-anchors.md) · data license and delivery: [Q-070](../questions_open_topics.md#q-070---gaia-dr4-and-bright-star-data-license-for-a-bundled-catalog)
+- **Scope:** a reproducible builder for a small Gaia DR4 catalog (G 9–10, with a bright-star supplement) and a four-star pattern index; a memory-mapped reader; a third anchor source `wide-pattern` that matches detected sky-mask rays to catalog directions and accepts a rotation above a log-odds threshold; the same catalog for catalog matching when ASTAP is not configured; optional EXIF capture time for proper motion and planet exclusion.
+- **Acceptance:** `pano16-denoise` 5 of 5 anchored; `panaroma1` at least 20 of 23 anchored or linked; public wide-angle set at least 6 of 7; no wrong anchor on real data and none in 1,000 synthetic random fields; blind search at most 10 s per panel; lens calibration within 10 % of the ASTAP D50 result; catalog plus index under 50 MB; the guided flow aligns `pano16-denoise` with a sky WCS on a machine without ASTAP.
+- **Impact:** ASTAP becomes optional for nightscapes; the catalog is a separately licensed data component (CC BY-NC 3.0 IGO); a new manifest version records `wide-pattern` anchors.
+
 ## 13. Risks
 
 | Risk | Mitigation |
