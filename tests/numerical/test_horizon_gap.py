@@ -190,3 +190,50 @@ def test_fill_follows_the_local_sky_level_beside_it(tmp_path: Path) -> None:
         band = filled[RIDGE + 2 : RIDGE + 8, columns]
         reference = (_truth() + step)[RIDGE + 2 : RIDGE + 8, columns]
         assert abs((band - reference).mean()) < 0.5 * NOISE + 4.0
+
+
+def test_cached_levels_of_a_refined_fill_do_not_depend_on_the_strip_size(
+    tmp_path: Path,
+) -> None:
+    from astromosaic.io.decode_cache import DecodeCache, _strip_rows
+    from astromosaic.pipeline.edge_refine import EdgeRefiner
+
+    image = _noisy()
+    image[RIDGE:] -= 800.0  # dark ground, so a strip's median depends on where it lies
+    image[RIDGE - 12 : RIDGE + 12, 100:160] = np.nan  # unusable guide pixels at the boundary
+    path = _write(tmp_path, image)
+    mask = _mask()
+    with open_panel(path, max_tile_bytes=BUDGET) as raw:
+        model = fit_gap_model(raw, mask, BAND, BUDGET, JobContext())
+        refiner = EdgeRefiner.for_panel(raw, mask, JobContext())
+        assert model is not None and refiner is not None
+        source = GapFilledSource(raw, mask, model, BAND, BUDGET, refiner)
+        tall = _strip_rows(source, WIDTH, HEIGHT, BUDGET)
+        assert tall >= min(HEIGHT, 2 * 2 * (refiner.halo + BAND))  # halo at most a third
+        small = 2 * source.tile_bytes(Region(0, 0, WIDTH, 2 * refiner.halo))
+        with DecodeCache(tmp_path / "a").open(source, path, "x", build_bytes=small) as a:
+            with DecodeCache(tmp_path / "b").open(source, path, "x", build_bytes=BUDGET) as b:
+                assert len(a.levels) == len(b.levels) > 0
+                for x, y in zip(a.levels, b.levels, strict=True):
+                    np.testing.assert_array_equal(x.valid, y.valid)
+                    np.testing.assert_array_equal(x.pixels, y.pixels)
+
+
+def test_coarse_view_reads_the_saved_sky_cells_without_a_halo(tmp_path: Path) -> None:
+    from astromosaic.pipeline.edge_refine import EdgeRefiner
+
+    path = _write(tmp_path, _noisy())
+    mask = _mask()
+    with open_panel(path, max_tile_bytes=BUDGET) as raw:
+        model = fit_gap_model(raw, mask, BAND, BUDGET, JobContext())
+        refiner = EdgeRefiner.for_panel(raw, mask, JobContext())
+        source = GapFilledSource(raw, mask, model, BAND, BUDGET, refiner)
+        coarse = source.coarse
+        cutout = Region(100, RIDGE - 10, 11, 20)  # a star cutout across the boundary
+        assert coarse.tile_bytes(cutout) < source.tile_bytes(cutout) // 10
+        tile = coarse.read_tile(cutout)
+        expected = mask.read_labels(cutout) == SKY
+        np.testing.assert_array_equal(tile.valid, expected)
+        whole = raw.read_tile(cutout)
+        np.testing.assert_array_equal(tile.pixels[expected], whole.pixels[expected])
+        assert np.isnan(tile.pixels[~expected]).all()

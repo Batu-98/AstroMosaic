@@ -13,6 +13,8 @@ UNCLASSIFIED = 0
 SKY = 1
 FOREGROUND = 2
 MASK_EDGE = 384
+# Provenance mark of edge-refined labels; v3 fills unusable guide pixels with one value per panel.
+EDGE_REFINE_MARK = "edge-refine-v3"
 ForegroundTag = Literal["sky-only", "mixed"]
 ForegroundSuggestion = Literal["sky-only", "uncertain", "mixed"]
 PanelRole = Literal["sky", "sky-ground", "ground"]

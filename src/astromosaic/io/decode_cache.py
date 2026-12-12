@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 CACHE_SCHEMA = 2  # 2: no full-resolution level
 PYRAMID_FACTORS = (2, 4, 8, 16)
 DEFAULT_BUILD_BYTES = 256 * 1024**2
+_MIN_STRIP_ROWS = 256  # build strips of sources without a halo
 DEFAULT_LIMIT_BYTES = 20 * 1024**3
 CACHE_ENV = "ASTROMOSAIC_DECODE_CACHE"
 LIMIT_ENV = "ASTROMOSAIC_DECODE_CACHE_GIB"
@@ -126,6 +127,11 @@ class CachedPanelSource:
         """The reader that full-resolution reads share with other wrappers of the file."""
         return getattr(self._source, "lock_key", self._source)
 
+    @property
+    def coarse(self) -> PanelSource:
+        """The original source's view without edge refinement or gap fill, when it has one."""
+        return getattr(self._source, "coarse", self._source)
+
     def tile_bytes(self, region: Region) -> int:
         return self._source.tile_bytes(region)
 
@@ -171,17 +177,34 @@ class DecodeCache:
         pyramid: bool = False,
     ) -> Iterator[CachedPanelSource]:
         """Yield a cached view of ``source``, decoding it first when no entry exists."""
+        key = self.ensure(source, path, settings, build_bytes=build_bytes, context=context)
+        levels = _load_levels(self.entry(key))
+        try:
+            yield CachedPanelSource(source, levels, key, pyramid=pyramid)
+        finally:
+            del levels
+
+    def ensure(
+        self,
+        source: PanelSource,
+        path: Path,
+        settings: str,
+        *,
+        build_bytes: int = DEFAULT_BUILD_BYTES,
+        context: JobContext = DEFAULT_JOB_CONTEXT,
+    ) -> str:
+        """Decode ``source`` into its entry unless the entry exists; return the entry key.
+
+        Builds of different entries may run in parallel threads: each writes its own
+        temporary folder and renames it into place.
+        """
         key = cache_key(path, source.descriptor, settings)
         folder = self.entry(key)
         if _read_entry(folder) is None:
             self._build(source, key, build_bytes, context)
         else:
             os.utime(folder / _ENTRY_FILE)  # mark as recently used for trimming
-        levels = _load_levels(folder)
-        try:
-            yield CachedPanelSource(source, levels, key, pyramid=pyramid)
-        finally:
-            del levels
+        return key
 
     def trim(self, keep: frozenset[str] = frozenset()) -> int:
         """Delete least recently used entries until the cache fits its limit.
@@ -224,6 +247,8 @@ class DecodeCache:
     def _build(self, source: PanelSource, key: str, build_bytes: int, context: JobContext) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         final = self.entry(key)
+        if _read_entry(final) is not None:
+            return  # a concurrent build published it meanwhile
         if final.exists():
             shutil.rmtree(final)  # an entry without entry.json is incomplete
         partial = self.root / f".{key}.{uuid.uuid4().hex}.part"
@@ -307,11 +332,28 @@ def _load_levels(folder: Path) -> tuple[CacheLevel, ...]:
 
 
 def _strip_rows(source: PanelSource, width: int, height: int, budget: int) -> int:
-    per_row = max(1, source.tile_bytes(Region(0, 0, width, 1)))
-    rows = max(1, min(height, budget // per_row))
-    while rows > 1 and source.tile_bytes(Region(0, 0, width, rows)) > budget:
-        rows -= max(1, rows // 8)
-    return rows
+    """Rows per build strip: tall enough that the source's halo stays a small share of each
+    read, and within ``budget``.
+
+    A source that reads a halo around each tile (edge refinement, horizon gap fill) has a
+    fixed cost per strip on top of the cost per row; the two come from ``tile_bytes`` of one
+    and two rows. Strips get at least twice the halo rows, so at most a third of each read
+    is halo read again by the next strip.
+    """
+    one = source.tile_bytes(Region(0, 0, width, 1))
+    per_row = max(1, source.tile_bytes(Region(0, 0, width, 2)) - one)
+    fixed = max(0, one - per_row)
+    wanted = min(height, max(_MIN_STRIP_ROWS, -(-2 * fixed // per_row)))
+    if source.tile_bytes(Region(0, 0, width, wanted)) <= budget:
+        return wanted
+    low, high = 1, wanted  # the tallest strip within the budget
+    while low < high:
+        middle = (low + high + 1) // 2
+        if source.tile_bytes(Region(0, 0, width, middle)) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    return low
 
 
 def _write_levels(

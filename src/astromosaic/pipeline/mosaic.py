@@ -53,7 +53,13 @@ from astromosaic.io import (
     open_panel,
     select_content,
 )
-from astromosaic.io.decode_cache import CachedPanelSource, CacheLevel, default_decode_cache
+from astromosaic.io.decode_cache import (
+    CachedPanelSource,
+    CacheLevel,
+    DecodeCache,
+    cache_key,
+    default_decode_cache,
+)
 from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
@@ -805,6 +811,7 @@ def _decoded_panels(
         settings = _decode_settings(source)
         return settings if settings is not None and _cacheable(source) else None
 
+    _build_entries(cache, panels, paths, settings_of, spec, context)
     result = []
     keys: set[str] = set()
     for path, panel in zip(paths, panels, strict=True):
@@ -842,6 +849,67 @@ def _decoded_panels(
     except OSError:
         pass  # trimming is best effort; the next job retries it
     return result
+
+
+_CACHE_BUILD_WORKERS = 3  # panels decoded into the cache at once; each gets a budget share
+
+
+def _build_entries(
+    cache: DecodeCache,
+    panels: Sequence[_Panel],
+    paths: Sequence[Path],
+    settings_of: Callable[[PanelSource], str | None],
+    spec: RenderSpec,
+    context: JobContext,
+) -> None:
+    """Decode the panels' missing cache entries, several panels at a time.
+
+    A panel's sources (its sky and plain sky twin) share one file reader, so they are built
+    one after the other. A build that fails here, for example on its share of the budget,
+    is left to the caller, which opens every entry again with the whole budget and reports
+    the error.
+    """
+    jobs: list[tuple[Path, list[tuple[PanelSource, str]]]] = []
+    keys: set[str] = set()
+    for path, panel in zip(paths, panels, strict=True):
+        sources = (panel.source,) if panel.plain is None else (panel.source, panel.plain)
+        missing = []
+        for source in sources:
+            text = settings_of(source)
+            if text is None:
+                break
+            key = cache_key(path, source.descriptor, text)
+            if key not in keys and not cache.is_complete(key):
+                keys.add(key)
+                missing.append((source, text))
+        else:
+            if missing:
+                jobs.append((path, missing))
+    workers = min(_CACHE_BUILD_WORKERS, cpu_workers(), len(jobs))
+    if workers < 2:
+        return  # the caller builds them in turn
+    share = max(1, spec.working_bytes // 2 // workers)
+
+    def fits(source: PanelSource) -> bool:
+        """Whether the smallest build strip (two rows and the halo) fits the share."""
+        descriptor = source.descriptor
+        rows = min(2, descriptor.height)
+        return source.tile_bytes(Region(0, 0, descriptor.width, rows)) <= share
+
+    def build(job: tuple[Path, list[tuple[PanelSource, str]]]) -> None:
+        path, texts = job
+        for source, text in texts:
+            if not fits(source):
+                return  # the caller builds it with the whole budget
+            try:
+                context.check_cancelled()
+                cache.ensure(source, path, text, build_bytes=share, context=context)
+            except (OSError, ValueError, MosaicCancelled):
+                return
+
+    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-decode-cache") as pool:
+        list(pool.map(build, jobs))
+    context.check_cancelled()
 
 
 def _apply_tonal(
@@ -926,16 +994,21 @@ def _pyramid_level(
 
 
 class _LockedFrame:
-    """Full-resolution reads of a cached panel's original file, for star cutouts."""
+    """Full-resolution reads of a cached panel's original file, for star cutouts.
+
+    Cutouts read the ``coarse`` view: the saved mask cells without edge refinement or
+    horizon gap fill, whose halo would make every small cutout a read of hundreds of rows.
+    """
 
     def __init__(self, source: CachedPanelSource) -> None:
         self._source = source
+        self._frame = source.coarse
         self.width = source.descriptor.width
         self.height = source.descriptor.height
 
     def read(self, region: Region) -> Tile:
         with _read_lock(self._source):
-            return self._source.read_tile(region)
+            return self._frame.read_tile(region)
 
 
 def _reduced_window(

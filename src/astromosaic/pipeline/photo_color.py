@@ -149,6 +149,14 @@ class PhotoTileSource:
         return self._source.header
 
     @property
+    def coarse(self) -> PanelSource:
+        """This decode of the wrapped source's ``coarse`` view, when it has one."""
+        inner = getattr(self._source, "coarse", self._source)
+        if inner is self._source:
+            return self
+        return PhotoTileSource(inner, self._color, self._max_tile_bytes)
+
+    @property
     def decode_settings(self) -> str:
         """Describe every input that changes the decoded working pixels."""
         color = self._color

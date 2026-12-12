@@ -30,13 +30,13 @@ def test_both_layer_sets_measure_each_panel_edge_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     measured: list[PanelSource] = []
-    original = edge_refine._strip_variance
+    original = edge_refine._strip_statistics
 
-    def counting(source: PanelSource, context: JobContext) -> float:
+    def counting(source: PanelSource, context: JobContext) -> tuple[float, float]:
         measured.append(source)
         return original(source, context)
 
-    monkeypatch.setattr(edge_refine, "_strip_variance", counting)
+    monkeypatch.setattr(edge_refine, "_strip_statistics", counting)
     project = scene_project(tmp_path)
     with _layer_sets(project, JobContext()) as (sky, ground_set, _):
         assert len(sky.panels) == len(ground_set.panels) == 3

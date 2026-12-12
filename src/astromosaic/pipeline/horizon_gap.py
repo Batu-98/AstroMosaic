@@ -24,8 +24,15 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 from astromosaic.core import PanelDescriptor, Region, Tile
 from astromosaic.core.job import JobContext
-from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask, grid_cells
-from astromosaic.io import LabelRefiner, PanelSource
+from astromosaic.core.masks import (
+    EDGE_REFINE_MARK,
+    FOREGROUND,
+    SKY,
+    ContentReach,
+    SourceMask,
+    grid_cells,
+)
+from astromosaic.io import LabelRefiner, PanelSource, select_content
 
 MIN_SAMPLES = 400  # star-free samples needed to fit the 5-term surface (80 per term)
 _STRIP_MIN = 64  # source rows above the boundary that the fit reads
@@ -200,7 +207,7 @@ class GapFilledSource:
         self._band = band_px if model is not None else 0
         provenance: tuple[str, ...] = ("project-sky-mask",)
         if refiner is not None:
-            provenance += ("edge-refine-v2",)
+            provenance += (EDGE_REFINE_MARK,)
         if self._band > 0:
             provenance += (f"horizon-gap-v2-{self._band}",)
         self.descriptor: PanelDescriptor = replace(
@@ -227,6 +234,12 @@ class GapFilledSource:
     def fit_fallback(self) -> bool:
         """True when too few star-free samples left the fill a nearest-row copy."""
         return self._model is not None and self._model.fallback
+
+    @property
+    def coarse(self) -> PanelSource:
+        """The sky pixels of the saved mask cells, without refinement or fill: no halo is read
+        around a tile, for small reads such as star cutouts."""
+        return select_content(self._source, self._mask, SKY, self._max_tile_bytes)
 
     @property
     def plain(self) -> GapFilledSource:

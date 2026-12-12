@@ -16,12 +16,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-069 - Cold Sky + Ground composition preview takes about 9 minutes
 
-- **Status / priority:** Open / P1
+- **Status / priority:** Open / P2 (was P1; 53 s after the 2026-12-12 fixes)
 - **Opened / updated:** 2026-12-12 / 2026-12-12
 - **Affected phase:** SG composition previews after Align; R7 real-data acceptance.
 - **Impact and evidence:** On `pano16-denoise` (`s4_sg.astromosaic`, 5 panels, overview 2048, empty decode cache) the first composition preview took 515 s before the 2026-12-12 decode cache change and 579 s after it; warm runs take 15.8 s and 15.0 s. The sky-only cold preview of the same panels takes 16 s, so the time is in first-run Sky + Ground work (ground sets, plain sky twins, masks or edge refinement), not in the sky cache. Not profiled yet; the 64 s difference between the two runs is not explained.
+- **Profile (2026-12-12, cProfile, 715 s total, empty cache):** 651 s in `_write_levels` for 15 decode cache entries (5 panels x gap-filled sky, plain sky twin, ground); 2,560 strips, about 170 per entry. `_strip_rows` divides the budget by `tile_bytes(width, 1)`, which already includes the 2 x margin halo rows of `GapFilledSource` (edge refiner halo + gap band + smoothing halo), so strips are a few rows tall and each reads hundreds of halo rows again. Inside: `EdgeRefiner.refine` 353 s, TIFF reads 186 s (3.3 M row-by-row `_copy` calls), gap `_fill` 108 s. `_apply_tonal` 46 s: star cutouts read full resolution through `GapFilledSource`, each padded by its margin (the +64 s after `74ec410`). A Neon read-only review (`.claude/agy-team/runs/20261212-180719.log`) found the same causes. Its proposed split into an unmasked pixel pyramid plus label pyramid is not equivalent: 2 x 2 averaging across the horizon mixes ground into sky and loses the gap fill.
 - **Current assumption:** The owner sees this wait after every Align of a Sky + Ground project whose cache entries are new.
-- **Next action / responsibility:** Lead. Profile one cold `preview_project_layer(..., "composition", gpu_scene=True)` run and split the time by stage.
+- **Progress (2026-12-12):** Strip sizing from the halo, per-panel refiner fill, tonal cutouts on a `coarse` view, span reads of uncompressed TIFF rows and three parallel panel builds: cold composition 579 s to 53.3 s, warm 14.2 s; sky-only cold 16.3 s to 9.0 s. [Entry](progression.md#2026-12-12---cold-sky--ground-preview-579-s-to-53-s-q-069)
+- **Next action / responsibility:** Lead. About 40 s remain in the 15 entry builds (each panel decoded and refined three times; the twin's pixels serve only coverage). Measure peak strip memory on a real panel, then decide on one pass per strip that writes the sky, twin and ground entries.
 - **Closure condition:** The stage that dominates is known, and the cold composition preview is fixed or its cost is recorded as accepted by the owner.
 
 ### Q-068 - Split `ProjectWindow` (`project_window.py`, about 4,360 lines)

@@ -133,6 +133,7 @@ class EdgeRefiner:
     band_px: int
     radius: int
     eps: float
+    fill: float = 0.0  # guide brightness of unusable pixels: the panel's median, not a tile's
 
     @property
     def halo(self) -> int:
@@ -144,12 +145,17 @@ class EdgeRefiner:
         valid: NDArray[np.bool_],
         labels: NDArray[np.uint8],
     ) -> NDArray[np.uint8]:
-        """Refine the labels of a tile read with at least ``halo`` pixels around its core."""
+        """Refine the labels of a tile read with at least ``halo`` pixels around its core.
+
+        Unusable pixels take the panel-wide ``fill``, so the labels do not depend on how the
+        image is cut into tiles. A tile without both labels has no boundary to refine.
+        """
+        if not (labels == SKY).any() or not (labels == FOREGROUND).any():
+            return labels
         luma = pixels.mean(axis=-1) if pixels.ndim == 3 else pixels
         usable = valid & np.isfinite(luma)
-        fill = float(np.median(luma[usable])) if usable.any() else 0.0
         return refine_labels(
-            np.where(usable, luma, fill), labels, self.band_px, self.radius, self.eps
+            np.where(usable, luma, self.fill), labels, self.band_px, self.radius, self.eps
         )
 
     @classmethod
@@ -173,15 +179,15 @@ class EdgeRefiner:
         width = source.descriptor.width
         columns, _ = bounded_grid((width, source.descriptor.height), MASK_EDGE)
         cell = max(1, round(width / columns))
-        variance = _strip_variance(source, context)
-        refiner = cls(EDGE_BAND_CELLS * cell, max(2, cell), max(1e-3 * variance, 1e-12))
+        variance, median = _strip_statistics(source, context)
+        refiner = cls(EDGE_BAND_CELLS * cell, max(2, cell), max(1e-3 * variance, 1e-12), median)
         if scope is not None:
             scope.refiners[key] = (mask, refiner)
         return refiner
 
 
-def _strip_variance(source: PanelSource, context: JobContext) -> float:
-    """Brightness variance of evenly spaced full-width strips of the source."""
+def _strip_statistics(source: PanelSource, context: JobContext) -> tuple[float, float]:
+    """Brightness variance and median of evenly spaced full-width strips of the source."""
     width, height = source.descriptor.width, source.descriptor.height
     samples = []
     for top in np.linspace(0, max(0, height - _STRIP_ROWS), _STRIPS).astype(int):
@@ -189,8 +195,9 @@ def _strip_variance(source: PanelSource, context: JobContext) -> float:
         tile = source.read_tile(Region(0, int(top), width, min(_STRIP_ROWS, height - int(top))))
         luma = tile.pixels.mean(axis=-1) if tile.pixels.ndim == 3 else tile.pixels
         samples.append(luma[tile.valid & np.isfinite(luma)].ravel()[::7])
-    values = np.concatenate(samples) if samples else np.zeros(1)
-    return float(np.var(values)) if values.size > 1 else 1.0
+    values = np.concatenate(samples) if samples else np.zeros(0)
+    variance = float(np.var(values)) if values.size > 1 else 1.0
+    return variance, float(np.median(values)) if values.size else 0.0
 
 
 def sky_corrected_mask(

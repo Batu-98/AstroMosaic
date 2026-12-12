@@ -320,7 +320,7 @@ def panel_terms(
 
 
 # Bump when the solver or the samples change, so stored solutions are not reused.
-_STORE_VERSION = "tonal-v1"
+_STORE_VERSION = "tonal-v2"  # v2: star cutouts use the coarse sky mask
 _PAIR_FIELDS = ("first", "second", "training", "held_out", "robust_residual", "down_weighted")
 
 

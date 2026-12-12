@@ -11,7 +11,7 @@ from astropy.io.fits import Header
 from numpy.typing import NDArray
 
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
-from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask
+from astromosaic.core.masks import EDGE_REFINE_MARK, FOREGROUND, SKY, ContentReach, SourceMask
 from astromosaic.io.fits import open_fits_panel
 
 if TYPE_CHECKING:
@@ -58,7 +58,7 @@ class _ContentSelectedSource:
         if mask.source_size != (panel.width, panel.height):
             raise ValueError("The saved content mask does not match the source dimensions.")
         provenance = "project-sky-mask" if label == SKY else "project-foreground-mask"
-        marks = (provenance, "edge-refine-v2") if refiner is not None else (provenance,)
+        marks = (provenance, EDGE_REFINE_MARK) if refiner is not None else (provenance,)
         self.descriptor = replace(panel, mask_provenance=panel.mask_provenance + marks)
         self.sky_mask_fingerprint = mask.sky_fingerprint if label == SKY else None
         # Ground content has no sky fingerprint; its identity keeps the decode cache apart.
@@ -73,6 +73,14 @@ class _ContentSelectedSource:
     @property
     def header(self) -> Header:
         return self._source.header
+
+    @property
+    def coarse(self) -> PanelSource:
+        """The same content selected by the saved mask cells alone, without edge refinement:
+        no halo is read around a tile, for small reads such as star cutouts."""
+        if self._refiner is None:
+            return self
+        return _ContentSelectedSource(self._source, self._mask, self._label, self._max_tile_bytes)
 
     @property
     def content_reach(self) -> ContentReach:

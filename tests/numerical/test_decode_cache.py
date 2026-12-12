@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import threading
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -12,6 +15,8 @@ from astropy.io.fits import Header
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.io.decode_cache import DecodeCache, _average_blocks, cache_key
+from astromosaic.pipeline import mosaic
+from astromosaic.pipeline.mosaic import RenderSpec, _Panel
 
 
 class FakeSource:
@@ -50,11 +55,13 @@ class FakeSource:
         return Tile(region, pixels, valid)
 
 
-def _rgb_source(width: int = 37, height: int = 23) -> FakeSource:
-    rng = np.random.default_rng(4)
+def _rgb_source(
+    width: int = 37, height: int = 23, *, seed: int = 4, modified_ns: int = 1
+) -> FakeSource:
+    rng = np.random.default_rng(seed)
     pixels = rng.normal(0.2, 0.5, (height, width, 3))  # includes negative and above-one values
     valid = rng.random((height, width)) > 0.1
-    return FakeSource(pixels, valid)
+    return FakeSource(pixels, valid, modified_ns=modified_ns)
 
 
 def test_full_resolution_reads_the_source_and_levels_decode_once(tmp_path: Path) -> None:
@@ -175,3 +182,211 @@ def test_cancelled_build_leaves_no_entry(tmp_path: Path) -> None:
 
     assert list((tmp_path / "cache").iterdir()) == []
     assert not cache.is_complete(cache_key(tmp_path / "a.tif", source.descriptor, "srgb"))
+
+
+def test_ensure_builds_once_and_returns_the_key(tmp_path: Path) -> None:
+    source = _rgb_source()
+    cache = DecodeCache(tmp_path / "cache")
+    path = tmp_path / "a.tif"
+    expected = cache_key(path, source.descriptor, "srgb")
+
+    key = cache.ensure(source, path, "srgb")
+    reads = source.reads
+
+    assert key == expected
+    assert reads > 0
+    assert cache.ensure(source, path, "srgb") == expected
+    assert source.reads == reads
+
+
+def test_parallel_builds_match_sequential_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s1 = _rgb_source(37, 23, seed=1)
+    s1_plain = _rgb_source(37, 23, seed=2, modified_ns=2)
+    s2 = _rgb_source(41, 29, seed=3)
+    s3 = _rgb_source(33, 25, seed=5)
+    panels = [
+        _Panel("p1", s1, None, 1.0, plain=s1_plain),  # type: ignore[arg-type]
+        _Panel("p2", s2, None, 1.0),  # type: ignore[arg-type]
+        _Panel("p3", s3, None, 1.0),  # type: ignore[arg-type]
+    ]
+    paths = [tmp_path / "p1.tif", tmp_path / "p2.tif", tmp_path / "p3.tif"]
+    cache_a = DecodeCache(tmp_path / "a")
+    cache_b = DecodeCache(tmp_path / "b")
+    spec = RenderSpec((0.0, 0.0), (64, 64), 1.0, max_working_bytes=1024 * 1024)
+    monkeypatch.setattr(mosaic, "cpu_workers", lambda: 4)
+
+    mosaic._build_entries(cache_a, panels, paths, lambda _: "srgb", spec, JobContext())
+
+    for path, panel in zip(paths, panels, strict=True):
+        sources = (panel.source,) if panel.plain is None else (panel.source, panel.plain)
+        for source in sources:
+            assert isinstance(source, FakeSource)
+            assert source.reads > 0
+            source.reads = 0
+            with cache_a.open(source, path, "srgb") as a:
+                assert source.reads == 0
+                with cache_b.open(source, path, "srgb") as b:
+                    assert [lvl.factor for lvl in a.levels] == [lvl.factor for lvl in b.levels]
+                    for lvl_a, lvl_b in zip(a.levels, b.levels, strict=True):
+                        np.testing.assert_array_equal(lvl_a.valid, lvl_b.valid)
+                        np.testing.assert_array_equal(lvl_a.pixels, lvl_b.pixels)
+
+
+def test_failed_parallel_build_is_left_to_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailingSource(FakeSource):
+        def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
+            raise ValueError("corrupt tile")
+
+    base = _rgb_source(37, 23, seed=1)
+    bad = FailingSource(base.pixels, base.valid)
+    good1 = _rgb_source(41, 29, seed=2)
+    good2 = _rgb_source(33, 25, seed=3)
+    panels = [
+        _Panel("bad", bad, None, 1.0),  # type: ignore[arg-type]
+        _Panel("good1", good1, None, 1.0),  # type: ignore[arg-type]
+        _Panel("good2", good2, None, 1.0),  # type: ignore[arg-type]
+    ]
+    paths = [tmp_path / "bad.tif", tmp_path / "good1.tif", tmp_path / "good2.tif"]
+    cache = DecodeCache(tmp_path / "cache")
+    spec = RenderSpec((0.0, 0.0), (64, 64), 1.0, max_working_bytes=1024 * 1024)
+    monkeypatch.setattr(mosaic, "cpu_workers", lambda: 4)
+
+    mosaic._build_entries(cache, panels, paths, lambda _: "srgb", spec, JobContext())
+
+    assert not cache.is_complete(cache_key(paths[0], bad.descriptor, "srgb"))
+    assert cache.is_complete(cache_key(paths[1], good1.descriptor, "srgb"))
+    assert cache.is_complete(cache_key(paths[2], good2.descriptor, "srgb"))
+    assert len(list(cache.root.glob("*/entry.json"))) == 2
+
+
+def test_single_panel_is_not_built_in_the_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _rgb_source()
+    panel = _Panel("p1", source, None, 1.0)  # type: ignore[arg-type]
+    path = tmp_path / "p1.tif"
+    cache = DecodeCache(tmp_path / "cache")
+    spec = RenderSpec((0.0, 0.0), (64, 64), 1.0, max_working_bytes=1024 * 1024)
+    monkeypatch.setattr(mosaic, "cpu_workers", lambda: 4)
+
+    mosaic._build_entries(cache, [panel], [path], lambda _: "srgb", spec, JobContext())
+
+    assert source.reads == 0
+    assert not cache.is_complete(cache_key(path, source.descriptor, "srgb"))
+
+
+def test_parallel_build_leaves_an_oversized_strip_to_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class OversizedSource(FakeSource):
+        def tile_bytes(self, region: Region) -> int:
+            return 10**12
+
+    base = _rgb_source(37, 23, seed=1)
+    big = OversizedSource(base.pixels, base.valid)
+    good1 = _rgb_source(41, 29, seed=2)
+    good2 = _rgb_source(33, 25, seed=3)
+    panels = [
+        _Panel("big", big, None, 1.0),  # type: ignore[arg-type]
+        _Panel("good1", good1, None, 1.0),  # type: ignore[arg-type]
+        _Panel("good2", good2, None, 1.0),  # type: ignore[arg-type]
+    ]
+    paths = [tmp_path / "big.tif", tmp_path / "good1.tif", tmp_path / "good2.tif"]
+    cache = DecodeCache(tmp_path / "cache")
+    spec = RenderSpec((0.0, 0.0), (64, 64), 1.0, max_working_bytes=1024 * 1024)
+    monkeypatch.setattr(mosaic, "cpu_workers", lambda: 4)
+
+    mosaic._build_entries(cache, panels, paths, lambda _: "srgb", spec, JobContext())
+
+    assert big.reads == 0
+    assert not cache.is_complete(cache_key(paths[0], big.descriptor, "srgb"))
+    assert cache.is_complete(cache_key(paths[1], good1.descriptor, "srgb"))
+    assert cache.is_complete(cache_key(paths[2], good2.descriptor, "srgb"))
+
+
+def test_parallel_build_skips_complete_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s1 = _rgb_source(37, 23, seed=1)
+    s2 = _rgb_source(41, 29, seed=2)
+    s3 = _rgb_source(33, 25, seed=3)
+    panels = [
+        _Panel("p1", s1, None, 1.0),  # type: ignore[arg-type]
+        _Panel("p2", s2, None, 1.0),  # type: ignore[arg-type]
+        _Panel("p3", s3, None, 1.0),  # type: ignore[arg-type]
+    ]
+    paths = [tmp_path / "p1.tif", tmp_path / "p2.tif", tmp_path / "p3.tif"]
+    cache = DecodeCache(tmp_path / "cache")
+    cache.ensure(s1, paths[0], "srgb")
+    cache.ensure(s2, paths[1], "srgb")
+    s1.reads = 0
+    s2.reads = 0
+    spec = RenderSpec((0.0, 0.0), (64, 64), 1.0, max_working_bytes=1024 * 1024)
+    monkeypatch.setattr(mosaic, "cpu_workers", lambda: 4)
+
+    mosaic._build_entries(cache, panels, paths, lambda _: "srgb", spec, JobContext())
+
+    assert s1.reads == 0
+    assert s2.reads == 0
+    assert s3.reads == 0
+    assert not cache.is_complete(cache_key(paths[2], s3.descriptor, "srgb"))
+
+
+def test_duplicate_panels_build_one_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shared = _rgb_source(37, 23, seed=1)
+    other = _rgb_source(41, 29, seed=2)
+    panels = [
+        _Panel("p1", shared, None, 1.0),  # type: ignore[arg-type]
+        _Panel("p1_dup", shared, None, 1.0),  # type: ignore[arg-type]
+        _Panel("p2", other, None, 1.0),  # type: ignore[arg-type]
+    ]
+    shared_path = tmp_path / "p1.tif"
+    other_path = tmp_path / "p2.tif"
+    paths = [shared_path, shared_path, other_path]
+    cache = DecodeCache(tmp_path / "cache")
+    original_ensure = cache.ensure
+    ensure_calls: Counter[str] = Counter()
+    lock = threading.Lock()
+
+    def counting(*args: Any, **kwargs: Any) -> str:
+        key = original_ensure(*args, **kwargs)
+        with lock:
+            ensure_calls[key] += 1
+        return key
+
+    monkeypatch.setattr(cache, "ensure", counting)
+    spec = RenderSpec((0.0, 0.0), (64, 64), 1.0, max_working_bytes=1024 * 1024)
+    monkeypatch.setattr(mosaic, "cpu_workers", lambda: 4)
+
+    mosaic._build_entries(cache, panels, paths, lambda _: "srgb", spec, JobContext())
+
+    shared_key = cache_key(shared_path, shared.descriptor, "srgb")
+    other_key = cache_key(other_path, other.descriptor, "srgb")
+    assert ensure_calls[shared_key] == 1
+    assert ensure_calls[other_key] == 1
+    assert cache.is_complete(shared_key)
+    assert cache.is_complete(other_key)
+    assert (cache.entry(shared_key) / "entry.json").is_file()
+    assert len(list(cache.root.glob("*/entry.json"))) == 2
+
+
+def test_build_returns_when_the_entry_is_complete(tmp_path: Path) -> None:
+    source = _rgb_source()
+    cache = DecodeCache(tmp_path / "cache")
+    path = tmp_path / "a.tif"
+    key = cache.ensure(source, path, "srgb")
+    entry_dir = cache.entry(key)
+    entry_file = entry_dir / "entry.json"
+    entry_text = entry_file.read_text("utf-8")
+    level_files = sorted(p.name for p in entry_dir.iterdir())
+    source.reads = 0
+
+    cache._build(source, key, 10**6, JobContext())
+
+    assert source.reads == 0
+    assert entry_file.read_text("utf-8") == entry_text
+    assert sorted(p.name for p in entry_dir.iterdir()) == level_files

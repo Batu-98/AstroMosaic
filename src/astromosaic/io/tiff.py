@@ -128,6 +128,16 @@ class _Segments:
         if self.uncompressed:
             stride = self.block_width * self.pixel_bytes
             start = offset + y * stride + x * self.pixel_bytes
+            if 2 * width * self.pixel_bytes >= stride:
+                # At least half of each row: one read of the whole span beats a read per row.
+                payload = self._read(start, (height - 1) * stride + width * self.pixel_bytes)
+                out[:] = np.ndarray(
+                    (height, width, self.block_samples),
+                    dtype=self.dtype,
+                    buffer=payload,
+                    strides=(stride, self.pixel_bytes, self.dtype.itemsize),
+                )
+                return
             for row in range(height):
                 payload = self._read(start + row * stride, width * self.pixel_bytes)
                 out[row] = np.frombuffer(payload, dtype=self.dtype).reshape(
