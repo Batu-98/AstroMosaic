@@ -1,0 +1,18 @@
+{
+  "protected": [
+    "progression.md",
+    "questions_open_topics.md",
+    "docs/adr/",
+    "pyproject.toml",
+    "poetry.lock"
+  ],
+  "check_prefixes": [".venv\\Scripts\\", ".venv/Scripts/"],
+  "verify_prefixes": [
+    ".venv\\Scripts\\python.exe -m pytest ",
+    ".venv/Scripts/python.exe -m pytest ",
+    ".venv\\Scripts\\ruff.exe ",
+    ".venv/Scripts/ruff.exe ",
+    ".venv\\Scripts\\mypy.exe ",
+    ".venv/Scripts/mypy.exe "
+  ]
+}

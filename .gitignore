@@ -33,4 +33,4 @@ panel-*.wcs.json
 /graphify-out/
 
 # agy coder run logs
-/.claude/skills/agy-team/runs/
+/.claude/agy-team/runs/
