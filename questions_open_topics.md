@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-069 - Cold Sky + Ground composition preview takes about 9 minutes
+
+- **Status / priority:** Open / P1
+- **Opened / updated:** 2026-12-12 / 2026-12-12
+- **Affected phase:** SG composition previews after Align; R7 real-data acceptance.
+- **Impact and evidence:** On `pano16-denoise` (`s4_sg.astromosaic`, 5 panels, overview 2048, empty decode cache) the first composition preview took 515 s before the 2026-12-12 decode cache change and 579 s after it; warm runs take 15.8 s and 15.0 s. The sky-only cold preview of the same panels takes 16 s, so the time is in first-run Sky + Ground work (ground sets, plain sky twins, masks or edge refinement), not in the sky cache. Not profiled yet; the 64 s difference between the two runs is not explained.
+- **Current assumption:** The owner sees this wait after every Align of a Sky + Ground project whose cache entries are new.
+- **Next action / responsibility:** Lead. Profile one cold `preview_project_layer(..., "composition", gpu_scene=True)` run and split the time by stage.
+- **Closure condition:** The stage that dominates is known, and the cold composition preview is fixed or its cost is recorded as accepted by the owner.
+
 ### Q-068 - Split `ProjectWindow` (`project_window.py`, about 4,360 lines)
 
 - **Status / priority:** Deferred / P2

@@ -37,7 +37,7 @@ from astromosaic.photometry.tonal import (
     solve_tonal,
 )
 from astromosaic.pipeline.tonal_sky import sky_estimate
-from astromosaic.pipeline.tonal_stars import measure_star_pairs
+from astromosaic.pipeline.tonal_stars import FullFrame, measure_star_pairs
 
 type FloatArray = NDArray[np.float64]
 
@@ -70,7 +70,7 @@ class TonalPanel:
     height: int
     group: int  # lens group; panels of one camera model share vignetting
     log_gain_prior: float = 0.0
-    full: CacheLevel | None = None  # full-resolution level for star flux pairs
+    full: FullFrame | None = None  # full-resolution reads for star flux pairs
     # Estimate the open sky on ``level`` and sample only there; off when a saved mask
     # already removes the foreground.
     find_sky: bool = False

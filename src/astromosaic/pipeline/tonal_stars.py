@@ -3,7 +3,7 @@
 Around each overlap sample point, the brightest unsaturated star in a small window of
 the first panel is centroided, carried through the sky into the second panel and
 found there again. Both are measured with the same circular aperture and a local
-annulus on the full-resolution decode-cache level. The flux ratio of one star
+annulus on full-resolution cutouts read from the original files. The flux ratio of one star
 depends only on the two panels' gains and vignetting, so it fixes the gains that the
 smooth sky alone cannot separate from offsets and planes.
 
@@ -19,19 +19,32 @@ import os
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
+from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
-from astromosaic.io.decode_cache import CacheLevel
 from astromosaic.photometry.tonal import StarPairs, TonalSamples
 
 if TYPE_CHECKING:
     from astromosaic.pipeline.tonal_fit import TonalPanel
 
 type FloatArray = NDArray[np.float64]
+
+
+class FullFrame(Protocol):
+    """Full-resolution pixels of a panel, read one region at a time (thread safe)."""
+
+    @property
+    def width(self) -> int: ...
+
+    @property
+    def height(self) -> int: ...
+
+    def read(self, region: Region) -> Tile: ...
+
 
 _SEARCH = 24  # half size of the search window around a sample point
 _FIND = 5  # half size of the window that finds the star again in the other panel
@@ -48,7 +61,7 @@ _GEOMETRY_LOCK = Lock()
 
 
 def _cutouts(
-    level: CacheLevel, x: FloatArray, y: FloatArray, half: int
+    level: FullFrame, x: FloatArray, y: FloatArray, half: int
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.int64], NDArray[np.int64]]:
     """Square cutouts around integer centers; invalid where any pixel is missing."""
     column = np.rint(x).astype(np.int64)
@@ -62,15 +75,13 @@ def _cutouts(
     pixels = np.full((x.size, size, size, 3), np.nan)
     ok = np.zeros(x.size, dtype=np.bool_)
     indices = np.flatnonzero(inside)
-    if indices.size:
-        rows = row[indices, None, None] + steps[None, :, None]
-        columns = column[indices, None, None] + steps[None, None, :]
-        rows, columns = np.broadcast_arrays(rows, columns)
-        data = np.asarray(level.pixels[rows, columns], dtype=np.float64)
-        if data.ndim == 3:
-            data = np.repeat(data[..., None], 3, axis=3)
-        pixels[indices] = data[..., :3]
-        ok[indices] = np.all(np.asarray(level.valid[rows, columns]), axis=(1, 2))
+    for index in indices:
+        tile = level.read(Region(int(column[index]) - half, int(row[index]) - half, size, size))
+        data = np.asarray(tile.pixels, dtype=np.float64)
+        if data.ndim == 2:
+            data = np.repeat(data[..., None], 3, axis=2)
+        pixels[index] = data[..., :3]
+        ok[index] = bool(np.all(tile.valid))
     return pixels, ok, column, row
 
 
@@ -169,8 +180,8 @@ def measure_star_pairs(
 def _measure(
     a: TonalPanel,
     b: TonalPanel,
-    full_a: CacheLevel,
-    full_b: CacheLevel,
+    full_a: FullFrame,
+    full_b: FullFrame,
     x: FloatArray,
     y: FloatArray,
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None:
@@ -208,7 +219,7 @@ def _measure(
     good = good_a & good_b
     if not good.any():
         return None
-    channels = 1 if full_a.pixels.ndim == 2 else full_a.pixels.shape[2]
+    channels = 1 if a.level.pixels.ndim == 2 else a.level.pixels.shape[2]
     ra = _radius(a, sx[use][good], sy[use][good])
     rb = _radius(b, tx[use][good], ty[use][good])
     return flux_a[good][:, :channels], flux_b[good][:, :channels], ra, rb

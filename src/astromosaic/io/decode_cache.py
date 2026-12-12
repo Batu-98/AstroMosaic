@@ -1,7 +1,9 @@
 """Decode a panel once into a float32 working cache with reduced pyramid levels.
 
-The cache stores level 0 and the 2x, 4x, 8x and 16x area-averaged levels as
-``.npy`` files read through memory maps. Each entry is keyed by the source path,
+The cache stores the 2x, 4x, 8x and 16x area-averaged levels as ``.npy`` files
+read through memory maps. Full-resolution reads go to the original source: a
+full-resolution float32 copy would take about three quarters of an entry's disk
+space for the few views that need it. Each entry is keyed by the source path,
 its fingerprint, its dimensions and the caller's decoding settings, so a
 changed source or changed decoding builds a new entry. An entry is built in a
 temporary folder and published by renaming that folder after ``entry.json`` is
@@ -35,7 +37,7 @@ if TYPE_CHECKING:
     from astromosaic.io import PanelSource
     from astromosaic.io.tiff_metadata import TiffPhotoMetadata
 
-CACHE_SCHEMA = 1
+CACHE_SCHEMA = 2  # 2: no full-resolution level
 PYRAMID_FACTORS = (2, 4, 8, 16)
 DEFAULT_BUILD_BYTES = 256 * 1024**2
 DEFAULT_LIMIT_BYTES = 20 * 1024**3
@@ -60,6 +62,11 @@ class CacheLevel:
     @property
     def height(self) -> int:
         return int(self.valid.shape[0])
+
+    def tile_bytes(self, region: Region) -> int:
+        """Bytes of one tile read from this level: float32 samples and the mask."""
+        channels = 1 if self.pixels.ndim == 2 else int(self.pixels.shape[2])
+        return region.width * region.height * (4 * channels + 1)
 
     def read(self, region: Region) -> Tile:
         if not Region(0, 0, self.width, self.height).contains(region):
@@ -88,10 +95,10 @@ def cache_key(path: Path, descriptor: PanelDescriptor, settings: str) -> str:
 
 
 class CachedPanelSource:
-    """A ``PanelSource`` that reads decoded pixels from a cache entry.
+    """A ``PanelSource`` whose reduced levels come from a cache entry.
 
-    Descriptor, header and photo metadata come from the open original source,
-    which must stay open for the lifetime of this object.
+    Full-resolution tiles, descriptor, header and photo metadata come from the
+    open original source, which must stay open for the lifetime of this object.
     """
 
     def __init__(
@@ -114,18 +121,21 @@ class CachedPanelSource:
     def header(self) -> Header:
         return self._source.header
 
+    @property
+    def lock_key(self) -> object:
+        """The reader that full-resolution reads share with other wrappers of the file."""
+        return getattr(self._source, "lock_key", self._source)
+
     def tile_bytes(self, region: Region) -> int:
-        channels = 3 if self.descriptor.channel_layout == "rgb" else 1
-        return region.width * region.height * (4 * channels + 1)
+        return self._source.tile_bytes(region)
 
     def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
-        actual = region.with_halo(self.descriptor.width, self.descriptor.height, halo)
-        return self.levels[0].read(actual)
+        return self._source.read_tile(region, halo=halo)
 
-    def level_for(self, factor: float) -> CacheLevel:
-        """Return the coarsest level whose factor does not exceed ``factor``."""
-        chosen = self.levels[0]
-        for level in self.levels[1:]:
+    def level_for(self, factor: float) -> CacheLevel | None:
+        """Return the coarsest level whose factor does not exceed ``factor``, if any."""
+        chosen = None
+        for level in self.levels:
             if level.factor <= factor:
                 chosen = level
         return chosen
@@ -190,6 +200,12 @@ class DecodeCache:
                 if now - folder.stat().st_mtime > _STALE_PART_SECONDS:
                     shutil.rmtree(folder, ignore_errors=True)
                 continue
+            if _is_key(folder.name) and folder.name not in keep and _read_entry(folder) is None:
+                # Incomplete, or written by another cache schema: never read again. Other
+                # folders, such as the stored tonal solutions, are not entries.
+                shutil.rmtree(folder, ignore_errors=True)
+                if not folder.exists():
+                    continue
             marker = folder / _ENTRY_FILE
             used = marker.stat().st_mtime if marker.exists() else 0.0
             size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
@@ -253,6 +269,11 @@ def default_decode_cache() -> DecodeCache | None:
     return DecodeCache(root, limit)
 
 
+def _is_key(name: str) -> bool:
+    """Whether a folder name has the form of a ``cache_key`` entry name."""
+    return len(name) == 32 and all(c in "0123456789abcdef" for c in name)
+
+
 def _read_entry(folder: Path) -> dict[str, Any] | None:
     try:
         entry = json.loads((folder / _ENTRY_FILE).read_text("utf-8"))
@@ -296,47 +317,54 @@ def _strip_rows(source: PanelSource, width: int, height: int, budget: int) -> in
 def _write_levels(
     source: PanelSource, folder: Path, build_bytes: int, context: JobContext
 ) -> list[dict[str, Any]]:
+    """Write the reduced levels; the 2x level is reduced from source strips directly."""
     descriptor = source.descriptor
     width, height = descriptor.width, descriptor.height
     channels = (3,) if descriptor.channel_layout == "rgb" else ()
+    shapes: list[dict[str, Any]] = []
+    if min(width, height) < 2:
+        return shapes
+    first = PYRAMID_FACTORS[0]
+    pixels, valid = _open_level(folder, first, (height + 1) // 2, (width + 1) // 2, channels)
+    rows = _strip_rows(source, width, height, build_bytes)
+    rows = max(2, rows - rows % 2)  # whole 2 x 2 blocks in every strip but the last
+    for top in range(0, height, rows):
+        context.check_cancelled()
+        region = Region(0, top, width, min(rows, height - top))
+        tile = source.read_tile(region)
+        mean, has_data = _average_blocks(tile.pixels, tile.valid)
+        pixels[top // 2 : top // 2 + mean.shape[0]] = mean
+        valid[top // 2 : top // 2 + mean.shape[0]] = has_data
+    pixels.flush()
+    valid.flush()
+    shapes.append(dict(factor=first, shape=list(valid.shape)))
+    for factor in PYRAMID_FACTORS[1:]:
+        if min(valid.shape) < 2:
+            break
+        context.check_cancelled()
+        pixels, valid = _reduce(folder, factor, pixels, valid, build_bytes)
+        shapes.append(dict(factor=factor, shape=list(valid.shape)))
+    # Release every memory map so Windows can rename the entry folder.
+    del pixels, valid
+    return shapes
+
+
+def _open_level(
+    folder: Path, factor: int, height: int, width: int, channels: tuple[int, ...]
+) -> tuple[np.memmap[Any, np.dtype[np.float32]], np.memmap[Any, np.dtype[np.bool_]]]:
     pixels = np.lib.format.open_memmap(
-        _memmap_path(folder, "level1.pixels.npy"),
+        _memmap_path(folder, f"level{factor}.pixels.npy"),
         mode="w+",
         dtype=np.float32,
         shape=(height, width, *channels),
     )
     valid = np.lib.format.open_memmap(
-        _memmap_path(folder, "level1.valid.npy"), mode="w+", dtype=np.bool_, shape=(height, width)
+        _memmap_path(folder, f"level{factor}.valid.npy"),
+        mode="w+",
+        dtype=np.bool_,
+        shape=(height, width),
     )
-    rows = _strip_rows(source, width, height, build_bytes)
-    for top in range(0, height, rows):
-        context.check_cancelled()
-        region = Region(0, top, width, min(rows, height - top))
-        tile = source.read_tile(region)
-        target = region.slices
-        pixels[target] = tile.pixels
-        valid[target] = tile.valid
-        pixels[target][~tile.valid] = np.nan
-    pixels.flush()
-    valid.flush()
-    shapes = [dict(factor=1, shape=[height, width])]
-    parent_pixels: NDArray[np.float32] = pixels
-    parent_valid: NDArray[np.bool_] = valid
-    parent_factor = 1
-    for factor in PYRAMID_FACTORS:
-        if min(parent_valid.shape) < 2:
-            break
-        context.check_cancelled()
-        reduced_pixels, reduced_valid = _reduce(
-            folder, factor, parent_pixels, parent_valid, build_bytes
-        )
-        parent_pixels, parent_valid = reduced_pixels, reduced_valid
-        del reduced_pixels, reduced_valid
-        parent_factor = factor
-        shapes.append(dict(factor=parent_factor, shape=list(parent_valid.shape)))
-    # Release every memory map so Windows can rename the entry folder.
-    del parent_pixels, parent_valid, pixels, valid
-    return shapes
+    return pixels, valid
 
 
 def _reduce(
@@ -345,47 +373,52 @@ def _reduce(
     pixels: NDArray[np.float32],
     valid: NDArray[np.bool_],
     build_bytes: int,
-) -> tuple[NDArray[np.float32], NDArray[np.bool_]]:
-    """Area-average 2 x 2 blocks of valid samples; a block with no valid sample is invalid."""
+) -> tuple[np.memmap[Any, np.dtype[np.float32]], np.memmap[Any, np.dtype[np.bool_]]]:
+    """Write the next level from ``pixels`` and ``valid`` in strips of whole blocks."""
     height, width = valid.shape
-    out_height, out_width = (height + 1) // 2, (width + 1) // 2
     extra = pixels.shape[2:]
-    out_pixels = np.lib.format.open_memmap(
-        _memmap_path(folder, f"level{factor}.pixels.npy"),
-        mode="w+",
-        dtype=np.float32,
-        shape=(out_height, out_width, *extra),
-    )
-    out_valid = np.lib.format.open_memmap(
-        _memmap_path(folder, f"level{factor}.valid.npy"),
-        mode="w+",
-        dtype=np.bool_,
-        shape=(out_height, out_width),
+    out_pixels, out_valid = _open_level(
+        folder, factor, (height + 1) // 2, (width + 1) // 2, tuple(extra)
     )
     channels = int(np.prod(extra)) if extra else 1
     row_bytes = max(1, 2 * width * (4 * channels + 1) * 4)
     step = max(1, build_bytes // row_bytes)
-    for out_top in range(0, out_height, step):
-        out_rows = min(step, out_height - out_top)
-        top, bottom = 2 * out_top, min(height, 2 * (out_top + out_rows))
-        block_pixels = np.full((2 * out_rows, 2 * out_width, *extra), 0, dtype=np.float32)
-        block_valid = np.zeros((2 * out_rows, 2 * out_width), dtype=np.bool_)
-        block_valid[: bottom - top, :width] = valid[top:bottom]
-        block_pixels[: bottom - top, :width] = pixels[top:bottom]
-        weights = block_valid.astype(np.float32)
-        if extra:
-            block_pixels *= weights[..., None]
-        else:
-            block_pixels *= weights
-        np.nan_to_num(block_pixels, copy=False, nan=0.0)
-        sums = block_pixels.reshape(out_rows, 2, out_width, 2, *extra).sum(axis=(1, 3))
-        counts = weights.reshape(out_rows, 2, out_width, 2).sum(axis=(1, 3))
-        has_data = counts > 0
-        with np.errstate(invalid="ignore", divide="ignore"):
-            mean = sums / (counts[..., None] if extra else counts)
-        mean[~has_data] = np.nan
-        out_pixels[out_top : out_top + out_rows] = mean
-        out_valid[out_top : out_top + out_rows] = has_data
+    for out_top in range(0, out_pixels.shape[0], step):
+        top = 2 * out_top
+        mean, has_data = _average_blocks(pixels[top : top + 2 * step], valid[top : top + 2 * step])
+        out_pixels[out_top : out_top + mean.shape[0]] = mean
+        out_valid[out_top : out_top + mean.shape[0]] = has_data
     out_pixels.flush()
     out_valid.flush()
     return out_pixels, out_valid
+
+
+def _average_blocks(
+    pixels: NDArray[np.float32], valid: NDArray[np.bool_]
+) -> tuple[NDArray[np.float32], NDArray[np.bool_]]:
+    """Area-average 2 x 2 blocks of valid samples; a block with no valid sample is invalid.
+
+    An odd last row or column forms blocks of its own samples only. Non-finite values of
+    valid samples count as zero.
+    """
+    height, width = valid.shape
+    pad = ((0, height % 2), (0, width % 2))
+    if any(after for _, after in pad):
+        valid = np.pad(valid, pad)
+        pixels = np.pad(pixels, pad + ((0, 0),) * (pixels.ndim - 2))
+    weighted = np.where(valid[..., None] if pixels.ndim == 3 else valid, pixels, np.float32(0))
+    np.nan_to_num(weighted, copy=False, nan=0.0)
+    sums = weighted[0::2, 0::2] + weighted[1::2, 0::2]
+    sums += weighted[0::2, 1::2]
+    sums += weighted[1::2, 1::2]
+    counts = (
+        valid[0::2, 0::2].astype(np.float32)
+        + valid[1::2, 0::2]
+        + valid[0::2, 1::2]
+        + valid[1::2, 1::2]
+    )
+    has_data = counts > 0
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sums /= counts[..., None] if sums.ndim == 3 else counts
+    sums[~has_data] = np.nan
+    return sums.astype(np.float32, copy=False), has_data

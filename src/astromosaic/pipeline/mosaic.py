@@ -3,7 +3,7 @@
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from importlib.metadata import version
@@ -543,9 +543,7 @@ _SOURCE_LOCKS = _SourceLocks()
 
 
 def _read_lock(source: PanelSource, reader: object | None = None) -> AbstractContextManager[object]:
-    # Decode cache entries are memory maps, which concurrent readers may slice freely.
-    if isinstance(source, CachedPanelSource):
-        return nullcontext()
+    # A cached source reads full resolution from its original file, so it locks too.
     # A wrapper that shares a file with another reader names the file's reader to lock.
     return _SOURCE_LOCKS(reader if reader is not None else getattr(source, "lock_key", source))
 
@@ -691,7 +689,7 @@ def _try_tile[P: _RasterPanel](
                 reduced = _reduced_window(level, px, py, usable)
                 if reduced is None:
                     continue
-                if not budget.reserve(output_bytes + panel.source.tile_bytes(reduced.region)):
+                if not budget.reserve(output_bytes + level.tile_bytes(reduced.region)):
                     return None
                 section = level.read(reduced.region)
                 read_s, mark = read_s + perf_counter() - mark, perf_counter()
@@ -879,17 +877,20 @@ def _apply_tonal(
                 )
             except (OSError, ValueError):
                 return panels, None
+        level = source.level_for(DEFAULT_LEVEL)
+        if level is None:
+            return panels, None  # too small for a reduced level
         descriptor = source.descriptor
         # An exposure gain (photo metadata or manual EV) is the panel's gain prior; the
         # tonal gain then replaces it.
         exposure = panel.correction.gain if panel.correction is not None else 1.0
         tonal_panels.append(
             TonalPanel(
-                source.key, source.level_for(DEFAULT_LEVEL), panel.geometry,
+                source.key, level, panel.geometry,
                 descriptor.width, descriptor.height,
                 0 if isinstance(panel.geometry, CameraGeometry) else -1,
                 log_gain_prior=float(np.log(exposure)) if exposure > 0 else 0.0,
-                full=source.levels[0],
+                full=_LockedFrame(source),
                 find_sky=source.sky_mask_fingerprint is None,
             )
         )
@@ -921,8 +922,20 @@ def _pyramid_level(
         return None
     first, second = indices[adjacent], indices[adjacent + 1]
     spacing = float(np.median(np.hypot(px[second] - px[first], py[second] - py[first])))
-    level = source.level_for(spacing)
-    return level if level.factor > 1 else None
+    return source.level_for(spacing)
+
+
+class _LockedFrame:
+    """Full-resolution reads of a cached panel's original file, for star cutouts."""
+
+    def __init__(self, source: CachedPanelSource) -> None:
+        self._source = source
+        self.width = source.descriptor.width
+        self.height = source.descriptor.height
+
+    def read(self, region: Region) -> Tile:
+        with _read_lock(self._source):
+            return self._source.read_tile(region)
 
 
 def _reduced_window(
@@ -2210,7 +2223,10 @@ def _gpu_scene(
         spacing = _source_spacing(grid)
         if spacing is None:
             continue
-        level = source.level_for(spacing)
+        # The scene holds reduced levels only; native detail comes from the CPU detail job.
+        level = source.level_for(spacing) or (source.levels[0] if source.levels else None)
+        if level is None:
+            return None
         finer = tuple(
             GpuLevel(item.factor, item.pixels, item.valid)
             for item in source.levels

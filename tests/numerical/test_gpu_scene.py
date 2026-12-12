@@ -57,9 +57,10 @@ def test_linear_previews_read_cached_levels_and_get_a_scene(
     scene = preview.gpu_scene
     assert not preview.visual_only and scene is not None
     assert {panel.pixels.ndim for panel in scene.panels} == {2}
-    # Level 0 of a linear panel keeps the FITS samples and the bad-pixel mask.
+    # The cache holds no full-resolution level, so a close scene starts at the 2x level;
+    # invalid samples stay NaN.
     first = scene.panels[0]
-    assert first.factor == 1 and not first.valid.all()
+    assert first.factor == 2 and first.finer == ()
     assert np.isnan(first.pixels[~first.valid]).all()
     # The scientific CLI preview and previews without the cache keep the CPU display.
     assert (
