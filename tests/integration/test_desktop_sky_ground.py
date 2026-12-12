@@ -247,7 +247,7 @@ def test_mask_cell_shows_the_preview_and_opens_the_editor(app, tmp_path: Path) -
         opened: list[str] = []
 
         def close(dialog) -> None:  # type: ignore[no-untyped-def]
-            opened.append(dialog.windowTitle())
+            opened.append(dialog.title_text)
             dialog.reject()
 
         def double_click() -> None:

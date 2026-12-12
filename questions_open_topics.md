@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-068 - Split `ProjectWindow` (`project_window.py`, about 4,360 lines)
+
+- **Status / priority:** Deferred / P2
+- **Opened / updated:** 2026-12-12 / 2026-12-12
+- **Affected phase:** Desktop UI maintenance after `ui-redesign`.
+- **Impact and evidence:** The [2026-12-11 code review](docs/code-review-2026-12-11-from-32ddaa8.md) flags Divergent Change: `ProjectWindow` holds window chrome, the guided workflow, the inline mask and control-point editors, dock and inspector sync and theme icons. Measured 2026-12-12: the inline editor hosting (`_open_mask_editor` through `_close_inline_editor`, `_finish_mask_editor`, `_commit_inline_mask`, about 300 lines) reads or calls about 15 window members (`project`, `_revision`, `_commit_project`, `_refresh`, `_report_operation`, `_error`, `_is_running`, `_launch_job`, `_mask_job_status`, `navigation`, `pages`, `status`, `progress`, `_refresh_history_actions`, `_close_after_job`). Moving it now would hand the whole window to a controller and leave the coupling as it is. Tests call none of these methods and patch only `load_plate_solve_settings` and `panel_facts` on `project_window`.
+- **Current assumption:** No behavior problem. The file stays whole; new desktop features keep their logic out of the window where they can.
+- **Next action / responsibility:** Lead. First define a narrow host protocol (project snapshot, commit with undo label, report, launch job, show page), then move the inline editors into an `InlineEditors` controller behind it, then the workflow chrome (`_workflow_facts`, `_refresh_workflow_chrome`, `_refresh_align_highlight`, `_advance_workflow`, solve info) the same way. Revisit when a desktop change next touches either area.
+- **Closure condition:** Both pieces live in their own modules behind the protocol, `ProjectWindow` delegates to them, and the desktop integration suite passes unchanged.
+
 ### Q-067 - Preview display controls: viewport bar (R6a §6.4) or side panel (ui-redesign)
 
 - **Status / priority:** Open / P2

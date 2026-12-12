@@ -368,9 +368,6 @@ class MaskEditorView(QWidget):
             self._use_proposal()
         self._update_actions()
 
-    def windowTitle(self) -> str:  # noqa: N802 - mirrors QDialog API for uniform callers
-        return self.title_text
-
     def reject(self) -> None:
         self.cancelled.emit()
 

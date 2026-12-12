@@ -392,6 +392,7 @@ def test_mask_draft_history_and_external_wcs_restoration(
         edit_mask(lambda dialog: dialog.apply_button.click())
         assert window.project == original and not window.undo_action.isEnabled()
         edit_mask(edit)
+        wait_until_idle()  # the WCS check of the edited panel runs as a job
         edited = replace(original_panel, sky_mask=None, source_mask=applied[0])
         assert window.project.panels == (edited,)
         assert window.panels.cell(0, "WCS").data() == "Invalid"
