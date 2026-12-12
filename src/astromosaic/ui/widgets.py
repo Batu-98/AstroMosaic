@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from math import cos, pi, sin
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -19,10 +21,13 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
+    QFileDialog,
+    QFormLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QToolButton,
@@ -37,10 +42,40 @@ from astromosaic.ui.appearance import theme_tokens
 StepState = Literal["pending", "active", "done"]
 
 
-def _repolish(widget: QWidget) -> None:
+def repolish(widget: QWidget) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
     widget.update()
+
+
+def add_path_row(
+    parent: QWidget,
+    form: QFormLayout,
+    label: str,
+    path: Path | None,
+    file_filter: str | None = None,
+) -> QLineEdit:
+    field = QLineEdit(str(path or ""))
+    field.setAccessibleName(label)
+    browse = QPushButton("Browse…")
+    browse.setAccessibleName(f"Browse for {label.lower()}")
+
+    def choose() -> None:
+        if file_filter is None:
+            selected = QFileDialog.getExistingDirectory(parent, label, field.text())
+        else:
+            selected, _ = QFileDialog.getOpenFileName(
+                parent, label, field.text(), f"{file_filter};;All files (*)"
+            )
+        if selected:
+            field.setText(selected)
+
+    browse.clicked.connect(choose)
+    row = QHBoxLayout()
+    row.addWidget(field, 1)
+    row.addWidget(browse)
+    form.addRow(label, row)
+    return field
 
 
 class ToggleSwitch(QCheckBox):
@@ -318,14 +353,57 @@ class _ProjectionTile(QToolButton):
             painter.end()
 
 
-_PROJECTION_CARDS: tuple[tuple[SkyProjection, str, str], ...] = (
-    ("TAN", "TAN", "Gnomonic — straight star lines, ideal for narrow & medium fields."),
-    ("ZEA", "ZEA", "Zenithal Equal Area — preserves sky area on wide fields."),
-    ("STG", "STG", "Stereographic — preserves local shapes and constellations."),
-    ("CAR", "CAR", "Equirectangular — wide cylindrical panorama grid."),
-    ("CEA", "CEA", "Cylindrical Equal Area — compresses vertical poles."),
-    ("MER", "MER", "Mercator — keeps verticals and angles along the horizon."),
-    ("PANINI", "Panini", "Panini — wide nightscapes with natural verticals (no FITS WCS)."),
+@dataclass(frozen=True)
+class ProjectionChoice:
+    code: SkyProjection
+    short_label: str
+    combo_label: str
+    description: str
+
+
+SKY_PROJECTION_CHOICES: tuple[ProjectionChoice, ...] = (
+    ProjectionChoice(
+        "TAN",
+        "TAN",
+        "TAN (Gnomonic)",
+        "Gnomonic — straight star lines, ideal for narrow & medium fields.",
+    ),
+    ProjectionChoice(
+        "ZEA",
+        "ZEA",
+        "ZEA (Zenithal equal area)",
+        "Zenithal Equal Area — preserves sky area on wide fields.",
+    ),
+    ProjectionChoice(
+        "STG",
+        "STG",
+        "STG (Stereographic)",
+        "Stereographic — preserves local shapes and constellations.",
+    ),
+    ProjectionChoice(
+        "CAR",
+        "CAR",
+        "CAR (Equirectangular)",
+        "Equirectangular — wide cylindrical panorama grid.",
+    ),
+    ProjectionChoice(
+        "CEA",
+        "CEA",
+        "CEA (Cylindrical equal area)",
+        "Cylindrical Equal Area — compresses vertical poles.",
+    ),
+    ProjectionChoice(
+        "MER",
+        "MER",
+        "MER (Mercator)",
+        "Mercator — keeps verticals and angles along the horizon.",
+    ),
+    ProjectionChoice(
+        "PANINI",
+        "Panini",
+        "Panini (no FITS WCS)",
+        "Panini — wide nightscapes with natural verticals (no FITS WCS).",
+    ),
 )
 
 
@@ -340,10 +418,10 @@ class ProjectionCardPicker(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(4)
         self._tiles: dict[SkyProjection, _ProjectionTile] = {}
-        for index, (code, label, tip) in enumerate(_PROJECTION_CARDS):
-            tile = _ProjectionTile(code, label, tip, self)
-            tile.clicked.connect(lambda _checked=False, c=code: self._picked(c))
-            self._tiles[code] = tile
+        for index, choice in enumerate(SKY_PROJECTION_CHOICES):
+            tile = _ProjectionTile(choice.code, choice.short_label, choice.description, self)
+            tile.clicked.connect(lambda _checked=False, c=choice.code: self._picked(c))
+            self._tiles[choice.code] = tile
             grid.addWidget(tile, index // 4, index % 4)
         self.set_projection("TAN")
 
@@ -600,7 +678,7 @@ class WorkflowStepper(QWidget):
             pill.setText(f"{prefix}{text}")
             if pill.property("stepState") != state:
                 pill.setProperty("stepState", state)
-                _repolish(pill)
+                repolish(pill)
         self.next_hint.setText(hint)
         self.setToolTip(hint)
 
@@ -718,4 +796,4 @@ class SidebarSummary(QWidget):
         else:
             self.align_label.setProperty("badge", False)
             self.align_label.setProperty("badgeState", align_state)
-        _repolish(self.align_label)
+        repolish(self.align_label)

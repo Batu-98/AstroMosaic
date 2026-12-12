@@ -8,14 +8,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -24,6 +22,7 @@ from astromosaic.astrometry.hints import PanelOptics, positive_number
 from astromosaic.astrometry.solve import SolveOptions
 from astromosaic.pipeline.workflow import WorkflowFacts, WorkflowState, solver_ready
 from astromosaic.ui.decimal_input import format_decimal, parse_decimal
+from astromosaic.ui.widgets import add_path_row
 
 
 @dataclass(frozen=True)
@@ -189,10 +188,12 @@ class SolveInfoDialog(QDialog):
             astap_form = QFormLayout(astap_box)
             astap_form.setVerticalSpacing(6)
             astap_form.setHorizontalSpacing(10)
-            self.astap = self._path_row(
-                astap_form, "CLI executable", options.astap, "Programs (*.exe)"
+            self.astap = add_path_row(
+                self, astap_form, "CLI executable", options.astap, "Programs (*.exe)"
             )
-            self.astap_catalog = self._path_row(astap_form, "Catalog folder", options.astap_catalog)
+            self.astap_catalog = add_path_row(
+                self, astap_form, "Catalog folder", options.astap_catalog
+            )
             self.astap.textChanged.connect(self._update_solve_enabled)
             self.astap_catalog.textChanged.connect(self._update_solve_enabled)
             layout.addWidget(astap_box)
@@ -207,31 +208,6 @@ class SolveInfoDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._update_solve_enabled()
-
-    def _path_row(
-        self, form: QFormLayout, label: str, path: Path | None, file_filter: str | None = None
-    ) -> QLineEdit:
-        field = QLineEdit(str(path or ""))
-        field.setAccessibleName(label)
-        browse = QPushButton("Browse…")
-        browse.setAccessibleName(f"Browse for {label.lower()}")
-
-        def choose() -> None:
-            if file_filter is None:
-                selected = QFileDialog.getExistingDirectory(self, label, field.text())
-            else:
-                selected, _ = QFileDialog.getOpenFileName(
-                    self, label, field.text(), f"{file_filter};;All files (*)"
-                )
-            if selected:
-                field.setText(selected)
-
-        browse.clicked.connect(choose)
-        row = QHBoxLayout()
-        row.addWidget(field, 1)
-        row.addWidget(browse)
-        form.addRow(label, row)
-        return field
 
     def _is_complete(self) -> bool:
         for entry in self._row_fields:

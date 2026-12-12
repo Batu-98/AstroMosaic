@@ -34,6 +34,7 @@ from astromosaic.pipeline.mosaic import reprojected_grid
 from astromosaic.storage.project import MosaicProject
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import (
+    SKY_PROJECTION_CHOICES,
     CollapsibleSection,
     ProjectionCardPicker,
     StretchHistogram,
@@ -42,16 +43,6 @@ from astromosaic.ui.widgets import (
 
 if TYPE_CHECKING:
     from astromosaic.ui.sky_viewport import SkyViewport
-
-_PROJECTIONS: tuple[tuple[str, SkyProjection], ...] = (
-    ("TAN (Gnomonic)", "TAN"),
-    ("ZEA (Zenithal equal area)", "ZEA"),
-    ("STG (Stereographic)", "STG"),
-    ("CAR (Equirectangular)", "CAR"),
-    ("CEA (Cylindrical equal area)", "CEA"),
-    ("MER (Mercator)", "MER"),
-    ("Panini (no FITS WCS)", "PANINI"),
-)
 
 _PROJECTION_TOOLTIP = (
     "Choose how the curved sky is projected onto the flat canvas. "
@@ -266,8 +257,8 @@ class PreviewSettingsPanel(QFrame):
         self.projection = QComboBox(self.projection_section.body)
         self.projection.setAccessibleName("Sky projection")
         self.projection.setToolTip(_PROJECTION_TOOLTIP)
-        for label, code in _PROJECTIONS:
-            self.projection.addItem(label, code)
+        for proj in SKY_PROJECTION_CHOICES:
+            self.projection.addItem(proj.combo_label, proj.code)
         proj_form.addRow("Grid", self.projection)
 
         self.panini_distance = QDoubleSpinBox(self.projection_section.body)

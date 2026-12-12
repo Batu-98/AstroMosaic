@@ -161,7 +161,7 @@ from astromosaic.ui.widgets import (
     ThemeSwitch,
     ToggleSwitch,
     WorkflowStepper,
-    _repolish,
+    repolish,
 )
 from astromosaic.ui.workspace_settings import (
     LAYOUT_KEY,
@@ -1638,10 +1638,8 @@ class ProjectWindow(QMainWindow):
         for action in (previous, button):
             if action is not None:
                 action.setProperty("primary", action is button)
-                action.style().unpolish(action)
-                action.style().polish(action)
                 self._sync_button_icon(action)
-                action.update()
+                repolish(action)
 
     @Slot()
     def _band_changed(self) -> None:
@@ -4089,7 +4087,7 @@ class ProjectWindow(QMainWindow):
         self.align_button.setToolTip(_ALIGN_NEXT_TOOLTIP if highlight else _ALIGN_TOOLTIP)
         self._sync_button_icon(self.align_button)
         if changed:
-            _repolish(self.align_button)
+            repolish(self.align_button)
             if highlight:
                 self.status.setText(_ALIGN_NEXT_STATUS)
 

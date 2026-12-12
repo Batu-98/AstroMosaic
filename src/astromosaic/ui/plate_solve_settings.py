@@ -9,13 +9,9 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -27,6 +23,7 @@ from astromosaic.astrometry.solve_budget import DEFAULT_PANEL_SECONDS
 from astromosaic.astrometry.solver_setup import check_solver_paths
 from astromosaic.core.job import JobContext
 from astromosaic.ui.mosaic_job import BackgroundJob
+from astromosaic.ui.widgets import add_path_row
 
 _SETTINGS_KEY = "plate_solve"
 _CHECK_HINT = "Check Paths to verify the selected local solvers."
@@ -128,9 +125,13 @@ class PlateSolveSettings(QDialog):
         astap_form = QFormLayout(astap)
         astap_form.setVerticalSpacing(8)
         astap_form.setHorizontalSpacing(10)
-        self.astap = self._path_row(astap_form, "CLI executable", options.astap, "Programs (*.exe)")
+        self.astap = add_path_row(
+            self, astap_form, "CLI executable", options.astap, "Programs (*.exe)"
+        )
         self.astap.setToolTip("Path to astap_cli.exe installed on this machine.")
-        self.astap_catalog = self._path_row(astap_form, "Catalog folder", options.astap_catalog)
+        self.astap_catalog = add_path_row(
+            self, astap_form, "Catalog folder", options.astap_catalog
+        )
         self.astap_catalog.setToolTip("Folder containing the ASTAP D-series star database files.")
         self.astap_database = QComboBox()
         self.astap_database.setToolTip("Pick a specific ASTAP catalog or leave on Automatic.")
@@ -145,11 +146,15 @@ class PlateSolveSettings(QDialog):
         gaia_form = QFormLayout(gaia)
         gaia_form.setVerticalSpacing(8)
         gaia_form.setHorizontalSpacing(10)
-        self.gaia_catalog = self._path_row(
-            gaia_form, "Star catalog", options.gaia_catalog, "Seiza star catalogs (*.bin)"
+        self.gaia_catalog = add_path_row(
+            self, gaia_form, "Star catalog", options.gaia_catalog, "Seiza star catalogs (*.bin)"
         )
-        self.gaia_index = self._path_row(
-            gaia_form, "Blind index (optional)", options.gaia_index, "Seiza blind indexes (*.idx)"
+        self.gaia_index = add_path_row(
+            self,
+            gaia_form,
+            "Blind index (optional)",
+            options.gaia_index,
+            "Seiza blind indexes (*.idx)",
         )
         self.gaia_index.setToolTip(
             "Choose the matching index for panels without pointing and plate scale hints."
@@ -207,31 +212,6 @@ class PlateSolveSettings(QDialog):
         if optional:
             field.setSpecialValueText("No limit")
         field.setValue(value)
-        return field
-
-    def _path_row(
-        self, form: QFormLayout, label: str, path: Path | None, file_filter: str | None = None
-    ) -> QLineEdit:
-        field = QLineEdit(str(path or ""))
-        field.setAccessibleName(label)
-        browse = QPushButton("Browse…")
-        browse.setAccessibleName(f"Browse for {label.lower()}")
-
-        def choose() -> None:
-            if file_filter is None:
-                selected = QFileDialog.getExistingDirectory(self, label, field.text())
-            else:
-                selected, _ = QFileDialog.getOpenFileName(
-                    self, label, field.text(), f"{file_filter};;All files (*)"
-                )
-            if selected:
-                field.setText(selected)
-
-        browse.clicked.connect(choose)
-        row = QHBoxLayout()
-        row.addWidget(field, 1)
-        row.addWidget(browse)
-        form.addRow(label, row)
         return field
 
     def _options(self) -> SolveOptions:

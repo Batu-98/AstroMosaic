@@ -27,7 +27,7 @@ from astromosaic.storage.project import PanelInspection, ProjectPanel
 from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 from astromosaic.ui.icons import ui_icon
-from astromosaic.ui.widgets import CollapsibleSection, ToggleSwitch
+from astromosaic.ui.widgets import CollapsibleSection, ToggleSwitch, repolish
 
 _ROLES: tuple[tuple[PanelRole, str], ...] = (
     ("sky", "Sky"),
@@ -342,15 +342,13 @@ class PanelInspector(QFrame):
         self.mask_button.setEnabled(source_ready)
         needs_mask_review = panel.mask_status in ("review", "missing")
         self.mask_button.setProperty("primary", needs_mask_review)
-        self.mask_button.style().unpolish(self.mask_button)
-        self.mask_button.style().polish(self.mask_button)
+        repolish(self.mask_button)
 
         self.link_button.setEnabled(source_ready and can_link)
         unlinked = alignment_text in ("Unplaced", "Unanchored")
         self.link_button.setText("Link Manually" if unlinked else "Control Points")
         self.link_button.setProperty("primary", unlinked and source_ready and can_link)
-        self.link_button.style().unpolish(self.link_button)
-        self.link_button.style().polish(self.link_button)
+        repolish(self.link_button)
         self._sync_action_icons()
 
         self.optics_cta.setVisible(needs_optics)
@@ -454,8 +452,7 @@ class PanelInspector(QFrame):
         edit.setToolTip(error if error is not None else default_tooltip)
         if bool(edit.property("invalid")) != is_invalid:
             edit.setProperty("invalid", is_invalid)
-            edit.style().unpolish(edit)
-            edit.style().polish(edit)
+            repolish(edit)
 
     def _parse_positive_decimal(self, text: str, label: str) -> float | None:
         if not text:
