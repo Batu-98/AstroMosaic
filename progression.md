@@ -3459,3 +3459,10 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** Control Points added to the panel context menu; Status tooltip for "Solve failed" shows the failure detail; CLI `mosaic` flow now estimates masks and detects mode for `simple` projects (R6a §6.7). Still open from the review: status-line "Next: Align" text and reopen link, preview-bar placement vs R6a §6.4 (ui-redesign choice), ui-redesign spec/ADR, `project_window.py` size smell.
 - **Checked (source):** 34 passed across test_cli_flow, test_panel_table, test_ui_redesign, test_desktop_control_points; `ruff check` clean; agy review approved. Full suite and mypy not run.
 - **Next:** Owner decision on §6.4 deviation and ui-redesign ADR.
+
+### 2026-12-12 - Code-review follow-up: status line guidance and duplicated UI code
+
+- **Changed:** `56ebb2a` (agy-team): R6a §6.2 status line says "Next: Align" when the automatic solve chain highlights Align, and a status-line link reopens Complete Plate Solve Info; accepting it after a Skip resumes the automatic solve, and manual Plate Solve keeps its own result message. `0aa247a` (agy-team): one public `repolish` helper, one `SKY_PROJECTION_CHOICES` table for the projection cards and the preview combo, one `add_path_row` for both plate solve dialogs; no visible change.
+- **Checked (source):** 17 passed across test_guided_workflow, test_desktop_plate_solve, test_five_actions; 35 passed across test_ui_redesign, test_guided_workflow, test_preview_settings_panel plus 12 passed, 3 skipped for solve info, plate solve settings and the new helper tests; Ruff and scoped mypy clean; agy review approved both (first run blocked on two real defects, fixed). Full suite not run.
+- **Still open from the review:** owner decision on the R6a §6.4 preview-bar deviation and a ui-redesign spec/ADR; smells Feature Envy (`PreviewSettingsPanel.bind_viewport`), Middle Man (`ControlPointsDialog`, `MaskEditor`) and the `project_window.py` size.
+- **Next:** Owner decision on §6.4; then the remaining smells.
