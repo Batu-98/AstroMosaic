@@ -317,3 +317,57 @@ def test_panel_context_menu_includes_control_points(
     finally:
         window.close()
         window.deleteLater()
+
+
+def test_preview_settings_mirror_viewport_display_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from dataclasses import replace
+
+    from PySide6.QtCore import QSettings
+
+    from astromosaic.display import DisplayFrame
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    prefs = QSettings(str(tmp_path / "workspace.ini"), QSettings.Format.IniFormat)
+    viewport = SkyViewport(use_gpu=False)
+    panel = PreviewSettingsPanel(prefs)
+    try:
+        viewport.set_display_bar_visible(False)
+        viewport.show()
+        panel.show()
+        panel.bind_viewport(viewport)
+        rgba = np.zeros((16, 24, 4), dtype=np.float32)
+        rgba[..., 3] = 1.0
+        rgba.setflags(write=False)
+        frame = DisplayFrame((24, 16), rgba, True)
+        viewport.set_frame(frame)
+        app.processEvents()
+        # A linear frame has no tone choice and the stretch is live.
+        assert not panel.display_tone.isVisibleTo(panel)
+        assert panel.stretch_slider.isEnabled()
+
+        # A photo frame offers the tone choice in the panel even with the viewport bar hidden.
+        viewport.set_frame(replace(frame, photo_levels=(0.0, 0.5), preserved_rgba=rgba))
+        app.processEvents()
+        assert panel.display_tone.isVisibleTo(panel)
+        assert panel.display_tone.currentIndex() == 1
+        assert not panel.stretch_slider.isEnabled()
+        assert panel.display_section.summary_badge.text() == "Preserve"
+
+        # Edits flow both ways through the viewport's interface.
+        panel.display_tone.setCurrentIndex(0)
+        assert viewport.display_controls().tone_index == 0
+        assert panel.stretch_slider.isEnabled()
+        viewport.set_midtones(viewport.display_controls().midtones + 5)
+        assert panel.stretch_slider.value() == viewport.display_controls().midtones
+        panel.display_scale.setCurrentIndex(0)
+        assert viewport.display_controls().scale_index == 0
+    finally:
+        panel.close()
+        viewport.close()
+        panel.deleteLater()
+        viewport.deleteLater()
+        app.processEvents()

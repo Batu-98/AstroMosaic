@@ -1,5 +1,6 @@
 """Share pan, zoom, and stretch controls across the two preview surfaces."""
 
+from dataclasses import dataclass
 from math import ceil, floor, sqrt
 from pathlib import Path
 from typing import Literal
@@ -179,8 +180,22 @@ def _display_image(
     ).copy()
 
 
+@dataclass(frozen=True)
+class DisplayControls:
+    """State of the viewport's display controls, for views that mirror them."""
+
+    midtones: int
+    midtones_enabled: bool
+    tone_index: int
+    tone_enabled: bool
+    tone_available: bool  # photo frames only; independent of the display bar's visibility
+    scale_index: int
+    scale_enabled: bool
+
+
 class SkyViewport(QWidget):
     view_changed = Signal()
+    display_controls_changed = Signal()  # midtones, tone or preview scale changed state
     crop_changed = Signal(object)
     crop_cancelled = Signal()
     outline_selected = Signal(object)
@@ -279,6 +294,9 @@ class SkyViewport(QWidget):
         for percent in (25, 50, 75, 100):
             self.resolution_box.addItem(f"{percent}%", percent)
         self.resolution_box.setCurrentIndex(self.resolution_box.findData(50))
+        self.resolution_box.currentIndexChanged.connect(
+            lambda _index: self.display_controls_changed.emit()
+        )
         floating_layout.addWidget(self.resolution_box)
 
         self._zoom_readout = QLabel(self.floating_bar)
@@ -382,6 +400,26 @@ class SkyViewport(QWidget):
         action.toggled.connect(checkbox.setChecked)
         checkbox.toggled.connect(action.setChecked)
         return action
+
+    def display_controls(self) -> DisplayControls:
+        return DisplayControls(
+            midtones=self.midtones.value(),
+            midtones_enabled=self.midtones.isEnabled(),
+            tone_index=self.tone_box.currentIndex(),
+            tone_enabled=self.tone_box.isEnabled(),
+            tone_available=not self.tone_box.isHidden(),
+            scale_index=self.resolution_box.currentIndex(),
+            scale_enabled=self.resolution_box.isEnabled(),
+        )
+
+    def set_midtones(self, value: int) -> None:
+        self.midtones.setValue(value)
+
+    def set_tone_index(self, index: int) -> None:
+        self.tone_box.setCurrentIndex(index)
+
+    def set_scale_index(self, index: int) -> None:
+        self.resolution_box.setCurrentIndex(index)
 
     def set_display_bar_visible(self, visible: bool) -> None:
         """Hide the bottom stretch/tone strip when the right Inspector hosts those controls."""
@@ -1101,6 +1139,7 @@ class SkyViewport(QWidget):
         self.fit_button.setEnabled(frame is not None)
         self.actual_size_button.setEnabled(frame is not None)
         self.tone_box.setVisible(frame is not None and frame.photo_levels is not None)
+        self.display_controls_changed.emit()
         self._select_canvas()
         self._update_rulers()
         if frame is not None and frame.gpu_scene is not None and self._ground_drag is None:
@@ -1226,6 +1265,7 @@ class SkyViewport(QWidget):
             self.tone_box.currentIndex() == 1
         )
         self.midtones.setEnabled(frame is not None and not preserve)
+        self.display_controls_changed.emit()
         midtones = self.midtones.value() / 100
         if self._detail is not None:
             self._detail_image = _display_image(

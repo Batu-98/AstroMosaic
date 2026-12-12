@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-067 - Preview display controls: viewport bar (R6a §6.4) or side panel (ui-redesign)
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-12 / 2026-12-12
+- **Affected phase:** Desktop UI after the `ui-redesign` merge; R6a guided workflow spec.
+- **Impact and evidence:** R6a spec §6.4 keeps Midtones and the display tone in the viewport bar. `ui-redesign` hides that bar while the preview side panel is open, moves both controls into `PreviewSettingsPanel` and hides the side-panel footer buttons (`src/astromosaic/ui/project_window.py`, `src/astromosaic/ui/preview_settings_panel.py`). Found in [the 2026-12-11 code review](docs/code-review-2026-12-11-from-32ddaa8.md), Spec (c) item 3.
+- **Current assumption:** The `ui-redesign` layout stays as shipped; nothing is lost, the controls are only in a different place.
+- **Next action / responsibility:** Owner decides: keep the redesign layout and update R6a §6.4 (with a short ui-redesign spec or ADR), or restore the controls to the viewport bar.
+- **Closure condition:** The spec and the desktop agree on where Midtones and the display tone live, with a test for that placement.
+
 ### Q-066 - Adaptive interface modes for Nightscape vs. Deep-Sky workflows
 
 - **Status / priority:** Deferred / P2

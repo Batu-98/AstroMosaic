@@ -379,53 +379,42 @@ class PreviewSettingsPanel(QFrame):
         self.set_project(self._project)
 
     def bind_viewport(self, viewport: SkyViewport) -> None:
-        """Bind Display & Stretch controls and live histogram bidirectionally to SkyViewport."""
+        """Mirror the viewport's display controls here and send edits back to it."""
         self._viewport = viewport
         self.display_section.setVisible(True)
+        self.stretch_slider.valueChanged.connect(viewport.set_midtones)
+        self.histogram.midtones_dragged.connect(viewport.set_midtones)
+        self.display_tone.currentIndexChanged.connect(viewport.set_tone_index)
+        self.display_scale.currentIndexChanged.connect(viewport.set_scale_index)
+        viewport.display_controls_changed.connect(self._sync_display_controls)
+        viewport.view_changed.connect(self._sync_display_controls)
+        self._sync_display_controls()
 
-        def sync_from_viewport() -> None:
-            val = viewport.midtones.value()
-            enabled = viewport.midtones.isEnabled()
-            with QSignalBlocker(self.stretch_slider):
-                self.stretch_slider.setValue(val)
-            self.stretch_slider.setEnabled(enabled)
-            self.reset_stretch_button.setEnabled(enabled)
-            self.histogram.setEnabled(enabled)
-            self.histogram.set_midtones(val)
-            self.stretch_value.setText(f"{val}%")
-            with QSignalBlocker(self.display_tone):
-                self.display_tone.setCurrentIndex(viewport.tone_box.currentIndex())
-            self.display_tone.setEnabled(viewport.tone_box.isEnabled())
-            self.display_tone.setVisible(viewport.tone_box.isVisible())
-            with QSignalBlocker(self.display_scale):
-                self.display_scale.setCurrentIndex(viewport.resolution_box.currentIndex())
-            self.display_scale.setEnabled(viewport.resolution_box.isEnabled())
-            self.display_section.set_summary(
-                "Preserve" if viewport.tone_box.isVisible() and viewport.tone_box.currentIndex() == 1
-                else f"{val}%"
-            )
-
-        self.stretch_slider.valueChanged.connect(viewport.midtones.setValue)
-        self.histogram.midtones_dragged.connect(viewport.midtones.setValue)
-        self.display_tone.currentIndexChanged.connect(viewport.tone_box.setCurrentIndex)
-        self.display_scale.currentIndexChanged.connect(viewport.resolution_box.setCurrentIndex)
-
-        viewport.midtones.valueChanged.connect(lambda _v: sync_from_viewport())
-        viewport.tone_box.currentIndexChanged.connect(lambda _i: sync_from_viewport())
-        viewport.resolution_box.currentIndexChanged.connect(lambda _i: sync_from_viewport())
-        viewport.view_changed.connect(sync_from_viewport)
-        sync_from_viewport()
+    def _sync_display_controls(self) -> None:
+        if self._viewport is None:
+            return
+        state = self._viewport.display_controls()
+        with QSignalBlocker(self.stretch_slider):
+            self.stretch_slider.setValue(state.midtones)
+        self.stretch_slider.setEnabled(state.midtones_enabled)
+        self.reset_stretch_button.setEnabled(state.midtones_enabled)
+        self.histogram.setEnabled(state.midtones_enabled)
+        self.histogram.set_midtones(state.midtones)
+        self.stretch_value.setText(f"{state.midtones}%")
+        with QSignalBlocker(self.display_tone):
+            self.display_tone.setCurrentIndex(state.tone_index)
+        self.display_tone.setEnabled(state.tone_enabled)
+        self.display_tone.setVisible(state.tone_available)
+        with QSignalBlocker(self.display_scale):
+            self.display_scale.setCurrentIndex(state.scale_index)
+        self.display_scale.setEnabled(state.scale_enabled)
+        preserve = state.tone_available and state.tone_index == 1
+        self.display_section.set_summary("Preserve" if preserve else f"{state.midtones}%")
 
     def set_preview_frame(self, frame: DisplayFrame | None) -> None:
         """Update the live luminance histogram whenever a preview frame arrives or clears."""
         self.histogram.set_frame(frame)
-        if self._viewport is not None:
-            enabled = self._viewport.midtones.isEnabled()
-            self.stretch_slider.setEnabled(enabled)
-            self.reset_stretch_button.setEnabled(enabled)
-            self.histogram.setEnabled(enabled)
-            self.display_tone.setVisible(self._viewport.tone_box.isVisible())
-            self.display_tone.setEnabled(self._viewport.tone_box.isEnabled())
+        self._sync_display_controls()
 
     def refresh_icons(self) -> None:
         self.reset_stretch_button.setIcon(ui_icon("reset", size=14))
