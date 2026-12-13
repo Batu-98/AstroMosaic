@@ -1,6 +1,8 @@
 """Collect anchor candidates for the frames of an alignment solution.
 
-Saved WCS sidecars are checked first. With a local ASTAP setup, central crops
+Saved WCS sidecars are checked first. With the bundled star catalog, the
+star patterns of wide-field panels are then matched to it (R8,
+[`pattern_anchor`](pattern_anchor.py)). With a local ASTAP setup, central crops
 of the remaining panels are then solved: blind until the frame has an
 orientation, then hinted at the crop center that orientation predicts
 ([reorientation plan, Section 5.3](../../../docs/core_base_update.md#53-multi-anchor-sky-placement),
@@ -17,9 +19,11 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from math import atan, degrees
 from pathlib import Path
 from threading import Event
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 import numpy as np
 from astropy.io import fits
@@ -42,6 +46,9 @@ from astromosaic.geometry import PanelGeometry, read_panel_geometry
 from astromosaic.geometry.camera import PanelCamera, spherical
 from astromosaic.io import PanelSource
 
+if TYPE_CHECKING:
+    from astromosaic.astrometry.star_catalog import StarCatalog
+
 # Enough agreeing solves to outvote one wrong solve; more do not change the result.
 ENOUGH_ANCHORS = 3
 _CROP_STARS = 30  # fewer detected stars in the crop than this are not worth a solve
@@ -49,6 +56,9 @@ _CROP_STARS = 30  # fewer detected stars in the crop than this are not worth a s
 _HINTED_FAILURES = 3
 # Blind crop searches run side by side; ASTAP runs single-threaded.
 _PARALLEL_BLIND = 3
+# Star patterns need a wide field: narrower panels are left to ASTAP crops.
+PATTERN_MIN_FIELD_DEG = 8.0
+PATTERN_BUDGET_SECONDS = 60.0  # all wide-pattern searches of one alignment
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +73,7 @@ class AstapCrops:
 @dataclass(slots=True)
 class AnchorAttempt:
     panel: int
-    method: str  # "wcs-sidecar", "blind" or "hinted"
+    method: str  # "wcs-sidecar", "wide-pattern", "wide-pattern-hinted", "blind" or "hinted"
     outcome: str  # "candidate", "failed", "skipped", "stopped" or "timeout"
     seconds: float = 0.0
     detail: str | None = None
@@ -104,6 +114,96 @@ def _predicted_center(
     vectors, _ = camera.pixels_to_vectors(x, y)
     ra, dec = spherical(vectors @ rotation.T)
     return float(ra[0] % 360), float(dec[0])
+
+
+def _field_deg(camera: PanelCamera) -> float:
+    lens = camera.intrinsics
+    return degrees(2 * atan(max(lens.width, lens.height) / 2 / lens.focal_px))
+
+
+def _pattern_candidates(
+    panels: Sequence[int],
+    solution: AlignmentSolution,
+    stars: Mapping[int, StarList],
+    catalog: StarCatalog,
+    candidates: list[AnchorCandidate],
+    run: AnchorRun,
+    deadline: float,
+    context: JobContext,
+    on_stage: Callable[[str], None] | None,
+) -> FrameAnchoring:
+    """Add ``wide-pattern`` candidates for the panels of one frame.
+
+    The panel with the most stars is searched blind first. Once the frame has an
+    orientation, each other panel is checked against the pose it predicts, which
+    needs no search; a panel that fails that check is searched blind while time
+    remains.
+    """
+    from astromosaic.alignment.pattern_anchor import pattern_anchor
+
+    anchoring = anchor_frame(candidates)
+    solved = {candidate.panel for candidate in candidates}
+    order = sorted(
+        (
+            index
+            for index in panels
+            if index not in solved
+            and index in stars
+            and (camera := solution.camera(index)) is not None
+            and _field_deg(camera) >= PATTERN_MIN_FIELD_DEG
+        ),
+        key=lambda index: (-len(stars[index].x), index),
+    )
+    for index in order:
+        if _enough(anchoring):
+            break
+        context.check_cancelled()
+        camera = solution.camera(index)
+        assert camera is not None
+        remaining = deadline - perf_counter()
+        if anchoring.rotation is None and remaining <= 1:
+            # No orientation to check against and no time to search: stop for this frame.
+            run.attempts.append(
+                AnchorAttempt(index, "wide-pattern", "skipped", 0.0, "The pattern budget is spent.")
+            )
+            break
+        attempts: list[np.ndarray | None] = (
+            [] if anchoring.rotation is None else [anchoring.rotation]
+        )
+        attempts.append(None)  # blind
+        for rotation in attempts:
+            if rotation is None and remaining <= 1:
+                run.attempts.append(
+                    AnchorAttempt(
+                        index, "wide-pattern", "skipped", 0.0, "The pattern budget is spent."
+                    )
+                )
+                break
+            method = "wide-pattern" if rotation is None else "wide-pattern-hinted"
+            if on_stage is not None:
+                on_stage(f"Matching the star patterns of panel {index + 1}")
+            begin = perf_counter()
+            result = pattern_anchor(
+                index,
+                camera,
+                stars[index],
+                catalog,
+                rotation=rotation,
+                budget_seconds=min(remaining, 10.0),
+                context=context,
+            )
+            seconds = perf_counter() - begin
+            remaining -= seconds
+            detail = f"{result.matches} stars matched, log-odds {result.log_odds:.1f}"
+            if result.candidate is not None:
+                run.attempts.append(AnchorAttempt(index, method, "candidate", seconds, detail))
+                candidates.append(result.candidate)
+                anchoring = anchor_frame(candidates)
+                break
+            run.attempts.append(
+                AnchorAttempt(index, method, "failed", seconds, f"{result.reason} ({detail})")
+            )
+    return anchoring
 
 
 def _enough(anchoring: FrameAnchoring) -> bool:
@@ -200,18 +300,22 @@ def collect_anchors(
     open_source: Callable[[int], AbstractContextManager[PanelSource]] | None = None,
     stars: Mapping[int, StarList] | None = None,
     astap: AstapCrops | None = None,
+    catalog: StarCatalog | None = None,
+    pattern_budget_seconds: float = PATTERN_BUDGET_SECONDS,
     context: JobContext,
     on_stage: Callable[[str], None] | None = None,
 ) -> AnchorRun:
     """Check sidecar solves and crop solves for every frame and return each frame's result.
 
     ``open_source`` opens a project panel with its sky selection; it is needed
-    only for ASTAP crop solves. ``stars`` orders the panels by the stars in their crop.
+    only for ASTAP crop solves. ``stars`` orders the panels by the stars in their crop
+    and, with ``catalog``, gives the star patterns of wide-field panels.
     """
     run = AnchorRun()
     setup: AstapSetup | None = None
     setup_problem: str | None = None
     started = perf_counter()
+    pattern_deadline = started + pattern_budget_seconds
     for number in range(len(solution.frames)):
         candidates: list[AnchorCandidate] = []
         panels = solution.frame_panels(number)
@@ -231,6 +335,18 @@ def collect_anchors(
             except ValueError as error:
                 run.attempts.append(AnchorAttempt(index, "wcs-sidecar", "failed", 0.0, str(error)))
         anchoring = anchor_frame(candidates)
+        if catalog is not None and stars is not None and not _enough(anchoring):
+            anchoring = _pattern_candidates(
+                panels,
+                solution,
+                stars,
+                catalog,
+                candidates,
+                run,
+                pattern_deadline,
+                context,
+                on_stage,
+            )
         if astap is not None and open_source is not None and not _enough(anchoring):
             if setup is None and setup_problem is None:
                 try:

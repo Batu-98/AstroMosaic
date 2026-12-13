@@ -38,3 +38,12 @@ def _main_thread_garbage_collection() -> Iterator[None]:
 def _collect_after_each_test() -> Iterator[None]:
     yield
     gc.collect()
+
+
+@pytest.fixture(autouse=True)
+def _hide_installed_star_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests independent of any star catalog installed on the machine."""
+    from astromosaic.astrometry import star_catalog
+
+    monkeypatch.setattr(star_catalog, "default_catalog_dirs", list)
+    monkeypatch.delenv(star_catalog.CATALOG_ENV, raising=False)

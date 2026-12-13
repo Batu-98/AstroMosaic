@@ -170,6 +170,8 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
         astap_database=arguments.astap_database,
         anchor_budget_seconds=arguments.anchor_budget,
         catalog_match=not arguments.no_catalog_match,
+        star_catalog=arguments.star_catalog,
+        pattern_anchors=not arguments.no_pattern_anchors,
     )
     # Anchor and catalog stages report through the stage callback; the CLI keeps stderr quiet.
     quiet = replace(job, on_stage=None)
@@ -327,6 +329,20 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
         "--no-catalog-match",
         action="store_true",
         help="Keep anchored frames at their anchor orientation; skip whole-field catalog matching.",
+    )
+    align.add_argument(
+        "--star-catalog",
+        type=Path,
+        metavar="FOLDER",
+        help=(
+            r"Bundled star catalog folder for wide-field pattern anchors "
+            r"(default: beside the program, then %%LOCALAPPDATA%%\AstroMosaic\catalog)."
+        ),
+    )
+    align.add_argument(
+        "--no-pattern-anchors",
+        action="store_true",
+        help="Do not anchor wide-field panels by star patterns.",
     )
     align.add_argument(
         "--no-ground",

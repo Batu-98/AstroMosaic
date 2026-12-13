@@ -137,6 +137,8 @@ _GROUND_SCHEMA_VERSION = 17
 _GROUND_OFFSET_SCHEMA_VERSION = 18
 # Manual control points and lens group names (R6b).
 _CONTROL_SCHEMA_VERSION = 19
+# Anchors from star patterns on the bundled catalog (R8).
+_PATTERN_ANCHOR_SCHEMA_VERSION = 20
 _MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
@@ -1484,6 +1486,8 @@ def save_project(
         schema_version = _GROUND_OFFSET_SCHEMA_VERSION
     if project.control_pairs or any(panel.lens_group is not None for panel in project.panels):
         schema_version = _CONTROL_SCHEMA_VERSION
+    if alignment is not None and _has_pattern_anchor(alignment):
+        schema_version = _PATTERN_ANCHOR_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1798,6 +1802,25 @@ def _decode_panel(value: object, directory: Path, schema_version: int) -> Projec
     )
 
 
+def _has_pattern_anchor(alignment: AlignmentSolution) -> bool:
+    return any(
+        check.source == "wide-pattern" for frame in alignment.frames for check in frame.anchors
+    )
+
+
+def _anchor_sources(alignment: object) -> set[object]:
+    """Anchor sources named in a raw alignment record; malformed parts are left to its decoder."""
+    if not isinstance(alignment, dict) or not isinstance(alignment.get("frames"), list):
+        return set()
+    return {
+        check.get("source")
+        for frame in alignment["frames"]
+        if isinstance(frame, dict) and isinstance(frame.get("anchors"), list)
+        for check in frame["anchors"]
+        if isinstance(check, dict)
+    }
+
+
 def load_project(path: Path) -> MosaicProject:
     with path.open("rb") as stream:
         payload = stream.read(_MAX_MANIFEST_BYTES + 1)
@@ -1806,7 +1829,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _CONTROL_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _PATTERN_ANCHOR_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -1834,6 +1857,10 @@ def load_project(path: Path) -> MosaicProject:
             raise ValueError("A ground offset requires project manifest version 18.")
         if "control_pairs" in data and schema_version < _CONTROL_SCHEMA_VERSION:
             raise ValueError("Control points require project manifest version 19.")
+        if schema_version < _PATTERN_ANCHOR_SCHEMA_VERSION and "wide-pattern" in _anchor_sources(
+            data.get("alignment")
+        ):
+            raise ValueError("Star pattern anchors require project manifest version 20.")
         control = data.get("control_pairs", [])
         if not isinstance(control, list):
             raise ValueError("Expected a control pair list.")

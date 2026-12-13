@@ -90,6 +90,7 @@ from astromosaic.pipeline.workflow import (
     SolveState,
     WorkflowFacts,
     WorkflowState,
+    catalog_ready,
     panel_facts,
     solver_ready,
     workflow_state,
@@ -2837,7 +2838,7 @@ class ProjectWindow(QMainWindow):
             astap_database=solve.astap_database,
         )
         message = "Aligning sky panels…"
-        if solve.astap is None or solve.astap_catalog is None:
+        if (solve.astap is None or solve.astap_catalog is None) and not catalog_ready():
             message = (
                 "Aligning sky panels without ASTAP; set it in Plate Solve Settings to anchor them…"
             )
@@ -4000,6 +4001,7 @@ class ProjectWindow(QMainWindow):
             tuple(panels),
             solver_ready(load_plate_solve_settings()),
             bool(self._auto_solve_paths),
+            catalog_ready=catalog_ready(),
         )
 
     def _workflow_state(self) -> WorkflowState:

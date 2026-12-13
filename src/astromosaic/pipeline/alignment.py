@@ -11,6 +11,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from astromosaic.alignment.features import StarList
 from astromosaic.alignment.graph import PanelGraph, build_panel_graph, graph_report
@@ -20,6 +21,9 @@ from astromosaic.core.job import JobContext
 from astromosaic.geometry.camera import LensProjection
 from astromosaic.io import PanelSource
 from astromosaic.storage.project import MosaicProject
+
+if TYPE_CHECKING:
+    from astromosaic.astrometry.star_catalog import StarCatalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +36,9 @@ class AlignOptions:
     astap_database: str = "auto"
     anchor_budget_seconds: float = 120.0
     catalog_match: bool = True
+    # The bundled wide-field star catalog (R8): a folder, or None for the default places.
+    star_catalog: Path | None = None
+    pattern_anchors: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,16 +62,35 @@ class AlignResult:
         return text + "."
 
 
+def _open_star_catalog(options: AlignOptions) -> tuple[StarCatalog | None, dict[str, object]]:
+    """The bundled star catalog and a report of where it was found, or why it is missing."""
+    from astromosaic.astrometry.star_catalog import CatalogError, StarCatalog, find_catalog
+
+    bundled_match = options.catalog_match and options.astap_catalog is None
+    if not (options.pattern_anchors or bundled_match):
+        return None, {"status": "off"}
+    directory = find_catalog(options.star_catalog)
+    if directory is None:
+        return None, {"status": "missing", "reason": "No star catalog component was found."}
+    try:
+        catalog = StarCatalog.open(directory)
+    except CatalogError as error:
+        return None, {"status": "invalid", "path": str(directory), "reason": str(error)}
+    return catalog, {"status": "found", "path": str(directory), "version": catalog.version}
+
+
 def _anchor_alignment(
     project: MosaicProject,
     solution: AlignmentSolution,
     stars: Mapping[int, StarList],
     options: AlignOptions,
+    catalog: StarCatalog | None,
     budget: int,
     context: JobContext,
 ) -> tuple[AlignmentSolution, list[dict[str, object]]]:
     """Fix each frame on the sky from checked sidecar and central-crop solves."""
     from astromosaic.alignment.anchor_solve import (
+        PATTERN_BUDGET_SECONDS,
         AstapCrops,
         anchor_report,
         anchor_solution,
@@ -103,6 +129,8 @@ def _anchor_alignment(
         open_source=open_source,
         stars=stars,
         astap=astap,
+        catalog=catalog if options.pattern_anchors else None,
+        pattern_budget_seconds=min(PATTERN_BUDGET_SECONDS, options.anchor_budget_seconds),
         context=context,
         on_stage=context.on_stage,
     )
@@ -115,6 +143,7 @@ def _catalog_alignment(
     links: Sequence[PairLink],
     stars: Mapping[int, StarList],
     options: AlignOptions,
+    catalog: StarCatalog | None,
     context: JobContext,
 ) -> tuple[AlignmentSolution, dict[str, object]]:
     """Match the catalog over every panel of each anchored frame and adjust with it."""
@@ -127,11 +156,18 @@ def _catalog_alignment(
     anchored = [n for n, frame in enumerate(solution.frames) if frame.status == "anchored"]
     if not anchored:
         return solution, {"status": "skipped", "reason": "No frame is anchored."}
-    if options.astap_catalog is None:
-        return solution, {"status": "skipped", "reason": "No ASTAP catalog was given."}
+    if options.astap_catalog is not None:
+        query = astap_catalog_query(options.astap_catalog, options.astap_database, context)
+        source = "astap"
+    elif catalog is not None:
+        from astromosaic.astrometry.star_catalog import catalog_query
+
+        query = catalog_query(catalog)
+        source = "bundled"
+    else:
+        return solution, {"status": "skipped", "reason": "No star catalog is available."}
     if context.on_stage is not None:
         context.on_stage("Matching catalog stars in every panel")
-    query = astap_catalog_query(options.astap_catalog, options.astap_database, context)
     frames = []
     for number in anchored:
         before = solution.frames[number]
@@ -140,7 +176,7 @@ def _catalog_alignment(
             verified = [item.panel for item in result.matches if item.accepted]
             solution = solution.with_catalog_adjustment(number, result.component, verified)
         frames.append(catalog_report(number, before, solution.frames[number], result))
-    return solution, {"status": "done", "frames": frames}
+    return solution, {"status": "done", "catalog": source, "frames": frames}
 
 
 def align_project(
@@ -178,12 +214,13 @@ def align_project(
         len(project.panels), adjusted, project.alignment_sources_key(), version("astromosaic")
     )
     if options.anchors:
+        catalog, report["star_catalog"] = _open_star_catalog(options)
         solution, report["anchoring"] = _anchor_alignment(
-            project, solution, stars, options, budget, context
+            project, solution, stars, options, catalog, budget, context
         )
         if options.catalog_match:
             solution, report["catalog"] = _catalog_alignment(
-                solution, graph.links, stars, options, context
+                solution, graph.links, stars, options, catalog, context
             )
     context.check_cancelled()
     return AlignResult(graph, solution, report)

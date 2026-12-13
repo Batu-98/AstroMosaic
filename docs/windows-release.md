@@ -16,7 +16,7 @@ Use a dedicated Windows x64 environment with CPython 3.13 and Poetry 2.5. Poetry
 ```powershell
 poetry env use 3.13
 poetry sync --only main,build -E desktop -E gaia
-.\packaging\build-windows.ps1
+.\packaging\build-windows.ps1 -StarCatalog <catalog folder>
 ```
 
 The desktop folder is `dist/windows/AstroMosaic`. The console folder is `dist/windows/astromosaic-cli`. Archive each complete folder, including its `_internal` directory. Extract the complete folder on Windows before opening `AstroMosaic.exe` or running `astromosaic-cli.exe --help` from PowerShell.
@@ -28,7 +28,7 @@ Compress-Archive -LiteralPath dist/windows/astromosaic-cli -DestinationPath "dis
 Get-FileHash -Algorithm SHA256 "dist/*-${releaseVersion}-windows-x64.zip"
 ```
 
-The builder includes the application license, `THIRD_PARTY_NOTICES.md`, wheel and supplemental notices in `ThirdParty`, and a list of the bundled native files. The index uses the PyInstaller archive, bundled extension modules and installed wheel metadata to record component versions for each launcher. Review the inventory when the lockfile, Python provider or PyInstaller build changes. [Build script](../packaging/build-windows.ps1) · [Supplemental notice provenance](../packaging/notices/README.md)
+Build the star catalog component first with `python -m tools.build_star_catalog --inputs <folder> --output <folder>`; it is not versioned, and the builder defaults to `.tooling/r8-catalog/catalog` of the checkout. The builder checks it and copies it to `catalog/` beside each launcher. The builder includes the application license, `THIRD_PARTY_NOTICES.md`, wheel and supplemental notices in `ThirdParty`, and a list of the bundled native files. The index uses the PyInstaller archive, bundled extension modules and installed wheel metadata to record component versions for each launcher. Review the inventory when the lockfile, Python provider or PyInstaller build changes. [Build script](../packaging/build-windows.ps1) · [Supplemental notice provenance](../packaging/notices/README.md)
 
 Give each successive local beta its own version and folder. Record the exact source commit with the executable and verify the version in the desktop title and the CLI output. Open the executable from its matching folder so Windows loads the bundled `_internal` runtime. Point desktop shortcuts to the verified versioned folder. The unversioned `dist/windows/AstroMosaic` build output can contain an older launcher.
 
@@ -48,7 +48,9 @@ Public Windows binary distribution requires a complete notice and corresponding-
 
 ## External solver and reference data
 
-Install the ASTAP CLI and star databases separately from their upstream releases. Configure their local paths in the desktop or pass them to the CLI. Seiza bindings ship with these builds. Obtain the matching Seiza Gaia catalog and blind index separately. Use the credit and usage terms of the particular catalog package. ASTAP's D-series data and the Seiza catalogs are derived from Gaia data processed by ESA's Gaia Data Processing and Analysis Consortium. [ASTAP downloads and credits](https://sourceforge.net/projects/astap-program/files/star_databases/) · [Seiza catalog setup](phase-2.md#catalog-setup-and-updates) · [ESA Gaia DR3](https://gea.esac.esa.int/archive/documentation/GDR3/index.html)
+Both packages carry the AstroMosaic star catalog in `catalog/`: a separately licensed data component derived from ESA Gaia DR4 and the Hipparcos new reduction under CC BY-NC 3.0 IGO, credit "ESA, Gaia DPAC", not covered by the GPL. Its `LICENSE-DATA.txt` and `manifest.json` travel with it, and `THIRD_PARTY_NOTICES.md` names it. [Q-070](../questions_open_topics.md#q-070---gaia-dr4-and-bright-star-data-license-for-a-bundled-catalog) · [Gaia data license](https://www.cosmos.esa.int/web/gaia-users/license)
+
+ASTAP is optional for nightscapes with this catalog. Install the ASTAP CLI and star databases separately from their upstream releases. Configure their local paths in the desktop or pass them to the CLI. Seiza bindings ship with these builds. Obtain the matching Seiza Gaia catalog and blind index separately. Use the credit and usage terms of the particular catalog package. ASTAP's D-series data and the Seiza catalogs are derived from Gaia data processed by ESA's Gaia Data Processing and Analysis Consortium. [ASTAP downloads and credits](https://sourceforge.net/projects/astap-program/files/star_databases/) · [Seiza catalog setup](phase-2.md#catalog-setup-and-updates) · [ESA Gaia DR3](https://gea.esac.esa.int/archive/documentation/GDR3/index.html)
 
 Download public DSS reference images from their archives for optional reproduction. Follow the archive's image terms. The source distribution provides fixture recipes, synthetic fixtures and reports. [MAST DSS copyright notice](https://archive.stsci.edu/dss/copyright.html) · [Reference-field setup](phase-35.md#m42-offline-astrometry-and-documents-catalogs)
 
