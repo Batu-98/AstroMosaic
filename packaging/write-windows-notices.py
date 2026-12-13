@@ -1,6 +1,7 @@
 """Collect notices for the distributions present in a frozen Windows bundle."""
 
 import argparse
+import json
 import re
 import shutil
 import sys
@@ -108,6 +109,26 @@ def lgpl_section(included: list[Distribution]) -> list[str]:
     ]
 
 
+def catalog_section(bundle: Path) -> list[str]:
+    manifest_path = bundle / "catalog" / "manifest.json"
+    if not manifest_path.is_file():
+        return []
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return [
+        "## Star catalog data",
+        "",
+        f"`catalog/` holds the AstroMosaic star catalog {manifest['version']}, a separately",
+        "licensed data component derived from ESA Gaia DR4 and the Hipparcos new reduction",
+        f"in the ESA Gaia archive. License: {manifest['license']}",
+        "([text](https://creativecommons.org/licenses/by-nc/3.0/igo/)).",
+        f"Credit: {manifest['credit']}. The data are not covered by AstroMosaic's GPL license;",
+        "commercial use needs permission from ESA. See `catalog/LICENSE-DATA.txt` and",
+        "`catalog/manifest.json` for the archive queries, epochs and file checksums.",
+        "[Gaia data license](https://www.cosmos.esa.int/web/gaia-users/license)",
+        "",
+    ]
+
+
 def write_notices(bundle: Path) -> None:
     included = bundled_distributions(bundle)
     destination = bundle / "ThirdParty"
@@ -151,6 +172,7 @@ def write_notices(bundle: Path) -> None:
                 "",
                 *runtime_section(native_paths),
                 *lgpl_section(included),
+                *catalog_section(bundle),
             ]
         ),
         encoding="utf-8",

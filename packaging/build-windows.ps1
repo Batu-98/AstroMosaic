@@ -1,4 +1,4 @@
-param([string]$Python = "", [switch]$DesktopCheck)
+param([string]$Python = "", [switch]$DesktopCheck, [string]$StarCatalog = "")
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -16,6 +16,17 @@ try {
     & $Python -c "import PyInstaller, seiza; from imagecodecs import _cms, _imcd; from PySide6 import QtCore"
     if ($LASTEXITCODE -ne 0) {
         throw 'Sync the locked main/build environment with the desktop and gaia extras.'
+    }
+    # The R8 star catalog is a separately licensed data component built by
+    # tools/build_star_catalog.py; it is not versioned, so a clean checkout names it.
+    if (-not $DesktopCheck) {
+        if (-not $StarCatalog) { $StarCatalog = Join-Path $projectRoot '.tooling/r8-catalog/catalog' }
+        if (-not (Test-Path -LiteralPath (Join-Path $StarCatalog 'manifest.json'))) {
+            throw "Star catalog component not found: $StarCatalog (pass -StarCatalog)."
+        }
+        $StarCatalog = (Resolve-Path -LiteralPath $StarCatalog).Path
+        & $Python -c "import sys; from pathlib import Path; from astromosaic.astrometry.star_catalog import StarCatalog; print('Star catalog', StarCatalog.open(Path(sys.argv[1])).version)" $StarCatalog
+        if ($LASTEXITCODE -ne 0) { throw "The star catalog component failed its checks: $StarCatalog" }
     }
     $distPath = Join-Path $projectRoot 'dist/windows'
     $workPath = Join-Path $projectRoot 'build/windows'
@@ -69,6 +80,9 @@ try {
             if ($found) { throw "Excluded native file is still in ${bundle}: $($found[0].FullName)" }
         }
         Copy-Item -LiteralPath LICENSE -Destination (Join-Path $bundlePath 'LICENSE')
+        $catalogPath = Join-Path $bundlePath 'catalog'
+        if (Test-Path -LiteralPath $catalogPath) { throw "Unexpected catalog folder in ${bundle}." }
+        Copy-Item -LiteralPath $StarCatalog -Destination $catalogPath -Recurse
         & $Python packaging/write-windows-notices.py $bundlePath
         if ($LASTEXITCODE -ne 0) { throw "Could not collect notices for $bundle." }
     }
