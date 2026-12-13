@@ -350,7 +350,10 @@ def test_preview_settings_mirror_viewport_display_controls(
         assert panel.stretch_slider.isEnabled()
 
         # A photo frame offers the tone choice in the panel even with the viewport bar hidden.
-        viewport.set_frame(replace(frame, photo_levels=(0.0, 0.5), preserved_rgba=rgba))
+        bright = rgba.copy()
+        bright[..., :3] = 0.25  # bright enough that the photo opens in Preserve Tone
+        bright.setflags(write=False)
+        viewport.set_frame(replace(frame, photo_levels=(0.0, 0.5), preserved_rgba=bright))
         app.processEvents()
         assert panel.display_tone.isVisibleTo(panel)
         assert panel.display_tone.currentIndex() == 1

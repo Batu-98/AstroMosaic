@@ -57,6 +57,7 @@ from astromosaic.display import (
     MIN_MIDTONES,
     DisplayFrame,
     highlight_overlap,
+    photo_needs_stretch,
     stretch_rgba,
 )
 from astromosaic.geometry.analytic_warp import ViewFrame
@@ -378,6 +379,9 @@ class SkyViewport(QWidget):
         self.tone_box.addItem("Preserve Tone")
         self.tone_box.setCurrentIndex(1)
         self.tone_box.currentIndexChanged.connect(self._update_display)
+        # Until the user picks a tone, each newly shown photo gets one from its brightness.
+        self._tone_chosen = False
+        self.tone_box.activated.connect(self._choose_tone)
         controls.addWidget(self.tone_box)
         controls.addStretch()
         bar_layout.addWidget(ResponsiveRow(navigation, controls))
@@ -416,7 +420,16 @@ class SkyViewport(QWidget):
         self.midtones.setValue(value)
 
     def set_tone_index(self, index: int) -> None:
+        if index != self.tone_box.currentIndex():
+            self._tone_chosen = True
         self.tone_box.setCurrentIndex(index)
+
+    def _choose_tone(self) -> None:
+        self._tone_chosen = True
+
+    def reset_tone_choice(self) -> None:
+        """Let the next photo preview pick its tone again, as for a newly opened project."""
+        self._tone_chosen = False
 
     def set_scale_index(self, index: int) -> None:
         self.resolution_box.setCurrentIndex(index)
@@ -1138,7 +1151,11 @@ class SkyViewport(QWidget):
         self._update_keyboard_help()
         self.fit_button.setEnabled(frame is not None)
         self.actual_size_button.setEnabled(frame is not None)
-        self.tone_box.setVisible(frame is not None and frame.photo_levels is not None)
+        photo = frame is not None and frame.photo_levels is not None
+        if photo and not self._tone_chosen and (previous is None or previous.photo_levels is None):
+            assert frame is not None
+            self.tone_box.setCurrentIndex(0 if photo_needs_stretch(frame) else 1)
+        self.tone_box.setVisible(photo)
         self.display_controls_changed.emit()
         self._select_canvas()
         self._update_rulers()

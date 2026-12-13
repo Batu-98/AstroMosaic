@@ -616,3 +616,52 @@ def test_native_detail_finishing_during_a_ground_drag_is_not_shown(
         )
     finally:
         viewport.close()
+
+
+def test_dark_photo_opens_in_preview_tone_until_the_user_picks_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.display import photo_needs_stretch
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    app = cast(QApplication | None, QApplication.instance()) or QApplication([])
+
+    def photo(level: float) -> DisplayFrame:
+        rgba = np.zeros((8, 8, 4), dtype=np.float32)
+        rgba[..., 3] = 1.0
+        rgba.setflags(write=False)
+        preserved = rgba.copy()
+        preserved[..., :3] = level
+        preserved.setflags(write=False)
+        return DisplayFrame((8, 8), rgba, True, photo_levels=(0.0, 1.0), preserved_rgba=preserved)
+
+    # Linear data shown as sRGB: a median of 0.0006 encodes to about 2 of 255.
+    dark, bright = photo(0.0006), photo(0.0077)
+    assert photo_needs_stretch(dark) and not photo_needs_stretch(bright)
+    assert not photo_needs_stretch(DisplayFrame((8, 8), dark.rgba, True))
+
+    viewport = SkyViewport(use_gpu=False)
+    try:
+        viewport.set_frame(dark)
+        assert viewport.tone_box.currentIndex() == 0
+        viewport.set_frame(None)
+        viewport.set_frame(bright)
+        assert viewport.tone_box.currentIndex() == 1
+        # A refresh of the shown photo keeps the tone; a user's pick holds for new previews.
+        viewport.set_tone_index(0)
+        viewport.set_frame(None)
+        viewport.set_frame(bright)
+        assert viewport.tone_box.currentIndex() == 0
+        # A new project picks from the brightness again.
+        viewport.reset_tone_choice()
+        viewport.set_frame(None)
+        viewport.set_frame(bright)
+        assert viewport.tone_box.currentIndex() == 1
+    finally:
+        viewport.close()
+        viewport.deleteLater()
+        app.processEvents()

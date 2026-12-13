@@ -1831,6 +1831,7 @@ class ProjectWindow(QMainWindow):
         self._pending_settings_preview = False
         self._live_ready = self._live_pending = False
         self._clear_preview()
+        self.viewport.reset_tone_choice()
         self._solved_panels = ()
         self._solve_outcomes.clear()
         self._auto_solve_paths.clear()

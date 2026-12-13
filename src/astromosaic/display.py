@@ -120,6 +120,32 @@ def stretch_rgba(
     return rgba
 
 
+# Median displayed luminance below which Preserve Tone reads as black (about 13 of 255).
+DARK_PHOTO_MEDIAN = 0.05
+
+
+def photo_needs_stretch(frame: DisplayFrame) -> bool:
+    """Whether the unstretched photo would look nearly black, as linear data does.
+
+    Linear exports often carry an sRGB tag, so the Auto profile decodes them twice; the
+    median sky then sits a few codes above black. ``Use Preview Tone`` shows such a frame.
+    """
+    preserved = frame.preserved_rgba
+    if preserved is None:
+        return False
+    step = max(1, max(preserved.shape[:2]) // 256)
+    sample = preserved[::step, ::step]
+    rgb = sample[sample[..., 3] > 0.5, :3]
+    if not rgb.size:
+        return False
+    luma = np.array(
+        [np.median(0.2126 * rgb[:, 0] + 0.7152 * rgb[:, 1] + 0.0722 * rgb[:, 2])],
+        dtype=np.float32,
+    )
+    encode_srgb(luma)
+    return bool(luma[0] < DARK_PHOTO_MEDIAN)
+
+
 def luma_histogram_bins(rgba: np.ndarray, bins: int = 64) -> np.ndarray | None:
     """Compute log-compressed Rec.709 luminance histogram bins normalized to peak 1.0."""
     if rgba.size == 0:

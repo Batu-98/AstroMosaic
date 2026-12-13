@@ -3528,3 +3528,10 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** Full suite 1006 passed, 18 skipped, 1 timeout (`test_command_panel_runs_saved_projects_and_cleans_cancelled_exports`, a 20 s subprocess limit during a 28-minute run under load; its file passed alone, 3 tests). Built from a clean worktree of the tag (`.tooling/desktop-0.3.0/release`) with `poetry.lock`, CPython 3.13.18: CLI `--version` 0.3.0, title `Untitled — AstroMosaic 0.3.0`, packaged CLI check and desktop check (CPU, OpenGL) passed, catalog in both bundles, no FFmpeg plugin or Tcl/Tk. Packaged guided flow on `pano16-denoise` without ASTAP: 5/5 anchored, export in 46 s.
 - **Not checked:** clean machine (Q-065), the long real-data composition test.
 - **Next:** On the owner's go-ahead push tag `v0.3.0` and publish the GitHub release with the three archives and `SHA256SUMS.txt`; then close Q-071 items 1 and 7.
+
+## 2026-12-13 - Dark photo previews open in Use Preview Tone
+
+- Owner preferred this to the linear sRGB default of the previous entry, which would brighten camera sRGB images; that change is reverted (`27cb921`) and the profile default stays Auto.
+- `photo_needs_stretch` (display.py) flags a photo whose sRGB-encoded median luminance is below 0.05 (about 13 of 255). The viewport picks Use Preview Tone for such a frame and Preserve Tone otherwise, when a photo preview first appears; a tone the user picks holds until another project opens.
+- Checks: tests4 with Auto is flagged and opens stretched; with linear sRGB it is not flagged. Viewport, preview-settings, desktop project and preview tests: 73 passed; ruff and mypy clean on changed files.
+- Next: the owner may still assign linear sRGB on PixInsight exports for correct tone; then the 0.3.0 publish decision.
