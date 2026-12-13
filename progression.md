@@ -3535,3 +3535,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - `photo_needs_stretch` (display.py) flags a photo whose sRGB-encoded median luminance is below 0.05 (about 13 of 255). The viewport picks Use Preview Tone for such a frame and Preserve Tone otherwise, when a photo preview first appears; a tone the user picks holds until another project opens.
 - Checks: tests4 with Auto is flagged and opens stretched; with linear sRGB it is not flagged. Viewport, preview-settings, desktop project and preview tests: 73 passed; ruff and mypy clean on changed files.
 - Next: the owner may still assign linear sRGB on PixInsight exports for correct tone; then the 0.3.0 publish decision.
+
+## 2026-12-13 - Release 0.3.0 rebuilt with the preview tone change
+
+- The unpublished local tag `v0.3.0` moved from `f67e985` to `e136293ccd9e91120f65104b3d6af6b9aef3058e` (adds dark photo previews in Use Preview Tone); the earlier 0.3.0 packages and archives were never published and were replaced.
+- **Checked (package):** Built from a clean worktree of the tag (`.tooling/desktop-0.3.0/release`) with `poetry.lock`, CPython 3.13.18, build start 2026-12-13T23:15:10+03:00. `dist/AstroMosaic-0.3.0-windows-x64/AstroMosaic.exe` SHA-256 `16D39BBDF321419274B50816F857B92C16CFF3F65B6CD9D221AC0F0DAB132E4F`; `dist/astromosaic-cli-0.3.0-windows-x64/astromosaic-cli.exe` SHA-256 `B104FC5C783BD00779CACFBC8D9237A86340A997B8D4C790240A550CC995914C`; both in `BUILD-INFO.json`. CLI `--version` 0.3.0; packaged CLI check and desktop check (CPU, OpenGL on RTX 4070) passed; 10 catalog files in each bundle. Packaged guided flow on `pano16-denoise` without ASTAP: 5/5 anchored, export in 87 s.
+- Archives in `dist/release-0.3.0/` with `SHA256SUMS.txt` and `notes.md`: source `99751723...`, desktop `38de3c54...` (152 MB), CLI `c7d3b156...` (121 MB).
+- Not checked: the tone change exercised in the packaged desktop by hand, a clean machine (Q-065), the long real-data composition test.
+- Next: the owner's go-ahead to push main and `v0.3.0` and publish the GitHub release; then close Q-071 items 1 and 7.
