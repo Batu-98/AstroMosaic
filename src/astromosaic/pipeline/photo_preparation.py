@@ -85,8 +85,14 @@ class PhotoPreparation:
             return []
         opened = tuple(panels)
         settings = self._inputs.settings
+        # A project profile asks for a photo preview only where an RGB UInt16 TIFF can give
+        # one: new projects assign linear sRGB, and a FITS project keeps its linear preview.
+        photo_sources = any(
+            source.photo_metadata is not None and source.photo_metadata.uint16_rgb
+            for _, source, _ in opened
+        )
         if self._intent == "preview" and not (
-            settings.profile.mode != "auto"
+            (settings.profile.mode != "auto" and photo_sources)
             or self._inputs.profiles
             or any(
                 source.descriptor.icc_encoding is not None

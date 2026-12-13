@@ -3528,3 +3528,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** Full suite 1006 passed, 18 skipped, 1 timeout (`test_command_panel_runs_saved_projects_and_cleans_cancelled_exports`, a 20 s subprocess limit during a 28-minute run under load; its file passed alone, 3 tests). Built from a clean worktree of the tag (`.tooling/desktop-0.3.0/release`) with `poetry.lock`, CPython 3.13.18: CLI `--version` 0.3.0, title `Untitled — AstroMosaic 0.3.0`, packaged CLI check and desktop check (CPU, OpenGL) passed, catalog in both bundles, no FFmpeg plugin or Tcl/Tk. Packaged guided flow on `pano16-denoise` without ASTAP: 5/5 anchored, export in 46 s.
 - **Not checked:** clean machine (Q-065), the long real-data composition test.
 - **Next:** On the owner's go-ahead push tag `v0.3.0` and publish the GitHub release with the three archives and `SHA256SUMS.txt`; then close Q-071 items 1 and 7.
+
+## 2026-12-13 - Photo defaults: linear sRGB profile and Use Preview Tone
+
+- Owner report: the tests4 preview of `pano16_denoise` was nearly black. Cause: the PixInsight TIFFs hold linear data with an embedded sRGB ICC profile; the Auto profile decoded them again (sky median 0.0006 instead of 0.0077). Older test projects had linear sRGB assigned.
+- New projects (desktop and `project create`) now assign `linear-srgb` (`NEW_PROJECT_PHOTO_SETTINGS`); saved projects and pre-photo manifests keep their profile. A project profile asks for a photo preview only when an RGB UInt16 TIFF is present, so FITS projects keep the linear preview.
+- Photo previews open in Use Preview Tone (the Stretch slider applies); Preserve Tone stays one click away. Guide updated.
+- Checks: targeted desktop, viewport, CLI flow, project and photo tests 125 passed; ruff and mypy clean on changed files.
+- Next: the owner sets tests4 to Assign linear sRGB (saved projects are not changed); then the 0.3.0 publish decision.

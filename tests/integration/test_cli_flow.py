@@ -120,6 +120,8 @@ def test_create_without_grid_sets_auto_frame(tmp_path: Path) -> None:
     project = load_project(project_path)
     assert project.auto_frame_preview is True
     assert [panel.source.path for panel in project.panels] == [p1.resolve(), p2.resolve()]
+    # New projects assume linear data; Auto would decode sRGB-tagged linear TIFFs twice.
+    assert project.photo_settings.profile.mode == "linear-srgb"
 
 
 def test_create_with_partial_grid_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

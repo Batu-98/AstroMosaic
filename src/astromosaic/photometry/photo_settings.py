@@ -103,3 +103,9 @@ class PhotoSettings:
     def __post_init__(self) -> None:
         if self.exposure not in EXPOSURE_LABELS or self.brightness not in BRIGHTNESS_LABELS:
             raise ValueError("Unknown photo exposure or brightness method.")
+
+
+# New projects assume linear data: stacked and denoised exports (PixInsight and others)
+# often embed an sRGB profile on linear samples, and Auto would decode them twice.
+# ``PhotoSettings()`` stays the loader's default for manifests saved before photo settings.
+NEW_PROJECT_PHOTO_SETTINGS = PhotoSettings(PhotoProfile("linear-srgb"))

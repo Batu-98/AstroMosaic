@@ -329,7 +329,9 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
         if app.platformName() == "windows":
             for button in (window.settings_button, window.preview_button, window.start_button):
                 assert button.width() >= button.sizeHint().width()
-        assert window.viewport.tone_box.currentText() == "Preserve Tone"
+        # Photo previews open in Use Preview Tone; this export compares Preserve Tone.
+        assert window.viewport.tone_box.currentText() == "Use Preview Tone"
+        window.viewport.tone_box.setCurrentIndex(1)
         def accept_export(dialog: ExportReview) -> int:
             dialog.destination_edit.setText(str(desktop))
             dialog.accept()

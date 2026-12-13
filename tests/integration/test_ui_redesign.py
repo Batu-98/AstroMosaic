@@ -353,7 +353,9 @@ def test_preview_settings_mirror_viewport_display_controls(
         viewport.set_frame(replace(frame, photo_levels=(0.0, 0.5), preserved_rgba=rgba))
         app.processEvents()
         assert panel.display_tone.isVisibleTo(panel)
-        assert panel.display_tone.currentIndex() == 1
+        assert panel.display_tone.currentIndex() == 0
+        assert panel.stretch_slider.isEnabled()
+        panel.display_tone.setCurrentIndex(1)
         assert not panel.stretch_slider.isEnabled()
         assert panel.display_section.summary_badge.text() == "Preserve"
 
