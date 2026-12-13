@@ -1,20 +1,21 @@
 # AstroMosaic
 
-Free, open-source mosaic software for nightscape and deep-sky astrophotography on Windows. Stitch Milky Way panoramas over a foreground, or deep-sky panels, from calibrated FITS, TIFF and XISF files. The sky is aligned by its stars and the ground by its features, as separate layers, with offline plate solving and a GPU preview.
+Free, open-source mosaic software for nightscape and deep-sky astrophotography on Windows. Stitch Milky Way panoramas over a foreground, or deep-sky panels, from calibrated FITS, TIFF and XISF files. The sky is aligned by its stars against a built-in star catalog, so wide-field panels need no external plate solver, and the ground by its features, as separate layers, with a GPU preview.
 
-**[Download AstroMosaic 0.2.0 for Windows 11 x64](https://github.com/Batu-98/AstroMosaic/releases/latest)** · [User guide](docs/guide.md) · [Report an issue or ask a question](https://github.com/Batu-98/AstroMosaic/issues)
+**[Download AstroMosaic 0.3.0 for Windows 11 x64](https://github.com/Batu-98/AstroMosaic/releases/latest)** · [User guide](docs/guide.md) · [Report an issue or ask a question](https://github.com/Batu-98/AstroMosaic/issues)
 
 ## Install
 
 1. Download `AstroMosaic-<version>-windows-x64.zip` from the [latest release](https://github.com/Batu-98/AstroMosaic/releases/latest) and, optionally, check it against `SHA256SUMS.txt`.
 2. Extract the whole folder and open `AstroMosaic.exe`. A command-line version is in the separate `astromosaic-cli` ZIP.
-3. For plate solving, install [ASTAP](https://sourceforge.net/projects/astap-program/) and a star database separately.
+3. Nothing else is needed for nightscapes: the star catalog comes with the app. Install [ASTAP](https://sourceforge.net/projects/astap-program/) and a star database only for narrow deep-sky fields (panels under about 8° across).
 
 The builds are not code-signed yet. SmartScreen may show "Windows protected your PC": choose **More info › Run anyway**. On Windows 11 with **Smart App Control** turned on, Windows blocks unsigned apps and AstroMosaic does not start. [Details](docs/guide.md#quick-start)
 
 ## What it does
 
 - **Guided flow:** add panels, Align, preview and export, in the desktop or with `astromosaic mosaic <project>`.
+- **Built-in wide-field star catalog:** Gaia DR4 and Hipparcos, 474,790 stars to magnitude G 10, with a four-star pattern index. Panels 8° and wider are placed on the sky in under a second each, with no ASTAP install.
 - **Sky + Ground:** automatic sky masks, star-linked sky and feature-linked ground on one camera model, ground offset and exposure, two-layer composition.
 - **Alignment you can rescue:** manual star or ground control points when an automatic link fails, and lens groups.
 - **Projections:** TAN, ZEA, stereographic, equirectangular, cylindrical, Mercator and Panini, with drag-to-rotate, rulers and guides.
@@ -29,7 +30,7 @@ If AstroMosaic helps with your mosaics, you can support its development with a c
 
 ## License
 
-AstroMosaic is open source under the GNU General Public License version 3 (`GPL-3.0-only`). [Full license](LICENSE)
+AstroMosaic is open source under the GNU General Public License version 3 (`GPL-3.0-only`). [Full license](LICENSE) The bundled star catalog is data under CC BY-NC 3.0 IGO (credit: ESA, Gaia DPAC), see `catalog/LICENSE-DATA.txt`.
 
 ## Run From Source
 
@@ -40,7 +41,7 @@ Windows 11 x64 is the tested platform.
 ## Key Capabilities & Processing Highlights
 
 - **Linear Multi-Format Support:** Ingests and exports monochrome FITS, linear 16-bit and 32-bit mono/RGB TIFF, and uncompressed XISF, preserving float32 intensity values, validity masks, and world coordinate system (WCS) metadata ([FITS and TIFF workflow](docs/adr/0006-dual-fits-and-tiff-workflow.md), [XISF interchange](docs/phase-5a.md)).
-- **Astrometric Plate Solving:** Performs offline blind solving via local ASTAP (`astap_cli.exe`) with automatic database resolution and polynomial distortion (SIP) correction, with fallback to local Gaia DR3 catalogs ([Phase 3.6 results](docs/phase-36-results.md)).
+- **Astrometric Plate Solving:** Wide-field panels are matched first against the built-in catalog's four-star patterns and accepted only above a log-odds threshold against chance matches ([R8 design](docs/superpowers/specs/2026-12-12-r8-wide-field-catalog-design.md)). Narrower panels use offline blind solving via local ASTAP (`astap_cli.exe`) with automatic database resolution and polynomial distortion (SIP) correction, with fallback to local Gaia DR3 catalogs ([Phase 3.6 results](docs/phase-36-results.md)).
 - **Sky + Ground Composition:** Aligns the sky by star links and the ground by feature links on one camera sphere model, with automatic sky masks, a guided flow from import to export, manual control points for panels that do not link and lens groups ([nightscape plan](docs/core_base_update.md), [user guide](docs/guide.md)).
 - **Sky Projections & Band Separation:** Projects sky mosaics onto Tangential (TAN) or Zenithal Equal-Area (ZEA) grids, with relative star flux scaling, background gradient leveling, and band-specific multi-filter extraction ([ZEA workflow](docs/phase-5b.md), [Per-band workflow](docs/phase-5c.md)).
 - **Dual Presentation Surfaces:** Provides an interactive PySide6 graphical interface with GPU (OpenGL) and CPU preview modes, stretch functions, and an embedded Command Panel, alongside a standalone CLI for headless batch execution ([Guide](docs/guide.md)).
@@ -55,7 +56,7 @@ Windows 11 x64 is the tested platform.
 ## Codebase Organization & Directory Layout
 
 - `src/astromosaic/`: Primary Python source package.
-  - `astrometry/`: Local ASTAP integration, Gaia query adapters, and WCS extraction routines.
+  - `astrometry/`: Built-in star catalog and pattern index, local ASTAP integration, Gaia query adapters, and WCS extraction routines.
   - `cli/`: Headless CLI command structure, option parsers, and command dispatchers.
   - `core/`: Fundamental data types, project models, and coordinate definitions.
   - `geometry/`: Astrometric projection models (TAN, ZEA), distortion calculators, and coordinate transforms.
@@ -72,6 +73,7 @@ Windows 11 x64 is the tested platform.
 
 ## Astronomical Reference Data & Solving Engines
 
+- **Built-in Star Catalog:** A separately licensed data component in `catalog/` beside the launchers: Gaia DR4 `gaia_source` to G 10 plus Hipparcos new-reduction bright stars, 12.5 MB, built reproducibly by `tools/build_star_catalog.py` from the ESA Gaia archive; `manifest.json` records the queries, epochs and file hashes. License CC BY-NC 3.0 IGO, credit "ESA, Gaia DPAC"; it is not covered by the GPL.
 - **ASTAP Solving System:** Connects to a locally installed ASTAP executable (`astap_cli.exe`) alongside standard star database files (e.g. D05, D20, D50, or H18/H17). Provides fast offline field identification, optical scale recovery, and SIP distortion verification within configurable time limits.
 - **Gaia DR3 Star Catalogs:** Supports offline Gaia DR3 binary files through the optional `seiza` component for high-precision astrometric reference validation.
 - **Testing & Verification Data:** Synthetic fixtures in `tests/fixtures/` provide analytical ground truth for automated testing, while real observational datasets validate large-scale mosaics and terrain registrations.
