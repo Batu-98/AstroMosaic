@@ -81,7 +81,6 @@ from astromosaic.astrometry.solve import read_solution_diagnostics
 from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.masks import FOREGROUND, SKY, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
-from astromosaic.photometry.photo_settings import NEW_PROJECT_PHOTO_SETTINGS
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
@@ -284,7 +283,7 @@ class ProjectWindow(QMainWindow):
         app_version = version("astromosaic")
         beta_label = " (Beta)" if re.match(r"(?:\d+!)?[\d.]+b\d+", app_version) else ""
         self._app_title = f"AstroMosaic {app_version}{beta_label}"
-        self._history = EditHistory(MosaicProject(auto_frame_preview=True, photo_settings=NEW_PROJECT_PHOTO_SETTINGS))
+        self._history = EditHistory(MosaicProject(auto_frame_preview=True))
         self._export_folder: Path | None = None
         self._last_export_path: Path | None = None
         self.active_mask_editor: MaskEditorView | None = None
@@ -1858,7 +1857,7 @@ class ProjectWindow(QMainWindow):
 
     def _new_project(self) -> None:
         self.navigation.setCurrentRow(_PANELS)
-        self._set_project(MosaicProject(auto_frame_preview=True, photo_settings=NEW_PROJECT_PHOTO_SETTINGS), None)
+        self._set_project(MosaicProject(auto_frame_preview=True), None)
         self._report_operation("New project.")
 
     def _open(self) -> None:
@@ -4361,7 +4360,7 @@ class ProjectWindow(QMainWindow):
                     app.focusChanged.disconnect(self._remember_workspace_focus)
             self._save_workspace()
             self.viewport.release_opengl()
-            self._set_project(MosaicProject(auto_frame_preview=True, photo_settings=NEW_PROJECT_PHOTO_SETTINGS), None)
+            self._set_project(MosaicProject(auto_frame_preview=True), None)
             event.accept()
         else:
             event.ignore()

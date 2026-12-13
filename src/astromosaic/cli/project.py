@@ -402,7 +402,6 @@ def _label_mask(path: Path, panel: Path, budget: int, context: JobContext) -> So
 def _create(arguments: Namespace, context: JobContext) -> int:
     from astromosaic.astrometry.solve import load_solution
     from astromosaic.core.masks import FOREGROUND
-    from astromosaic.photometry.photo_settings import NEW_PROJECT_PHOTO_SETTINGS
     from astromosaic.storage.project import (
         FileReference,
         MosaicProject,
@@ -460,7 +459,6 @@ def _create(arguments: Namespace, context: JobContext) -> int:
         arguments.assume_surface_brightness,
         refinement,
         auto_frame_preview=auto_frame,
-        photo_settings=NEW_PROJECT_PHOTO_SETTINGS,
         workflow=arguments.mode,
     )
     save_project(arguments.output, project, context=context)

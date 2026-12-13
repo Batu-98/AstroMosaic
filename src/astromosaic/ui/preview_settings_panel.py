@@ -223,7 +223,7 @@ class PreviewSettingsPanel(QFrame):
             "Preserve Tone keeps linear balance; Use Preview Tone applies the Stretch curve."
         )
         self.display_tone.addItems(["Use Preview Tone", "Preserve Tone"])
-        self.display_tone.setCurrentIndex(0)
+        self.display_tone.setCurrentIndex(1)
         display_form.addRow("Tone", self.display_tone)
 
         self.display_scale = QComboBox(self.display_section.body)
