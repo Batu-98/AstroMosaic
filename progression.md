@@ -3558,3 +3558,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Checks: RTX 4070 reports 11.99 GiB, budget 10.79 GiB. GPU mosaic, layer scene, analytic shader, GPU settings, sky viewport and Sky + Ground tests on the native GPU: 112 passed; ruff and mypy clean on the changed files. Not checked in the packaged app.
 - Risk: at 90 % a large project can hold most of the card's memory while open; the driver then pages other applications' memory. Lower the setting if other GPU programs slow down.
 - Next: the 0.3.0 release decision (main is ahead of the local `v0.3.0` tag).
+
+## 2026-12-14 - Release 0.3.0 published
+
+- The local `v0.3.0` tag was moved to `6944bde` (dark photo tone, Mercator grid for horizon panoramas, GPU memory setting) before any push; the earlier local builds were never published. Pushed `main` and the annotated tag; published [AstroMosaic 0.3.0](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.3.0) as Latest with the desktop, CLI and source ZIPs and `SHA256SUMS.txt`.
+- Build: clean worktree of `v0.3.0`, `poetry.lock`, CPython 3.13.18, catalog `dr4-g10-1`. Launchers: `AstroMosaic.exe` C6042902CDF6B08BEF8637374CD02006EF3F22C776CDCB468B7C8CEF30209FC8, `astromosaic-cli.exe` 87BE240F97DB8C55C4B6D9874C2988A049CD35D1EB09B1FAD099DB3318B9486E.
+- Checks: `poetry check --lock`; CLI `--version` 0.3.0; window title `AstroMosaic 0.3.0`; packaged CLI check and desktop check on CPU and OpenGL (RTX 4070, budget 10.8 GiB) passed; packaged `mosaic` on `pano16-denoise` anchored 5/5 and exported in 37 s (warm cache); downloaded release assets match `SHA256SUMS.txt`. Not checked: clean machine (Q-065), full suite after `f67e985`.
+- Q-071 items 1 and 7 closed.
+- Next: Q-071 items 2-4 and 6.
