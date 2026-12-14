@@ -186,10 +186,15 @@ def run_flow(
             ground = None
             ground_error = str(error)
     if solution is not None:
-        project = replace(
+        from astromosaic.storage.project import with_panorama_grid
+
+        project = with_panorama_grid(
             project,
-            alignment=solution,
-            ground_solution=ground.solution if ground is not None else None,
+            replace(
+                project,
+                alignment=solution,
+                ground_solution=ground.solution if ground is not None else None,
+            ),
         )
     align_message = f"Align: {align_result.summary()}"
     lines.append(align_message)

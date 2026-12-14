@@ -86,6 +86,44 @@ def _unit(vector: FloatArray) -> FloatArray | None:
     return vector / norm if norm > 1e-12 else None
 
 
+def pan_axis(cameras: Sequence[FloatArray]) -> FloatArray | None:
+    """The unit axis the cameras were panned about, unsigned, or None when they do not spread.
+
+    On a panoramic head the detector rows or columns stay perpendicular to the pan axis.
+    """
+    if len(cameras) < 2:
+        return None
+    matrices = np.asarray(cameras, dtype=np.float64)
+    best: tuple[float, FloatArray] | None = None
+    for axes in (matrices[:, :, 0], matrices[:, :, 1]):
+        # Axes perpendicular to the pan axis spread in a plane around it; nearly parallel
+        # axes (the ones along the pan axis) are also flat but barely spread, so the set
+        # with the wider spread decides.
+        values, vectors = np.linalg.eigh(axes.T @ axes)
+        if values[1] < _MIN_SPREAD * len(axes) or values[0] > 1e-3 * values[1]:
+            continue
+        spread = float(values[1])
+        if best is None or spread > best[0]:
+            best = (spread, vectors[:, 0])
+    if best is None:
+        return None
+    return np.asarray(best[1] / np.linalg.norm(best[1]), dtype=np.float64)
+
+
+def pans_horizon(cameras: Sequence[FloatArray]) -> bool:
+    """Whether the cameras were panned about their images' vertical, along a horizon row.
+
+    A tilt about the images' horizontal (a vertical panorama) returns False: a cylindrical
+    grid on that axis would lay it on its side.
+    """
+    axis = pan_axis(cameras)
+    if axis is None:
+        return False
+    image_down = np.sum([np.asarray(camera)[:, 1] for camera in cameras], axis=0)
+    norm = float(np.linalg.norm(image_down))
+    return norm > 0 and abs(float(axis @ image_down)) >= np.cos(np.radians(45.0)) * norm
+
+
 def level_frame(cameras: Sequence[FloatArray]) -> FloatArray:
     """The level frame of the sky cameras: columns right, down and forward in the sky frame.
 
@@ -97,25 +135,14 @@ def level_frame(cameras: Sequence[FloatArray]) -> FloatArray:
     if not cameras:
         return np.eye(3)
     matrices = np.asarray(cameras, dtype=np.float64)
-    views, x_axes, y_axes = matrices[:, :, 2], matrices[:, :, 0], matrices[:, :, 1]
+    views, y_axes = matrices[:, :, 2], matrices[:, :, 1]
     image_down = _unit(y_axes.sum(axis=0))
     forward = _unit(views.sum(axis=0))
     if image_down is None or forward is None:
         return np.eye(3)
     down = image_down
-    best: tuple[float, FloatArray] | None = None
-    for axes in (x_axes, y_axes):
-        # Axes perpendicular to the pan axis spread in a plane around it; nearly parallel
-        # axes (the ones along the pan axis) are also flat but barely spread, so the set
-        # with the wider spread decides.
-        values, vectors = np.linalg.eigh(axes.T @ axes)
-        if values[1] < _MIN_SPREAD * len(axes) or values[0] > 1e-3 * values[1]:
-            continue
-        spread = float(values[1])
-        if best is None or spread > best[0]:
-            best = (spread, vectors[:, 0])
-    if best is not None:
-        axis = best[1] / np.linalg.norm(best[1])
+    axis = pan_axis(cameras)
+    if axis is not None:
         down = axis if float(axis @ image_down) >= 0 else -axis
     level = _unit(forward - float(forward @ down) * down)
     if level is None:

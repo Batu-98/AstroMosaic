@@ -3543,3 +3543,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Archives in `dist/release-0.3.0/` with `SHA256SUMS.txt` and `notes.md`: source `99751723...`, desktop `38de3c54...` (152 MB), CLI `c7d3b156...` (121 MB).
 - Not checked: the tone change exercised in the packaged desktop by hand, a clean machine (Q-065), the long real-data composition test.
 - Next: the owner's go-ahead to push main and `v0.3.0` and publish the GitHub release; then close Q-071 items 1 and 7.
+
+## 2026-12-14 - Horizon panoramas open in Mercator after Align
+
+- Owner report: after Align a `pano16-denoise` preview drew a C-shaped arc. Cause: the default TAN grid is framed north up, so a row panned at one altitude (a small circle around the zenith) projects as an arc; the cylindrical grids already level to the pan axis.
+- `with_panorama_grid` (storage/project.py) switches an auto-framed TAN grid to MER on the first Align (no current alignment before, no projection lock) when `pans_horizon` (ground_offset.py) finds a pan about the images' vertical. A tilt about the image rows (a vertical panorama) keeps TAN. Desktop Align, `align --save` and the guided flow use it; `pan_axis` was extracted from `level_frame`.
+- Checks (source, built-in catalog): `pano16-denoise` and Milky Way Tree open in MER as a level horizon band; Dead Tree (vertical) keeps TAN; a second Align keeps the grid. Ground offset, GPU layer scene, CLI flow, project, Sky + Ground and desktop project tests: 125 passed; ruff and mypy clean on changed files.
+- Owner question on the GPU texture budget: half the reported dedicated VRAM, at most 4 GiB (1 GiB when unknown), per the nightscape plan; finer pages are evicted LRU and views fall back to coarser levels. No change.
+- Next: the release decision for 0.3.0 now that main has changes after the local `v0.3.0` tag.

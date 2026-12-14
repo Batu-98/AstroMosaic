@@ -194,15 +194,18 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
         else:
             report["ground"] = ground.report
     if arguments.save and solution is not None:
-        from astromosaic.storage.project import save_project
+        from astromosaic.storage.project import save_project, with_panorama_grid
 
         # A cancellation-guarded publish needs a new path, so check before replacing.
         job.check_cancelled()
         # A ground solution made for an older sky alignment must not stay beside the new one.
-        saved = replace(
+        saved = with_panorama_grid(
             project,
-            alignment=solution,
-            ground_solution=ground.solution if ground is not None else None,
+            replace(
+                project,
+                alignment=solution,
+                ground_solution=ground.solution if ground is not None else None,
+            ),
         )
         save_project(arguments.path, saved, replace_existing=True)
         report["saved"] = {

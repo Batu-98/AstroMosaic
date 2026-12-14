@@ -105,6 +105,7 @@ from astromosaic.storage.project import (
     ProjectPanel,
     load_project,
     save_project,
+    with_panorama_grid,
 )
 from astromosaic.ui.appearance import ResponsiveRow, add_theme_menu, theme_tokens
 from astromosaic.ui.command_panel import CommandPanel
@@ -2869,6 +2870,9 @@ class ProjectWindow(QMainWindow):
             summary += f" Ground: placed {placed} of {total} panel(s)."
         elif job.ground_error is not None:
             summary += f" Ground not aligned: {job.ground_error}"
+        aligned = with_panorama_grid(self.project, aligned)
+        if aligned.render.projection != self.project.render.projection:
+            summary += " Panned panels: the grid uses Mercator (MER) to keep the horizon level."
         self._commit_project(aligned, "Align Sky Panels")
         self._refresh(self.panels.currentIndex().row())
         self._advance_workflow()

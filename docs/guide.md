@@ -31,7 +31,7 @@ poetry run python -m astromosaic.ui
 #### Nightscape flow in five actions
 
 1. **Add Panels** (or drop the files on the window). AstroMosaic checks each panel for ground, switches to **Sky + Ground** when it finds some, estimates the sky masks and plate solves the sky panels whose focal length and pixel size are known. With the built-in star catalog, sky panels 8° and wider skip that solve and are placed on the sky at Align from their star patterns. If optics, or the ASTAP setup for narrower panels, are missing, one dialog asks for them per camera.
-2. **Align** (highlighted when it is the next step). It links the sky panels by their stars and the ground panels by shared features, then opens **Preview** on the **Composition** layer.
+2. **Align** (highlighted when it is the next step). It links the sky panels by their stars and the ground panels by shared features, then opens **Preview** on the **Composition** layer. When the first Align finds panels panned along a horizon row, the grid switches from TAN to **MER** so the horizon stays level; a vertical panorama keeps TAN, and a projection you choose afterwards is kept.
 3. Adjust the look in the preview side panel: projection, exposure and brightness, and the ground offset and EV. The preview refreshes by itself.
 4. **Export**, then **Export** in the dialog after choosing the format and path.
 

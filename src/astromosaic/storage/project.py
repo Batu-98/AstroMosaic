@@ -25,6 +25,7 @@ from astromosaic.alignment.ground_offset import (
     apply_offset,
     ev_gain,
     level_frame,
+    pans_horizon,
 )
 from astromosaic.alignment.ground_placement import (
     GroundLayerPlacement,
@@ -751,6 +752,30 @@ class _GroundRender:
     left_out: tuple[int, ...]  # placed panels of other sky frames, as project indices
     focal_px: float
     project_indices: tuple[int, ...]  # project index of each ground panel, in input order
+
+
+def with_panorama_grid(previous: MosaicProject, aligned: MosaicProject) -> MosaicProject:
+    """``aligned`` with a Mercator grid when its first Align finds panned sky panels.
+
+    A TAN grid stays north up, so a row panned at one altitude draws an arc; Mercator puts
+    the horizon on its equator. Only the default TAN of an auto-framed project changes, and
+    only when ``previous`` had no current alignment, so a TAN chosen afterwards is kept.
+    """
+    if (
+        previous.current_alignment() is not None
+        or aligned.render.projection != "TAN"
+        or not aligned.auto_frame_preview
+        or "projection" in aligned.frame_locks
+    ):
+        return aligned
+    alignment = aligned.current_alignment()
+    frame = alignment.largest_frame(aligned.sky_indices()) if alignment is not None else None
+    if alignment is None or frame is None:
+        return aligned
+    cameras = [camera.matrix for camera in alignment.render_cameras(frame).values()]
+    if not pans_horizon(cameras):
+        return aligned
+    return replace(aligned, render=replace(aligned.render, projection="MER"))
 
 
 def ground_level_frame(project: MosaicProject) -> FloatArray | None:

@@ -10,6 +10,8 @@ from astromosaic.alignment.ground_offset import (
     ev_gain,
     level_frame,
     offset_matrix,
+    pan_axis,
+    pans_horizon,
 )
 from astromosaic.alignment.ground_placement import GroundLayerPlacement
 
@@ -156,3 +158,13 @@ def test_exposure_beyond_the_limit_is_refused(ev: float) -> None:
 
 def test_exposure_at_the_limit_is_kept() -> None:
     assert GroundOffset(ev=16.0).ev == 16.0 and GroundOffset(ev=-16.0).ev == -16.0
+
+
+def test_pans_horizon_tells_a_horizon_row_from_a_vertical_panorama() -> None:
+    tilt = Rotation.from_euler("x", 25.0, degrees=True).as_matrix()
+    row = [tilt @ Rotation.from_euler("y", yaw, degrees=True).as_matrix() for yaw in (-40, 0, 40)]
+    column = [Rotation.from_euler("x", pitch, degrees=True).as_matrix() for pitch in (-30, 0, 30)]
+    np.testing.assert_allclose(abs(pan_axis(row) @ tilt[:, 1]), 1.0, atol=1e-9)
+    assert pans_horizon(row)
+    assert not pans_horizon(column)  # a tilt about the image rows lies on its side in MER
+    assert pan_axis(row[:1]) is None and not pans_horizon(row[:1])
