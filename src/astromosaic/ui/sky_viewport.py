@@ -79,7 +79,7 @@ from astromosaic.pipeline.rulers import (
 )
 from astromosaic.pipeline.sky_drag import DragMode, SkyDrag, pose_text
 from astromosaic.ui.appearance import ResponsiveRow
-from astromosaic.ui.gpu_mosaic import GpuResources
+from astromosaic.ui.gpu_mosaic import DEFAULT_VRAM_SHARE, GpuResources
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
 from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
@@ -209,6 +209,7 @@ class SkyViewport(QWidget):
         super().__init__()
         self._use_gpu = use_gpu and QApplication.platformName() not in {"minimal", "offscreen"}
         self._gl: OpenGLPreview | None = None
+        self._vram_share = DEFAULT_VRAM_SHARE
         self._frame: DisplayFrame | None = None
         self._layer_view: LayerView = "composite"  # shown by a layered GPU scene
         self._highlight_common = False
@@ -1162,6 +1163,12 @@ class SkyViewport(QWidget):
         if frame is not None and frame.gpu_scene is not None and self._ground_drag is None:
             self._show_ground(self._ground_offset)
 
+    def set_vram_share(self, vram_share: float) -> None:
+        """Set the share of video memory the GPU preview textures may hold."""
+        self._vram_share = vram_share
+        if self._gl is not None:
+            self._gl.set_vram_share(vram_share)
+
     def set_gpu_enabled(self, enabled: bool) -> None:
         self._use_gpu = enabled and QApplication.platformName() not in {"minimal", "offscreen"}
         if not self._use_gpu:
@@ -1174,6 +1181,7 @@ class SkyViewport(QWidget):
         if frame is not None and self._use_gpu and self._gl is None:
             gl = self._gl = OpenGLPreview(self.image_rect, self._paint_gl_overlay)
             gl.set_layer_view(self._layer_view)
+            gl.set_vram_share(self._vram_share)
             gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
             gl.scene_lost.connect(
                 self.layered_scene_lost.emit, Qt.ConnectionType.QueuedConnection

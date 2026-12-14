@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -121,6 +122,7 @@ from astromosaic.ui.export_review import (
     OutputFormat,
     alpha_path,
 )
+from astromosaic.ui.gpu_mosaic import DEFAULT_VRAM_SHARE, VRAM_SHARE_RANGE
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.layer_view import LayerViewBar
 from astromosaic.ui.mask_editor import MaskEditorView
@@ -176,6 +178,7 @@ from astromosaic.ui.workspace_settings import (
 
 _PROJECT_FILTER = "AstroMosaic project (*.astromosaic)"
 _GPU_ACCELERATION_SETTING = "preview/gpuAcceleration"
+_VRAM_SHARE_SETTING = "preview/vramPercent"
 _PROJECTION_KEEPS_GRID_SETTING = "preview/projectionKeepsGrid"
 _PREVIEW_SETTINGS_PANEL_SETTING = "view/previewSettingsPanel"
 _PANEL_INSPECTOR_SETTING = "view/panelInspector"
@@ -487,6 +490,7 @@ class ProjectWindow(QMainWindow):
         layout.addWidget(self.pages, 1)
 
         self.viewport = SkyViewport(use_gpu=self._use_gpu_preview)
+        self.viewport.set_vram_share(self._vram_percent_preference() / 100)
         self.viewport.resolution_box.currentIndexChanged.connect(self._resolution_changed)
         self.viewport.view_changed.connect(self._view_changed)
         self.viewport.crop_changed.connect(self._show_crop_bounds)
@@ -2726,6 +2730,12 @@ class ProjectWindow(QMainWindow):
     def _gpu_acceleration_preference(self) -> bool:
         return bool(self._preferences.value(_GPU_ACCELERATION_SETTING, True, type=bool))
 
+    def _vram_percent_preference(self) -> int:
+        low, high = (round(share * 100) for share in VRAM_SHARE_RANGE)
+        default = round(DEFAULT_VRAM_SHARE * 100)
+        percent = cast(int, self._preferences.value(_VRAM_SHARE_SETTING, default, type=int))
+        return min(max(percent, low), high)
+
     def _gpu_settings(self) -> None:
         dialog = QDialog(self)
         dialog.setWindowTitle("GPU Acceleration")
@@ -2745,6 +2755,19 @@ class ProjectWindow(QMainWindow):
         help_text.setProperty("muted", True)
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
+        memory_row = QHBoxLayout()
+        memory_row.addWidget(QLabel("Video memory for preview textures"))
+        memory = QSpinBox()
+        memory.setRange(*(round(share * 100) for share in VRAM_SHARE_RANGE))
+        memory.setSuffix(" %")
+        memory.setValue(self._vram_percent_preference())
+        memory.setToolTip(
+            "Share of the graphics card's dedicated memory the preview may fill with image "
+            "pages. Past it, the least recently shown pages are released and the view draws "
+            "from coarser levels. Used when the driver reports its memory, else 1 GiB."
+        )
+        memory_row.addWidget(memory)
+        layout.addLayout(memory_row)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -2755,7 +2778,11 @@ class ProjectWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         try:
-            if dialog.exec() == QDialog.DialogCode.Accepted and self._allow_gpu_preview:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            if accepted and memory.value() != self._vram_percent_preference():
+                self._preferences.setValue(_VRAM_SHARE_SETTING, memory.value())
+                self.viewport.set_vram_share(memory.value() / 100)
+            if accepted and self._allow_gpu_preview:
                 requested = enabled.isChecked()
                 if requested != self._use_gpu_preview:
                     self._preferences.setValue(_GPU_ACCELERATION_SETTING, requested)

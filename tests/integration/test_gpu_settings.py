@@ -71,6 +71,40 @@ def test_gpu_preference_defaults_on_and_persists(tmp_path: Path, monkeypatch: py
             app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def test_vram_share_defaults_to_90_percent_and_persists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtCore import QEvent, QSettings
+    from PySide6.QtWidgets import QDialog, QSpinBox
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    filename = str(tmp_path / "settings.ini")
+    for before, after, accept in ((90, 60, False), (90, 60, True), (60, 95, True), (95, 95, True)):
+        settings = QSettings(filename, QSettings.Format.IniFormat)
+        window = ProjectWindow(use_gpu=False, preferences=settings)
+        try:
+            assert window.viewport._vram_share == before / 100
+
+            def choose(dialog: QDialog, shown: int = before, value: int = after, ok: bool = accept) -> int:
+                spin = dialog.findChild(QSpinBox)
+                assert spin is not None and spin.value() == shown
+                assert (spin.minimum(), spin.maximum()) == (10, 95)
+                spin.setValue(value)
+                return int(QDialog.DialogCode.Accepted if ok else QDialog.DialogCode.Rejected)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(QDialog, "exec", choose)
+                window.gpu_settings_action.trigger()
+            assert window.viewport._vram_share == (after if accept else before) / 100
+            settings.sync()
+        finally:
+            window.close()
+            window.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def test_gpu_preference_switches_preview_and_falls_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -129,7 +163,7 @@ def test_gpu_preference_switches_preview_and_falls_back(
 
             monkeypatch.setattr(QOpenGLContext, "create", lambda _context: False)
             monkeypatch.setattr(OpenGLPreview, "_upload", fail_upload)
-            def fail_compositor(*_args: object) -> None:
+            def fail_compositor(*_args: object, **_kwargs: object) -> None:
                 raise GpuMosaicUnavailable("Test unavailable GPU mosaic.")
 
             # Scientific previews also carry a GPU scene; its compositor fails the same way.

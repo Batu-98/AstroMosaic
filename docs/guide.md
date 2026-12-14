@@ -49,7 +49,7 @@ For a sky preview, use **Add Panels** and **Plate Solve** in **Panels**, then sw
 
 Enter decimal values in desktop settings and panel cells using your system decimal separator, such as `1,5` in Turkish or `1.5` in English. Leave out digit grouping separators. The desktop crop field still uses commas between its four integer coordinates. CLI arguments and project files use a decimal point.
 
-**Settings → GPU Acceleration** lets you switch preview acceleration on or off. It starts on and remembers your choice. AstroMosaic uses CPU sampling automatically when hardware OpenGL compute is unavailable. [Preview settings](phase-3c.md#desktop-workflow)
+**Settings → GPU Acceleration** lets you switch preview acceleration on or off. It starts on and remembers your choice. The same dialog sets how much of the graphics card's dedicated memory the preview may fill with image pages: 90 % by default, from 10 % to 95 %. When the pages reach this limit, the least recently shown ones are released and the view draws from coarser levels; exports are not affected. If the driver does not report its memory, the limit is 1 GiB. AstroMosaic uses CPU sampling automatically when hardware OpenGL compute is unavailable. [Preview settings](phase-3c.md#desktop-workflow)
 
 Use **Resolution Scale** in the preview toolbar to choose **25%**, **50%**, **75%**, or **100%** of the normal overview resolution. The default is **50%**. [Preview geometry](phase-3c.md#geometry-and-display)
 

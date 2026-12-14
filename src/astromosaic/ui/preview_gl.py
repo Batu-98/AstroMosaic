@@ -30,6 +30,7 @@ from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
 from astromosaic.ui.gpu_mosaic import (
+    DEFAULT_VRAM_SHARE,
     GpuMosaicCompositor,
     GpuMosaicUnavailable,
     GpuResources,
@@ -176,6 +177,7 @@ class OpenGLPreview(QOpenGLWidget):
         self.frame_seconds: deque[float] = deque(maxlen=_FRAME_HISTORY)
         self.measure_frames = False  # finish each frame so the timings include GPU work
         self._resources: GpuResources | None = None
+        self._vram_share = DEFAULT_VRAM_SHARE
 
     @property
     def scene_active(self) -> bool:
@@ -232,6 +234,19 @@ class OpenGLPreview(QOpenGLWidget):
             else (scene, np.asarray(matrix, dtype=np.float64), float(gain))
         )
         self.update()
+
+    def set_vram_share(self, vram_share: float) -> None:
+        """Set the share of video memory the mosaic textures may hold."""
+        self._vram_share = vram_share
+        compositor = self._compositor
+        if compositor is not None and self.context() is not None:
+            self.makeCurrent()
+            try:
+                compositor.set_vram_share(vram_share)
+            finally:
+                self.doneCurrent()
+            self._note_resources(compositor)
+            self.update()
 
     def set_layer_view(self, view: LayerView) -> None:
         """Draw ``view`` of a layered scene from the next paint, without a new upload."""
@@ -391,7 +406,7 @@ class OpenGLPreview(QOpenGLWidget):
             return None
         try:
             if self._compositor is None:
-                self._compositor = GpuMosaicCompositor(self.context())
+                self._compositor = GpuMosaicCompositor(self.context(), vram_share=self._vram_share)
                 resolve = self._resolve = QOpenGLShaderProgram()
                 shader = QOpenGLShader.ShaderTypeBit
                 if not (

@@ -3551,3 +3551,10 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Checks (source, built-in catalog): `pano16-denoise` and Milky Way Tree open in MER as a level horizon band; Dead Tree (vertical) keeps TAN; a second Align keeps the grid. Ground offset, GPU layer scene, CLI flow, project, Sky + Ground and desktop project tests: 125 passed; ruff and mypy clean on changed files.
 - Owner question on the GPU texture budget: half the reported dedicated VRAM, at most 4 GiB (1 GiB when unknown), per the nightscape plan; finer pages are evicted LRU and views fall back to coarser levels. No change.
 - Next: the release decision for 0.3.0 now that main has changes after the local `v0.3.0` tag.
+
+## 2026-12-14 - GPU texture budget is 90 % of video memory and a setting
+
+- Owner request: raise the GPU preview texture budget to 90 % and make it a setting. `GpuMosaicCompositor` now takes `vram_share` (default 0.9, clamped to 10-95 %) of the reported dedicated memory, with no 4 GiB cap; 1 GiB stays the fallback when the driver reports none. Settings -> GPU Acceleration has a "Video memory for preview textures" percentage saved as `preview/vramPercent`; a lower value releases pages at once.
+- Checks: RTX 4070 reports 11.99 GiB, budget 10.79 GiB. GPU mosaic, layer scene, analytic shader, GPU settings, sky viewport and Sky + Ground tests on the native GPU: 112 passed; ruff and mypy clean on the changed files. Not checked in the packaged app.
+- Risk: at 90 % a large project can hold most of the card's memory while open; the driver then pages other applications' memory. Lower the setting if other GPU programs slow down.
+- Next: the 0.3.0 release decision (main is ahead of the local `v0.3.0` tag).

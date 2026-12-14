@@ -353,8 +353,9 @@ class GpuMosaicUnavailable(RuntimeError):
 
 
 PAGE_SIZE = 2048  # level pixels per page side
-DEFAULT_TEXTURE_BUDGET = 1024**3
-MAX_TEXTURE_BUDGET = 4 * 1024**3
+DEFAULT_TEXTURE_BUDGET = 1024**3  # when the driver does not report its video memory
+DEFAULT_VRAM_SHARE = 0.9  # share of the dedicated video memory the textures may hold
+VRAM_SHARE_RANGE = (0.1, 0.95)
 UPLOAD_SECONDS = 0.008  # page upload time per accumulate call after the first page
 LOADER_THREADS = 2
 MAX_PENDING_PAGES = 8
@@ -564,6 +565,7 @@ class GpuMosaicCompositor:
         *,
         page_size: int = PAGE_SIZE,
         texture_budget: int | None = None,
+        vram_share: float = DEFAULT_VRAM_SHARE,
     ) -> None:
         if context.format().version() < (3, 3):
             raise GpuMosaicUnavailable("The GPU mosaic viewer needs OpenGL 3.3.")
@@ -574,8 +576,9 @@ class GpuMosaicCompositor:
             raise GpuMosaicUnavailable(f"Software OpenGL renderer: {self.renderer}.")
         self.max_texture_size = int(cast(int, self._gl.glGetIntegerv(_GL_MAX_TEXTURE_SIZE)))
         self.page_size = min(page_size, self.max_texture_size - 1)
+        self.video_memory = self._video_memory()
         self.texture_budget = (
-            texture_budget if texture_budget is not None else self._default_budget()
+            texture_budget if texture_budget is not None else self.budget_for(vram_share)
         )
         program = self._program = QOpenGLShaderProgram()
         shader = QOpenGLShader.ShaderTypeBit
@@ -610,8 +613,8 @@ class GpuMosaicCompositor:
         self.page_uploads = 0
         self._loader: ThreadPoolExecutor | None = None
 
-    def _default_budget(self) -> int:
-        """Half the dedicated video memory, at most 4 GiB, or 1 GiB when unknown."""
+    def _video_memory(self) -> int | None:
+        """Dedicated video memory in bytes (free texture memory on AMD), or None if unknown."""
         gl = self._gl
         for name in (_GL_DEDICATED_VIDMEM_NVX, _GL_TEXTURE_FREE_MEMORY_ATI):
             try:
@@ -620,9 +623,22 @@ class GpuMosaicCompositor:
                 continue
             kib = value[0] if isinstance(value, list | tuple) else value
             if gl.glGetError() == 0 and isinstance(kib, int) and kib > 0:
-                return min(MAX_TEXTURE_BUDGET, kib * 1024 // 2)
+                return kib * 1024
         gl.glGetError()
-        return DEFAULT_TEXTURE_BUDGET
+        return None
+
+    def budget_for(self, vram_share: float) -> int:
+        """The texture budget for a share of the video memory, or 1 GiB when it is unknown."""
+        if self.video_memory is None:
+            return DEFAULT_TEXTURE_BUDGET
+        low, high = VRAM_SHARE_RANGE
+        return int(self.video_memory * min(max(vram_share, low), high))
+
+    def set_vram_share(self, vram_share: float) -> None:
+        """Change the budget; pages over a lower budget are released now. Needs the context."""
+        self.texture_budget = self.budget_for(vram_share)
+        self._frames += 1  # between frames, so every page may be released
+        self._make_room(0)
 
     surface: QOffscreenSurface | None = None  # set by `offscreen_compositor`
 

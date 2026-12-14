@@ -425,7 +425,7 @@ def test_desktop_viewport_composites_the_scene_and_falls_back(
         assert view.texture_bytes == 0 and view.gpu_resources is None
 
         # A compositor failure keeps the CPU frame on OpenGL.
-        def unavailable(*args: object) -> None:
+        def unavailable(*args: object, **kwargs: object) -> None:
             raise GpuMosaicUnavailable("forced failure")
 
         monkeypatch.setattr(preview_gl, "GpuMosaicCompositor", unavailable)
@@ -613,10 +613,39 @@ def test_texture_budget_keeps_the_base_level_and_releases_pages(
         tight.release()
 
 
-def test_default_budget_follows_dedicated_video_memory(compositor: GpuMosaicCompositor) -> None:
-    from astromosaic.ui.gpu_mosaic import DEFAULT_TEXTURE_BUDGET, MAX_TEXTURE_BUDGET
+def test_default_budget_is_90_percent_of_dedicated_video_memory(
+    compositor: GpuMosaicCompositor,
+) -> None:
+    from astromosaic.ui.gpu_mosaic import DEFAULT_TEXTURE_BUDGET
 
-    assert compositor.texture_budget in range(DEFAULT_TEXTURE_BUDGET // 2, MAX_TEXTURE_BUDGET + 1)
+    memory = compositor.video_memory
+    if memory is None:
+        assert compositor.texture_budget == DEFAULT_TEXTURE_BUDGET
+        assert compositor.budget_for(0.5) == DEFAULT_TEXTURE_BUDGET
+    else:
+        assert compositor.texture_budget == int(memory * 0.9)
+        assert compositor.budget_for(0.5) == int(memory * 0.5)
+        assert compositor.budget_for(2.0) == int(memory * 0.95)  # clamped to the range
+        assert compositor.budget_for(0.0) == int(memory * 0.1)
+
+
+def test_lower_vram_share_releases_pages_now(compositor: GpuMosaicCompositor) -> None:
+    _, region, _, paged, _ = _paged_scene(4)
+    size = (region.width, region.height)
+    compositor.make_current()
+    pages = GpuMosaicCompositor(compositor.context, page_size=64, texture_budget=1 << 40)
+    try:
+        pages.set_panels(paged)
+        resident = pages.texture_bytes
+        for _ in range(20):
+            pages.render(size, (0.0, 0.0), refine=True)
+        assert pages.page_count > 0
+        pages.video_memory = 10 * resident  # a known memory size for the share
+        pages.set_vram_share(0.1)
+        assert pages.texture_budget == resident
+        assert pages.page_count == 0 and pages.texture_bytes == resident
+    finally:
+        pages.release()
 
 
 def test_detail_grids_make_close_views_exact(compositor: GpuMosaicCompositor) -> None:
