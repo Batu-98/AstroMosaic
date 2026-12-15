@@ -174,8 +174,10 @@ def settings_from_json(value: object) -> EnhancementSettings:
             raise ValueError("Expected the NoiseXTerminator settings object.")
         color = nxt["denoise_color"]
         iterations = nxt["iterations"]
-        if isinstance(iterations, bool) or not isinstance(iterations, int) or not (
-            1 <= iterations <= 5
+        if (
+            isinstance(iterations, bool)
+            or not isinstance(iterations, int)
+            or not (1 <= iterations <= 5)
         ):
             raise ValueError("The NoiseXTerminator iterations must be a whole number from 1 to 5.")
         nxt = NxtSettings(
@@ -212,8 +214,10 @@ class EnhancementTools:
             raise ValueError("Invalid RC Astro tool versions.")
         pairs = []
         for product, ml in models.items():
-            if product not in ("bxt", "nxt") or isinstance(ml, bool) or not isinstance(
-                ml, int | float
+            if (
+                product not in ("bxt", "nxt")
+                or isinstance(ml, bool)
+                or not isinstance(ml, int | float)
             ):
                 raise ValueError("Invalid RC Astro model version.")
             pairs.append((product, float(ml)))

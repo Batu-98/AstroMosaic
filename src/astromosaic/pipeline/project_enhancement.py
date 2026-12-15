@@ -126,9 +126,7 @@ def open_raw(panel: ProjectPanel, max_tile_bytes: int) -> AbstractContextManager
     return open_panel(panel.source.path, max_tile_bytes=max_tile_bytes, sky_mask=supplied)
 
 
-def plan_panel(
-    project: MosaicProject, index: int, source: PanelSource
-) -> PanelEnhancement | None:
+def plan_panel(project: MosaicProject, index: int, source: PanelSource) -> PanelEnhancement | None:
     """The panel's enhancement, or ``None`` when it is off, excluded or no product applies.
 
     ``source`` is the panel's raw reader (``open_raw``).

@@ -336,9 +336,7 @@ def test_resolve_enhancements_missing_behavior(
     assert p1.name in str(exc_info.value)
 
     with caplog.at_level(logging.WARNING):
-        found = resolve_enhancements(
-            project, [0], DEFAULT_JOB_CONTEXT, required=False, cache=cache
-        )
+        found = resolve_enhancements(project, [0], DEFAULT_JOB_CONTEXT, required=False, cache=cache)
     assert found == {}
     assert p1.name in caplog.text
 
@@ -381,9 +379,7 @@ def test_enhance_project_builds_and_reuses_entries(tmp_path: Path) -> None:
     assert set(resolved) == {0}
 
 
-def test_rendering_reads_enhancement_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rendering_reads_enhancement_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cache_dir = tmp_path / "cache"
     monkeypatch.setenv(CACHE_ENV, str(cache_dir))
 
