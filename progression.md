@@ -3591,3 +3591,20 @@ Copy this format into a new entry immediately above this template, preserving ch
   - Ruff, format and mypy on the new package pass.
   - Full suite not run (phase end).
 - Next: R9.2 value map, sky blend and enhancement cache (lead).
+
+## 2026-12-15 - R9.2 enhancement core: value map, sky blend, cache
+
+- New Qt-free `astromosaic.pipeline.enhancement` works on the raw full-frame source, so photo profile, EV and tonal changes never rerun RC Astro. For each panel it:
+  - reads the panel in strips;
+  - maps the samples into [0, 1] with an invertible affine map, filling invalid pixels with the median of the valid ones;
+  - runs BXT, blends it through a smoothed ground mask (σ 8 px), then runs NXT;
+  - inverts the map and keeps the source validity;
+  - stores `pixels.npy` and `valid.npy` in a per-user LRU cache (`…/cache/enhancement`, 20 GiB) built in `.part` folders.
+- `EnhancedPanelSource` adds `rc-astro:<key>` to `mask_provenance`, so the decode-cache keys stay apart, also behind a sky selection.
+- Found on the real CLI: NXT refuses `--denoise` with `--denoise-color`. A separate color strength now uses `--denoise-intensity`.
+- Measured on `pano16` DSC07211 (Q-072 items 1 and 5):
+  - 61–70 s per panel (BXT 36–40 s, NXT 16–20 s), with a peak working set of 0.94 GiB and a 0.44 GiB entry;
+  - the scale check agrees within 0.03 % (median);
+  - sky noise is 74 % lower on a 1024 px crop.
+- Tests are by agy (16, approved). The lead added the reviewer's two assertions and, after a lead-code review, fixed two findings: a cache entry without `valid.npy` counts as incomplete, and settings are checked before a cache hit. The adapter, enhancement and real-CLI tests pass (36); Ruff and mypy are clean.
+- Next: R9.3, the manifest version 21 settings, the use of enhanced sources by Align, preview and export, and the stale-alignment rule.

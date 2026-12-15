@@ -21,7 +21,7 @@ Checked on the owner workstation with RC Astro CLI 2.7.0 (build 829, 2026-12-08)
   - `--device auto|cpu|gpu|gpuN` selects the device; `rc-astro --device --json` lists them.
 - **Formats.** It reads and writes TIFF, FITS, XISF, PNG and JPEG and never changes geometry. A same-format write keeps the sample type and metadata (FITS headers and XISF properties, TIFF ICC). It refuses alpha channels, tiled TIFF, FITS extensions and more than three channels.
 - **Value range.** Floating-point FITS and TIFF samples outside [0, 1] are rescaled into [0, 1] with a warning, and negative integer counts are clamped to 0. Output is always in [0, 1]. This conflicts with [AGENTS.md §5](../../../AGENTS.md#5-image-data-and-accuracy) unless AstroMosaic scales the data itself (Section 4).
-- **Speed.** A 1024 × 1024 float32 RGB crop of `pano16-denoise` took 3.5 s with NXT and 2.8 s with BXT `--correct-only` on the RTX 4070 (DirectML), including model load. Output was float32 with the same geometry. Full 36 MP panels have not been timed.
+- **Speed.** A 1024 × 1024 float32 RGB crop of `pano16-denoise` took 3.5 s with NXT and 2.8 s with BXT `--correct-only` on the RTX 4070 (DirectML), including model load. Output was float32 with the same geometry. A full 7362 × 4920 `pano16` panel (R9.2, 2026-12-15) took 61–70 s in total: BXT 36–40 s, NXT 16–20 s, the rest reading and writing. AstroMosaic's peak working set was 0.94 GiB (the CLI process not included), and the cache entry was 0.44 GiB.
 - **License terms (`LICENSE.txt`).**
   - Clause 7 forbids redistributing any part of the software, including models.
   - Clause 5 forbids processing images for others as a service.
@@ -43,10 +43,10 @@ Checked on the owner workstation with RC Astro CLI 2.7.0 (build 829, 2026-12-08)
 4. **Project settings** (manifest version 21). A project-level `enhancement` block holds:
    - `enabled`
    - the BXT settings: `correct_only`, `sharpen_stars`, `adjust_star_halos`, `sharpen_nonstellar`, `auto_nonstellar_radius`
-   - the NXT settings: `denoise`, `denoise_color`, `iterations`
+   - the NXT settings: `denoise`, `denoise_color` (optional), `iterations`. One strength is sent as `--denoise`. A separate color strength is sent as `--denoise-intensity` and `--denoise-color`, because the CLI refuses `--denoise` with `--denoise-color` (found in R9.2).
    - a per-panel exclusion list
 
-   Defaults: enhancement off. BXT runs with correct-only and sky only. NXT runs at `denoise` 0.75 and `denoise_color` 0.75. Older manifests load with enhancement off. The executable path and the device are per-user settings, not project settings.
+   Defaults: enhancement off. BXT runs with correct-only and sky only. NXT runs at `denoise` 0.75 with no separate color strength. Older manifests load with enhancement off. The executable path and the device are per-user settings, not project settings.
 5. **Desktop.**
    - **RC Astro preferences page.** It shows the executable found, the CLI version, the license of each product and the device picker. It has *Browse…*, *Re-check* and *Open RC Astro account* (the URL from `activationUrl`).
    - **Project → Enhance Panels… dialog.** It has the BXT and NXT controls, the per-panel include list, a cache size estimate and *Run*, with progress per panel and product and *Cancel*.
@@ -72,7 +72,7 @@ Out of scope:
 
 The CLI cannot read the inputs as they are: camera RAW is developed outside the application today, masked TIFFs carry alpha, and linear TIFFs may carry a misleading sRGB tag ([Q-054](../../../questions_open_topics.md#q-054---linear-pixinsight-tiffs-tagged-srgb)). AstroMosaic therefore always writes its own temporary file:
 
-1. **Decode** the panel with its current decode settings (photo profile, linear assignment, EV). Use the float32 samples, mono or RGB, without alpha. The validity mask stays in AstroMosaic.
+1. **Read** the raw full-frame source, the reader that `open_panel` yields without a sky or ground selection, in strips. Use the float32 stored samples, mono or RGB, without alpha. Photo profiles, EV and tonal corrections apply later to the enhanced source, so changing them never reruns RC Astro (R9.2 decision). The validity mask stays in AstroMosaic. Stored integer samples arrive in their stored units (0–65535 for 16-bit TIFF), so the map below always applies to them.
 2. **Map the values** into [0, 1] with one affine map per panel: `x' = (x - lo) / (hi - lo)`.
    - `lo` is the smaller of 0 and the minimum valid sample.
    - `hi` is the larger of 1 and the maximum valid sample.
@@ -96,7 +96,7 @@ The dialog shows why BXT is unavailable for a panel.
 
 BXT is trained on sky images. On terrain it can sharpen edges or add halos, so its result is blended with the original inside AstroMosaic. NXT applies to the whole frame.
 
-- **Sky + Ground and sky-only panels:** `out = m · bxt + (1 − m) · before_bxt`, where `m` is the panel's soft sky mask from S1 (the automatic or edited mask, feathered as the composition uses it). The mask fingerprint is part of the cache key, so editing the mask rebuilds the entry.
+- **Sky + Ground and sky-only panels:** `out = m · bxt + (1 − m) · before_bxt`, where `m` is 1 minus the panel's ground mask smoothed with a Gaussian of σ = 8 source pixels (R9.2). The composition's α is in output pixels (σ 1.5) and too narrow for the coarse mask cells, so the blend uses its own source-pixel width. The blend runs in the mapped [0, 1] domain between the BXT and NXT runs. The mask fingerprint is part of the cache key, so editing the mask rebuilds the entry.
 - **Panels without a mask** (Simple mode) use BXT on the whole frame.
 - **Ground-only panels** (S5 separate ground frames) never get BXT.
 
@@ -110,9 +110,10 @@ BXT is trained on sky images. On terrain it can sharpen edges or add halos, so i
   - the enabled products and their settings in a canonical order
   - `cliVersion` and each product's `mlVersion`
   - the adapter's own version tag (`rc-astro-enhance-v1`)
-- **Entry content.** A float32 raster that the decode cache can map, plus a small JSON record: key inputs, `lo` and `hi`, products, versions, timings and CLI warnings.
-- **Atomic writes.** Write through `io/atomic.py`. A cancelled or failed run deletes its temporary files and partial entry. Entries are rebuildable and never hold the only copy of anything.
-- **Decode cache.** The entry key joins the decode-cache settings string (`_decode_settings` / `content_key`), so pyramid levels built from enhanced pixels never mix with plain ones.
+- **Entry content.** `pixels.npy` (float32) and `valid.npy` (the source validity), both memory-mapped, plus `entry.json`: key inputs, `lo` and `hi`, products, versions, timings and CLI warnings. It never stores license messages, which name the machine and user. `EnhancedPanelSource` serves the entry as a raw source and adds `rc-astro:<key>` to `mask_provenance`, so every decode-cache key derived from it differs from the plain source's, also behind a sky or ground selection.
+- **Build.** The entry is built in `<key>.<id>.part/` and renamed when complete, like the decode cache.
+- **Atomic writes.** A cancelled or failed run deletes its `.part` folder, including the temporary TIFFs. Entries are rebuildable and never hold the only copy of anything.
+- **Decode cache.** The entry key reaches the decode-cache settings through `mask_provenance` (not `content_key`, which a sky or ground selection replaces), so pyramid levels built from enhanced pixels never mix with plain ones.
 
 ## 7. Staleness and missing entries
 
@@ -145,7 +146,7 @@ BXT is trained on sky images. On terrain it can sharpen edges or add halos, so i
 Run from source on the owner workstation with the real CLI:
 
 1. **`pano16`** (prepared linear TIFFs, not the already denoised `pano16-denoise`), with BXT correct-only (sky only) and NXT at the defaults:
-   - All five panels are enhanced, and the time per full panel is recorded. Target: at most 20 s per product on the RTX 4070. It is reported rather than gating until measured.
+   - All five panels are enhanced, and the time per full panel is recorded. The 20 s per product estimate did not hold: BXT took 36–40 s and NXT 16–20 s on one panel (R9.2). The time is reported, not gating.
    - Align places 5 of 5 with no fewer star links than plain `pano16`, and link P95 is no worse than plain `pano16` plus 0.1 px.
    - The background noise of the sky export, measured as the robust sigma in fixed sky boxes, is at least 30 % lower than plain `pano16`.
    - Star FWHM in the corners is not larger than plain `pano16`.
