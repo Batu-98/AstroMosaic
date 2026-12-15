@@ -14,6 +14,21 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-072 - R9 RC Astro enhancement open items
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-15 / 2026-12-15
+- **Affected phase:** [R9](docs/core_base_update.md#r9--rc-astro-panel-enhancement) design and acceptance ([design](docs/superpowers/specs/2026-12-15-r9-rc-astro-enhancement-design.md), [ADR-0044](docs/adr/0044-external-rc-astro-enhancement.md)).
+- **Impact and evidence:** The RC Astro CLI 2.7.0 runs on the owner workstation (BXT ML5 and NXT ML3 licensed, RTX 4070 through DirectML). A 1024 px crop took 3.5 s (NXT) and 2.8 s (BXT correct-only). Open points:
+  1. Full-panel time and memory are unmeasured. The 20 s per product target in the design is an estimate.
+  2. It is undecided whether NXT should also be offered on the finished export (stretched photo output) as well as on panels before Align. The design runs it on panels only.
+  3. The default NXT strengths (0.75) and BXT correct-only on the sky are a starting point. They should be checked against the owner's PixInsight result on `pano16`.
+  4. It is unchecked whether BXT correct-only before Align helps star links on wide-angle corners, or only changes them.
+  5. The value map assumes the CLI is linear in the input scale within [0, 1]. A run at two scales should confirm that the inverted results agree.
+- **Current assumption:** Enhancement is off by default and runs per panel, serially, before Align. BXT runs only inside the sky mask and only on linear-valued panels. NXT runs on the whole frame. RC Astro is never distributed.
+- **Next action / responsibility:** Lead: measure items 1, 4 and 5 during R9.2 on `pano16`. Owner: item 3 by comparison with the PixInsight set; item 2 as a product choice after the first beta.
+- **Closure condition:** R9 acceptance passes on `pano16`, with measured full-panel times, chosen defaults and a recorded decision on export-time NXT.
+
 ### Q-071 - R8 follow-up items
 
 - **Status / priority:** Open / P2

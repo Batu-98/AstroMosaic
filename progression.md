@@ -4,7 +4,8 @@ Use this file for concise development history and handoff state. Detailed techni
 
 ## Current State
 
-- **Last updated:** 2026-12-09
+- **Last updated:** 2026-12-15
+- **R9 planned (2026-12-15)** RC Astro panel enhancement through the user's own CLI: [design](docs/superpowers/specs/2026-12-15-r9-rc-astro-enhancement-design.md), [ADR-0044](docs/adr/0044-external-rc-astro-enhancement.md), [Q-072](questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items). Release 0.3.0 is published. [R9 entry](#2026-12-15---r9-planned-rc-astro-panel-enhancement)
 - **Nightscape stages (2026-12-09)** SG S1-S5 merged into `main`. R6a (guided workflow) and R6b (manual control points, lens groups; [ADR-0042](docs/adr/0042-manual-control-points.md)) are implemented and pass the source suite on branch `claude/project-thread-po4skt`; R7 (real-data acceptance, beta 46, 0.1.0 release records) is next. [R6b entry](#2026-12-09---r6a-closed-r6b-implemented)
 - **Active baseline:** Architecture plan revision 4.0 reorients the product toward nightscape mosaics with stages R0–R7 ([ADR-0034](docs/adr/0034-nightscape-product-reorientation.md), [reorientation plan](docs/core_base_update.md)). Revision 3.12 added [Phase 7 delivery stages](astro_mosaic_python_first_architecture_en.md#105-phase-7-delivery-stages). [ADR-0023](docs/adr/0023-terrain-control-point-registration.md) records the translation and similarity decision. [ADR-0017](docs/adr/0017-astap-first-validated-solving.md) records the solver policy. See [ADR-0003](docs/adr/0003-windows-first-platform-scope.md) for Windows scope, [ADR-0006](docs/adr/0006-dual-fits-and-tiff-workflow.md) for formats, and [ADR-0007](docs/adr/0007-sky-and-foreground-mosaics.md) for mixed panels.
 - **Current stage** Phase 10 completed for the local Windows beta 31 handoff. The desktop verified dedicated views, workspace restore, panel selection, solve feedback, actual-size preview, detector outlines and export review. Phase 9 completed with history and worker replay in beta 20. Phase 8 closed with the locally verified photo workflow in beta 15. [Phase 10 verification](docs/phase-10.md#10h-local-windows-results) · [Phase 9 acceptance](docs/phase-9.md#9d-windows-acceptance-results) · [Phase 8 closure](docs/phase-8.md#phase-8-closure)
@@ -3566,3 +3567,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Checks: `poetry check --lock`; CLI `--version` 0.3.0; window title `AstroMosaic 0.3.0`; packaged CLI check and desktop check on CPU and OpenGL (RTX 4070, budget 10.8 GiB) passed; packaged `mosaic` on `pano16-denoise` anchored 5/5 and exported in 37 s (warm cache); downloaded release assets match `SHA256SUMS.txt`. Not checked: clean machine (Q-065), full suite after `f67e985`.
 - Q-071 items 1 and 7 closed.
 - Next: Q-071 items 2-4 and 6.
+
+## 2026-12-15 - R9 planned: RC Astro panel enhancement
+
+- The owner asked for BlurXTerminator and NoiseXTerminator support. RC Astro now ships a stand-alone CLI for host applications (JSON parameter documents, NDJSON progress, exit code 77 when unlicensed, `--host`). Open alternatives were checked: GraXpert models are CC BY-NC-SA 4.0, and the Cosmic Clarity models are proprietary.
+- Checked on the owner workstation: CLI 2.7.0 with BXT ML5 and NXT ML3 licensed. A 1024 px float32 crop of `pano16-denoise` ran in 3.5 s (NXT) and 2.8 s (BXT correct-only) on the RTX 4070, with output float32 and the same geometry. The CLI rescales float values outside [0, 1] and clamps negatives, so AstroMosaic will map values itself.
+- Wrote the [R9 design](docs/superpowers/specs/2026-12-15-r9-rc-astro-enhancement-design.md), [ADR-0044](docs/adr/0044-external-rc-astro-enhancement.md) (proposed), stage R9 in the [reorientation plan](docs/core_base_update.md#r9--rc-astro-panel-enhancement) and [Q-072](questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items). Enhanced frames are excluded from mask training samples.
+- Checks: content and link review only (documentation change).
+- Next: R9.1 adapter and fake CLI after the owner approves the design.

@@ -504,6 +504,7 @@ Requested by the owner on 2026-12-04, design approved on 2026-12-05.
 - **Later note — mask training samples (owner idea, 2026-12-05, not scheduled):** Collect *Edited* masks as training data for a night-sky segmentation model ([research](sky-segmentation-research.md)).
   - A sample is the 384-cell grayscale thumbnail plus its sky/ground mask and a little metadata (camera model, focal length, whether the frame is denoised). It holds no file paths, GPS or capture times. It is about 50–100 KB compressed.
   - The sample needs the thumbnail: a mask alone cannot train a model.
+  - Thumbnails come from plain panels, never from R9 RC Astro enhanced pixels, whose license forbids training use ([ADR-0044](adr/0044-external-rc-astro-enhancement.md)).
   - Nothing is collected or sent by default. The user turns on an *Export mask training samples* action. It writes a reviewable ZIP that the user may send to the developer on their own; the application uploads nothing ([AGENTS.md section 9](../AGENTS.md#9-workspace-care)).
   - Include frames the user confirmed as all-sky, so the model learns that stars mean sky.
   - Use: fine-tune the MIT U²-Net sky model once a few hundred samples exist; use it only as a second opinion on *Review* panels. Decide the redistribution under Q-005 before shipping a model.
@@ -538,6 +539,36 @@ Requested by the owner on 2026-12-12 after the Gaia DR4 release.
 - **Acceptance:** `pano16-denoise` 5 of 5 anchored; `panaroma1` at least 20 of 23 anchored or linked; public wide-angle set at least 6 of 7; no wrong anchor on real data and none in 1,000 synthetic random fields; blind search at most 10 s per panel; lens calibration within 10 % of the ASTAP D50 result; catalog plus index under 50 MB; the guided flow aligns `pano16-denoise` with a sky WCS on a machine without ASTAP.
 - **Impact:** ASTAP becomes optional for nightscapes; the catalog is a separately licensed data component (CC BY-NC 3.0 IGO) installed with the application in `catalog/` (owner decision 2026-12-12); a new manifest version records `wide-pattern` anchors.
 - **Status (2026-12-13):** Implemented on branch `r8-wide-field` and accepted from source on real data: `pano16-denoise` 5/5 (anchor phase 0.4 s), `panaroma1` 23/23, public wide-angle set 7/7, Test1 2/2, no false anchor in 1,000 random fields, blind search median 0.2 s and at most 10 s, bundled catalog matching within 5 % of ASTAP D20 (D50 not installed), component 12.5 MB and reproducible, manifest version 20. The focal length tolerance is 5 %, not 10 %. Packaging, Plate Solve settings and capture time remain ([Q-071](../questions_open_topics.md#q-071---r8-follow-up-items)). [Progression](../progression.md#2026-12-13---r8-implemented-bundled-star-catalog-and-wide-pattern-anchors)
+
+### R9 — RC Astro panel enhancement
+
+Requested by the owner on 2026-12-15, for users who have installed the stand-alone RC Astro CLI.
+
+- **Design:** [R9 RC Astro enhancement](superpowers/specs/2026-12-15-r9-rc-astro-enhancement-design.md) · [ADR-0044](adr/0044-external-rc-astro-enhancement.md) · open items: [Q-072](../questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items)
+- **Scope:**
+  - A Qt-free adapter to the user's `rc-astro` CLI: detection, license and device query, NDJSON progress, exit code 77, cancellation.
+  - An optional per-project enhancement step on the decoded panel before Align, BXT then NXT. AstroMosaic writes its own input with an invertible [0, 1] value map and blends BXT through the sky mask.
+  - A rebuildable per-user enhancement cache.
+  - Manifest version 21 for the settings.
+  - A desktop RC Astro preferences page, an *Enhance Panels…* dialog and panel badges.
+  - CLI `tools rc-astro`, `project set-enhancement` and `project enhance`.
+- **Acceptance (on `pano16`, real CLI):**
+  - 5 of 5 panels enhanced, with full-panel times recorded.
+  - Align 5 of 5 with no fewer links and P95 no worse than plain plus 0.1 px.
+  - Sky background noise at least 30 % lower.
+  - Corner star FWHM not larger.
+  - No BXT halos on the ground.
+  - Cache hits on reopen.
+  - A missing CLI gives a warned preview and a refused export.
+  - CLI and desktop exports match.
+  - Cancellation leaves no partial files.
+  - The packaged beta finds the CLI.
+- **Impact:**
+  - Manifest version 21. Changing the enhancement makes the saved alignment stale.
+  - RC Astro is never shipped or downloaded, so Q-005 is unaffected.
+  - Enhanced frames are excluded from the mask training samples ([SG later note](#sg--sky-and-ground-layers-s1s5)).
+  - CI uses a fake CLI.
+- **Status (2026-12-15):** Planned; design written, ADR proposed.
 
 ## 13. Risks
 
