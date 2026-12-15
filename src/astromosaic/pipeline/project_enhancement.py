@@ -1,0 +1,332 @@
+"""Project-level RC Astro enhancement: which panels are enhanced, their entries, the build.
+
+Stage R9.3. The project's ``enhancement`` block (manifest version 21) holds the settings and
+the CLI and model versions its entries were last built with. From those and each panel's
+source, role, photo profile and mask this module derives the panel's entry key, opens the
+entries for a render or an Align run, and builds the missing ones with the user's CLI.
+
+Keys never need the CLI: a project opened on a computer without RC Astro still finds its
+entries in the cache, and reports the panels whose entries are missing.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from typing import TYPE_CHECKING
+
+import numpy as np
+from numpy.typing import NDArray
+
+from astromosaic.core import Region
+from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
+from astromosaic.core.masks import FOREGROUND, SourceMask
+from astromosaic.external.rc_astro import (
+    RcAstroSetup,
+    RcAstroUnlicensed,
+    product_ml_version,
+    run_product,
+)
+from astromosaic.io import PanelSource, open_panel
+from astromosaic.pipeline.enhancement import (
+    EnhancedRaster,
+    EnhancementCache,
+    EnhancementSettings,
+    EnhancementTools,
+    ProductRunner,
+    default_enhancement_cache,
+    enhance_panel,
+    entry_key,
+)
+from astromosaic.pipeline.photo_color import resolve_photo_profile
+
+if TYPE_CHECKING:
+    from astromosaic.storage.project import MosaicProject, ProjectPanel
+
+_LOG = logging.getLogger(__name__)
+
+
+class EnhancementMissing(ValueError):
+    """Enhanced panels whose cache entries are missing, so an export cannot run."""
+
+    def __init__(self, panels: Sequence[str]) -> None:
+        self.panels = tuple(panels)
+        super().__init__(
+            "RC Astro enhancement is on, but these panels have no enhanced copy: "
+            f"{', '.join(self.panels)}. Run Enhance Panels with the RC Astro CLI installed, "
+            "or turn enhancement off."
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PanelEnhancement:
+    """How one panel is enhanced: its effective settings, BXT mask and entry key."""
+
+    index: int
+    settings: EnhancementSettings  # the project settings without the products it cannot take
+    ground: SourceMask | None  # the mask whose ground BXT leaves alone; None: whole frame
+    linear: bool
+    key: str | None  # None until the project records the tool versions of a build
+
+
+def samples_linear(source: PanelSource, panel: ProjectPanel, project: MosaicProject) -> bool:
+    """Whether the panel's stored samples are linear, which BlurXTerminator needs.
+
+    Photo panels follow their resolved profile (only an assigned ``linear-srgb`` is linear).
+    Other panels are linear unless their samples are sRGB-encoded, the rule scientific
+    rendering applies.
+    """
+    descriptor, metadata = source.descriptor, source.photo_metadata
+    srgb = descriptor.icc_encoding == "srgb" or (
+        descriptor.icc_encoding is None
+        and metadata is not None
+        and metadata.uint16_rgb
+        and metadata.exif_srgb
+    )
+    if metadata is None or not metadata.uint16_rgb:
+        return not srgb
+    try:
+        color = resolve_photo_profile(source, panel.photo_profile, project.photo_settings.profile)
+    except ValueError:
+        return not srgb
+    return color.method == "linear-srgb"
+
+
+def _ground_mask(panel: ProjectPanel) -> SourceMask | None:
+    mask = panel.source_mask
+    if mask is not None and FOREGROUND in mask.labels:
+        return mask
+    return None
+
+
+def _ground_fingerprint(panel: ProjectPanel, ground: SourceMask | None) -> str | None:
+    """What limits BXT and the valid pixels: the edited mask's labels or an attached FITS mask."""
+    parts = []
+    if ground is not None:
+        width, height = ground.source_size
+        parts.append(f"mask:{width}x{height}:{sha256(ground.labels).hexdigest()}")
+    if panel.sky_mask is not None:
+        fingerprint = panel.sky_mask.fingerprint
+        parts.append(
+            f"fits:{panel.sky_mask.path.name}:{fingerprint.size_bytes}:{fingerprint.modified_ns}"
+        )
+    return "|".join(parts) or None
+
+
+def open_raw(panel: ProjectPanel, max_tile_bytes: int) -> AbstractContextManager[PanelSource]:
+    """The reader an entry is built from and wrapped around: the file with its FITS mask.
+
+    An attached FITS sky mask is applied by the reader itself, so the entry keeps that
+    validity; an edited mask is a selection applied afterwards, so the entry is full frame.
+    """
+    supplied = panel.sky_mask.path if panel.sky_mask is not None else None
+    return open_panel(panel.source.path, max_tile_bytes=max_tile_bytes, sky_mask=supplied)
+
+
+def plan_panel(
+    project: MosaicProject, index: int, source: PanelSource
+) -> PanelEnhancement | None:
+    """The panel's enhancement, or ``None`` when it is off, excluded or no product applies.
+
+    ``source`` is the panel's raw reader (``open_raw``).
+    """
+    enhancement = project.enhancement
+    panel = project.panels[index]
+    if not enhancement.enabled or not panel.enhance:
+        return None
+    settings = enhancement.settings
+    linear = samples_linear(source, panel, project)
+    if settings.bxt is not None and (not linear or panel.role == "ground"):
+        # BXT needs linear samples and is trained on sky; ground-only panels never get it.
+        settings = replace(settings, bxt=None)
+    if not settings.products:
+        return None
+    ground = _ground_mask(panel) if settings.bxt is not None and settings.bxt.sky_only else None
+    key = None
+    tools = enhancement.tools
+    if tools is not None and all(product in tools.versions() for product in settings.products):
+        key = entry_key(
+            panel.source.path,
+            source.descriptor,
+            settings=settings,
+            cli_version=tools.cli_version,
+            ml_versions=tools.versions(),
+            ground_fingerprint=_ground_fingerprint(panel, ground),
+        )
+    return PanelEnhancement(index, settings, ground, linear, key)
+
+
+def resolve_enhancements(
+    project: MosaicProject,
+    indices: Iterable[int],
+    context: JobContext = DEFAULT_JOB_CONTEXT,
+    *,
+    required: bool,
+    cache: EnhancementCache | None = None,
+    max_tile_bytes: int = 32 * 1024**2,
+) -> dict[int, EnhancedRaster]:
+    """The open entries of the enhanced panels among ``indices``, by project index.
+
+    A missing entry raises ``EnhancementMissing`` when ``required`` (exports); otherwise the
+    panel stays plain and a warning is logged (previews). Panels that are not enhanced are
+    left out.
+    """
+    if not project.enhancement.enabled:
+        return {}
+    cache = cache if cache is not None else default_enhancement_cache()
+    found: dict[int, EnhancedRaster] = {}
+    missing: list[str] = []
+    for index in indices:
+        context.check_cancelled()
+        panel = project.panels[index]
+        with open_raw(panel, max_tile_bytes) as raw:
+            plan = plan_panel(project, index, raw)
+        if plan is None:
+            continue
+        raster = cache.open(plan.key) if cache is not None and plan.key is not None else None
+        if raster is None:
+            missing.append(f"{index + 1} ({panel.source.path.name})")
+            continue
+        found[index] = raster
+    if missing:
+        if required:
+            raise EnhancementMissing(missing)
+        _LOG.warning("Showing plain panels without enhanced copies: %s", ", ".join(missing))
+    return found
+
+
+def missing_enhancements(
+    project: MosaicProject,
+    context: JobContext = DEFAULT_JOB_CONTEXT,
+    *,
+    cache: EnhancementCache | None = None,
+) -> list[int]:
+    """Project indices of enhanced panels without a usable entry (the *Missing* badge)."""
+    if not project.enhancement.enabled:
+        return []
+    cache = cache if cache is not None else default_enhancement_cache()
+    result = []
+    for index, panel in enumerate(project.panels):
+        context.check_cancelled()
+        with open_raw(panel, 32 * 1024**2) as raw:
+            plan = plan_panel(project, index, raw)
+        if plan is None:
+            continue
+        if cache is None or plan.key is None or not cache.is_complete(plan.key):
+            result.append(index)
+    return result
+
+
+def current_tools(setup: RcAstroSetup, settings: EnhancementSettings) -> EnhancementTools:
+    """The installed CLI and model versions for the enabled products; checks the licenses."""
+    licensed = {key: info.licensed for key, info in setup.products.items()}
+    for product in settings.products:
+        if not licensed.get(product, False):
+            raise RcAstroUnlicensed(product, setup.activation_url)
+    versions = tuple(
+        sorted((product, product_ml_version(setup, product)) for product in settings.products)
+    )
+    return EnhancementTools(setup.cli_version, versions)
+
+
+@dataclass(frozen=True, slots=True)
+class EnhanceReport:
+    built: tuple[int, ...]  # project indices whose entries this run wrote
+    reused: tuple[int, ...]  # entries already in the cache
+    seconds: Mapping[int, Mapping[str, float]]
+
+
+def _ground_reader(mask: SourceMask) -> Callable[[Region], NDArray[np.bool_]]:
+    def ground(region: Region) -> NDArray[np.bool_]:
+        return np.asarray(mask.read_labels(region) == FOREGROUND)
+
+    return ground
+
+
+def enhance_project(
+    project: MosaicProject,
+    setup: RcAstroSetup,
+    context: JobContext = DEFAULT_JOB_CONTEXT,
+    *,
+    cache: EnhancementCache | None = None,
+    indices: Sequence[int] | None = None,
+    device: str | None = None,
+    tools: EnhancementTools | None = None,
+    runner: ProductRunner = run_product,
+    max_tile_bytes: int = 32 * 1024**2,
+) -> tuple[MosaicProject, EnhanceReport]:
+    """Build the missing entries of the enhanced panels and record the tool versions.
+
+    Returns the project with ``enhancement.tools`` set to the versions used. When they differ
+    from the recorded ones every key changes, so all panels are rebuilt and the alignment
+    becomes stale. ``tools`` skips the version query (tests).
+    """
+    enhancement = project.enhancement
+    if not enhancement.enabled:
+        raise ValueError("Turn RC Astro enhancement on before enhancing panels.")
+    cache = cache if cache is not None else default_enhancement_cache()
+    if cache is None:
+        raise ValueError("The enhancement cache is turned off.")
+    tools = tools if tools is not None else current_tools(setup, enhancement.settings)
+    updated = replace(project, enhancement=replace(enhancement, tools=tools))
+    chosen = range(len(project.panels)) if indices is None else indices
+    built: list[int] = []
+    reused: list[int] = []
+    seconds: dict[int, Mapping[str, float]] = {}
+    keep: set[str] = set()
+    for done, index in enumerate(chosen):
+        context.check_cancelled()
+        panel = updated.panels[index]
+        with open_raw(panel, max_tile_bytes) as raw:
+            plan = plan_panel(updated, index, raw)
+            if plan is None or plan.key is None:
+                continue
+            keep.add(plan.key)
+            if cache.is_complete(plan.key):
+                reused.append(index)
+                continue
+            if context.on_stage is not None:
+                context.on_stage(f"Enhancing panel {index + 1} ({panel.source.path.name})")
+            raster = enhance_panel(
+                raw,
+                key=plan.key,
+                cache=cache,
+                settings=plan.settings,
+                setup=setup,
+                ml_versions=tools.versions(),
+                linear=plan.linear,
+                ground=_ground_reader(plan.ground) if plan.ground is not None else None,
+                device=device,
+                runner=runner,
+                context=context,
+            )
+            seconds[index] = dict(raster.record.seconds)
+            built.append(index)
+            del raster
+        if context.on_progress is not None:
+            context.on_progress(done + 1, len(chosen))
+    cache.trim(frozenset(keep))
+    return updated, EnhanceReport(tuple(built), tuple(reused), seconds)
+
+
+def wrap_for(raster: EnhancedRaster | None) -> Callable[[PanelSource], PanelSource] | None:
+    """The ``open_panel`` enhancement argument for an optional entry."""
+    return raster.wrap if raster is not None else None
+
+
+__all__ = [
+    "EnhanceReport",
+    "EnhancementMissing",
+    "PanelEnhancement",
+    "current_tools",
+    "enhance_project",
+    "missing_enhancements",
+    "open_raw",
+    "plan_panel",
+    "resolve_enhancements",
+    "samples_linear",
+    "wrap_for",
+]

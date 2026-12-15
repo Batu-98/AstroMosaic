@@ -65,6 +65,7 @@ from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
 from astromosaic.pipeline.edge_refine import EdgeRefiner, sky_corrected_mask
+from astromosaic.pipeline.enhancement import EnhancedRaster
 from astromosaic.pipeline.feather import feather_weight, feather_width
 from astromosaic.pipeline.framing import (
     FRAME_LOCKS,
@@ -595,6 +596,7 @@ def _fit_gap_models(
     keep_icc: bool,
     inputs: ExitStack,
     context: JobContext,
+    enhanced: Mapping[int, EnhancedRaster],
 ) -> dict[int, tuple[PanelSource, GapModel | None]]:
     """Open the gap-filled panels and fit their gap models, several panels at a time.
 
@@ -608,9 +610,15 @@ def _fit_gap_models(
     raws: dict[int, PanelSource] = {}
     for index in indices:
         context.check_cancelled()
+        raster = enhanced.get(index)
         try:
             raws[index] = inputs.enter_context(
-                open_panel(paths[index], max_tile_bytes=working_bytes, keep_icc=keep_icc)
+                open_panel(
+                    paths[index],
+                    max_tile_bytes=working_bytes,
+                    keep_icc=keep_icc,
+                    enhancement=raster.wrap if raster is not None else None,
+                )
             )
         except ValueError as error:
             raise ValueError(f"Input panel {index + 1}: {error}") from error
@@ -1401,6 +1409,7 @@ def _open_sky_mosaic(
     gap_band_px: int = 0,
     refine_edges: bool = False,
     ground_views: bool = False,
+    enhanced: Mapping[int, EnhancedRaster] | None = None,
 ) -> Iterator[_OpenedSky]:
     if not paths:
         raise ValueError("Supply at least one FITS, TIFF, or XISF panel.")
@@ -1411,10 +1420,11 @@ def _open_sky_mosaic(
     ground_masks = {} if ground_masks is None else ground_masks
     wcs_sidecars = {} if wcs_sidecars is None else wcs_sidecars
     cameras = {} if cameras is None else cameras
+    enhanced = {} if enhanced is None else enhanced
     filter_overrides = {} if filter_overrides is None else filter_overrides
     if any(
         index not in range(len(paths))
-        for index in (*sky_masks, *ground_masks, *wcs_sidecars, *cameras)
+        for index in (*sky_masks, *ground_masks, *wcs_sidecars, *cameras, *enhanced)
     ):
         raise ValueError(
             "Sky mask, ground mask, WCS sidecar and camera indices must refer to input panels."
@@ -1439,7 +1449,14 @@ def _open_sky_mosaic(
             raise FileExistsError(f"The output file already exists: {destination}")
     with ExitStack() as inputs:
         fitted = _fit_gap_models(
-            paths, sky_masks, gap_band_px, spec.working_bytes, visual_allowed, inputs, context
+            paths,
+            sky_masks,
+            gap_band_px,
+            spec.working_bytes,
+            visual_allowed,
+            inputs,
+            context,
+            enhanced,
         )
         panels = []
         for index, (path, weight) in enumerate(zip(paths, weights, strict=True)):
@@ -1459,10 +1476,14 @@ def _open_sky_mosaic(
                     # A Sky + Ground panel reads through its mask: refined edges for both
                     # layers, and for the sky layer the gap fill below its boundary.
                     assert content is not None
+                    raster = enhanced.get(index)
                     raw, model = fitted.get(index) or (
                         inputs.enter_context(
                             open_panel(
-                                path, max_tile_bytes=spec.working_bytes, keep_icc=visual_allowed
+                                path,
+                                max_tile_bytes=spec.working_bytes,
+                                keep_icc=visual_allowed,
+                                enhancement=raster.wrap if raster is not None else None,
                             )
                         ),
                         None,
@@ -1484,6 +1505,7 @@ def _open_sky_mosaic(
                         label = SKY if isinstance(sky_mask, SourceMask) else FOREGROUND
                         source = select_content(raw, content, label, spec.working_bytes, refiner)
                 else:
+                    raster = enhanced.get(index)
                     source = inputs.enter_context(
                         open_panel(
                             path,
@@ -1491,6 +1513,7 @@ def _open_sky_mosaic(
                             sky_mask=sky_mask,
                             foreground_mask=ground_masks.get(index),
                             keep_icc=visual_allowed,
+                            enhancement=raster.wrap if raster is not None else None,
                         )
                     )
                 descriptor = source.descriptor
@@ -1576,6 +1599,7 @@ def preflight_sky_mosaic(
     intent: SkyRenderIntent = "scientific",
     cameras: Mapping[int, CameraGeometry] | None = None,
     tonal: TonalSettings | None = None,
+    enhanced: Mapping[int, EnhancedRaster] | None = None,
 ) -> SkyPreflight:
     """Check scientific sky metadata and refinement eligibility without preparing tiles."""
     with _open_sky_mosaic(
@@ -1593,6 +1617,7 @@ def preflight_sky_mosaic(
         photo_inputs=photo_inputs,
         intent=intent,
         cameras=cameras,
+        enhanced=enhanced,
     ) as sky:
         # Check that the calibrated metadata can be represented in the export header.
         output_wcs = spec.output_wcs()
@@ -1633,6 +1658,7 @@ def _prepare_mosaic(
     gap_band_px: int = 0,
     refine_edges: bool = False,
     ground_views: bool = False,
+    enhanced: Mapping[int, EnhancedRaster] | None = None,
 ) -> Iterator[_PreparedMosaic]:
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -1657,6 +1683,7 @@ def _prepare_mosaic(
         gap_band_px=gap_band_px,
         refine_edges=refine_edges,
         ground_views=ground_views,
+        enhanced=enhanced,
     ) as sky:
         panels = sky.panels
         # Counted before the photo decode and the decode cache wrap the gap-filled sources.
@@ -1855,6 +1882,7 @@ def render_mosaic(
     photo_inputs: PhotoInputs | None = None,
     cameras: Mapping[int, CameraGeometry] | None = None,
     tonal: TonalSettings | None = None,
+    enhanced: Mapping[int, EnhancedRaster] | None = None,
 ) -> MosaicResult:
     """Reproject original samples and publish the finished mosaic on success."""
     with _prepare_mosaic(
@@ -1875,6 +1903,7 @@ def render_mosaic(
         photo_inputs=photo_inputs,
         cameras=cameras,
         tonal=tonal,
+        enhanced=enhanced,
     ) as mosaic:
         raster = mosaic.raster()
         if photo is not None:
@@ -2379,6 +2408,7 @@ def preview_mosaic(
     cameras: Mapping[int, CameraGeometry] | None = None,
     tonal: TonalSettings | None = None,
     gpu_scene: bool = False,
+    enhanced: Mapping[int, EnhancedRaster] | None = None,
 ) -> PreviewFrame:
     """Sample the saved or fitted sky grid without opening an output file.
 
@@ -2403,6 +2433,7 @@ def preview_mosaic(
         photo_inputs=photo_inputs,
         cameras=cameras,
         tonal=tonal,
+        enhanced=enhanced,
     ) as mosaic:
         raster = mosaic.raster()
         if window is not None:

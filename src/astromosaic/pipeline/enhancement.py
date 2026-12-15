@@ -140,6 +140,109 @@ class EnhancementSettings:
         )
 
 
+def _unit(name: str, value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
+        raise ValueError(f"The {name} strength must be a number from 0 to 1.")
+    return float(value)
+
+
+def _flag(name: str, value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"The {name} setting must be true or false.")
+    return value
+
+
+def settings_from_json(value: object) -> EnhancementSettings:
+    """Enhancement settings from their manifest object, with every value checked."""
+    if not isinstance(value, dict):
+        raise ValueError("Expected the enhancement settings object.")
+    bxt = value.get("bxt")
+    nxt = value.get("nxt")
+    if bxt is not None:
+        if not isinstance(bxt, dict):
+            raise ValueError("Expected the BlurXTerminator settings object.")
+        bxt = BxtSettings(
+            correct_only=_flag("correct-only", bxt["correct_only"]),
+            sharpen_stars=_unit("star sharpening", bxt["sharpen_stars"]),
+            adjust_star_halos=_unit("star halo", bxt["adjust_star_halos"]),
+            sharpen_nonstellar=_unit("nonstellar sharpening", bxt["sharpen_nonstellar"]),
+            auto_nonstellar_radius=_flag("automatic PSF", bxt["auto_nonstellar_radius"]),
+            sky_only=_flag("sky-only", bxt["sky_only"]),
+        )
+    if nxt is not None:
+        if not isinstance(nxt, dict):
+            raise ValueError("Expected the NoiseXTerminator settings object.")
+        color = nxt["denoise_color"]
+        iterations = nxt["iterations"]
+        if isinstance(iterations, bool) or not isinstance(iterations, int) or not (
+            1 <= iterations <= 5
+        ):
+            raise ValueError("The NoiseXTerminator iterations must be a whole number from 1 to 5.")
+        nxt = NxtSettings(
+            denoise=_unit("denoise", nxt["denoise"]),
+            denoise_color=None if color is None else _unit("color denoise", color),
+            iterations=iterations,
+        )
+    return EnhancementSettings(bxt, nxt)
+
+
+@dataclass(frozen=True, slots=True)
+class EnhancementTools:
+    """The CLI and model versions a project's entries were last built with.
+
+    The project records them when it builds entries, so entry keys and the alignment's
+    sources key come from the manifest alone, without starting the CLI.
+    """
+
+    cli_version: str
+    ml_versions: tuple[tuple[str, float], ...]  # (product, mlVersion), sorted by product
+
+    def versions(self) -> dict[str, float]:
+        return dict(self.ml_versions)
+
+    def to_json(self) -> dict[str, object]:
+        return {"cli_version": self.cli_version, "ml_versions": self.versions()}
+
+    @classmethod
+    def from_json(cls, value: object) -> EnhancementTools:
+        if not isinstance(value, dict):
+            raise ValueError("Expected the RC Astro tool versions object.")
+        cli, models = value["cli_version"], value["ml_versions"]
+        if not isinstance(cli, str) or not cli or not isinstance(models, dict):
+            raise ValueError("Invalid RC Astro tool versions.")
+        pairs = []
+        for product, ml in models.items():
+            if product not in ("bxt", "nxt") or isinstance(ml, bool) or not isinstance(
+                ml, int | float
+            ):
+                raise ValueError("Invalid RC Astro model version.")
+            pairs.append((product, float(ml)))
+        return cls(cli, tuple(sorted(pairs)))
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectEnhancement:
+    """The project's enhancement block (manifest version 21). Off by default."""
+
+    enabled: bool = False
+    settings: EnhancementSettings = field(default_factory=EnhancementSettings)
+    tools: EnhancementTools | None = None
+
+    @property
+    def is_default(self) -> bool:
+        return self == ProjectEnhancement()
+
+    def alignment_token(self) -> str:
+        """What an enhanced panel adds to the alignment's sources key.
+
+        Settings and recorded tool versions only: no CLI probe and no mask, so editing a
+        mask does not make the alignment stale, while new settings or rebuilt entries do.
+        """
+        tools = self.tools.to_json() if self.tools is not None else None
+        text = json.dumps({"settings": self.settings.canonical(), "tools": tools}, sort_keys=True)
+        return sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
 @dataclass(frozen=True, slots=True)
 class ValueMap:
     """``mapped = (x - lo) / (hi - lo)``; [0, 1] data passes unchanged."""
@@ -234,6 +337,10 @@ class EnhancedRaster:
     record: EnhancementRecord
     pixels: NDArray[np.float32]  # read-only memory map, YX or YXC
     valid: NDArray[np.bool_]  # read-only memory map, YX
+
+    def wrap(self, source: PanelSource) -> PanelSource:
+        """``source`` with its pixels served from this entry; for ``open_panel``."""
+        return EnhancedPanelSource(source, self)
 
 
 class EnhancementCache:

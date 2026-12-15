@@ -1,6 +1,6 @@
 """Read linear panels through a common bounded tile interface."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -201,7 +201,13 @@ def open_panel(
     sky_mask: SkyMask | None = None,
     foreground_mask: SourceMask | None = None,
     keep_icc: bool = False,
+    enhancement: Callable[[PanelSource], PanelSource] | None = None,
 ) -> Iterator[PanelSource]:
+    """Open one panel file, optionally with a sky or ground selection.
+
+    ``enhancement`` replaces the raw reader's pixels (stage R9, ``EnhancedRaster.wrap``)
+    before any selection, so a sky or ground view reads the enhanced samples.
+    """
     if sky_mask is not None and foreground_mask is not None:
         raise ValueError("Choose one content selection per source reader.")
     supplied = sky_mask if isinstance(sky_mask, Path) else None
@@ -221,7 +227,8 @@ def open_panel(
         opened = open_fits_panel(
             path, max_tile_bytes=max_tile_bytes, memmap=False, sky_mask=supplied
         )
-    with opened as source:
+    with opened as raw:
+        source = enhancement(raw) if enhancement is not None else raw
         if isinstance(sky_mask, SourceMask):
             yield _ContentSelectedSource(source, sky_mask, SKY, max_tile_bytes)
         elif foreground_mask is not None:

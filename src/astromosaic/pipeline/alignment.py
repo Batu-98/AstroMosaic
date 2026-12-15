@@ -20,6 +20,8 @@ from astromosaic.alignment.solution import AlignmentSolution
 from astromosaic.core.job import JobContext
 from astromosaic.geometry.camera import LensProjection
 from astromosaic.io import PanelSource
+from astromosaic.pipeline.enhancement import EnhancedRaster
+from astromosaic.pipeline.project_enhancement import resolve_enhancements
 from astromosaic.storage.project import MosaicProject
 
 if TYPE_CHECKING:
@@ -87,6 +89,7 @@ def _anchor_alignment(
     catalog: StarCatalog | None,
     budget: int,
     context: JobContext,
+    enhanced: Mapping[int, EnhancedRaster] | None = None,
 ) -> tuple[AlignmentSolution, list[dict[str, object]]]:
     """Fix each frame on the sky from checked sidecar and central-crop solves."""
     from astromosaic.alignment.anchor_solve import (
@@ -120,8 +123,12 @@ def _anchor_alignment(
             budget_seconds=options.anchor_budget_seconds,
         )
 
+    enhanced_map = {} if enhanced is None else enhanced
+
     def open_source(index: int) -> AbstractContextManager[PanelSource]:
-        return open_project_sky_panel(project.panels[index], budget, context)
+        return open_project_sky_panel(
+            project.panels[index], budget, context, enhanced_map.get(index)
+        )
 
     run = collect_anchors(
         solution,
@@ -188,6 +195,9 @@ def align_project(
     links_only: bool = False,
 ) -> AlignResult:
     """Build the panel graph and, unless ``links_only``, the placed and anchored solution."""
+    enhanced = resolve_enhancements(
+        project, project.sky_indices(), context, required=False, max_tile_bytes=budget
+    )
     graph = build_panel_graph(
         project,
         budget,
@@ -195,6 +205,7 @@ def align_project(
         projection=options.projection,
         all_pairs=options.all_pairs,
         on_stage=context.on_stage,
+        enhanced=enhanced,
     )
     context.check_cancelled()
     report = graph_report(graph)
@@ -216,7 +227,7 @@ def align_project(
     if options.anchors:
         catalog, report["star_catalog"] = _open_star_catalog(options)
         solution, report["anchoring"] = _anchor_alignment(
-            project, solution, stars, options, catalog, budget, context
+            project, solution, stars, options, catalog, budget, context, enhanced=enhanced
         )
         if options.catalog_match:
             solution, report["catalog"] = _catalog_alignment(

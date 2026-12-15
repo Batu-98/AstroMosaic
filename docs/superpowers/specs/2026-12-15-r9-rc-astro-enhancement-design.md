@@ -117,8 +117,13 @@ BXT is trained on sky images. On terrain it can sharpen edges or add halos, so i
 
 ## 7. Staleness and missing entries
 
-- **Alignment.** `alignment_sources_key` includes, per panel, the enhancement entry key when enhancement is enabled for it. Turning enhancement on or off, changing its settings, or a new CLI or model version therefore makes the saved alignment stale. The guided flow then offers Align again, as for any changed source.
-- **Missing entry and CLI available.** Preview and export build it first, with progress.
+- **Alignment.** `alignment_sources_key` adds one line per enhanced panel: a token of the settings and of the CLI and model versions the project recorded at its last build (R9.3). Turning enhancement on or off, changing its settings, or rebuilding with a new CLI or model version therefore makes the saved alignment stale. The guided flow then offers Align again, as for any changed source.
+  - The key never starts the CLI. The `enhancement` block records `cliVersion` and each product's `mlVersion` when entries are built, and entry keys come from those recorded versions. A project opened on a computer without RC Astro keeps its key and alignment.
+  - Panels that are not enhanced add nothing, so projects without enhancement keep their saved alignments.
+  - Mask edits do not enter the alignment token. They change the entry key, so they rebuild the entry.
+- **Which readers use the entry (R9.3).** The sky and ground render paths (preview, GPU scene, export, gap fill) and Align star detection and anchoring read the entry through `open_panel(..., enhancement=...)`, which wraps the raw reader before any sky or ground selection. Plate solving, inspection, band discovery, the sRGB check, mask proposal and editing, ground feature matching, thumbnails and control points read the plain file. Masks are drawn on plain pixels, which also keeps enhanced frames out of mask samples.
+- **Products per panel.** BXT is dropped for panels whose samples are not linear and for ground-only panels. The entry key uses the remaining products.
+- **Missing entry and CLI available.** Export and `mosaic` build it first, with progress (R9.4). The preview does not start a run of about a minute per panel: it shows the plain panel with the *Missing* badge, and the user runs Enhance Panels.
 - **Missing entry and CLI unavailable or unlicensed** (for example, the project was opened on another machine):
   - Preview falls back to the plain panel and shows a *Missing* badge with a warning.
   - Export refuses, naming the panels and the reason. It does not silently export without enhancement ([AGENTS.md §6](../../../AGENTS.md#6-resources-and-reliability)).
