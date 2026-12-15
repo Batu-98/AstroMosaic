@@ -3575,3 +3575,19 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Wrote the [R9 design](docs/superpowers/specs/2026-12-15-r9-rc-astro-enhancement-design.md), [ADR-0044](docs/adr/0044-external-rc-astro-enhancement.md) (proposed), stage R9 in the [reorientation plan](docs/core_base_update.md#r9--rc-astro-panel-enhancement) and [Q-072](questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items). Enhanced frames are excluded from mask training samples.
 - Checks: content and link review only (documentation change).
 - Next: R9.1 adapter and fake CLI after the owner approves the design.
+
+## 2026-12-15 - R9.1 RC Astro CLI adapter
+
+- Branch `r9-rc-astro`. New Qt-free `astromosaic.external.rc_astro`:
+  - finds the CLI (setting, `PATH`, `%ProgramFiles%\RC-Astro\CLI`)
+  - reads the products, license and device document (schema 3 or later, warns above 6, never keeps the account key)
+  - queries a product's model version
+  - runs bxt or nxt with NDJSON progress, stage callbacks, warnings, exit code 77 as an unlicensed error, cancellation and timeout
+  - deletes partial outputs on failure and refuses to overwrite its input
+- `tests/fixtures/fake_rc_astro.py` emulates the CLI for CI.
+- Coded by agy. The review approved with three low findings, which the lead confirmed and fixed: the cancel poll while waiting for exit, the input/output same-path guard, and closing pipes only after their reader thread ends.
+- Checks:
+  - `tests/numerical/test_rc_astro.py` and `tests/integration/test_rc_astro_real.py` pass (18), including a real NXT run on the owner workstation.
+  - Ruff, format and mypy on the new package pass.
+  - Full suite not run (phase end).
+- Next: R9.2 value map, sky blend and enhancement cache (lead).
