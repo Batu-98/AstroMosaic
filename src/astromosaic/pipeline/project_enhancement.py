@@ -397,11 +397,20 @@ def ensure_enhancements(
         return project, None
     tools = current_tools(setup, project.enhancement.settings)
     recorded = project.enhancement.tools
-    if recorded is not None and tools != recorded:
-        raise ValueError(
-            "The RC Astro CLI or model versions changed since the enhanced copies were built. "
-            "Run 'astromosaic project enhance' and Align again."
-        )
+    if recorded is not None:
+        known = recorded.versions()
+        current = tools.versions()
+        if recorded.cli_version != tools.cli_version or any(
+            product in known and known[product] != ml for product, ml in current.items()
+        ):
+            raise ValueError(
+                "The RC Astro CLI or model versions changed since the enhanced copies were "
+                "built. Run 'astromosaic project enhance' and Align again."
+            )
+        # A product added since the last build is not a version change: keep the recorded
+        # versions of the others and add the new one.
+        merged = {**known, **current}
+        tools = EnhancementTools(tools.cli_version, tuple(sorted(merged.items())))
     # All panels, not only the missing ones: entries already built are reused, and the
     # cache trim keeps the keys of every enhanced panel.
     return enhance_project(project, setup, context, cache=cache, device=device, tools=tools)

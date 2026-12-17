@@ -345,5 +345,68 @@ def test_project_export_build_first_and_missing_refusal(
     with fits.open(export_out) as hdul:
         history = " ".join(str(line) for line in hdul[0].header.get("HISTORY", []))
     assert "RC Astro BXT+NXT enhanced" in history
-    assert "CLI 2." in history or "CLI " in history
+    assert "CLI 2." in history
     assert "enhancement settings" in history
+
+
+def test_product_toggle_is_not_a_version_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+
+    from astromosaic.core.job import DEFAULT_JOB_CONTEXT
+    from astromosaic.pipeline.project_enhancement import (
+        ensure_enhancements,
+        panel_enhancement_states,
+    )
+
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    base = _make_project(tmp_path, enabled=False)
+    nxt_only = tmp_path / "nxt.astromosaic"
+    assert main(["project", "set-enhancement", str(base), "-o", str(nxt_only), "--no-bxt"]) == 0
+    built = tmp_path / "built.astromosaic"
+    assert (
+        main(["project", "enhance", str(nxt_only), "-o", str(built), "--rc-astro", str(FAKE_CLI)])
+        == 0
+    )
+    capsys.readouterr()
+    project = load_project(built)
+    states = panel_enhancement_states(project)
+    assert [state.status for state in states] == ["enhanced", "enhanced"]
+
+    # Adding BXT keeps the recorded versions valid: the missing entries are built, no refusal.
+    both = tmp_path / "both.astromosaic"
+    assert main(["project", "set-enhancement", str(built), "-o", str(both), "--bxt"]) == 0
+    both_project = load_project(both)
+    assert [s.status for s in panel_enhancement_states(both_project)] == ["missing", "missing"]
+    updated, report = ensure_enhancements(both_project, DEFAULT_JOB_CONTEXT, executable=FAKE_CLI)
+    assert report is not None and report.built == (0, 1)
+    assert updated.enhancement.tools is not None
+    assert set(updated.enhancement.tools.versions()) == {"bxt", "nxt"}
+
+    # A different recorded CLI version is a real change and is refused.
+    stale = replace(
+        both_project,
+        enhancement=replace(
+            both_project.enhancement,
+            tools=replace(both_project.enhancement.tools, cli_version="0.0.1"),
+        ),
+    )
+    with pytest.raises(ValueError, match="versions changed"):
+        ensure_enhancements(stale, DEFAULT_JOB_CONTEXT, executable=FAKE_CLI)
+
+
+def test_enhance_progress_json_reports_enhancement_not_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    base = _make_project(tmp_path, enabled=False)
+    enabled = tmp_path / "enabled.astromosaic"
+    assert main(["project", "set-enhancement", str(base), "-o", str(enabled)]) == 0
+    capsys.readouterr()
+    out = tmp_path / "out.astromosaic"
+    argv = ["project", "enhance", str(enabled), "-o", str(out), "--rc-astro", str(FAKE_CLI)]
+    assert main([*argv, "--progress", "--json"]) == 0
+    text = capsys.readouterr()
+    assert "render" not in text.out + text.err
+    assert '"stage": "enhance"' in text.out + text.err

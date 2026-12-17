@@ -870,7 +870,12 @@ def _set_enhancement_copy(
     updated = replace(
         project,
         panels=tuple(panels),
-        enhancement=ProjectEnhancement(enabled=enabled, settings=validated, tools=current.tools),
+        enhancement=ProjectEnhancement(
+            enabled=enabled,
+            settings=validated,
+            # Recorded versions stay: a product-set change is not a tool change.
+            tools=current.tools,
+        ),
     )
     save_project(arguments.output, updated, context=job)
     excluded = [index + 1 for index, panel in enumerate(updated.panels) if not panel.enhance]
@@ -896,10 +901,11 @@ def _enhance_copy(
             "RC Astro CLI was not found. Install the RC Astro CLI or pass --rc-astro PATH."
         )
     setup = probe(found)
-    reporter = _render_progress_event if arguments.json else None
-    enhance_job = with_render_reporting(job, arguments.progress, reporter)
+    enhance_job = job
     if arguments.progress:
-        previous_stage = enhance_job.on_stage
+        previous_stage = job.on_stage
+        previous_progress = job.on_progress
+        last_percent = -1
 
         def enhance_stage(stage: str) -> None:
             if previous_stage is not None:
@@ -909,7 +915,20 @@ def _enhance_copy(
             else:
                 print(stage, file=sys.stderr, flush=True)
 
-        enhance_job = replace(enhance_job, on_stage=enhance_stage)
+        def enhance_progress(done: int, total: int) -> None:
+            nonlocal last_percent
+            if previous_progress is not None:
+                previous_progress(done, total)
+            percent = 100 * done // total if total else 100
+            if percent == last_percent:
+                return
+            last_percent = percent
+            if arguments.json:
+                _write_event("progress", stage="enhance", completed=done, total=total)
+            else:
+                print(f"Enhancing: {done}/{total} ({percent}%)", file=sys.stderr, flush=True)
+
+        enhance_job = replace(job, on_stage=enhance_stage, on_progress=enhance_progress)
 
     updated, report = enhance_project(project, setup, enhance_job, device=arguments.device)
     job.check_cancelled()
@@ -1268,6 +1287,10 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     job.check_cancelled()
     from astromosaic.pipeline.project_enhancement import enhancement_summary, ensure_enhancements
 
+    if photo:
+        # The photo profile decides which panels are linear, so it must be final before the
+        # enhanced copies are planned and built.
+        project = _photo_options(project, arguments, job)
     project, enhance_report = ensure_enhancements(
         project,
         job,
@@ -1280,7 +1303,6 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     if layer != "sky" and project.workflow == "sky-ground":
         result["ground_offset"] = _offset_fields(project.ground_offset)
     if photo:
-        project = _photo_options(project, arguments, job)
         if arguments.progress:
             previous_stage = job.on_stage
 

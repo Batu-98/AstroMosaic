@@ -313,7 +313,7 @@ def _run_tools_rc_astro(arguments: argparse.Namespace) -> int:
         versions = ", ".join(f"{value:g}" for value in product.ml_versions) or "none"
         status_part = f" ({product.license_status})" if product.license_status else ""
         lines.append(
-            f"Product: {product.display_name} [{product.key}] — "
+            f"Product: {product.display_name} [{product.key}] - "
             f"licensed: {licensed}{status_part}; ML versions: {versions}"
         )
         if not product.licensed and setup.activation_url:
