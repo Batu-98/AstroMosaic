@@ -1291,9 +1291,10 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         # The photo profile decides which panels are linear, so it must be final before the
         # enhanced copies are planned and built.
         project = _photo_options(project, arguments, job)
+    # The unwrapped context: render pixel progress would misreport panel counts.
     project, enhance_report = ensure_enhancements(
         project,
-        job,
+        context,
         executable=arguments.rc_astro,
         device=arguments.device,
     )

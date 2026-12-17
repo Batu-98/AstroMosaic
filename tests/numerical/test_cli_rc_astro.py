@@ -385,6 +385,7 @@ def test_product_toggle_is_not_a_version_change(
     assert set(updated.enhancement.tools.versions()) == {"bxt", "nxt"}
 
     # A different recorded CLI version is a real change and is refused.
+    assert both_project.enhancement.tools is not None
     stale = replace(
         both_project,
         enhancement=replace(
