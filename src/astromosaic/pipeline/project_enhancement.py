@@ -18,7 +18,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -315,6 +315,58 @@ def enhance_project(
     return updated, EnhanceReport(tuple(built), tuple(reused), seconds)
 
 
+@dataclass(frozen=True, slots=True)
+class PanelEnhancementState:
+    """What the desktop shows for one panel: its badge, products and cache cost."""
+
+    index: int
+    status: Literal["enhanced", "missing", "off"]
+    products: tuple[str, ...]  # the products that run on this panel
+    bxt_note: str | None  # why requested BlurXTerminator does not run here
+    entry_bytes: int  # estimated size of the panel's cache entry
+
+
+def panel_enhancement_states(
+    project: MosaicProject,
+    context: JobContext = DEFAULT_JOB_CONTEXT,
+    *,
+    cache: EnhancementCache | None = None,
+) -> list[PanelEnhancementState]:
+    """The enhancement state of every panel, for the badges and the Enhance Panels dialog.
+
+    Evaluates the project as given: pass a copy with ``enabled=True`` and new settings to
+    preview what a run would do. ``off`` covers disabled projects, excluded panels and
+    panels no product applies to.
+    """
+    cache = cache if cache is not None else default_enhancement_cache()
+    states: list[PanelEnhancementState] = []
+    requested = project.enhancement.settings.bxt is not None
+    for index, panel in enumerate(project.panels):
+        context.check_cancelled()
+        with open_raw(panel, 32 * 1024**2) as raw:
+            plan = plan_panel(project, index, raw)
+            descriptor = raw.descriptor
+            linear = samples_linear(raw, panel, project)
+        note = None
+        if requested and (plan is None or plan.settings.bxt is None):
+            if panel.role == "ground":
+                note = "BlurXTerminator skips ground-only panels."
+            elif not linear:
+                note = "BlurXTerminator needs linear data; this panel's samples are stretched."
+        channels = 3 if descriptor.channel_layout == "rgb" else 1
+        size = descriptor.width * descriptor.height * (4 * channels + 1)
+        if plan is None:
+            states.append(PanelEnhancementState(index, "off", (), note, 0))
+            continue
+        done = cache is not None and plan.key is not None and cache.is_complete(plan.key)
+        states.append(
+            PanelEnhancementState(
+                index, "enhanced" if done else "missing", plan.settings.products, note, size
+            )
+        )
+    return states
+
+
 def ensure_enhancements(
     project: MosaicProject,
     context: JobContext = DEFAULT_JOB_CONTEXT,
@@ -386,6 +438,7 @@ __all__ = [
     "EnhanceReport",
     "EnhancementMissing",
     "PanelEnhancement",
+    "PanelEnhancementState",
     "current_tools",
     "enhance_project",
     "enhancement_summary",
@@ -393,6 +446,7 @@ __all__ = [
     "missing_enhancements",
     "open_raw",
     "plan_panel",
+    "panel_enhancement_states",
     "resolve_enhancements",
     "samples_linear",
     "wrap_for",

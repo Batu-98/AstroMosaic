@@ -155,6 +155,7 @@ from astromosaic.ui.plate_solve_settings import (
 from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 from astromosaic.ui.preview_state import PreviewSelection, PreviewState
 from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectSettings
+from astromosaic.ui.rc_astro_settings import RcAstroSettings
 from astromosaic.ui.role_colors import ROLE_COLORS, ROLE_LABELS
 from astromosaic.ui.sky_viewport import SkyViewport
 from astromosaic.ui.solve_info_dialog import SolveInfoDialog, camera_rows
@@ -397,6 +398,9 @@ class ProjectWindow(QMainWindow):
         self.propose_mask = panel_menu.addAction("Auto Sky Mask…", self._propose_mask)
         settings_menu = self.menuBar().addMenu("&Settings")
         self.gpu_settings_action = settings_menu.addAction("GPU Acceleration…", self._gpu_settings)
+        self.rc_astro_settings_action = settings_menu.addAction(
+            "RC Astro…", self._rc_astro_settings
+        )
         tools_menu = self.menuBar().addMenu("&Tools")
         self.plate_solve_settings_action = tools_menu.addAction(
             "Plate Solve Settings…", self._plate_solve_settings
@@ -2799,6 +2803,15 @@ class ProjectWindow(QMainWindow):
         try:
             if dialog.exec():
                 self._report_operation("Saved local plate solve settings.")
+        finally:
+            dialog.deleteLater()
+
+    def _rc_astro_settings(self) -> None:
+        dialog = RcAstroSettings(self)
+        dialog.operation_summary.connect(self.command_panel.append_summary)
+        try:
+            if dialog.exec():
+                self._report_operation("Saved RC Astro settings.")
         finally:
             dialog.deleteLater()
 
