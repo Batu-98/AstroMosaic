@@ -228,6 +228,105 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
     return {"project": str(arguments.path), "projection": arguments.projection, **report}, 0
 
 
+def _run_tools_rc_astro(arguments: argparse.Namespace) -> int:
+    from astromosaic.external.rc_astro import RcAstroUnavailable, find_executable, probe
+
+    found = find_executable(arguments.rc_astro)
+    if found is None:
+        message = "RC Astro CLI was not found. Install the RC Astro CLI or pass --rc-astro PATH."
+        if arguments.json:
+            print(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "command": "tools rc-astro",
+                        "status": "unavailable",
+                        "found": False,
+                        "message": message,
+                    },
+                    sort_keys=True,
+                )
+            )
+        else:
+            print(f"astromosaic: {message}", file=sys.stderr)
+        return 1
+
+    try:
+        setup = probe(found)
+    except RcAstroUnavailable as error:
+        if arguments.json:
+            print(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "command": "tools rc-astro",
+                        "status": "unavailable",
+                        "found": False,
+                        "message": str(error),
+                    },
+                    sort_keys=True,
+                )
+            )
+        else:
+            print(f"astromosaic: {error}", file=sys.stderr)
+        return 1
+
+    if arguments.json:
+        payload = {
+            "schema_version": 1,
+            "command": "tools rc-astro",
+            "status": "ok",
+            "found": True,
+            "executable": str(setup.executable),
+            "cli_version": setup.cli_version,
+            "schema": setup.schema_version,
+            "products": [
+                {
+                    "key": product.key,
+                    "name": product.display_name,
+                    "licensed": product.licensed,
+                    "license_status": product.license_status,
+                    "ml_versions": list(product.ml_versions),
+                }
+                for product in setup.products.values()
+            ],
+            "devices": [
+                {
+                    "id": device.id,
+                    "kind": device.kind,
+                    "name": device.name,
+                }
+                for device in setup.devices
+            ],
+            "warnings": list(setup.warnings),
+        }
+        print(json.dumps(payload, sort_keys=True))
+        return 0
+
+    lines = [
+        f"Executable: {setup.executable}",
+        f"CLI version: {setup.cli_version or 'unknown'}",
+        f"Schema version: {setup.schema_version}",
+    ]
+    for product in setup.products.values():
+        licensed = "yes" if product.licensed else "no"
+        versions = ", ".join(f"{value:g}" for value in product.ml_versions) or "none"
+        status_part = f" ({product.license_status})" if product.license_status else ""
+        lines.append(
+            f"Product: {product.display_name} [{product.key}] — "
+            f"licensed: {licensed}{status_part}; ML versions: {versions}"
+        )
+        if not product.licensed and setup.activation_url:
+            lines.append(f"  Activate at: {setup.activation_url}")
+    for device in setup.devices:
+        name_part = f" {device.name}" if device.name else ""
+        lines.append(f"Device: {device.id} {device.kind}{name_part}")
+    for warning in setup.warnings:
+        lines.append(f"Warning: {warning}")
+    print("\n".join(lines))
+    return 0
+
+
 def main(argv: list[str] | None = None, *, context: JobContext | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="astromosaic", description="Work with linear FITS, TIFF, and XISF panels."
@@ -272,6 +371,16 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
     )
     mosaic.add_argument(
         "--gaia-index", type=Path, help="Matching local Gaia DR3 blind index for project flow."
+    )
+    mosaic.add_argument(
+        "--rc-astro",
+        type=Path,
+        help="Path to the RC Astro CLI executable for project flow.",
+    )
+    mosaic.add_argument(
+        "--device",
+        metavar="D",
+        help="Compute device id for project-flow enhancement.",
     )
     add_tone_options(mosaic)
     mosaic.add_argument("--json", action="store_true", help="Emit a JSON result for project flow.")
@@ -357,12 +466,19 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
             "project", help="Create, inspect, solve, prepare or export saved AstroMosaic projects."
         )
     )
+    tools = commands.add_parser("tools", help="Inspect external tools.")
+    tools_commands = tools.add_subparsers(dest="tools_command", required=True)
+    rc_astro = tools_commands.add_parser("rc-astro", help="Inspect the RC Astro CLI installation.")
+    rc_astro.add_argument("--rc-astro", type=Path, help="Path to the RC Astro CLI executable.")
+    rc_astro.add_argument("--json", action="store_true", help="Emit a versioned JSON result.")
     arguments = parser.parse_args(argv)
 
     # Set the BLAS default before importing native modules for command execution.
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     if arguments.command == "project":
         return run_project(arguments, context=context)
+    if arguments.command == "tools":
+        return _run_tools_rc_astro(arguments)
 
     from astromosaic.core.job import DEFAULT_JOB_CONTEXT, MosaicCancelled
 
@@ -409,6 +525,8 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
                     arguments.output,
                     options,
                     tone=tone,
+                    rc_astro=arguments.rc_astro,
+                    device=arguments.device,
                     json_output=arguments.json,
                     context=with_render_reporting(job, arguments.progress),
                 )

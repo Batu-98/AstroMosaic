@@ -65,7 +65,7 @@ from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
 from astromosaic.pipeline.edge_refine import EdgeRefiner, sky_corrected_mask
-from astromosaic.pipeline.enhancement import EnhancedRaster
+from astromosaic.pipeline.enhancement import EnhancedRaster, EnhancementRecord
 from astromosaic.pipeline.feather import feather_weight, feather_width
 from astromosaic.pipeline.framing import (
     FRAME_LOCKS,
@@ -310,6 +310,7 @@ class _Panel:
     # The sky pixels without the horizon gap fill, read through the same wrappers as
     # ``source`` (photo decode, decode cache), so a render can tell the fill apart.
     plain: PanelSource | None = None
+    enhancement: EnhancementRecord | None = None  # the RC Astro entry the pixels come from
     # The ground view of a Sky + Ground sky panel, read through the same wrappers; the decode
     # cache writes its entry in the same pass as the sky's, for the ground set to open.
     ground: PanelSource | None = None
@@ -502,6 +503,13 @@ def _export_header(
         elif mask is not None:
             header.add_history(f"Input {index}: project sky mask SHA-256")
             header.add_history(mask)
+        record = panel.enhancement
+        if record is not None:
+            names = "+".join(product.upper() for product in record.products)
+            models = ", ".join(f"{p.upper()} ML {v:g}" for p, v in sorted(record.ml_versions.items()))
+            header.add_history(f"Input {index}: RC Astro {names} enhanced; CLI {record.cli_version}.")
+            header.add_history(f"Input {index}: {models}.")
+            header.add_history(f"Input {index}: enhancement settings {record.settings}")
         correction = panel.correction
         if correction is not None:
             dx, dy = correction.shift
@@ -1553,6 +1561,7 @@ def _open_sky_mosaic(
             panel = _Panel(
                 path.name, source, geometry, weight, provenance, rms_arcsec=rms_arcsec,
                 reach=getattr(source, "content_reach", None),
+                enhancement=enhanced[index].record if index in enhanced else None,
             )
             if isinstance(source, GapFilledSource):
                 panel = replace(

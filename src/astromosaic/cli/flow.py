@@ -36,6 +36,8 @@ def run_flow(
     options: SolveOptions,
     *,
     tone: PhotoTone | None = None,
+    rc_astro: Path | None = None,
+    device: str | None = None,
     json_output: bool,
     context: JobContext,
 ) -> int:
@@ -43,6 +45,7 @@ def run_flow(
     from astromosaic.cli.project import solve_project_selection
     from astromosaic.core.resources import default_working_bytes
     from astromosaic.pipeline.alignment import AlignOptions, align_project
+    from astromosaic.pipeline.project_enhancement import enhancement_summary, ensure_enhancements
     from astromosaic.pipeline.sky_ground import (
         apply_mask_estimates,
         detect_workflow,
@@ -97,6 +100,24 @@ def run_flow(
             message = f"Masks: estimated {len(estimates)} panel(s)."
             lines.append(message)
             steps.append({"step": "masks", "estimated": len(estimates), "message": message})
+
+    project, enhance_report = ensure_enhancements(
+        project,
+        context,
+        executable=rc_astro,
+        device=device,
+    )
+    if enhance_report is not None:
+        enhance_message = f"Enhance: built {len(enhance_report.built)} panel(s)."
+        lines.append(enhance_message)
+        steps.append(
+            {
+                "step": "enhance",
+                "built": [index + 1 for index in enhance_report.built],
+                "reused": [index + 1 for index in enhance_report.reused],
+                "message": enhance_message,
+            }
+        )
 
     inspections = []
     for panel in project.panels:
@@ -234,6 +255,7 @@ def run_flow(
                     "project": str(project_path),
                     "flow_project": str(flow_path),
                     "output": str(output),
+                    "enhancement": enhancement_summary(project),
                     "steps": steps,
                 },
                 sort_keys=True,

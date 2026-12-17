@@ -11,11 +11,13 @@ entries in the cache, and reports the panels whose entries are missing.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from hashlib import sha256
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -26,7 +28,10 @@ from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
 from astromosaic.core.masks import FOREGROUND, SourceMask
 from astromosaic.external.rc_astro import (
     RcAstroSetup,
+    RcAstroUnavailable,
     RcAstroUnlicensed,
+    find_executable,
+    probe,
     product_ml_version,
     run_product,
 )
@@ -310,6 +315,68 @@ def enhance_project(
     return updated, EnhanceReport(tuple(built), tuple(reused), seconds)
 
 
+def ensure_enhancements(
+    project: MosaicProject,
+    context: JobContext = DEFAULT_JOB_CONTEXT,
+    *,
+    executable: Path | None = None,
+    device: str | None = None,
+    cache: EnhancementCache | None = None,
+) -> tuple[MosaicProject, EnhanceReport | None]:
+    """Build the missing entries before an export or the guided flow (R9.4).
+
+    Returns the project with the tool versions of the build recorded, and the report; the
+    report is ``None`` when enhancement is off, nothing is missing, or no usable CLI exists.
+    Without a CLI the project comes back unchanged, so the export refuses and names the
+    panels (``EnhancementMissing``). Tool versions that differ from the recorded ones change
+    every key and make the saved alignment stale, so they are refused here: the user runs
+    ``project enhance`` and Align again.
+    """
+    if not project.enhancement.enabled:
+        return project, None
+    if not missing_enhancements(project, context, cache=cache):
+        return project, None
+    found = find_executable(executable)
+    if found is None:
+        return project, None
+    try:
+        setup = probe(found)
+    except RcAstroUnavailable:
+        return project, None
+    tools = current_tools(setup, project.enhancement.settings)
+    recorded = project.enhancement.tools
+    if recorded is not None and tools != recorded:
+        raise ValueError(
+            "The RC Astro CLI or model versions changed since the enhanced copies were built. "
+            "Run 'astromosaic project enhance' and Align again."
+        )
+    # All panels, not only the missing ones: entries already built are reused, and the
+    # cache trim keeps the keys of every enhanced panel.
+    return enhance_project(project, setup, context, cache=cache, device=device, tools=tools)
+
+
+def enhancement_summary(project: MosaicProject) -> dict[str, object]:
+    """The export record's enhancement block: products, settings, versions, enhanced panels."""
+    enhancement = project.enhancement
+    summary: dict[str, object] = {"enabled": enhancement.enabled}
+    if not enhancement.enabled:
+        return summary
+    panels: list[int] = []
+    products: set[str] = set()
+    for index, panel in enumerate(project.panels):
+        with open_raw(panel, 32 * 1024**2) as raw:
+            plan = plan_panel(project, index, raw)
+        if plan is not None:
+            panels.append(index + 1)
+            products.update(plan.settings.products)
+    summary["settings"] = json.loads(enhancement.settings.canonical())
+    summary["products"] = [product for product in ("bxt", "nxt") if product in products]
+    summary["panels"] = panels
+    if enhancement.tools is not None:
+        summary["tools"] = enhancement.tools.to_json()
+    return summary
+
+
 def wrap_for(raster: EnhancedRaster | None) -> Callable[[PanelSource], PanelSource] | None:
     """The ``open_panel`` enhancement argument for an optional entry."""
     return raster.wrap if raster is not None else None
@@ -321,6 +388,8 @@ __all__ = [
     "PanelEnhancement",
     "current_tools",
     "enhance_project",
+    "enhancement_summary",
+    "ensure_enhancements",
     "missing_enhancements",
     "open_raw",
     "plan_panel",

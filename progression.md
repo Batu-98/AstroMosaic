@@ -3620,3 +3620,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Measured on `pano16` with the real CLI (Q-072 item 4): enhanced Align placed 5 of 5, with 7 accepted links against 6 and 681 inliers against 604. The largest link P95 fell from 4.99 to 4.67 px, but two links rose by 0.19 and 0.33 px. Building five entries took 215 s; a second run reused them in 0.3 s.
 - Checks: 190 targeted tests pass (mosaic, preview, gap fill, composition, project, manifests, layered sets, Align, enhancement); Ruff and mypy are clean on the changed modules. Full suite not run (phase end).
 - Next: R9.4 CLI commands (`tools rc-astro`, `project set-enhancement`, `project enhance`, build-first in `mosaic` and `project export`) and export reporting (agy).
+
+## 2026-12-17 - R9.4 RC Astro CLI commands and export reporting
+
+- New commands: `astromosaic tools rc-astro` (detection, versions, licenses, devices; `--json`), `project set-enhancement` (BXT/NXT settings, `--off`, panel include/exclude, writes a project copy) and `project enhance` (builds the entries, records the tool versions in the copy, progress and `--json`).
+- Build-first: `project export`, `project export-photo` and the project flow of `mosaic` call `ensure_enhancements` (lead, `pipeline/project_enhancement.py`). Without a CLI the project is unchanged and the export refuses naming the panels; changed CLI or model versions are refused with a pointer to `project enhance` and Align. `--rc-astro` and `--device` select the CLI and device.
+- Reporting: exports carry an `enhancement` block (products, settings, tool versions, enhanced panels) in the CLI JSON, and `HISTORY` lines per enhanced input (products, CLI and model versions, settings) in FITS and XISF headers through `_Panel.enhancement`.
+- Lead wrote the helpers and the HISTORY plumbing; agy wired the CLI and wrote 4 tests. Not yet reviewed by the agy reviewer (its checks stopped on the format check, which already failed on `cli/__init__.py` and `cli/project.py` before this change).
+- Checks: 47 enhancement and CLI tests pass; photo, derived WCS, refinement and panel-link tests pass except `test_star_lists_round_trip_and_turn_into_a_control_frame`, which fails on a missing `tools` module before this change. Ruff check and mypy clean on the changed modules. Full suite not run (phase end).
+- Next: R9.5 preferences page, Enhance Panels dialog and panel badges (agy), then R9.6 real-data acceptance.

@@ -150,6 +150,101 @@ def add_project_commands(parser: ArgumentParser) -> None:
         _add_photo_options(command)
     for command in (validate, export, photo):
         command.add_argument("--band", metavar="FILTER", help="Select one saved sky band.")
+    for command in (export, photo):
+        command.add_argument("--rc-astro", type=Path, help="Path to the RC Astro CLI executable.")
+        command.add_argument("--device", metavar="D", help="Compute device id for enhancement.")
+    set_enhancement = commands.add_parser(
+        "set-enhancement",
+        help="Configure RC Astro enhancement settings in a project copy.",
+    )
+    set_enhancement.add_argument("path", type=Path, help="Saved .astromosaic project.")
+    set_enhancement.add_argument(
+        "-o", "--output", required=True, type=Path, help="A new .astromosaic project path."
+    )
+    set_enhancement.add_argument(
+        "--off", action="store_true", help="Turn enhancement off while keeping saved settings."
+    )
+    set_enhancement.add_argument(
+        "--bxt",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable or disable BlurXTerminator.",
+    )
+    set_enhancement.add_argument(
+        "--bxt-correct-only",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Run BlurXTerminator in PSF-correction-only mode.",
+    )
+    set_enhancement.add_argument(
+        "--sharpen-stars", type=float, metavar="X", help="Star sharpening strength (0 to 1)."
+    )
+    set_enhancement.add_argument(
+        "--adjust-star-halos", type=float, metavar="X", help="Star halo adjustment (0 to 1)."
+    )
+    set_enhancement.add_argument(
+        "--sharpen-nonstellar",
+        type=float,
+        metavar="X",
+        help="Nonstellar sharpening strength (0 to 1).",
+    )
+    set_enhancement.add_argument(
+        "--auto-nonstellar-radius",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Estimate nonstellar PSF radius automatically.",
+    )
+    set_enhancement.add_argument(
+        "--bxt-sky-only",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Limit BlurXTerminator to sky pixels when a ground mask exists.",
+    )
+    set_enhancement.add_argument(
+        "--nxt",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable or disable NoiseXTerminator.",
+    )
+    set_enhancement.add_argument(
+        "--denoise", type=float, metavar="X", help="NoiseXTerminator denoise strength (0 to 1)."
+    )
+    set_enhancement.add_argument(
+        "--denoise-color",
+        type=float,
+        metavar="X",
+        help="Separate NoiseXTerminator color denoise strength (0 to 1).",
+    )
+    set_enhancement.add_argument(
+        "--iterations", type=int, metavar="N", help="NoiseXTerminator iterations (1 to 5)."
+    )
+    set_enhancement.add_argument(
+        "--exclude-panel",
+        type=int,
+        action="append",
+        default=[],
+        metavar="N",
+        help="Exclude one-based panel N from enhancement (repeatable).",
+    )
+    set_enhancement.add_argument(
+        "--include-panel",
+        type=int,
+        action="append",
+        default=[],
+        metavar="N",
+        help="Include one-based panel N in enhancement (repeatable).",
+    )
+    enhance = commands.add_parser(
+        "enhance",
+        help="Build RC Astro enhanced copies for panels and save a project copy.",
+    )
+    enhance.add_argument("path", type=Path, help="Saved .astromosaic project.")
+    enhance.add_argument(
+        "-o", "--output", required=True, type=Path, help="A new .astromosaic project path."
+    )
+    enhance.add_argument("--rc-astro", type=Path, help="Path to the RC Astro CLI executable.")
+    enhance.add_argument("--device", metavar="D", help="Compute device id (from tools rc-astro).")
+    enhance.add_argument("--progress", action="store_true", help="Report enhancement progress.")
     set_optics = commands.add_parser(
         "set-optics", help="Save focal length and pixel size for panels in a project copy."
     )
@@ -267,6 +362,8 @@ def add_project_commands(parser: ArgumentParser) -> None:
         set_points,
         set_lens,
         control,
+        set_enhancement,
+        enhance,
     ):
         command.add_argument("--json", action="store_true", help="Emit a versioned JSON result.")
 
@@ -348,24 +445,38 @@ def _photo_options(
         assignment = profiles.get(index)
         try:
             panel_profile = (
-                panel.photo_profile if assignment is None
-                else None if assignment == "inherit" else profile(assignment)
+                panel.photo_profile
+                if assignment is None
+                else None
+                if assignment == "inherit"
+                else profile(assignment)
             )
             panels[index] = replace(
-                panel, photo_profile=panel_profile,
+                panel,
+                photo_profile=panel_profile,
                 photo_ev=float(exposures[index]) if index in exposures else panel.photo_ev,
             )
         except (OSError, ValueError) as error:
             raise ValueError(f"{panel.source.path.name}: {error}") from error
     saved = project.photo_settings
-    return replace(project, panels=tuple(panels), photo_settings=replace(
-        saved,
-        profile=profile(arguments.photo_profile) if arguments.photo_profile is not None else saved.profile,
-        exposure=arguments.exposure if arguments.exposure is not None else saved.exposure,
-        brightness=arguments.brightness if arguments.brightness is not None else saved.brightness,
-        vignetting=arguments.vignetting if arguments.vignetting is not None else saved.vignetting,
-        gradient=arguments.gradient if arguments.gradient is not None else saved.gradient,
-    ))
+    return replace(
+        project,
+        panels=tuple(panels),
+        photo_settings=replace(
+            saved,
+            profile=profile(arguments.photo_profile)
+            if arguments.photo_profile is not None
+            else saved.profile,
+            exposure=arguments.exposure if arguments.exposure is not None else saved.exposure,
+            brightness=arguments.brightness
+            if arguments.brightness is not None
+            else saved.brightness,
+            vignetting=arguments.vignetting
+            if arguments.vignetting is not None
+            else saved.vignetting,
+            gradient=arguments.gradient if arguments.gradient is not None else saved.gradient,
+        ),
+    )
 
 
 def _label_mask(path: Path, panel: Path, budget: int, context: JobContext) -> SourceMask:
@@ -548,9 +659,7 @@ def _solve_copy(
 
     def report_progress(completed: int, total: int) -> None:
         if arguments.progress and arguments.json:
-            _write_event(
-                "progress", stage="solve", completed_panels=completed, total_panels=total
-            )
+            _write_event("progress", stage="solve", completed_panels=completed, total_panels=total)
         elif arguments.progress:
             print(f"Plate solve: {completed}/{total} panels", file=sys.stderr, flush=True)
 
@@ -655,6 +764,165 @@ def _set_optics_copy(
     return f"Updated optics for {len(indices)} panel(s). Saved project copy."
 
 
+def _set_enhancement_copy(
+    project: MosaicProject, arguments: Namespace, result: dict[str, object], job: JobContext
+) -> str:
+    from astromosaic.pipeline.enhancement import (
+        BxtSettings,
+        EnhancementSettings,
+        NxtSettings,
+        ProjectEnhancement,
+        settings_from_json,
+    )
+    from astromosaic.storage.project import save_project
+
+    panels = list(project.panels)
+    excluded_set = set(arguments.exclude_panel)
+    included_set = set(arguments.include_panel)
+    for number in (*arguments.exclude_panel, *arguments.include_panel):
+        if not 1 <= number <= len(panels):
+            raise ValueError(f"Panel {number} is outside the project.")
+    if excluded_set & included_set:
+        raise ValueError("Cannot both include and exclude the same panel.")
+    for number in excluded_set:
+        panels[number - 1] = replace(panels[number - 1], enhance=False)
+    for number in included_set:
+        panels[number - 1] = replace(panels[number - 1], enhance=True)
+
+    current = project.enhancement
+    bxt_values_given = any(
+        value is not None
+        for value in (
+            arguments.bxt_correct_only,
+            arguments.sharpen_stars,
+            arguments.adjust_star_halos,
+            arguments.sharpen_nonstellar,
+            arguments.auto_nonstellar_radius,
+            arguments.bxt_sky_only,
+        )
+    )
+    if arguments.bxt is False:
+        new_bxt: BxtSettings | None = None
+    elif arguments.bxt is True or bxt_values_given:
+        base_bxt = current.settings.bxt if current.settings.bxt is not None else BxtSettings()
+        new_bxt = BxtSettings(
+            correct_only=(
+                base_bxt.correct_only
+                if arguments.bxt_correct_only is None
+                else arguments.bxt_correct_only
+            ),
+            sharpen_stars=(
+                base_bxt.sharpen_stars
+                if arguments.sharpen_stars is None
+                else float(arguments.sharpen_stars)
+            ),
+            adjust_star_halos=(
+                base_bxt.adjust_star_halos
+                if arguments.adjust_star_halos is None
+                else float(arguments.adjust_star_halos)
+            ),
+            sharpen_nonstellar=(
+                base_bxt.sharpen_nonstellar
+                if arguments.sharpen_nonstellar is None
+                else float(arguments.sharpen_nonstellar)
+            ),
+            auto_nonstellar_radius=(
+                base_bxt.auto_nonstellar_radius
+                if arguments.auto_nonstellar_radius is None
+                else arguments.auto_nonstellar_radius
+            ),
+            sky_only=(
+                base_bxt.sky_only if arguments.bxt_sky_only is None else arguments.bxt_sky_only
+            ),
+        )
+    else:
+        new_bxt = current.settings.bxt
+
+    nxt_values_given = any(
+        value is not None
+        for value in (arguments.denoise, arguments.denoise_color, arguments.iterations)
+    )
+    if arguments.nxt is False:
+        new_nxt: NxtSettings | None = None
+    elif arguments.nxt is True or nxt_values_given:
+        base_nxt = current.settings.nxt if current.settings.nxt is not None else NxtSettings()
+        new_nxt = NxtSettings(
+            denoise=base_nxt.denoise if arguments.denoise is None else float(arguments.denoise),
+            denoise_color=(
+                base_nxt.denoise_color
+                if arguments.denoise_color is None
+                else float(arguments.denoise_color)
+            ),
+            iterations=(
+                base_nxt.iterations if arguments.iterations is None else int(arguments.iterations)
+            ),
+        )
+    else:
+        new_nxt = current.settings.nxt
+
+    if new_bxt is None and new_nxt is None:
+        raise ValueError("Enable at least one product.")
+
+    raw_settings = EnhancementSettings(bxt=new_bxt, nxt=new_nxt)
+    parsed_settings = json.loads(raw_settings.canonical())
+    validated = settings_from_json(parsed_settings)
+    enabled = not arguments.off
+    updated = replace(
+        project,
+        panels=tuple(panels),
+        enhancement=ProjectEnhancement(enabled=enabled, settings=validated, tools=current.tools),
+    )
+    save_project(arguments.output, updated, context=job)
+    excluded = [index + 1 for index, panel in enumerate(updated.panels) if not panel.enhance]
+    result["enabled"] = enabled
+    result["settings"] = parsed_settings
+    result["excluded"] = excluded
+    state = "on" if enabled else "off"
+    return f"Saved enhancement settings ({state}) to {arguments.output}."
+
+
+def _enhance_copy(
+    project: MosaicProject, arguments: Namespace, result: dict[str, object], job: JobContext
+) -> str:
+    from astromosaic.external.rc_astro import RcAstroUnavailable, find_executable, probe
+    from astromosaic.pipeline.project_enhancement import enhance_project
+    from astromosaic.storage.project import save_project
+
+    if not project.enhancement.enabled:
+        raise ValueError("Turn enhancement on with 'project set-enhancement' first.")
+    found = find_executable(arguments.rc_astro)
+    if found is None:
+        raise RcAstroUnavailable(
+            "RC Astro CLI was not found. Install the RC Astro CLI or pass --rc-astro PATH."
+        )
+    setup = probe(found)
+    reporter = _render_progress_event if arguments.json else None
+    enhance_job = with_render_reporting(job, arguments.progress, reporter)
+    if arguments.progress:
+        previous_stage = enhance_job.on_stage
+
+        def enhance_stage(stage: str) -> None:
+            if previous_stage is not None:
+                previous_stage(stage)
+            if arguments.json:
+                _write_event("stage", stage=stage)
+            else:
+                print(stage, file=sys.stderr, flush=True)
+
+        enhance_job = replace(enhance_job, on_stage=enhance_stage)
+
+    updated, report = enhance_project(project, setup, enhance_job, device=arguments.device)
+    job.check_cancelled()
+    save_project(arguments.output, updated, context=job)
+    result["built"] = [index + 1 for index in report.built]
+    result["reused"] = [index + 1 for index in report.reused]
+    result["seconds"] = {str(index + 1): dict(timings) for index, timings in report.seconds.items()}
+    result["cli_version"] = setup.cli_version
+    return (
+        f"Enhanced {len(report.built)} panel(s) ({len(report.reused)} reused). Saved project copy."
+    )
+
+
 def _prepare_copy(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:
     from astromosaic.storage.project import save_project
 
@@ -673,6 +941,10 @@ def _prepare_copy(arguments: Namespace, result: dict[str, object], job: JobConte
         return _solve_copy(project, arguments, result, job)
     if action == "set-optics":
         return _set_optics_copy(project, arguments, result, job)
+    if action == "set-enhancement":
+        return _set_enhancement_copy(project, arguments, result, job)
+    if action == "enhance":
+        return _enhance_copy(project, arguments, result, job)
     paths = panel_files(arguments.panel, len(project.panels))
     for index, path in paths.items():
         job.check_cancelled()
@@ -734,7 +1006,9 @@ def _control_points(
         raise ValueError("--panels must name two distinct panels of the project.")
     if arguments.clear:
         pairs = without_pairs(project.control_pairs, layer=arguments.layer, panels=(left, right))
-        message = f"Removed the {arguments.layer} control points of panels {left + 1} and {right + 1}."
+        message = (
+            f"Removed the {arguments.layer} control points of panels {left + 1} and {right + 1}."
+        )
     else:
         points = [tuple(p) for p in arguments.point]
         if arguments.add:
@@ -821,11 +1095,7 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
         message = f"Set the role of {len(roles)} panel(s)."
     else:
         # Panels the user marked Sky keep no mask; every other panel is estimated.
-        indices = [
-            index
-            for index, panel in enumerate(project.panels)
-            if not is_manual_sky(panel)
-        ]
+        indices = [index for index, panel in enumerate(project.panels) if not is_manual_sky(panel)]
         estimate_job = with_render_reporting(
             job,
             arguments.progress,
@@ -836,9 +1106,7 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
             raise ValueError("No panel could be read. " + " ".join(problems))
         project = apply_mask_estimates(project, estimates)
         manual = [
-            number
-            for number, panel in enumerate(project.panels, start=1)
-            if is_manual_sky(panel)
+            number for number, panel in enumerate(project.panels, start=1) if is_manual_sky(panel)
         ]
         result["problems"] = list(problems)
         result["manual_sky"] = manual
@@ -998,6 +1266,17 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     job.check_cancelled()
     project = _load_project(arguments.path, result)
     job.check_cancelled()
+    from astromosaic.pipeline.project_enhancement import enhancement_summary, ensure_enhancements
+
+    project, enhance_report = ensure_enhancements(
+        project,
+        job,
+        executable=arguments.rc_astro,
+        device=arguments.device,
+    )
+    if enhance_report is not None:
+        result["enhanced_built"] = [index + 1 for index in enhance_report.built]
+    result["enhancement"] = enhancement_summary(project)
     if layer != "sky" and project.workflow == "sky-ground":
         result["ground_offset"] = _offset_fields(project.ground_offset)
     if photo:
@@ -1203,7 +1482,7 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
             elif action == "control-points":
                 job.check_cancelled()
                 message = _list_control(_load_project(path, result), result)
-            elif action in {"relink", "solve", "set-optics"}:
+            elif action in {"relink", "solve", "set-optics", "set-enhancement", "enhance"}:
                 message = _prepare_copy(arguments, result, job)
             else:
                 message = _export(arguments, result, job)
