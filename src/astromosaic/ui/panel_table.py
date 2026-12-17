@@ -57,6 +57,7 @@ _WIDTHS = {
     "WCS": 94,
     "Solve result": 130,
     "Alignment": 100,
+    "Enhancement": 108,
     "Weight": 64,
     "Band": 65,
     "Ground": 104,
@@ -101,6 +102,7 @@ VIEWS = {
         "WCS",
         "Solve result",
         "Alignment",
+        "Enhancement",
         "Weight",
         "Band",
         "Ground",
@@ -115,6 +117,7 @@ VIEWS = {
         "Role",
         "Sky mask",
         "Alignment",
+        "Enhancement",
         "Ground",
     ),
     "Optics": (
@@ -161,6 +164,7 @@ _HEADER_TOOLTIPS: dict[str, str] = {
     "WCS": "Celestial coordinate solution state (Embedded, Sidecar, or Missing).",
     "Solve result": "Outcome of the most recent local plate solve.",
     "Alignment": "Sky bundle-adjustment placement status after running Align.",
+    "Enhancement": "RC Astro enhancement cache status (Enhanced or Missing).",
     "Weight": "Relative blend weight of this panel in overlap regions.",
     "Band": "Filter or spectral band used to group sky panels.",
     "Ground": "Ground-layer stitching placement status in Sky + Ground mode.",
@@ -194,6 +198,7 @@ def panel_row(
     preview: tuple[bytes, int, int] | None = None,
     ground: str | None = None,
     status: str | None = None,
+    enhancement: str | None = None,
 ) -> PanelRow:
     references = panel.references()
     statuses = {role: ref.status() for role, ref in references}
@@ -207,6 +212,10 @@ def panel_row(
         wcs = "Invalid"
     if info:
         detail.append(info.detail)
+    if enhancement == "Missing":
+        detail.append(
+            "Enhancement missing: preview shows the plain panel until Enhance Panels runs."
+        )
     result = None
     if outcome:
         result = (
@@ -256,6 +265,7 @@ def panel_row(
         "Link": ", ".join(attention) or "Linked",
         "Solve result": result,
         "Alignment": alignment,
+        "Enhancement": enhancement,
         "Ground": ground,
         _FOCAL_LENGTH: optics.focal_length_mm,
         _PIXEL_SIZE: (optics.pixel_size_x_um, optics.pixel_size_y_um),
@@ -394,7 +404,19 @@ class PanelTableModel(QAbstractTableModel):
                     "A mask or role changed after the ground alignment. "
                     "Choose Align to stitch the ground again."
                 )
+            if key == "Enhancement" and value == "Missing":
+                return (
+                    "No enhanced cache entry is built yet. "
+                    "The preview shows the plain panel until Enhance Panels runs."
+                )
             return str(value) if value is not None else None
+        if role == _Role.ForegroundRole and key == "Enhancement" and isinstance(value, str):
+            tokens = theme_tokens()
+            if value == "Enhanced":
+                return QColor(tokens.success)
+            if value == "Missing":
+                return QColor(tokens.warning)
+            return None
         if role == _Role.ForegroundRole and key == "Status" and isinstance(value, str):
             tokens = theme_tokens()
             if value in ("Solved", "WCS in file"):
@@ -567,6 +589,7 @@ class PanelTable(QTableView):
             "WCS": ("Unavailable", "Checking…"),
             "Solve result": tuple(_STAGES.values()),
             "Alignment": ("Unanchored", "Unplaced", "Outdated"),
+            "Enhancement": ("Enhanced", "Missing"),
             "Ground": ("Ground placed", "Ground unplaced", "Ground stale"),
             "Sky mask": ("FITS attached", "FITS changed", "FITS missing", "FITS unavailable"),
         }
