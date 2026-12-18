@@ -217,6 +217,7 @@ def test_panel_grid_edits_and_appearance(
             "WCS",
             "Solve result",
             "Alignment",
+            "Enhancement",
             "Weight",
             "Band",
         )

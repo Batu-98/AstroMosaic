@@ -222,6 +222,7 @@ def test_settings_menu_has_rc_astro_action(
 ) -> None:
     app = _app(monkeypatch)
     from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QMenu
 
     from astromosaic.ui.project_window import ProjectWindow
 
@@ -234,7 +235,7 @@ def test_settings_menu_has_rc_astro_action(
             for action in window.menuBar().actions()
             if action.text() == "&Settings"
         )
-        assert settings_menu is not None
+        assert isinstance(settings_menu, QMenu)
         action_texts = [action.text() for action in settings_menu.actions()]
         assert "RC Astro…" in action_texts
         assert window.rc_astro_settings_action.isEnabled()
