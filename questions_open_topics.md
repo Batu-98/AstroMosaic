@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-073 - Pale rim along the ridge at the sky-ground stitch edge
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-18 / 2026-12-18
+- **Affected phase:** Sky + Ground composition and seam blending (export and preview). Found during the [R9](docs/core_base_update.md#r9--rc-astro-panel-enhancement) R9.6 halo check.
+- **Problem:** On the `pano16` Sky + Ground export, a pale rim and light patches run along the rock ridges just above the sky-ground mask edge (`output/r9-acceptance/halo_check.png`, 1:1 crops at x5300 y4450 and x9300 y4700; not versioned). They are easiest to see in the enhanced export, where the noise is lower. The owner judged on 2026-12-18 that the edge comes from stitching, not from BXT or NXT. Ground was placed only for panels 4 and 5 in that composition. Cause unknown; candidates to check are the seam feather or blend weights at the mask edge, sky pixels from a neighbour panel showing through near the ridge, and sky-mask dilation or erosion.
+- **Current assumption:** Not caused by R9 enhancement; it does not block R9.
+- **Next action / responsibility:** Lead: reproduce on the plain export with a stronger stretch or a smoothed crop, map which panels and weights contribute at the rim, then fix in the composition or blending code with a focused test.
+- **Closure condition:** The rim is gone or explained on `pano16`, with before and after crops and a regression test.
+
 ### Q-072 - R9 RC Astro enhancement open items
 
 - **Status / priority:** Open / P2
@@ -27,9 +37,9 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   5. The value map assumes the CLI is linear in the input scale within [0, 1]. A run at two scales should confirm that the inverted results agree. **Measured 2026-12-15:** NXT on a 1024 px crop at scale 1 and 0.5 agrees after inversion within 0.03 % of the sky level (median) and 0.5 % (P99), so the map is sound. On that crop, BXT + NXT lowered the sky noise by 74 %.
   6. The desktop shows *Enhanced* and *Missing* panel badges but no per-panel *Stale* badge ([design](docs/superpowers/specs/2026-12-15-r9-rc-astro-enhancement-design.md) section 3): staleness is project-wide, through the saved alignment's sources key, and the guided flow already offers Align again. Decide after the first beta whether a per-panel badge is needed. Also, the Enhance Panels menu item is disabled without a CLI only when the project's enhancement is off, so a project opened on another computer can still turn it off.
   7. Design acceptance check 3 says a sky mask edit makes the alignment stale. The R9.3 rule rebuilds only the edited panel's entry and leaves the alignment current, because the alignment sources key does not include the masks for plain panels either. Measured 2026-12-18: a mask edit on `pano16` panel 3 rebuilt only that entry (36 s) and kept the alignment current. Owner to decide whether a mask edit on an enhanced panel should make the alignment stale; until then the R9.3 rule stands.
-  8. R9.6 left open: the owner's ground halo check (`output/r9-acceptance/halo_check.png`; the enhanced crops show a pale rim and light patches along the ridge at the mask edge, cause unknown), and desktop against CLI export (acceptance check 5; the CLI `mosaic` flow with enhancement passed on real data on 2026-12-18). The packaged run (check 7) passed in beta 0.4.0b1 on 2026-12-18. `THIRD_PARTY_NOTICES.md` and the 0.4.0 release notes must name RC Astro as an optional, separately licensed tool before the release.
+  8. R9.6 left open: the owner's ground halo check (`output/r9-acceptance/halo_check.png`; the enhanced crops show a pale rim and light patches along the ridge at the mask edge; **closed for R9 2026-12-18:** the owner judged it a stitching edge, not BXT or NXT, moved to [Q-073](#q-073---pale-rim-along-the-ridge-at-the-sky-ground-stitch-edge)), and desktop against CLI export (acceptance check 5; the CLI `mosaic` flow with enhancement passed on real data on 2026-12-18). The packaged run (check 7) passed in beta 0.4.0b1 on 2026-12-18. `THIRD_PARTY_NOTICES.md` and the 0.4.0 release notes must name RC Astro as an optional, separately licensed tool before the release.
 - **Current assumption:** Enhancement is off by default and runs per panel, serially, before Align. BXT runs only inside the sky mask and only on linear-valued panels. NXT runs on the whole frame. RC Astro is never distributed.
-- **Next action / responsibility:** Lead: the RC Astro notice before 0.4.0 and the desktop against CLI export (item 8). Owner: the P95 reading (item 4), items 7 and 8 (halo check, desktop export), item 3 by comparison with the PixInsight set; item 2 as a product choice after the first beta.
+- **Next action / responsibility:** Lead: the RC Astro notice before 0.4.0 and the desktop against CLI export (item 8). Owner: the P95 reading (item 4), item 7, item 8 (desktop export), item 3 by comparison with the PixInsight set; item 2 as a product choice after the first beta.
 - **Closure condition:** R9 acceptance passes on `pano16`, with measured full-panel times, chosen defaults and a recorded decision on export-time NXT.
 
 ### Q-071 - R8 follow-up items
