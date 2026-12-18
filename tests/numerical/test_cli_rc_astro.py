@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
+import tifffile
 from astropy.io import fits
 from numpy.typing import NDArray
 
 from astromosaic.cli import main
+from astromosaic.core.job import DEFAULT_JOB_CONTEXT
+from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
 from astromosaic.pipeline.enhancement import (
     CACHE_ENV,
     BxtSettings,
@@ -19,6 +23,7 @@ from astromosaic.pipeline.enhancement import (
     ProjectEnhancement,
 )
 from astromosaic.pipeline.mosaic import RenderSpec
+from astromosaic.pipeline.project_enhancement import ensure_enhancements
 from astromosaic.storage.project import (
     FileReference,
     MosaicProject,
@@ -411,3 +416,104 @@ def test_enhance_progress_json_reports_enhancement_not_render(
     text = capsys.readouterr()
     assert "render" not in text.out + text.err
     assert '"stage": "enhance"' in text.out + text.err
+
+
+def test_export_photo_profile_override_builds_for_final_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    grid = RenderSpec((120.0, -25.0), (16, 16), 4.0)
+    pixels = np.tile(np.array([1200, 4900, 12455], dtype=np.uint16), (16, 16, 1))
+    panel_path = tmp_path / "photo_panel.tiff"
+    tifffile.imwrite(
+        panel_path,
+        pixels,
+        photometric="rgb",
+        metadata=None,
+        description="AstroMosaic TIFF 1\n" + grid.output_wcs().to_header().tostring(sep="\n"),
+    )
+
+    base = tmp_path / "photo_base.astromosaic"
+    save_project(
+        base,
+        MosaicProject(
+            panels=(ProjectPanel(FileReference.capture(panel_path)),),
+            render=grid,
+            photo_settings=PhotoSettings(profile=PhotoProfile("linear-srgb")),
+            enhancement=ProjectEnhancement(enabled=True),
+        ),
+    )
+
+    built = tmp_path / "photo_built.astromosaic"
+    assert (
+        main(
+            [
+                "project",
+                "enhance",
+                str(base),
+                "-o",
+                str(built),
+                "--rc-astro",
+                str(FAKE_CLI),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    first = json.loads(capsys.readouterr().out)
+    assert first["built"] == [1]
+
+    out = tmp_path / "photo_export.tiff"
+    exit_code = main(
+        [
+            "project",
+            "export-photo",
+            str(built),
+            "-o",
+            str(out),
+            "--photo-profile",
+            "srgb",
+            "--rc-astro",
+            str(FAKE_CLI),
+            "--json",
+        ]
+    )
+    assert exit_code == 0
+    assert out.is_file()
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    payload = json.loads(lines[-1])
+    assert payload["enhanced_built"] == [1]
+    assert payload["enhancement"]["enabled"] is True
+    assert payload["enhancement"]["products"] == ["nxt"]
+
+
+def test_changed_model_version_with_same_cli_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    base = _make_project(tmp_path, enabled=True)
+    built = tmp_path / "built.astromosaic"
+    assert (
+        main(["project", "enhance", str(base), "-o", str(built), "--rc-astro", str(FAKE_CLI)]) == 0
+    )
+    capsys.readouterr()
+
+    project = load_project(built)
+    assert project.enhancement.tools is not None
+    tools = project.enhancement.tools
+    changed_versions = tuple(
+        (product, 99.0 if product == "bxt" else version) for product, version in tools.ml_versions
+    )
+    stale = replace(
+        project,
+        enhancement=replace(
+            project.enhancement,
+            tools=replace(tools, ml_versions=changed_versions),
+        ),
+    )
+    with pytest.raises(ValueError, match="versions changed"):
+        ensure_enhancements(stale, DEFAULT_JOB_CONTEXT, executable=FAKE_CLI)

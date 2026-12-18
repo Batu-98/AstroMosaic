@@ -27,6 +27,7 @@ from astromosaic.core.job import JobContext
 from astromosaic.core.masks import FOREGROUND, SKY, SourceMask
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.alignment import AlignOptions
+from astromosaic.pipeline.enhancement import CACHE_ENV, ProjectEnhancement
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.pipeline.sky_ground import needs_estimate
 from astromosaic.pipeline.sky_ground_mask import MaskEstimate
@@ -997,3 +998,72 @@ def test_flow_detects_sky_ground_mode_from_mask_estimates(
     assert payload["steps"][0]["workflow"] == "sky-ground"
     flow_project = load_project(tmp_path / "auto.flow.astromosaic")
     assert flow_project.workflow == "sky-ground"
+
+
+def test_mosaic_flow_builds_enhancement_first(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    fake_cli = Path(__file__).resolve().parents[1] / "fixtures" / "fake_rc_astro.py"
+    p1 = _write_fits(tmp_path / "p1.fits", wcs=True)
+    p2 = _write_fits(tmp_path / "p2.fits", wcs=True)
+    project_path = tmp_path / "enhanced.astromosaic"
+    save_project(
+        project_path,
+        MosaicProject(
+            (
+                ProjectPanel(FileReference.capture(p1)).with_role("sky"),
+                ProjectPanel(FileReference.capture(p2)).with_role("sky"),
+            ),
+            auto_frame_preview=True,
+            enhancement=ProjectEnhancement(enabled=True),
+        ),
+    )
+
+    calls: list[str] = []
+
+    def fake_align(
+        project: MosaicProject,
+        options: AlignOptions,
+        budget: int,
+        context: JobContext,
+        *,
+        links_only: bool = False,
+    ) -> SimpleNamespace:
+        assert project.enhancement.tools is not None
+        calls.append("align")
+        return SimpleNamespace(
+            solution=_dummy_alignment(project),
+            summary=lambda: "Placed 2 of 2 panel(s).",
+        )
+
+    def fake_export_sky(
+        project: MosaicProject,
+        destination: Path,
+        context: JobContext,
+        *,
+        tone: PhotoTone | None,
+        band: str | None = None,
+        grid: RenderSpec | None = None,
+    ) -> None:
+        calls.append("export-sky")
+        destination.write_bytes(b"tiff")
+
+    _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
+    _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export_sky)
+
+    output = tmp_path / "out.tif"
+    status = main(
+        ["mosaic", str(project_path), "-o", str(output), "--rc-astro", str(fake_cli), "--json"]
+    )
+
+    assert status == 0
+    assert output.exists()
+    assert calls == ["align", "export-sky"]
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["enhancement"]["enabled"] is True
+    enhance_steps = [step for step in payload["steps"] if step["step"] == "enhance"]
+    assert len(enhance_steps) == 1
+    assert enhance_steps[0]["built"] == [1, 2]
