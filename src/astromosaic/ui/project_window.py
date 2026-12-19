@@ -1275,9 +1275,13 @@ class ProjectWindow(QMainWindow):
         alignment = self._alignment_labels()
         ground = self._ground_labels()
         state = self._workflow_state()
-        # A multi-row selection survives a refresh that keeps the panel count.
+        kept_current = self.panels.currentIndex().row()
         kept_rows = self._selected_panel_rows() if hasattr(self, "enhance_tab") else ()
-        kept_count = len(self.panels.properties.rows)
+        kept_paths = {
+            self.panels.properties.rows[row].panel.source.path
+            for row in kept_rows
+            if 0 <= row < len(self.panels.properties.rows)
+        }
         rows = [
             panel_row(
                 panel,
@@ -1316,12 +1320,14 @@ class ProjectWindow(QMainWindow):
         self.command_panel.set_project_path(self.project_path)
         self._refresh_history_actions()
         self._layer_controls()
-        if (
-            len(kept_rows) > 1
-            and kept_count == len(rows)
-            and (selected < 0 or selected in kept_rows)
-        ):
-            self._restore_panel_selection(kept_rows)
+        restored = tuple(
+            index for index, row in enumerate(rows) if row.panel.source.path in kept_paths
+        )
+        if len(restored) > 1 and (selected < 0 or selected in restored):
+            self._restore_panel_selection(
+                restored,
+                current=selected if selected >= 0 else kept_current,
+            )
         self._sync_enhance_tab()
         self._start_panel_inspection()
         self._start_enhancement_status()
@@ -1348,8 +1354,11 @@ class ProjectWindow(QMainWindow):
         rows = self.panels.properties.rows
         self.panel_filters.setVisible(bool(rows))
         visible = 0
-        selected = -1
-        with QSignalBlocker(self.panels.selectionModel()):
+        model = self.panels.selectionModel()
+        selected_rows = {index.row() for index in model.selectedRows()}
+        visible_selected: list[int] = []
+        current = -1
+        with QSignalBlocker(model):
             for index, row in enumerate(rows):
                 path = row.panel.source.path
                 matches = (
@@ -1359,12 +1368,38 @@ class ProjectWindow(QMainWindow):
                 )
                 self.panels.setRowHidden(index, not matches)
                 visible += matches
-                if matches and path == self._selected_panel:
-                    selected = index
-            if selected < 0:
-                self.panels.selectionModel().clear()
-            elif self.panels.currentIndex().row() != selected:
-                self.panels.selectRow(selected)
+                if matches:
+                    if index in selected_rows:
+                        visible_selected.append(index)
+                    if path == self._selected_panel:
+                        current = index
+            if visible_selected:
+                flags = (
+                    QItemSelectionModel.SelectionFlag.Deselect
+                    | QItemSelectionModel.SelectionFlag.Rows
+                )
+                for selected_row in selected_rows:
+                    if selected_row not in visible_selected:
+                        model.select(self.panels.model().index(selected_row, 0), flags)
+            if current >= 0:
+                if current not in visible_selected:
+                    self.panels.selectRow(current)
+                elif model.currentIndex().row() != current:
+                    model.setCurrentIndex(
+                        self.panels.model().index(current, 0),
+                        QItemSelectionModel.SelectionFlag.NoUpdate,
+                    )
+                self._selected_panel = rows[current].panel.source.path
+            elif visible_selected:
+                current = visible_selected[0]
+                if model.currentIndex().row() != current:
+                    model.setCurrentIndex(
+                        self.panels.model().index(current, 0),
+                        QItemSelectionModel.SelectionFlag.NoUpdate,
+                    )
+                self._selected_panel = rows[current].panel.source.path
+            else:
+                model.clear()
         active = bool(name) or band is not None or wcs is not None
         count = f"{visible}/{len(rows)}" if active else str(len(rows))
         self.panel_heading.setText(f"Panels ({count})" if rows else "Panels")
@@ -1978,6 +2013,7 @@ class ProjectWindow(QMainWindow):
         self.project_path = path
         self.progress.setValue(0)
         self._show_job_progress(False)
+        self.panels.selectionModel().clear()
         self._refresh()
         self._clear_panel_filters()
         self._advance_workflow()
@@ -2306,6 +2342,7 @@ class ProjectWindow(QMainWindow):
         panels = self.project.panels
         removed = panels[index].source.path
         kept = [other for other in range(len(panels)) if other != index]
+        self._invalidate_enhancement_status()
         if self._commit_project(
             replace(
                 self.project,
@@ -2958,7 +2995,9 @@ class ProjectWindow(QMainWindow):
                 rows = [current.row()]
         return tuple(rows)
 
-    def _restore_panel_selection(self, rows: tuple[int, ...]) -> None:
+    def _restore_panel_selection(
+        self, rows: tuple[int, ...], current: int | None = None
+    ) -> None:
         valid = [
             row
             for row in rows
@@ -2966,6 +3005,7 @@ class ProjectWindow(QMainWindow):
         ]
         if not valid:
             return
+        active = current if current in valid else valid[0]
         model = self.panels.selectionModel()
         with QSignalBlocker(model):
             model.clearSelection()
@@ -2975,7 +3015,7 @@ class ProjectWindow(QMainWindow):
             for row in valid:
                 model.select(self.panels.model().index(row, 0), flags)
             model.setCurrentIndex(
-                self.panels.model().index(valid[0], 0),
+                self.panels.model().index(active, 0),
                 QItemSelectionModel.SelectionFlag.NoUpdate,
             )
         self._selection_changed()
@@ -2991,7 +3031,8 @@ class ProjectWindow(QMainWindow):
             if can_run
             else "Install the RC Astro CLI, then use Settings > RC Astro… to check it."
         )
-        can_edit = bool(self.project.panels) and not self._is_running()
+        can_open_settings = not self._is_running()
+        can_edit = bool(self.project.panels) and can_open_settings
         self.enhance_tab.set_state(
             self.project,
             self._selected_panel_rows(),
@@ -2999,6 +3040,7 @@ class ProjectWindow(QMainWindow):
             can_edit=can_edit,
             can_run=can_run,
             run_hint=run_hint,
+            can_open_settings=can_open_settings,
         )
 
     @Slot(bool, object)
@@ -3006,6 +3048,7 @@ class ProjectWindow(QMainWindow):
         if self._is_running() or not self.project.panels:
             return
         saved_rows = self._selected_panel_rows()
+        current_row = self.panels.currentIndex().row()
         updated = replace(
             self.project,
             enhancement=ProjectEnhancement(
@@ -3016,7 +3059,7 @@ class ProjectWindow(QMainWindow):
         )
         if updated != self.project and self._commit_project(updated, "Change RC Astro enhancement"):
             self._refresh(saved_rows[0] if saved_rows else -1)
-            self._restore_panel_selection(saved_rows)
+            self._restore_panel_selection(saved_rows, current=current_row)
 
     @Slot(object, bool)
     def _enhance_panels_toggled(self, rows: tuple[int, ...], flag: bool) -> None:
@@ -3026,6 +3069,7 @@ class ProjectWindow(QMainWindow):
         if not valid:
             return
         saved_rows = self._selected_panel_rows()
+        current_row = self.panels.currentIndex().row()
         panels = tuple(
             replace(panel, enhance=flag) if index in valid else panel
             for index, panel in enumerate(self.project.panels)
@@ -3034,7 +3078,7 @@ class ProjectWindow(QMainWindow):
         label = "Enhance selected panels" if flag else "Stop enhancing selected panels"
         if updated != self.project and self._commit_project(updated, label):
             self._refresh(saved_rows[0] if saved_rows else -1)
-            self._restore_panel_selection(saved_rows)
+            self._restore_panel_selection(saved_rows, current=current_row)
 
     @Slot(object)
     def _run_enhance(self, indices: object = None) -> None:
@@ -3052,7 +3096,10 @@ class ProjectWindow(QMainWindow):
                 and not isinstance(i, bool)
                 and 0 <= i < len(self.project.panels)
             )
-            subset = valid or None
+            if not valid:
+                self._report_operation("No enhanced panel selected.")
+                return
+            subset = valid
         if self._enhancement_status_job is not None:
             self._enhancement_status_job.cancel()
         self._enhancement_status_again = False
@@ -4061,6 +4108,7 @@ class ProjectWindow(QMainWindow):
             action.setEnabled(can_edit)
         self.recent_menu.setEnabled(can_edit)
         self.plate_solve_settings_action.setEnabled(can_edit)
+        self.rc_astro_settings_action.setEnabled(can_edit)
         self.gpu_settings_action.setEnabled(can_edit)
         self._sync_enhance_tab()
         self.viewport.resolution_box.setEnabled(can_edit)
@@ -4741,3 +4789,4 @@ class ProjectWindow(QMainWindow):
         else:
             event.ignore()
             self._start_panel_inspection()
+            self._start_enhancement_status()

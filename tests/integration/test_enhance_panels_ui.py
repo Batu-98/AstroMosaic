@@ -812,3 +812,447 @@ def test_enhance_tab_gear_icon_draws_under_theme(
     finally:
         tab.deleteLater()
         app.processEvents()
+
+
+def test_window_filter_hiding_current_keeps_visible_selected_as_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        project = _two_panel_project(tmp_path, enabled=True)
+        window._set_project(project, None)
+        selection = window.panels.selectionModel()
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
+        selection.setCurrentIndex(
+            window.panels.model().index(1, 0),
+            QItemSelectionModel.SelectionFlag.NoUpdate,
+        )
+        window._selected_panel = project.panels[1].source.path
+        app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+        assert window.panels.currentIndex().row() == 1
+
+        window.filename_filter.setText("panel1.fits")
+        app.processEvents()
+        assert window._selected_panel_rows() == (0,)
+        assert window.panels.currentIndex().row() == 0
+        assert window.enhance_tab.selection_label.text() == "1 panel selected: panel1.fits"
+    finally:
+        _close_window(window, app)
+
+
+def test_window_refresh_keeps_current_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        project = _two_panel_project(tmp_path, enabled=True)
+        window._set_project(project, None)
+        selection = window.panels.selectionModel()
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
+        selection.setCurrentIndex(
+            window.panels.model().index(1, 0),
+            QItemSelectionModel.SelectionFlag.NoUpdate,
+        )
+        app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+        assert window.panels.currentIndex().row() == 1
+
+        window._refresh(1)
+        assert window._selected_panel_rows() == (0, 1)
+        assert window.panels.currentIndex().row() == 1
+    finally:
+        _close_window(window, app)
+
+
+def test_window_open_same_count_project_does_not_leak_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    project_a = _two_panel_project(dir_a, enabled=True)
+    project_b = _two_panel_project(dir_b, enabled=True)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(project_a, None)
+        selection = window.panels.selectionModel()
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
+        app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+
+        window._set_project(project_b, None)
+        assert window._selected_panel_rows() != (0, 1)
+    finally:
+        _close_window(window, app)
+
+
+def test_window_run_enhance_empty_tuple_starts_no_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    launched: list[object] = []
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        monkeypatch.setattr(window, "_launch_job", lambda job, _msg: launched.append(job))
+        window._run_enhance(())
+        assert launched == []
+        assert window.status.text() == "No enhanced panel selected."
+    finally:
+        _close_window(window, app)
+
+
+def test_window_remove_invalidates_enhancement_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for initial EnhancementStatusJob.",
+        )
+        window._enhancement_states = {0: "Enhanced", 1: "Missing"}
+        window.panels.selectRow(0)
+        window._remove()
+        assert window._enhancement_states == {}
+        assert window.panels.properties.rows[0].values["Enhancement"] is None
+    finally:
+        _close_window(window, app)
+
+
+def test_window_close_cancelled_restarts_status_and_keeps_activity_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window.show()
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        _wait_until(
+            app,
+            lambda: window._inspection_job is None and window._enhancement_status_job is None,
+            message="Timed out waiting for initial background jobs.",
+        )
+        window._enhancement_project = None
+        window._enhancement_states.clear()
+        allow_close = False
+        monkeypatch.setattr(window, "_confirm_discard", lambda: allow_close)
+
+        window._start_enhancement_status(force=True)
+        assert window._enhancement_status_job is not None
+        assert not window.close()
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None and not window._close_after_job,
+            message="Timed out waiting for cancelled close sequence.",
+        )
+        app.processEvents()
+        assert window.isVisible()
+        assert window._activity_timer.isActive()
+        assert window._enhancement_status_job is not None or bool(window._enhancement_states)
+
+        allow_close = True
+    finally:
+        _close_window(window, app)
+
+
+def test_window_finish_enhance_console_warnings_error_and_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from types import SimpleNamespace
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for initial EnhancementStatusJob.",
+        )
+        monkeypatch.setattr(window, "_start_enhancement_status", lambda **_kw: None)
+
+        cancelled_job = SimpleNamespace(cancelled=True, cancellation_requested=True)
+        window._finish_enhance(cancelled_job)  # type: ignore[arg-type]
+
+        error_job = SimpleNamespace(
+            cancelled=False,
+            cancellation_requested=False,
+            result=None,
+            error="boom detail",
+        )
+        window._finish_enhance(error_job)  # type: ignore[arg-type]
+
+        report = SimpleNamespace(
+            built=(),
+            reused=(),
+            seconds={},
+            warnings={0: ("check GPU memory",)},
+        )
+        warning_job = SimpleNamespace(
+            cancelled=False,
+            cancellation_requested=False,
+            result=(window.project, report),
+            error=None,
+        )
+        window._finish_enhance(warning_job)  # type: ignore[arg-type]
+
+        console = window.command_panel.output.toPlainText()
+        assert "Enhancement cancelled." in console
+        assert "RC Astro error: boom detail" in console
+        assert "RC Astro warning (panel 1): check GPU memory" in console
+    finally:
+        _close_window(window, app)
+
+
+def test_window_rc_astro_settings_disabled_while_job_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from astromosaic.ui.mosaic_job import EnhanceJob
+    from astromosaic.ui.project_window import ProjectWindow
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        assert window.rc_astro_settings_action.isEnabled()
+        assert window.enhance_tab.settings_button.isEnabled()
+
+        stub_job = EnhanceJob(window.project, _FAKE_CLI, "cpu", window)
+        window.job = stub_job
+        window._set_running()
+        assert not window.rc_astro_settings_action.isEnabled()
+        assert not window.enhance_tab.settings_button.isEnabled()
+
+        window.job = None
+        window._set_running()
+        stub_job.deleteLater()
+        assert window.rc_astro_settings_action.isEnabled()
+        assert window.enhance_tab.settings_button.isEnabled()
+    finally:
+        _close_window(window, app)
+
+
+def test_window_enhance_edits_preserve_current_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection = window.panels.selectionModel()
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
+        selection.setCurrentIndex(
+            window.panels.model().index(1, 0),
+            QItemSelectionModel.SelectionFlag.NoUpdate,
+        )
+        app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+        assert window.panels.currentIndex().row() == 1
+
+        window.enhance_tab.panels_toggled.emit((0, 1), False)
+        assert window._selected_panel_rows() == (0, 1)
+        assert window.panels.currentIndex().row() == 1
+
+        window.enhance_tab.panels_toggled.emit((0, 1), True)
+        assert window._selected_panel_rows() == (0, 1)
+        assert window.panels.currentIndex().row() == 1
+
+        edited = EnhancementSettings(BxtSettings(), NxtSettings(denoise=0.5))
+        window.enhance_tab.settings_edited.emit(True, edited)
+        assert window._selected_panel_rows() == (0, 1)
+        assert window.panels.currentIndex().row() == 1
+
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for EnhancementStatusJob.",
+        )
+    finally:
+        _close_window(window, app)
+
+
+def test_window_filter_clear_does_not_reselect_hidden_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection = window.panels.selectionModel()
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
+        selection.setCurrentIndex(
+            window.panels.model().index(1, 0),
+            QItemSelectionModel.SelectionFlag.NoUpdate,
+        )
+        app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+
+        window.filename_filter.setText("panel1.fits")
+        app.processEvents()
+        assert 1 not in window._selected_panel_rows()
+
+        window._clear_panel_filters()
+        app.processEvents()
+        assert window._selected_panel_rows() == (0,)
+        assert 1 not in window._selected_panel_rows()
+
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for EnhancementStatusJob.",
+        )
+    finally:
+        _close_window(window, app)
+
+
+def test_window_set_project_same_files_clears_multi_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        first = _two_panel_project(tmp_path, enabled=True)
+        window._set_project(first, None)
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection = window.panels.selectionModel()
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
+        app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+
+        second = replace(first, enhancement=ProjectEnhancement(enabled=False))
+        window._set_project(second, None)
+        app.processEvents()
+        assert len(window._selected_panel_rows()) <= 1
+        assert len(window.panels.selectionModel().selectedRows()) <= 1
+
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for EnhancementStatusJob.",
+        )
+    finally:
+        _close_window(window, app)

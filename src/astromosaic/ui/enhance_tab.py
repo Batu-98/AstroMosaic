@@ -280,12 +280,13 @@ class EnhanceTab(QFrame):
         can_edit: bool,
         can_run: bool,
         run_hint: str,
+        can_open_settings: bool = True,
     ) -> None:
         valid_selected = tuple(i for i in selected if 0 <= i < len(project.panels))
         self._selected_rows = valid_selected
         self._selected_enhanced_rows = tuple(i for i in valid_selected if project.panels[i].enhance)
         self._can_edit = can_edit
-        self._can_edit_settings = can_edit or not project.panels
+        self._can_edit_settings = can_open_settings
         self._can_run = can_run
         self._has_enabled_panel = any(panel.enhance for panel in project.panels)
 
