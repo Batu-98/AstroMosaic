@@ -403,9 +403,15 @@ class EnhancementCache:
                 break
             if folder.name in keep:
                 continue
-            shutil.rmtree(folder, ignore_errors=True)
-            if not folder.exists():
-                total -= size
+            # Rename first: on Windows an entry a reader has memory-mapped cannot be moved,
+            # so it is skipped whole instead of losing its entry file and keeping its pixels.
+            doomed = folder.with_name(f"{folder.name}.{uuid.uuid4().hex}.part")
+            try:
+                folder.rename(doomed)
+            except OSError:
+                continue
+            total -= size
+            shutil.rmtree(doomed, ignore_errors=True)
         return total
 
 

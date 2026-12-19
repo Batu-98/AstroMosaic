@@ -811,3 +811,59 @@ def test_settings_checked_before_cache_hit(tmp_path: Path) -> None:
             linear=False,
             **kwargs,  # type: ignore[arg-type]
         )
+
+
+def test_cache_trim_part_cleanup_and_skips_unrenamable_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pixels, valid = _make_panel(78, 16, 16, 3, 0.0, 1.0)
+    source = _ArraySource(pixels, valid)
+    runner = _numpy_runner(lambda _product, arr: arr)
+    cache = EnhancementCache(tmp_path / "cache")
+
+    keys = ["entry-oldest", "entry-middle", "entry-newest"]
+    for key in keys:
+        enhance_panel(
+            source,
+            key=key,
+            cache=cache,
+            settings=EnhancementSettings(bxt=None, nxt=NxtSettings()),
+            setup=SETUP,
+            ml_versions=ML,
+            linear=True,
+            runner=runner,
+        )
+    gc.collect()
+
+    base_time = 1_700_000_000.0
+    for idx, key in enumerate(keys):
+        stamp = base_time + idx * 100.0
+        os.utime(cache.entry(key) / "entry.json", (stamp, stamp))
+
+    oldest_dir = cache.entry("entry-oldest")
+    entry_size = sum(p.stat().st_size for p in oldest_dir.rglob("*") if p.is_file())
+    cache.limit_bytes = entry_size * 2 + 10
+    remaining = cache.trim(keep=frozenset({"entry-oldest"}))
+    assert remaining == cache.size_bytes()
+    assert not cache.is_complete("entry-middle")
+    assert cache.is_complete("entry-oldest")
+    assert cache.is_complete("entry-newest")
+    assert not list(cache.root.glob("*.part"))
+
+    locked = cache.entry("entry-oldest")
+    real_rename = Path.rename
+
+    def guarded_rename(self: Path, target: Path | str) -> Path:
+        if self == locked:
+            raise PermissionError("locked")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", guarded_rename)
+    cache.limit_bytes = 0
+    remaining_after = cache.trim()
+    assert remaining_after == cache.size_bytes()
+    assert (locked / "entry.json").is_file()
+    assert (locked / "pixels.npy").is_file()
+    assert cache.is_complete("entry-oldest")
+    assert not cache.is_complete("entry-newest")
+    assert not list(cache.root.glob("*.part"))

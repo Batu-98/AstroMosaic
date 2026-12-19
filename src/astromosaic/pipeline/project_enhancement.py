@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from astromosaic.core import Region
+from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
 from astromosaic.core.masks import FOREGROUND, SourceMask
 from astromosaic.external.rc_astro import (
@@ -83,22 +83,19 @@ def samples_linear(source: PanelSource, panel: ProjectPanel, project: MosaicProj
     """Whether the panel's stored samples are linear, which BlurXTerminator needs.
 
     Photo panels follow their resolved profile (only an assigned ``linear-srgb`` is linear).
-    Other panels are linear unless their samples are sRGB-encoded, the rule scientific
-    rendering applies.
+    Other panels are linear unless their samples are sRGB-encoded or carry an unsupported ICC
+    profile, the samples scientific rendering refuses.
     """
     descriptor, metadata = source.descriptor, source.photo_metadata
-    srgb = descriptor.icc_encoding == "srgb" or (
-        descriptor.icc_encoding is None
-        and metadata is not None
-        and metadata.uint16_rgb
-        and metadata.exif_srgb
+    encoded = descriptor.icc_encoding is not None or (
+        metadata is not None and metadata.uint16_rgb and metadata.exif_srgb
     )
     if metadata is None or not metadata.uint16_rgb:
-        return not srgb
+        return not encoded
     try:
         color = resolve_photo_profile(source, panel.photo_profile, project.photo_settings.profile)
     except ValueError:
-        return not srgb
+        return not encoded
     return color.method == "linear-srgb"
 
 
@@ -109,14 +106,20 @@ def _ground_mask(panel: ProjectPanel) -> SourceMask | None:
     return None
 
 
-def _ground_fingerprint(panel: ProjectPanel, ground: SourceMask | None) -> str | None:
-    """What limits BXT and the valid pixels: the edited mask's labels or an attached FITS mask."""
+def _ground_fingerprint(
+    panel: ProjectPanel, ground: SourceMask | None, source: PanelSource
+) -> str | None:
+    """What limits BXT and the valid pixels: the edited mask's labels or an attached FITS mask.
+
+    The attached mask is keyed by the file the reader opened, so an edit on disk changes the key.
+    """
     parts = []
     if ground is not None:
         width, height = ground.source_size
         parts.append(f"mask:{width}x{height}:{sha256(ground.labels).hexdigest()}")
     if panel.sky_mask is not None:
-        fingerprint = panel.sky_mask.fingerprint
+        live = source.sky_mask_fingerprint
+        fingerprint = live if isinstance(live, SourceFingerprint) else panel.sky_mask.fingerprint
         parts.append(
             f"fits:{panel.sky_mask.path.name}:{fingerprint.size_bytes}:{fingerprint.modified_ns}"
         )
@@ -159,7 +162,7 @@ def plan_panel(project: MosaicProject, index: int, source: PanelSource) -> Panel
             settings=settings,
             cli_version=tools.cli_version,
             ml_versions=tools.versions(),
-            ground_fingerprint=_ground_fingerprint(panel, ground),
+            ground_fingerprint=_ground_fingerprint(panel, ground, source),
         )
     return PanelEnhancement(index, settings, ground, linear, key)
 
@@ -292,11 +295,13 @@ def enhance_project(
         label = f"Panel {index + 1} ({panel.source.path.name})"
         with open_raw(panel, max_tile_bytes) as raw:
             plan = plan_panel(updated, index, raw)
-            if plan is None or plan.key is None:
-                continue
-            keep.add(plan.key)
-            if cache.is_complete(plan.key):
-                reused.append(index)
+            if plan is not None and plan.key is not None:
+                keep.add(plan.key)
+            if plan is None or plan.key is None or cache.is_complete(plan.key):
+                if plan is not None and plan.key is not None:
+                    reused.append(index)
+                if context.on_progress is not None:
+                    context.on_progress(round(PROGRESS_SCALE * (done + 1) / count), PROGRESS_SCALE)
                 continue
             if context.on_stage is not None:
                 context.on_stage(f"{label} · starting")
@@ -320,6 +325,16 @@ def enhance_project(
             del raster
         if context.on_progress is not None:
             context.on_progress(round(PROGRESS_SCALE * (done + 1) / count), PROGRESS_SCALE)
+    # A subset run must not evict the entries of the enhanced panels it did not visit.
+    chosen_set = set(chosen)
+    for index, panel in enumerate(updated.panels):
+        if index in chosen_set or not panel.enhance:
+            continue
+        context.check_cancelled()
+        with open_raw(panel, max_tile_bytes) as raw:
+            plan = plan_panel(updated, index, raw)
+        if plan is not None and plan.key is not None:
+            keep.add(plan.key)
     cache.trim(frozenset(keep))
     return updated, EnhanceReport(tuple(built), tuple(reused), seconds, warnings)
 

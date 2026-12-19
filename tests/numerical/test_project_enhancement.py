@@ -19,14 +19,16 @@ from astropy.io import fits
 from numpy.typing import NDArray
 
 from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement
-from astromosaic.core import Region
-from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
+from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
+from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext, MosaicCancelled
 from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
 from astromosaic.external.rc_astro import RcAstroSetup, RunResult
-from astromosaic.io import open_panel
+from astromosaic.io import PanelSource, open_panel
+from astromosaic.io.tiff_metadata import CameraExposure, TiffPhotoMetadata
 from astromosaic.photometry.photo_settings import PhotoProfile
 from astromosaic.pipeline.enhancement import (
     CACHE_ENV,
+    PROGRESS_SCALE,
     BxtSettings,
     EnhancementCache,
     EnhancementSettings,
@@ -38,9 +40,13 @@ from astromosaic.pipeline.enhancement import (
 from astromosaic.pipeline.project_enhancement import (
     EnhancementMissing,
     enhance_project,
+    enhancement_summary,
+    missing_enhancements,
     open_raw,
+    panel_enhancement_states,
     plan_panel,
     resolve_enhancements,
+    samples_linear,
 )
 from astromosaic.storage.project import (
     FileReference,
@@ -460,3 +466,300 @@ def test_rendering_reads_enhancement_entry(tmp_path: Path, monkeypatch: pytest.M
 
     with pytest.raises(EnhancementMissing):
         _verified_inputs(updated, DEFAULT_JOB_CONTEXT, require_enhancement=True)
+
+
+class _StubSource:
+    def __init__(
+        self,
+        base: PanelSource,
+        descriptor: PanelDescriptor,
+        photo_metadata: TiffPhotoMetadata | None,
+    ) -> None:
+        self._base = base
+        self.descriptor = descriptor
+        self.photo_metadata = photo_metadata
+        self.sky_mask_fingerprint: SourceFingerprint | str | None = base.sky_mask_fingerprint
+
+    @property
+    def header(self) -> fits.Header:
+        return self._base.header
+
+    def tile_bytes(self, region: Region) -> int:
+        return int(self._base.tile_bytes(region))
+
+    def read_tile(self, region: Region, *, halo: int = 0) -> Tile:
+        return self._base.read_tile(region, halo=halo)
+
+
+def test_samples_linear_rejects_unsupported_icc_and_exif_srgb(tmp_path: Path) -> None:
+    fits_path = _write_fits(tmp_path / "plain.fits")
+    panel = ProjectPanel(FileReference.capture(fits_path))
+    project = MosaicProject(
+        panels=(panel,),
+        enhancement=ProjectEnhancement(enabled=True, tools=TOOLS),
+    )
+    with open_raw(panel, 1024**2) as raw:
+        assert samples_linear(raw, panel, project) is True
+        unsupported_desc = replace(raw.descriptor, icc_encoding="unsupported")
+
+        non_photo = _StubSource(raw, unsupported_desc, None)
+        assert samples_linear(non_photo, panel, project) is False
+        plan = plan_panel(project, 0, non_photo)
+        assert plan is not None
+        assert plan.linear is False
+        assert plan.settings.bxt is None
+
+        unresolvable_meta = TiffPhotoMetadata(
+            embedded_icc=None,
+            uint16_rgb=True,
+            exif_srgb=False,
+            color_conflict=True,
+            exposure=CameraExposure(),
+        )
+        photo_icc = _StubSource(raw, unsupported_desc, unresolvable_meta)
+        assert samples_linear(photo_icc, panel, project) is False
+        photo_plan = plan_panel(project, 0, photo_icc)
+        assert photo_plan is not None
+        assert photo_plan.linear is False
+        assert photo_plan.settings.bxt is None
+
+        exif_srgb_meta = TiffPhotoMetadata(
+            embedded_icc=None,
+            uint16_rgb=True,
+            exif_srgb=True,
+            color_conflict=True,
+            exposure=CameraExposure(),
+        )
+        exif_srgb_source = _StubSource(raw, raw.descriptor, exif_srgb_meta)
+        assert samples_linear(exif_srgb_source, panel, project) is False
+
+
+def test_enhance_project_subset_keeps_other_enhanced_entries(tmp_path: Path) -> None:
+    data = np.linspace(0.0, 0.5, 256, dtype=np.float32).reshape(16, 16)
+    p0 = _write_fits(tmp_path / "p0.fits", data)
+    p1 = _write_fits(tmp_path / "p1.fits", data)
+    project = MosaicProject(
+        panels=(
+            ProjectPanel(FileReference.capture(p0), enhance=True),
+            ProjectPanel(FileReference.capture(p1), enhance=True),
+        ),
+        enhancement=ProjectEnhancement(enabled=True),
+    )
+    cache_dir = tmp_path / "cache"
+    cache = EnhancementCache(cache_dir)
+    runner = _numpy_runner(lambda _product, arr: arr)
+
+    updated, report = enhance_project(
+        project, SETUP, DEFAULT_JOB_CONTEXT, cache=cache, tools=TOOLS, runner=runner
+    )
+    assert report.built == (0, 1)
+    with open_raw(updated.panels[0], 1024**2) as raw0:
+        plan0 = plan_panel(updated, 0, raw0)
+    assert plan0 is not None and plan0.key is not None
+
+    tiny_cache = EnhancementCache(cache_dir, limit_bytes=1)
+    _, subset_report = enhance_project(
+        updated,
+        SETUP,
+        DEFAULT_JOB_CONTEXT,
+        cache=tiny_cache,
+        indices=[1],
+        tools=TOOLS,
+        runner=runner,
+    )
+    assert subset_report.reused == (1,)
+    assert tiny_cache.is_complete(plan0.key)
+
+
+def test_enhance_project_progress_for_skipped_and_reused_panels(tmp_path: Path) -> None:
+    data = np.linspace(0.0, 0.5, 256, dtype=np.float32).reshape(16, 16)
+    p0 = _write_fits(tmp_path / "p0.fits", data)
+    p1 = _write_fits(tmp_path / "p1.fits", data)
+    p2 = _write_fits(tmp_path / "p2.fits", data)
+    project = MosaicProject(
+        panels=(
+            ProjectPanel(FileReference.capture(p0), enhance=False),
+            ProjectPanel(FileReference.capture(p1), enhance=True),
+            ProjectPanel(FileReference.capture(p2), enhance=True),
+        ),
+        enhancement=ProjectEnhancement(enabled=True),
+    )
+    cache = EnhancementCache(tmp_path / "cache")
+    runner = _numpy_runner(lambda _product, arr: arr)
+
+    updated, _ = enhance_project(
+        project, SETUP, DEFAULT_JOB_CONTEXT, cache=cache, indices=[1], tools=TOOLS, runner=runner
+    )
+
+    seen: list[tuple[int, int]] = []
+    context = JobContext(on_progress=lambda done, total: seen.append((done, total)))
+    updated2, report = enhance_project(
+        updated, SETUP, context, cache=cache, tools=TOOLS, runner=runner
+    )
+    assert report.built == (2,)
+    assert report.reused == (1,)
+    values = [done for done, _ in seen]
+    assert {total for _, total in seen} == {PROGRESS_SCALE}
+    assert values == sorted(values)
+    assert max(values) <= PROGRESS_SCALE
+    assert values[-1] == PROGRESS_SCALE
+
+    rerun_seen: list[tuple[int, int]] = []
+    rerun_context = JobContext(on_progress=lambda done, total: rerun_seen.append((done, total)))
+    _, rerun_report = enhance_project(
+        updated2, SETUP, rerun_context, cache=cache, tools=TOOLS, runner=runner
+    )
+    assert rerun_report.built == ()
+    assert rerun_report.reused == (1, 2)
+    rerun_values = [done for done, _ in rerun_seen]
+    assert rerun_values == sorted(rerun_values)
+    assert max(rerun_values) <= PROGRESS_SCALE
+    assert rerun_values[-1] == PROGRESS_SCALE
+
+
+def test_attached_fits_sky_mask_fingerprint_changes_plan_key(tmp_path: Path) -> None:
+    fits_path = _write_fits(tmp_path / "sky.fits")
+    mask_path = tmp_path / "mask.fits"
+    fits.PrimaryHDU(np.ones((16, 16), dtype=np.uint8)).writeto(mask_path)
+    panel = ProjectPanel(
+        FileReference.capture(fits_path),
+        sky_mask=FileReference.capture(mask_path),
+    )
+    project = MosaicProject(
+        panels=(panel,),
+        enhancement=ProjectEnhancement(enabled=True, tools=TOOLS),
+    )
+    with open_raw(panel, 1024**2) as raw_before:
+        plan_before = plan_panel(project, 0, raw_before)
+    assert plan_before is not None and plan_before.key is not None
+
+    updated_hdu = fits.PrimaryHDU(np.zeros((16, 16), dtype=np.uint8))
+    for i in range(40):
+        updated_hdu.header["COMMENT"] = f"resize mask header {i}"
+    updated_hdu.writeto(mask_path, overwrite=True)
+
+    with open_raw(panel, 1024**2) as raw_after:
+        plan_after = plan_panel(project, 0, raw_after)
+    assert plan_after is not None and plan_after.key is not None
+    assert plan_after.key != plan_before.key
+
+
+def test_panel_enhancement_states_and_missing_enhancements(tmp_path: Path) -> None:
+    data = np.linspace(0.0, 0.5, 256, dtype=np.float32).reshape(16, 16)
+    p0 = _write_fits(tmp_path / "p0.fits", data)
+    p1 = _write_uint16_rgb_tiff(tmp_path / "srgb.tif")
+    p2 = _write_fits(tmp_path / "p2.fits", data)
+    project = MosaicProject(
+        panels=(
+            ProjectPanel(FileReference.capture(p0), enhance=True),
+            ProjectPanel(
+                FileReference.capture(p1),
+                enhance=True,
+                photo_profile=PhotoProfile("srgb"),
+            ),
+            ProjectPanel(FileReference.capture(p2), enhance=False),
+        ),
+        enhancement=ProjectEnhancement(enabled=True),
+    )
+    cache = EnhancementCache(tmp_path / "cache")
+    runner = _numpy_runner(lambda _product, arr: arr)
+
+    updated, _ = enhance_project(
+        project, SETUP, DEFAULT_JOB_CONTEXT, cache=cache, indices=[0], tools=TOOLS, runner=runner
+    )
+    states = panel_enhancement_states(updated, DEFAULT_JOB_CONTEXT, cache=cache)
+    assert [state.status for state in states] == ["enhanced", "missing", "off"]
+    assert states[0].bxt_note is None
+    assert states[1].bxt_note is not None
+    assert states[2].entry_bytes == 0
+
+    assert missing_enhancements(updated, DEFAULT_JOB_CONTEXT, cache=cache) == [1]
+    off_project = replace(updated, enhancement=ProjectEnhancement(enabled=False))
+    assert missing_enhancements(off_project, DEFAULT_JOB_CONTEXT, cache=cache) == []
+
+
+def test_enhancement_summary(tmp_path: Path) -> None:
+    p0 = _write_fits(tmp_path / "p0.fits")
+    p1 = _write_fits(tmp_path / "p1.fits")
+    off_project = MosaicProject(panels=(ProjectPanel(FileReference.capture(p0)),))
+    assert enhancement_summary(off_project) == {"enabled": False}
+
+    settings = EnhancementSettings(bxt=BxtSettings(), nxt=NxtSettings())
+    enhanced_project = MosaicProject(
+        panels=(
+            ProjectPanel(FileReference.capture(p0), enhance=True),
+            ProjectPanel(FileReference.capture(p1), enhance=False),
+        ),
+        enhancement=ProjectEnhancement(enabled=True, settings=settings, tools=TOOLS),
+    )
+    summary = enhancement_summary(enhanced_project)
+    assert summary["enabled"] is True
+    assert summary["settings"] == json.loads(settings.canonical())
+    assert summary["products"] == ["bxt", "nxt"]
+    assert summary["panels"] == [1]
+    assert summary["tools"] == TOOLS.to_json()
+
+
+def test_enhance_project_records_runner_warnings(tmp_path: Path) -> None:
+    data = np.linspace(0.0, 0.5, 256, dtype=np.float32).reshape(16, 16)
+    p0 = _write_fits(tmp_path / "p0.fits", data)
+    project = MosaicProject(
+        panels=(ProjectPanel(FileReference.capture(p0)),),
+        enhancement=ProjectEnhancement(
+            enabled=True,
+            settings=EnhancementSettings(bxt=None, nxt=NxtSettings()),
+        ),
+    )
+    cache = EnhancementCache(tmp_path / "cache")
+
+    def warning_runner(
+        setup: RcAstroSetup,
+        product: str,
+        input_path: Path,
+        output_path: Path,
+        *,
+        options: Mapping[str, float | int | bool] | None = None,
+        device: str | None = None,
+        context: JobContext = DEFAULT_JOB_CONTEXT,
+    ) -> RunResult:
+        del setup, product, options, device, context
+        array = np.asarray(tifffile.imread(input_path), dtype=np.float32)
+        tifffile.imwrite(output_path, array, photometric="minisblack")
+        return RunResult(output_path, ("rc warning",), 0.01)
+
+    _, report = enhance_project(
+        project, SETUP, DEFAULT_JOB_CONTEXT, cache=cache, tools=TOOLS, runner=warning_runner
+    )
+    assert report.warnings[0] == ("rc warning",)
+
+
+def test_enhance_project_cancellation_leaves_no_part(tmp_path: Path) -> None:
+    data = np.linspace(0.0, 0.5, 256, dtype=np.float32).reshape(16, 16)
+    p0 = _write_fits(tmp_path / "p0.fits", data)
+    p1 = _write_fits(tmp_path / "p1.fits", data)
+    project = MosaicProject(
+        panels=(
+            ProjectPanel(FileReference.capture(p0)),
+            ProjectPanel(FileReference.capture(p1)),
+        ),
+        enhancement=ProjectEnhancement(enabled=True),
+    )
+    cache = EnhancementCache(tmp_path / "cache")
+    cancelled = False
+
+    def on_progress(done: int, total: int) -> None:
+        nonlocal cancelled
+        if done >= total // 2:
+            cancelled = True
+
+    context = JobContext(is_cancelled=lambda: cancelled, on_progress=on_progress)
+    with pytest.raises(MosaicCancelled):
+        enhance_project(
+            project,
+            SETUP,
+            context,
+            cache=cache,
+            tools=TOOLS,
+            runner=_numpy_runner(lambda _product, arr: arr),
+        )
+    assert not list(cache.root.glob("*.part"))
