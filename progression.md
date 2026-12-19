@@ -3671,3 +3671,10 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Owner halo verdict (2026-12-18): the pale rim along the ridge comes from stitching at the sky-ground edge, not from BXT or NXT. Recorded as [Q-073](questions_open_topics.md#q-073---pale-rim-along-the-ridge-at-the-sky-ground-stitch-edge) for later investigation and a fix; it no longer blocks R9. Q-072 item 8 updated.
 - Owner decision (2026-12-19): a sky mask edit on an enhanced panel keeps the alignment current (R9.3 rule); design acceptance check 3 updated, Q-072 item 7 resolved. Left for R9: the P95 reading (owner), desktop against CLI export and the RC Astro notice (lead), then the merge into `main`.
 - Owner decision (2026-12-19): the R9 link criterion reads the adjusted edge P95 per link, so it passes on `pano16` (largest rise 0.083 px). Q-072 item 4 resolved. Left for R9: desktop against CLI export and the RC Astro notice (lead), then the merge into `main`.
+
+### 2026-12-19 - R9 Enhance tab in the inspector dock
+
+- Changed (owner request): the right dock has *Panel* and *Enhance* tabs. The Enhance tab holds a compact *RC Astro* section (project-wide BXT and NXT settings that commit on edit, *Run*), an *Enhance selected panels* toggle for the rows selected in the panel table, which now allows multi-selection, and the selection's states. The Enhance Panels dialog is removed; Tools > Enhance Panels… opens the tab. A table refresh keeps a multi-row selection; filtered-out rows leave it. BXT sharpening strengths start at 0.25 when *Correct only* is turned off; correct-only stays the default. Commit `8c05edf` (agy coded, agy reviewed; the lead fixed two selection findings and two test findings).
+- Checked: 103 targeted integration tests (inspector, panel, project window, enhance, RC Astro), the enhancement numerical tests, ruff clean, mypy 21 errors as on `main`.
+- Not yet shown in the tab: the cache size estimate and why BXT skips a panel (Q-072 item 6).
+- Next: beta 0.4.0b2 for the owner's check of the tab.
