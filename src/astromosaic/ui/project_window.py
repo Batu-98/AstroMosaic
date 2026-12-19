@@ -171,6 +171,7 @@ from astromosaic.ui.sky_viewport import SkyViewport
 from astromosaic.ui.solve_info_dialog import SolveInfoDialog, camera_rows
 from astromosaic.ui.widgets import (
     EmptyProjectCard,
+    OrbitIndicator,
     SidebarSummary,
     StepState,
     ThemeSwitch,
@@ -1049,7 +1050,9 @@ class ProjectWindow(QMainWindow):
         self.solve_info_link.linkActivated.connect(lambda _href: self._complete_solve_info())
         self.solve_info_link.hide()
         status_row.addWidget(self.solve_info_link)
+        self.activity_indicator = OrbitIndicator()
         status_row.addWidget(self.progress_elapsed)
+        status_row.addWidget(self.activity_indicator)
         status_row.addWidget(self.progress)
         status_row.addWidget(self.progress_percent)
         status_row.addWidget(self.cancel_button)
@@ -3067,8 +3070,10 @@ class ProjectWindow(QMainWindow):
             self._sync_enhance_tab()
             return
         if job.result is None or job.error is not None:
+            detail = job.error or "Unknown error."
             self.progress.setValue(0)
-            self._report_operation("Enhancement failed.", detail=job.error or "Unknown error.")
+            self.command_panel.append_summary(f"RC Astro error: {detail}")
+            self._report_operation("Enhancement failed.", detail=detail)
             self._start_enhancement_status(force=True)
             self._sync_enhance_tab()
             return
@@ -3080,6 +3085,27 @@ class ProjectWindow(QMainWindow):
         self._start_enhancement_status(force=True)
         self._refresh(self.panels.currentIndex().row())
         self._sync_enhance_tab()
+        panels = self.project.panels
+        for index in report.built:
+            name = panels[index].source.path.name
+            timings = ", ".join(
+                f"{product.upper()} {secs:.1f} s"
+                for product, secs in report.seconds.get(index, {}).items()
+            )
+            line = (
+                f"Panel {index + 1} ({name}): {timings}"
+                if timings
+                else f"Panel {index + 1} ({name})"
+            )
+            self.command_panel.append_summary(line)
+        for index in report.reused:
+            name = panels[index].source.path.name
+            self.command_panel.append_summary(f"Panel {index + 1} ({name}): reused from cache")
+        for index, messages in report.warnings.items():
+            for message in messages:
+                self.command_panel.append_summary(
+                    f"RC Astro warning (panel {index + 1}): {message}"
+                )
         self._report_operation(
             f"Enhanced {len(report.built)} panel(s) ({len(report.reused)} reused)."
         )
@@ -3827,6 +3853,8 @@ class ProjectWindow(QMainWindow):
             self._detail_job.cancel()
 
     def _show_job_progress(self, visible: bool, *, timed: bool = False) -> None:
+        # Only a running job animates; a finished Plate Solve keeps its bar but not the orbit.
+        self.activity_indicator.setVisible(visible and self._is_running())
         self.progress.setVisible(visible)
         self.progress_percent.setVisible(visible)
         self.progress_elapsed.setVisible(visible and timed)
@@ -4037,7 +4065,7 @@ class ProjectWindow(QMainWindow):
         if self._job_revision != self._revision:
             return
         self.progress.setValue((100 * done) // total)
-        if job is not None and self.cancel_button.isEnabled():
+        if job is not None and not isinstance(job, EnhanceJob) and self.cancel_button.isEnabled():
             self.status.setText(f"{job.progress_label} {done:,} / {total:,} {job.progress_units}.")
 
     @Slot(str)
@@ -4050,6 +4078,12 @@ class ProjectWindow(QMainWindow):
             self.status.setText("Checking stellar flux…")
         elif isinstance(self.job, EnhanceJob):
             self.status.setText(stage)
+            suffix = " · starting"
+            if stage.endswith(suffix):
+                label = stage.removesuffix(suffix)
+                if label.startswith("Panel "):
+                    label = "panel " + label.removeprefix("Panel ")
+                self.command_panel.append_summary(f"Enhancing {label}…")
 
     @Slot(int, str)
     def _plate_solve_progress(self, percentage: int, status: str) -> None:

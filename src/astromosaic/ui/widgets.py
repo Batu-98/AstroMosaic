@@ -8,15 +8,17 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QHideEvent,
     QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
     QPen,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -818,3 +820,125 @@ class SidebarSummary(QWidget):
             self.align_label.setProperty("badge", False)
             self.align_label.setProperty("badgeState", align_state)
         repolish(self.align_label)
+
+
+class OrbitIndicator(QWidget):
+    """Compact animated orbiting-planet indicator shown beside the job progress bar."""
+
+    _SIZE = 18
+    _TICK_MS = 33
+    _PERIOD_MS = 1600.0
+    _RX = 7.0
+    _RY = 3.5
+    _TILT_DEG = -20.0
+    _STAR_RADIUS = 3.5
+    _PLANET_RADIUS = 1.8
+    _TRAIL_STEPS = 4
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(self._SIZE, self._SIZE)
+        self.setAccessibleName("Job activity")
+        self.setToolTip("Working…")
+        self._phase = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(self._TICK_MS)
+        self._timer.timeout.connect(self._advance)
+
+    def is_animating(self) -> bool:
+        return self._timer.isActive()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _advance(self) -> None:
+        self._phase = (self._phase + self._TICK_MS / self._PERIOD_MS) % 1.0
+        self.update()
+
+    def _orbit_point(self, phase: float, cx: float, cy: float) -> tuple[QPointF, float]:
+        angle = 2.0 * pi * phase
+        ex = self._RX * cos(angle)
+        ey = self._RY * sin(angle)
+        tilt = self._TILT_DEG * pi / 180.0
+        ct, st = cos(tilt), sin(tilt)
+        return QPointF(cx + ex * ct - ey * st, cy + ex * st + ey * ct), sin(angle)
+
+    def _draw_planet_layer(
+        self,
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        accent: QColor,
+        *,
+        near: bool,
+    ) -> None:
+        painter.setPen(Qt.PenStyle.NoPen)
+        for step in range(self._TRAIL_STEPS, 0, -1):
+            trail_phase = (self._phase - step * 0.045) % 1.0
+            pos, depth_sin = self._orbit_point(trail_phase, cx, cy)
+            if (depth_sin >= 0.0) != near:
+                continue
+            depth = (depth_sin + 1.0) * 0.5
+            radius = self._PLANET_RADIUS * (0.72 + 0.28 * depth) * (1.0 - step * 0.14)
+            color = QColor(accent)
+            color.setAlphaF((0.45 + 0.55 * depth) * (1.0 - step / (self._TRAIL_STEPS + 1)) * 0.65)
+            painter.setBrush(color)
+            painter.drawEllipse(pos, radius, radius)
+
+        pos, depth_sin = self._orbit_point(self._phase, cx, cy)
+        if (depth_sin >= 0.0) == near:
+            depth = (depth_sin + 1.0) * 0.5
+            radius = self._PLANET_RADIUS * (0.72 + 0.28 * depth)
+            color = QColor(accent)
+            color.setAlphaF(0.45 + 0.55 * depth)
+            painter.setBrush(color)
+            painter.drawEllipse(pos, radius, radius)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        del event
+        tokens = theme_tokens()
+        accent = QColor(tokens.accent)
+        ring = QColor(tokens.text_muted)
+        ring.setAlphaF(0.35)
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+            painter.save()
+            painter.translate(cx, cy)
+            painter.rotate(self._TILT_DEG)
+            painter.setPen(QPen(ring, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QRectF(-self._RX, -self._RY, 2.0 * self._RX, 2.0 * self._RY))
+            painter.restore()
+
+            self._draw_planet_layer(painter, cx, cy, accent, near=False)
+
+            pulse = 1.0 + 0.12 * sin(2.0 * pi * self._phase)
+            outer = self._STAR_RADIUS * pulse
+            inner = outer * 0.32
+            star = QPainterPath()
+            for idx in range(8):
+                angle = idx * pi / 4.0
+                radius = outer if idx % 2 == 0 else inner
+                pt = QPointF(cx + cos(angle) * radius, cy + sin(angle) * radius)
+                if idx == 0:
+                    star.moveTo(pt)
+                else:
+                    star.lineTo(pt)
+            star.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            painter.drawPath(star)
+
+            self._draw_planet_layer(painter, cx, cy, accent, near=True)
+        finally:
+            painter.end()

@@ -329,6 +329,80 @@ def test_window_enhance_action_job_and_badges(
         _close_window(window, app)
 
 
+def test_window_enhance_console_status_and_indicator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.mosaic_job import EnhanceJob
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window.show()
+        app.processEvents()
+        assert not window.activity_indicator.isVisible()
+
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for initial EnhancementStatusJob.",
+        )
+
+        window._run_enhance()
+        assert window.job is not None
+        assert window.activity_indicator.isVisible()
+        _wait_until(
+            app,
+            lambda: window.job is None,
+            message="Timed out waiting for EnhanceJob.",
+        )
+        assert not window.activity_indicator.isVisible()
+
+        console = window.command_panel.output.toPlainText()
+        assert "Enhancing panel 1 (" in console
+        assert any(line.startswith("Panel 1 (") and " s" in line for line in console.splitlines())
+
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for post-enhance EnhancementStatusJob.",
+        )
+        window._run_enhance()
+        _wait_until(
+            app,
+            lambda: window.job is None,
+            message="Timed out waiting for cached EnhanceJob.",
+        )
+        console_after_reuse = window.command_panel.output.toPlainText()
+        assert "reused from cache" in console_after_reuse
+
+        stage = "Panel 1 (x.fits) · BXT: processing"
+        fake_job = EnhanceJob(window.project, _FAKE_CLI, "cpu", window)
+        window.job = fake_job
+        window._job_revision = window._revision
+        window.cancel_button.setEnabled(True)
+        window._job_stage(stage)
+        window._progress(500, 1000)
+        assert window.status.text() == stage
+        assert window.progress.value() == 50
+        window.job = None
+        fake_job.deleteLater()
+    finally:
+        _close_window(window, app)
+
+
 def test_enhance_tab_disables_all_controls_when_not_editable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
