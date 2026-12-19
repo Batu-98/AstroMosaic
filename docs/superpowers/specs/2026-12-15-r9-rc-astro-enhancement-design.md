@@ -117,8 +117,7 @@ BXT is trained on sky images. On terrain it can sharpen edges or add halos, so i
 
 ## 7. Staleness and missing entries
 
-- **Alignment.** `alignment_sources_key` adds one line per enhanced panel: a token of the settings and of the CLI and model versions the project recorded at its last build (R9.3). Turning enhancement on or off, changing its settings, or rebuilding with a new CLI or model version therefore makes the saved alignment stale. The guided flow then offers Align again, as for any changed source.
-  - The key never starts the CLI. The `enhancement` block records `cliVersion` and each product's `mlVersion` when entries are built, and entry keys come from those recorded versions. A project opened on a computer without RC Astro keeps its key and alignment.
+- **Alignment.** `alignment_sources_key` adds one line per enhanced panel: a token of the settings and of the CLI and model versions the project recorded at its last build (R9.3). Turning enhancement on or off, changing its settings, or rebuilding with a new CLI or model version therefore makes the saved alignment stale. The guided flow then offers Align again, as for any changed source.  - The key never starts the CLI. The `enhancement` block records `cliVersion` and each product's `mlVersion` when entries are built, and entry keys come from those recorded versions. A project opened on a computer without RC Astro keeps its key and alignment.
   - Panels that are not enhanced add nothing, so projects without enhancement keep their saved alignments.
   - Mask edits do not enter the alignment token. They change the entry key, so they rebuild the entry.
 - **Which readers use the entry (R9.3).** The sky and ground render paths (preview, GPU scene, export, gap fill) and Align star detection and anchoring read the entry through `open_panel(..., enhancement=...)`, which wraps the raw reader before any sky or ground selection. Plate solving, inspection, band discovery, the sRGB check, mask proposal and editing, ground feature matching, thumbnails and control points read the plain file. Masks are drawn on plain pixels, which also keeps enhanced frames out of mask samples.
@@ -157,7 +156,7 @@ Run from source on the owner workstation with the real CLI:
    - Star FWHM in the corners is not larger than plain `pano16`.
    - The ground in the composition export shows no BXT halos, checked by the owner.
 2. **Second run.** The project opens again with all cache hits and no CLI runs.
-3. **Changes.** Changing a setting or the sky mask rebuilds only the affected entries, and the alignment becomes stale.
+3. **Changes.** Changing a setting or the sky mask rebuilds only the affected entries. A setting change makes the alignment stale; a sky mask edit does not, the same as for plain panels (owner decision 2026-12-19, Q-072 item 7).
 4. **No CLI.** With the CLI renamed away, preview shows the plain panels with the warning, and export refuses with the named reason.
 5. **Same output from CLI and desktop.** The CLI `project enhance` followed by `mosaic` gives the same export as the desktop flow.
 6. **Cancellation** during a full-panel run leaves no partial entry or temporary file.
