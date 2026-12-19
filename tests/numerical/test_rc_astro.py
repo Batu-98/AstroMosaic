@@ -186,7 +186,7 @@ def test_run_product_ok(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     assert result.warnings == ()
     assert output_path.read_bytes() == payload
     assert progress_updates[-1] == (1000, 1000)
-    assert "nxt: complete" in stages
+    assert "NXT: complete" in stages
     assert len(events) >= 6
 
     logged_lines = log_path.read_text(encoding="utf-8").splitlines()

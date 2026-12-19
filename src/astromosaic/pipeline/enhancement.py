@@ -433,6 +433,40 @@ def default_enhancement_cache() -> EnhancementCache | None:
     return EnhancementCache(root, limit)
 
 
+PROGRESS_SCALE = 1000
+
+
+def sub_context(
+    context: JobContext, start: float, span: float, *, stage_prefix: str | None = None
+) -> JobContext:
+    """A context whose progress fills ``[start, start + span]`` of the parent's whole run.
+
+    The parent receives progress on one scale of ``PROGRESS_SCALE`` units, so nested steps
+    (panels, then products within a panel) advance one bar instead of restarting it.
+    Stages get ``stage_prefix`` in front when given.
+    """
+    parent_progress = context.on_progress
+    parent_stage = context.on_stage
+
+    def progress(done: int, total: int) -> None:
+        if parent_progress is None or total <= 0:
+            return
+        fraction = start + span * min(max(done / total, 0.0), 1.0)
+        parent_progress(round(PROGRESS_SCALE * fraction), PROGRESS_SCALE)
+
+    def stage(text: str) -> None:
+        if parent_stage is not None:
+            parent_stage(f"{stage_prefix} · {text}" if stage_prefix else text)
+
+    return JobContext(
+        is_cancelled=context.is_cancelled,
+        on_progress=progress if parent_progress is not None else None,
+        checkpoint=context.checkpoint,
+        on_cleanup=context.on_cleanup,
+        on_stage=stage if parent_stage is not None else None,
+    )
+
+
 def enhance_panel(
     source: PanelSource,
     *,
@@ -486,12 +520,13 @@ def enhance_panel(
 
         seconds: dict[str, float] = {}
         warnings: list[str] = []
-        for product in products:
+        for position, product in enumerate(products):
             chosen = settings.bxt if product == "bxt" else settings.nxt
             options = chosen.options() if chosen is not None else {}
             output = work / f"{product}.tif"
+            step = sub_context(context, position / len(products), 1 / len(products))
             result = runner(
-                setup, product, current, output, options=options, device=device, context=context
+                setup, product, current, output, options=options, device=device, context=step
             )
             seconds[product] = result.seconds
             warnings.extend(result.warnings)

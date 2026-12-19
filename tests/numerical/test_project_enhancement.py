@@ -379,6 +379,48 @@ def test_enhance_project_builds_and_reuses_entries(tmp_path: Path) -> None:
     assert set(resolved) == {0}
 
 
+def test_enhance_project_progress_is_one_forward_scale(tmp_path: Path) -> None:
+    """Nested product progress advances one bar across panels instead of restarting it."""
+    data = np.linspace(0.0, 0.5, 256, dtype=np.float32).reshape(16, 16)
+    panels = tuple(
+        ProjectPanel(FileReference.capture(_write_fits(tmp_path / f"p{i}.fits", data)))
+        for i in range(2)
+    )
+    project = MosaicProject(
+        panels=tuple(replace(panel, enhance=True) for panel in panels),
+        enhancement=ProjectEnhancement(enabled=True),
+    )
+    inner = _numpy_runner(lambda _product, arr: arr)
+
+    def runner(
+        *args: object, context: JobContext = DEFAULT_JOB_CONTEXT, **kwargs: object
+    ) -> RunResult:
+        for done in (0, 500, 1000):
+            assert context.on_progress is not None
+            context.on_progress(done, 1000)
+        assert context.on_stage is not None
+        context.on_stage("BXT: working")
+        return inner(*args, context=context, **kwargs)  # type: ignore[arg-type]
+
+    seen: list[tuple[int, int]] = []
+    stages: list[str] = []
+    context = JobContext(on_progress=lambda d, t: seen.append((d, t)), on_stage=stages.append)
+    enhance_project(
+        project,
+        SETUP,
+        context,
+        cache=EnhancementCache(tmp_path / "cache"),
+        tools=TOOLS,
+        runner=runner,
+    )
+    assert {total for _, total in seen} == {1000}
+    values = [done for done, _ in seen]
+    assert values == sorted(values)
+    assert values[-1] == 1000
+    assert 250 in values and 500 in values  # half of panel 1's first product, end of panel 1
+    assert "Panel 2 (p1.fits) · BXT: working" in stages
+
+
 def test_rendering_reads_enhancement_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cache_dir = tmp_path / "cache"
     monkeypatch.setenv(CACHE_ENV, str(cache_dir))

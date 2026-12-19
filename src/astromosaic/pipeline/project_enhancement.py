@@ -37,6 +37,7 @@ from astromosaic.external.rc_astro import (
 )
 from astromosaic.io import PanelSource, open_panel
 from astromosaic.pipeline.enhancement import (
+    PROGRESS_SCALE,
     EnhancedRaster,
     EnhancementCache,
     EnhancementSettings,
@@ -45,6 +46,7 @@ from astromosaic.pipeline.enhancement import (
     default_enhancement_cache,
     enhance_panel,
     entry_key,
+    sub_context,
 )
 from astromosaic.pipeline.photo_color import resolve_photo_profile
 
@@ -61,7 +63,7 @@ class EnhancementMissing(ValueError):
         self.panels = tuple(panels)
         super().__init__(
             "RC Astro enhancement is on, but these panels have no enhanced copy: "
-            f"{', '.join(self.panels)}. Run Enhance Panels with the RC Astro CLI installed, "
+            f"{', '.join(self.panels)}. Run the Enhance tab with the RC Astro CLI installed, "
             "or turn enhancement off."
         )
 
@@ -280,9 +282,11 @@ def enhance_project(
     reused: list[int] = []
     seconds: dict[int, Mapping[str, float]] = {}
     keep: set[str] = set()
+    count = len(chosen)
     for done, index in enumerate(chosen):
         context.check_cancelled()
         panel = updated.panels[index]
+        label = f"Panel {index + 1} ({panel.source.path.name})"
         with open_raw(panel, max_tile_bytes) as raw:
             plan = plan_panel(updated, index, raw)
             if plan is None or plan.key is None:
@@ -292,7 +296,7 @@ def enhance_project(
                 reused.append(index)
                 continue
             if context.on_stage is not None:
-                context.on_stage(f"Enhancing panel {index + 1} ({panel.source.path.name})")
+                context.on_stage(f"{label} · starting")
             raster = enhance_panel(
                 raw,
                 key=plan.key,
@@ -304,13 +308,13 @@ def enhance_project(
                 ground=_ground_reader(plan.ground) if plan.ground is not None else None,
                 device=device,
                 runner=runner,
-                context=context,
+                context=sub_context(context, done / count, 1 / count, stage_prefix=label),
             )
             seconds[index] = dict(raster.record.seconds)
             built.append(index)
             del raster
         if context.on_progress is not None:
-            context.on_progress(done + 1, len(chosen))
+            context.on_progress(round(PROGRESS_SCALE * (done + 1) / count), PROGRESS_SCALE)
     cache.trim(frozenset(keep))
     return updated, EnhanceReport(tuple(built), tuple(reused), seconds)
 

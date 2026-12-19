@@ -366,7 +366,7 @@ def _handle_ndjson_event(
     elif event == "status":
         phase = obj.get("phase")
         if context.on_stage is not None and isinstance(phase, str) and phase:
-            context.on_stage(f"{product}: {phase}")
+            context.on_stage(f"{product.upper()}: {phase}")
     elif event == "warning":
         message = obj.get("message")
         if isinstance(message, str) and message:
