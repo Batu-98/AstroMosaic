@@ -6,7 +6,7 @@ import json
 from collections import Counter
 from collections.abc import Mapping
 
-from PySide6.QtCore import QSettings, QSignalBlocker, Qt, Signal, Slot
+from PySide6.QtCore import QSettings, QSignalBlocker, QSize, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -29,6 +30,7 @@ from astromosaic.pipeline.enhancement import (
     settings_from_json,
 )
 from astromosaic.storage.project import MosaicProject
+from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import CollapsibleSection, ToggleSwitch
 
 _STATUS_ORDER: tuple[str, ...] = ("Enhanced", "Missing", "Outdated", "Off")
@@ -40,6 +42,7 @@ class EnhanceTab(QFrame):
     settings_edited = Signal(bool, object)
     panels_toggled = Signal(object, bool)
     run_requested = Signal(object)
+    settings_requested = Signal()
 
     def __init__(
         self,
@@ -55,6 +58,7 @@ class EnhanceTab(QFrame):
         self._selected_enhanced_rows: tuple[int, ...] = ()
         self._all_selected_enhanced = False
         self._can_edit = False
+        self._can_edit_settings = False
         self._can_run = False
         self._has_enabled_panel = False
 
@@ -102,6 +106,15 @@ class EnhanceTab(QFrame):
             tooltip="Project-wide BlurXTerminator and NoiseXTerminator settings.",
             parent=content,
         )
+        self.settings_button = QToolButton(self.rc_astro_section)
+        self.settings_button.setAutoRaise(True)
+        self.settings_button.setIcon(ui_icon("settings", size=14))
+        self.settings_button.setIconSize(QSize(14, 14))
+        self.settings_button.setFixedSize(22, 22)
+        self.settings_button.setToolTip("RC Astro settings: CLI location and processing device")
+        self.settings_button.setAccessibleName("RC Astro settings")
+        self.settings_button.clicked.connect(self.settings_requested.emit)
+        self.rc_astro_section.add_header_widget(self.settings_button)
         body = self.rc_astro_section.body
         body_layout = self.rc_astro_section.body_layout
         body_layout.setSpacing(6)
@@ -244,6 +257,7 @@ class EnhanceTab(QFrame):
         self._selected_rows = valid_selected
         self._selected_enhanced_rows = tuple(i for i in valid_selected if project.panels[i].enhance)
         self._can_edit = can_edit
+        self._can_edit_settings = can_edit or not project.panels
         self._can_run = can_run
         self._has_enabled_panel = any(panel.enhance for panel in project.panels)
 
@@ -371,6 +385,7 @@ class EnhanceTab(QFrame):
         self.iterations.setEnabled(nxt_on)
 
         self.selected_check.setEnabled(enabled and bool(self._selected_rows))
+        self.settings_button.setEnabled(self._can_edit_settings)
         self._update_run_button()
 
     @Slot()

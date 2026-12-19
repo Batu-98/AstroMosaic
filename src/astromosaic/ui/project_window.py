@@ -429,12 +429,6 @@ class ProjectWindow(QMainWindow):
         self.panel_links_action.setToolTip(
             "Match stars between sky panels and show which panels overlap."
         )
-        self.enhance_panels_action = tools_menu.addAction(
-            "Enhance Panels…", self._enhance_panels
-        )
-        self.enhance_panels_action.setToolTip(
-            "Configure and run RC Astro BlurXTerminator and NoiseXTerminator on panels."
-        )
         self.command_panel = CommandPanel(self, self._session_command)
         self.command_panel.running_changed.connect(self._command_running_changed)
         self.command_panel.feedback_changed.connect(self._command_feedback)
@@ -780,6 +774,7 @@ class ProjectWindow(QMainWindow):
         self.enhance_tab.settings_edited.connect(self._enhance_settings_edited)
         self.enhance_tab.panels_toggled.connect(self._enhance_panels_toggled)
         self.enhance_tab.run_requested.connect(self._run_enhance)
+        self.enhance_tab.settings_requested.connect(lambda: self._rc_astro_settings())
         self.inspector_tabs.addTab(self.panel_inspector, "Panel")
         self.inspector_tabs.addTab(self.enhance_tab, "Enhance")
         inspector_outer.addWidget(self.inspector_tabs, 1)
@@ -1314,7 +1309,6 @@ class ProjectWindow(QMainWindow):
         self.command_panel.set_project_path(self.project_path)
         self._refresh_history_actions()
         self._layer_controls()
-        self._refresh_enhance_action(not self._is_running() and self._preview_state.crop is None)
         if (
             len(kept_rows) > 1
             and kept_count == len(rows)
@@ -2935,25 +2929,7 @@ class ProjectWindow(QMainWindow):
                 self._set_running()
         finally:
             dialog.deleteLater()
-
-    def _refresh_enhance_action(self, can_edit: bool) -> None:
-        if not hasattr(self, "enhance_panels_action"):
-            return
-        cli_found = locate_rc_astro(load_rc_astro_preferences()) is not None
-        enabled = (
-            bool(self.project.panels)
-            and can_edit
-            and (cli_found or self.project.enhancement.enabled)
-        )
-        self.enhance_panels_action.setEnabled(enabled)
-        if not cli_found and not self.project.enhancement.enabled:
-            self.enhance_panels_action.setToolTip(
-                "Install the RC Astro CLI, then use Settings > RC Astro… to check it."
-            )
-        else:
-            self.enhance_panels_action.setToolTip(
-                "Configure and run RC Astro BlurXTerminator and NoiseXTerminator on panels."
-            )
+        self._sync_enhance_tab()
 
     def _selected_panel_rows(self) -> tuple[int, ...]:
         model = self.panels.selectionModel()
@@ -3017,17 +2993,6 @@ class ProjectWindow(QMainWindow):
             can_run=can_run,
             run_hint=run_hint,
         )
-
-    def _enhance_panels(self) -> None:
-        if not self.project.panels:
-            return
-        if self.pages.currentIndex() != _PANELS:
-            self.navigation.setCurrentRow(_PANELS)
-            self.pages.setCurrentIndex(_PANELS)
-        self.panel_inspector_toggle.setChecked(True)
-        self._sync_panel_inspector_visibility()
-        self.inspector_tabs.setCurrentWidget(self.enhance_tab)
-        self._sync_enhance_tab()
 
     @Slot(bool, object)
     def _enhance_settings_edited(self, enabled: bool, settings: EnhancementSettings) -> None:
@@ -4051,7 +4016,6 @@ class ProjectWindow(QMainWindow):
         self.recent_menu.setEnabled(can_edit)
         self.plate_solve_settings_action.setEnabled(can_edit)
         self.gpu_settings_action.setEnabled(can_edit)
-        self._refresh_enhance_action(can_edit)
         self._sync_enhance_tab()
         self.viewport.resolution_box.setEnabled(can_edit)
         self._editor.setEnabled(can_edit)

@@ -264,29 +264,22 @@ def test_window_enhance_action_job_and_badges(
 
     window = ProjectWindow(use_gpu=False)
     try:
+        assert not hasattr(window, "enhance_panels_action")
+        calls: list[int] = []
+        monkeypatch.setattr(window, "_rc_astro_settings", lambda: calls.append(1))
         disabled_project = _two_panel_project(tmp_path, enabled=False)
         window._set_project(disabled_project, None)
-        assert window.enhance_panels_action.isEnabled()
+        assert window.enhance_tab.settings_button.isEnabled()
+        window.enhance_tab.settings_button.click()
+        assert len(calls) == 1
 
-        monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: None)
-        window._set_running()
-        assert not window.enhance_panels_action.isEnabled()
-        assert (
-            window.enhance_panels_action.toolTip()
-            == "Install the RC Astro CLI, then use Settings > RC Astro… to check it."
-        )
-
-        monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
         enabled_project = replace(
             disabled_project,
             enhancement=ProjectEnhancement(enabled=True),
         )
         window._set_project(enabled_project, None)
-        assert window.enhance_panels_action.isEnabled()
-
-        window._enhance_panels()
-        assert window.inspector_tabs.currentWidget() is window.enhance_tab
-        assert window.panel_inspector_toggle.isChecked()
+        window.inspector_tabs.setCurrentWidget(window.enhance_tab)
+        window.panel_inspector_toggle.setChecked(True)
 
         flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
         selection = window.panels.selectionModel()
@@ -619,5 +612,53 @@ def test_window_filename_filter_narrows_enhance_selection(
             lambda: window._enhancement_status_job is None,
             message="Timed out waiting for EnhancementStatusJob.",
         )
+    finally:
+        _close_window(window, app)
+
+
+def test_enhance_job_indices_builds_only_requested_panels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.mosaic_job import EnhanceJob
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for initial EnhancementStatusJob.",
+        )
+        job = EnhanceJob(window.project, _FAKE_CLI, "cpu", window, indices=(0,))
+        job.start()
+        assert job.wait(15_000)
+        assert job.error is None
+        assert job.result is not None
+        project_with_tools, report = job.result
+        assert project_with_tools.enhancement.tools is not None
+        assert report.built == (0,)
+        assert 1 not in report.built
+
+        window._finish_enhance(job)
+        job.deleteLater()
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for post-enhance EnhancementStatusJob.",
+        )
+        assert window._enhancement_states == {0: "Enhanced", 1: "Missing"}
     finally:
         _close_window(window, app)

@@ -133,7 +133,9 @@ class ToggleSwitch(QCheckBox):
                 focus_pen = QPen(QColor(tokens.link), 1.5)
                 painter.setPen(focus_pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(track.adjusted(-1.0, -1.0, 1.0, 1.0), radius + 1, radius + 1)
+                painter.drawRoundedRect(
+                    track.adjusted(-1.0, -1.0, 1.0, 1.0), radius + 1, radius + 1
+                )
 
             margin = 3.0
             diameter = self._TRACK_H - 2 * margin
@@ -174,9 +176,7 @@ class ThemeSwitch(QAbstractButton):
         self.toggled.connect(lambda _checked: self._sync_tooltip())
 
     def _sync_tooltip(self) -> None:
-        self.setToolTip(
-            "Switch to Light theme" if self.isChecked() else "Switch to Dark theme"
-        )
+        self.setToolTip("Switch to Light theme" if self.isChecked() else "Switch to Dark theme")
 
     def sizeHint(self) -> QSize:
         return QSize(self._W, self._H)
@@ -202,7 +202,9 @@ class ThemeSwitch(QAbstractButton):
             if self.hasFocus():
                 painter.setPen(QPen(QColor(tokens.link), 1.5))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(track.adjusted(-0.5, -0.5, 0.5, 0.5), radius + 0.5, radius + 0.5)
+                painter.drawRoundedRect(
+                    track.adjusted(-0.5, -0.5, 0.5, 0.5), radius + 0.5, radius + 0.5
+                )
 
             # Sliding circular thumb under the active icon (left = Dark moon, right = Light sun)
             margin = 3.0
@@ -302,8 +304,12 @@ class _ProjectionTile(QToolButton):
 
             if self.code == "TAN":
                 painter.drawRect(box)
-                painter.drawLine(QPointF(box.center().x(), box.top()), QPointF(box.center().x(), box.bottom()))
-                painter.drawLine(QPointF(box.left(), box.center().y()), QPointF(box.right(), box.center().y()))
+                painter.drawLine(
+                    QPointF(box.center().x(), box.top()), QPointF(box.center().x(), box.bottom())
+                )
+                painter.drawLine(
+                    QPointF(box.left(), box.center().y()), QPointF(box.right(), box.center().y())
+                )
             elif self.code in ("ZEA", "STG"):
                 painter.drawEllipse(box.adjusted(3.0, 0.0, -3.0, 0.0))
                 inner = 5.5 if self.code == "ZEA" else 7.2
@@ -322,11 +328,19 @@ class _ProjectionTile(QToolButton):
                 painter.drawRect(box)
                 painter.drawLine(QPointF(gx, box.top()), QPointF(gx, box.bottom()))
                 offset = 2.6 if self.code == "CEA" else 5.2
-                painter.drawLine(QPointF(box.left(), gy - offset), QPointF(box.right(), gy - offset))
-                painter.drawLine(QPointF(box.left(), gy + offset), QPointF(box.right(), gy + offset))
+                painter.drawLine(
+                    QPointF(box.left(), gy - offset), QPointF(box.right(), gy - offset)
+                )
+                painter.drawLine(
+                    QPointF(box.left(), gy + offset), QPointF(box.right(), gy + offset)
+                )
             else:  # PANINI: straight verticals + curved horizontal bow
-                painter.drawLine(QPointF(box.left(), box.top() + 2), QPointF(box.left(), box.bottom() - 2))
-                painter.drawLine(QPointF(box.right(), box.top() + 2), QPointF(box.right(), box.bottom() - 2))
+                painter.drawLine(
+                    QPointF(box.left(), box.top() + 2), QPointF(box.left(), box.bottom() - 2)
+                )
+                painter.drawLine(
+                    QPointF(box.right(), box.top() + 2), QPointF(box.right(), box.bottom() - 2)
+                )
                 painter.drawLine(QPointF(gx, box.top()), QPointF(gx, box.bottom()))
                 top_arc = QPainterPath()
                 top_arc.moveTo(box.left(), box.top() + 2)
@@ -444,7 +458,9 @@ class StretchHistogram(QWidget):
         self.setMinimumHeight(56)
         self.setMaximumHeight(68)
         self.setAccessibleName("Preview luminance histogram")
-        self.setToolTip("Luminance distribution of the current preview. Drag horizontally to adjust stretch.")
+        self.setToolTip(
+            "Luminance distribution of the current preview. Drag horizontally to adjust stretch."
+        )
         self._bins: np.ndarray = np.zeros(64, dtype=np.float32)
         self._has_data = False
         self._midtones = 25
@@ -569,6 +585,7 @@ class CollapsibleSection(QFrame):
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
+        self._header = header
 
         self.toggle = QToolButton(self)
         self.toggle.setObjectName("collapsibleToggle")
@@ -604,6 +621,10 @@ class CollapsibleSection(QFrame):
         self.toggle.setChecked(expanded)
         self._apply_expanded(expanded)
         self.toggle.toggled.connect(self._toggled)
+
+    def add_header_widget(self, widget: QWidget) -> None:
+        """Insert a widget into the section header before the summary badge."""
+        self._header.insertWidget(self._header.indexOf(self.summary_badge), widget)
 
     def set_summary(self, text: str) -> None:
         """Show a short status summary in the section header (especially helpful when collapsed)."""
