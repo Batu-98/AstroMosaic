@@ -96,8 +96,9 @@ class BxtSettings:
 
 @dataclass(frozen=True, slots=True)
 class NxtSettings:
-    denoise: float = 0.75
-    denoise_color: float | None = None  # None: one strength for intensity and color
+    # Defaults chosen by the owner on 2026-12-19: intensity 0.6, separate color 0.9.
+    denoise: float = 0.6
+    denoise_color: float | None = 0.9  # None: one strength for intensity and color
     iterations: int = 2
 
     def options(self) -> dict[str, float | int | bool]:

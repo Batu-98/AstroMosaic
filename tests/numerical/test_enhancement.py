@@ -689,7 +689,15 @@ def test_settings_options() -> None:
         "iterations": 3,
     }
     # The CLI refuses "denoise" with "denoise-color"; one strength uses "denoise" alone.
-    assert NxtSettings(denoise=0.6).options() == {"denoise": 0.6, "iterations": 2}
+    assert NxtSettings(denoise=0.6, denoise_color=None).options() == {
+        "denoise": 0.6,
+        "iterations": 2,
+    }
+    assert NxtSettings().options() == {
+        "denoise-intensity": 0.6,
+        "denoise-color": 0.9,
+        "iterations": 2,
+    }
 
 
 def test_default_enhancement_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
