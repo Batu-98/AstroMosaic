@@ -15,7 +15,7 @@ import json
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -242,6 +242,8 @@ class EnhanceReport:
     built: tuple[int, ...]  # project indices whose entries this run wrote
     reused: tuple[int, ...]  # entries already in the cache
     seconds: Mapping[int, Mapping[str, float]]
+    # RC Astro warnings of the entries this run built, by project index.
+    warnings: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
 
 
 def _ground_reader(mask: SourceMask) -> Callable[[Region], NDArray[np.bool_]]:
@@ -281,6 +283,7 @@ def enhance_project(
     built: list[int] = []
     reused: list[int] = []
     seconds: dict[int, Mapping[str, float]] = {}
+    warnings: dict[int, tuple[str, ...]] = {}
     keep: set[str] = set()
     count = len(chosen)
     for done, index in enumerate(chosen):
@@ -311,12 +314,14 @@ def enhance_project(
                 context=sub_context(context, done / count, 1 / count, stage_prefix=label),
             )
             seconds[index] = dict(raster.record.seconds)
+            if raster.record.warnings:
+                warnings[index] = tuple(raster.record.warnings)
             built.append(index)
             del raster
         if context.on_progress is not None:
             context.on_progress(round(PROGRESS_SCALE * (done + 1) / count), PROGRESS_SCALE)
     cache.trim(frozenset(keep))
-    return updated, EnhanceReport(tuple(built), tuple(reused), seconds)
+    return updated, EnhanceReport(tuple(built), tuple(reused), seconds, warnings)
 
 
 @dataclass(frozen=True, slots=True)
