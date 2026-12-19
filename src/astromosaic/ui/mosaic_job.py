@@ -157,18 +157,26 @@ class EnhanceJob(BackgroundJob[tuple[MosaicProject, EnhanceReport]]):
         executable: Path | None,
         device: str | None,
         parent: QObject,
+        indices: tuple[int, ...] | None = None,
     ) -> None:
         super().__init__(parent)
         self.project = project
         self.executable = executable
         self.device = device
+        self.indices = indices
 
     def perform(self, context: JobContext) -> tuple[MosaicProject, EnhanceReport]:
         found = find_executable(self.executable)
         if found is None:
             raise RcAstroUnavailable("The RC Astro CLI was not found.")
         setup = probe(found)
-        return enhance_project(self.project, setup, context, device=self.device)
+        return enhance_project(
+            self.project,
+            setup,
+            context,
+            indices=self.indices,
+            device=self.device,
+        )
 
 
 class PanelIntakeJob(BackgroundJob[tuple[FileReference, ...]]):

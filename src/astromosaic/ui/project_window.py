@@ -3064,19 +3064,34 @@ class ProjectWindow(QMainWindow):
             self._refresh(saved_rows[0] if saved_rows else -1)
             self._restore_panel_selection(saved_rows)
 
-    @Slot()
-    def _run_enhance(self) -> None:
+    @Slot(object)
+    def _run_enhance(self, indices: object = None) -> None:
         if self._is_running() or not self.project.panels:
             return
         prefs = load_rc_astro_preferences()
         if locate_rc_astro(prefs) is None:
             return
+        subset: tuple[int, ...] | None = None
+        if isinstance(indices, tuple):
+            valid = tuple(
+                i
+                for i in indices
+                if isinstance(i, int)
+                and not isinstance(i, bool)
+                and 0 <= i < len(self.project.panels)
+            )
+            subset = valid or None
         if self._enhancement_status_job is not None:
             self._enhancement_status_job.cancel()
         self._enhancement_status_again = False
+        message = (
+            "Enhancing selected panels with RC Astro…"
+            if subset is not None
+            else "Enhancing panels with RC Astro…"
+        )
         self._launch_job(
-            EnhanceJob(self.project, prefs.executable, prefs.device, self),
-            "Enhancing panels with RC Astro…",
+            EnhanceJob(self.project, prefs.executable, prefs.device, self, indices=subset),
+            message,
         )
 
     def _finish_enhance(self, job: EnhanceJob) -> None:

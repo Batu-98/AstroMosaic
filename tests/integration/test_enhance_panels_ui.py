@@ -111,7 +111,8 @@ def test_enhance_tab_settings_validation_and_run_hint(
     )
     tab.show()
     try:
-        assert not tab.run_button.isEnabled()
+        assert not tab.run_all_button.isEnabled()
+        assert not tab.run_selected_button.isEnabled()
         assert tab.run_hint_label.text() == hint
         assert not tab.selected_check.isEnabled()
 
@@ -196,7 +197,8 @@ def test_enhance_tab_tristate_and_status(tmp_path: Path, monkeypatch: pytest.Mon
         assert tab.selection_label.text() == "2 panels selected"
         assert tab.selected_check.checkState() == Qt.CheckState.PartiallyChecked
         assert tab.status_label.text() == "Enhanced 1 · Off 1"
-        assert tab.run_button.isEnabled()
+        assert tab.run_all_button.isEnabled()
+        assert tab.run_selected_button.isEnabled()
 
         tab.selected_check.click()
         assert tab.selected_check.checkState() == Qt.CheckState.Checked
@@ -220,6 +222,8 @@ def test_enhance_tab_tristate_and_status(tmp_path: Path, monkeypatch: pytest.Mon
         tab.set_state(project, (), {}, can_edit=True, can_run=True, run_hint="")
         assert tab.selection_label.text() == "No panel selected"
         assert not tab.selected_check.isEnabled()
+        assert tab.run_all_button.isEnabled()
+        assert not tab.run_selected_button.isEnabled()
         assert tab.status_label.text() == ""
     finally:
         tab.deleteLater()
@@ -370,7 +374,8 @@ def test_enhance_tab_disables_all_controls_when_not_editable(
             tab.denoise_color,
             tab.iterations,
             tab.selected_check,
-            tab.run_button,
+            tab.run_all_button,
+            tab.run_selected_button,
         ):
             assert not control.isEnabled()
     finally:
@@ -390,13 +395,28 @@ def test_enhance_tab_run_requires_an_enhanced_panel(
     )
     project = MosaicProject(panels=panels, enhancement=ProjectEnhancement(enabled=True))
     tab = EnhanceTab()
+    emitted: list[object] = []
+    tab.run_requested.connect(emitted.append)
     try:
         tab.set_state(project, (0, 1), {}, can_edit=True, can_run=True, run_hint="")
-        assert not tab.run_button.isEnabled()
+        assert not tab.run_all_button.isEnabled()
+        assert not tab.run_selected_button.isEnabled()
 
         with_one = replace(project, panels=(replace(panels[0], enhance=True), panels[1]))
         tab.set_state(with_one, (0, 1), {}, can_edit=True, can_run=True, run_hint="")
-        assert tab.run_button.isEnabled()
+        assert tab.run_all_button.isEnabled()
+        assert tab.run_selected_button.isEnabled()
+        tab.run_all_button.click()
+        tab.run_selected_button.click()
+        assert emitted == [None, (0,)]
+
+        tab.set_state(with_one, (1,), {}, can_edit=True, can_run=True, run_hint="")
+        assert tab.run_all_button.isEnabled()
+        assert not tab.run_selected_button.isEnabled()
+
+        tab.set_state(with_one, (), {}, can_edit=True, can_run=True, run_hint="")
+        assert tab.run_all_button.isEnabled()
+        assert not tab.run_selected_button.isEnabled()
     finally:
         tab.deleteLater()
         app.processEvents()
@@ -489,13 +509,22 @@ def test_window_run_enhance_launches_once_when_idle(
         )
         monkeypatch.setattr(window, "_launch_job", lambda job, msg: launched.append((job, msg)))
 
-        window.enhance_tab.run_requested.emit()
+        window.enhance_tab.run_requested.emit(None)
         assert len(launched) == 1
         assert isinstance(launched[0][0], EnhanceJob)
+        assert launched[0][0].indices is None
+        assert launched[0][1] == "Enhancing panels with RC Astro…"
+
+        window.enhance_tab.run_requested.emit((0,))
+        assert len(launched) == 2
+        assert isinstance(launched[1][0], EnhanceJob)
+        assert launched[1][0].indices == (0,)
+        assert launched[1][1] == "Enhancing selected panels with RC Astro…"
 
         monkeypatch.setattr(window, "_is_running", lambda: True)
-        window.enhance_tab.run_requested.emit()
-        assert len(launched) == 1
+        window.enhance_tab.run_requested.emit(None)
+        window.enhance_tab.run_requested.emit((0,))
+        assert len(launched) == 2
         monkeypatch.delattr(window, "_is_running")
     finally:
         for job, _msg in launched:

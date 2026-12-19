@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -38,7 +39,7 @@ class EnhanceTab(QFrame):
 
     settings_edited = Signal(bool, object)
     panels_toggled = Signal(object, bool)
-    run_requested = Signal()
+    run_requested = Signal(object)
 
     def __init__(
         self,
@@ -51,6 +52,7 @@ class EnhanceTab(QFrame):
         self.setMaximumWidth(540)
 
         self._selected_rows: tuple[int, ...] = ()
+        self._selected_enhanced_rows: tuple[int, ...] = ()
         self._all_selected_enhanced = False
         self._can_edit = False
         self._can_run = False
@@ -183,10 +185,22 @@ class EnhanceTab(QFrame):
 
         layout.addWidget(self.rc_astro_section)
 
-        self.run_button = QPushButton("Run", content)
-        self.run_button.setProperty("primary", True)
-        self.run_button.clicked.connect(self.run_requested.emit)
-        layout.addWidget(self.run_button)
+        run_row = QHBoxLayout()
+        run_row.setContentsMargins(0, 0, 0, 0)
+        run_row.setSpacing(6)
+        self.run_all_button = QPushButton("Run all", content)
+        self.run_all_button.setProperty("primary", True)
+        self.run_all_button.setToolTip(
+            "Build enhanced copies of every panel that uses the enhanced version."
+        )
+        self.run_all_button.clicked.connect(self._run_all_clicked)
+        self.run_selected_button = QPushButton("Run selected", content)
+        self.run_selected_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.run_selected_button.setToolTip("Build enhanced copies of the selected panels only.")
+        self.run_selected_button.clicked.connect(self._run_selected_clicked)
+        run_row.addWidget(self.run_all_button, 1)
+        run_row.addWidget(self.run_selected_button)
+        layout.addLayout(run_row)
 
         self.run_hint_label = QLabel("", content)
         self.run_hint_label.setProperty("muted", True)
@@ -228,6 +242,7 @@ class EnhanceTab(QFrame):
     ) -> None:
         valid_selected = tuple(i for i in selected if 0 <= i < len(project.panels))
         self._selected_rows = valid_selected
+        self._selected_enhanced_rows = tuple(i for i in valid_selected if project.panels[i].enhance)
         self._can_edit = can_edit
         self._can_run = can_run
         self._has_enabled_panel = any(panel.enhance for panel in project.panels)
@@ -358,14 +373,23 @@ class EnhanceTab(QFrame):
         self.selected_check.setEnabled(enabled and bool(self._selected_rows))
         self._update_run_button()
 
+    @Slot()
+    def _run_all_clicked(self) -> None:
+        self.run_requested.emit(None)
+
+    @Slot()
+    def _run_selected_clicked(self) -> None:
+        self.run_requested.emit(self._selected_enhanced_rows)
+
     def _update_run_button(self) -> None:
-        self.run_button.setEnabled(
+        ready = (
             self._can_edit
             and self._can_run
             and self.enabled_check.isChecked()
-            and self._has_enabled_panel
             and self.error_label.isHidden()
         )
+        self.run_all_button.setEnabled(ready and self._has_enabled_panel)
+        self.run_selected_button.setEnabled(ready and bool(self._selected_enhanced_rows))
 
     def _current_settings(self) -> EnhancementSettings:
         bxt = (
