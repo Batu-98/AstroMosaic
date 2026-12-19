@@ -70,7 +70,10 @@ class EnhanceTab(QFrame):
         self.selection_label.setWordWrap(True)
         outer.addWidget(self.selection_label)
 
-        self.selected_check = QCheckBox("Enhance selected panels", self)
+        self.selected_check = QCheckBox("Use enhanced version", self)
+        self.selected_check.setToolTip(
+            "Use the RC Astro enhanced copy of the panels selected in the table."
+        )
         self.selected_check.setTristate(True)
         self.selected_check.clicked.connect(self._on_selected_clicked)
         outer.addWidget(self.selected_check)
