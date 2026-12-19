@@ -16,6 +16,7 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 from PySide6.QtCore import (
+    QItemSelectionModel,
     QModelIndex,
     QPoint,
     QRect,
@@ -61,6 +62,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
+    QTabWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -83,6 +85,7 @@ from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.masks import FOREGROUND, SKY, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
 from astromosaic.pipeline.alignment import AlignOptions
+from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
 from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.rulers import Guide
@@ -115,7 +118,7 @@ from astromosaic.ui.control_points_dialog import (
     LensGroupsDialog,
 )
 from astromosaic.ui.edit_history import EditHistory
-from astromosaic.ui.enhance_panels import EnhancePanelsDialog
+from astromosaic.ui.enhance_tab import EnhanceTab
 from astromosaic.ui.export_review import (
     ExportDescription,
     ExportRequest,
@@ -723,6 +726,9 @@ class ProjectWindow(QMainWindow):
         self.table_view.currentTextChanged.connect(self.panels.show_view)
         self.panels.properties.panelEdited.connect(self._update_panel)
         self.panels.selectionModel().currentRowChanged.connect(self._selection_changed)
+        self.panels.selectionModel().selectionChanged.connect(
+            lambda _selected, _deselected: self._sync_enhance_tab()
+        )
         self.recent_list = QListWidget()
         self.recent_list.setAccessibleName("Recent projects")
         self.recent_list.itemActivated.connect(self._open_recent_item)
@@ -756,19 +762,27 @@ class ProjectWindow(QMainWindow):
         controls.addWidget(self.panel_content, 1)
         self.pages.addWidget(self._editor)
 
-        # Full-height resizable right dock for Panel Inspector (extends beside Command Panel)
+        # Full-height resizable right dock for Panel Inspector and Enhance tabs
         inspector_container = QWidget(self)
         inspector_outer = QVBoxLayout(inspector_container)
         inspector_outer.setContentsMargins(0, 6, 10, 6)
         inspector_outer.setSpacing(0)
-        self.panel_inspector = PanelInspector(self._preferences, inspector_container)
+        self.inspector_tabs = QTabWidget(inspector_container)
+        self.inspector_tabs.setDocumentMode(True)
+        self.panel_inspector = PanelInspector(self._preferences, self.inspector_tabs)
         self.panel_inspector.panel_edited.connect(self._update_panel)
         self.panel_inspector.role_selected.connect(self._set_role)
         self.panel_inspector.edit_mask_requested.connect(self._edit_mask)
         self.panel_inspector.control_points_requested.connect(self._edit_control_points)
         self.panel_inspector.solve_info_requested.connect(self._complete_solve_info)
         self.panel_inspector.full_settings_requested.connect(self._panel_settings)
-        inspector_outer.addWidget(self.panel_inspector, 1)
+        self.enhance_tab = EnhanceTab(self._preferences, self.inspector_tabs)
+        self.enhance_tab.settings_edited.connect(self._enhance_settings_edited)
+        self.enhance_tab.panels_toggled.connect(self._enhance_panels_toggled)
+        self.enhance_tab.run_requested.connect(self._run_enhance)
+        self.inspector_tabs.addTab(self.panel_inspector, "Panel")
+        self.inspector_tabs.addTab(self.enhance_tab, "Enhance")
+        inspector_outer.addWidget(self.inspector_tabs, 1)
 
         self.panel_inspector_dock = QDockWidget("Panel Inspector", self)
         self.panel_inspector_dock.setObjectName("panelInspectorDock")
@@ -778,7 +792,7 @@ class ProjectWindow(QMainWindow):
         self.panel_inspector_dock.setWidget(inspector_container)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel_inspector_dock)
         self.panel_inspector_dock.hide()
-        self.panel_inspector.hide()
+        self.inspector_tabs.hide()
         self.pages.currentChanged.connect(lambda _index: self._sync_panel_inspector_visibility())
 
         # Preview page: ultra-clean top bar, edge-to-edge canvas with floating tools, right inspector
@@ -1047,7 +1061,9 @@ class ProjectWindow(QMainWindow):
         self.open_export_folder_button = QPushButton("Open Folder")
         self.open_export_folder_button.setIcon(ui_icon("open", size=14))
         self.open_export_folder_button.setProperty("subtle", True)
-        self.open_export_folder_button.setToolTip("Open the folder containing the last exported mosaic.")
+        self.open_export_folder_button.setToolTip(
+            "Open the folder containing the last exported mosaic."
+        )
         self.open_export_folder_button.clicked.connect(self._open_last_export_folder)
         self.open_export_folder_button.hide()
         status_row.addWidget(self.open_export_folder_button)
@@ -1257,6 +1273,9 @@ class ProjectWindow(QMainWindow):
         alignment = self._alignment_labels()
         ground = self._ground_labels()
         state = self._workflow_state()
+        # A multi-row selection survives a refresh that keeps the panel count.
+        kept_rows = self._selected_panel_rows() if hasattr(self, "enhance_tab") else ()
+        kept_count = len(self.panels.properties.rows)
         rows = [
             panel_row(
                 panel,
@@ -1296,6 +1315,13 @@ class ProjectWindow(QMainWindow):
         self._refresh_history_actions()
         self._layer_controls()
         self._refresh_enhance_action(not self._is_running() and self._preview_state.crop is None)
+        if (
+            len(kept_rows) > 1
+            and kept_count == len(rows)
+            and (selected < 0 or selected in kept_rows)
+        ):
+            self._restore_panel_selection(kept_rows)
+        self._sync_enhance_tab()
         self._start_panel_inspection()
         self._start_enhancement_status()
         self._start_mask_thumbnails()
@@ -1344,6 +1370,7 @@ class ProjectWindow(QMainWindow):
         self.clear_filters_button.setEnabled(active)
         self.panels.viewport().update()
         self._selection_changed()
+        self._sync_enhance_tab()
 
     @Slot()
     def _clear_panel_filters(self) -> None:
@@ -1834,7 +1861,7 @@ class ProjectWindow(QMainWindow):
             and self.panel_inspector_toggle.isChecked()
         )
         was_hidden = self.panel_inspector_dock.isHidden()
-        self.panel_inspector.setVisible(show)
+        self.inspector_tabs.setVisible(show)
         self.panel_inspector_dock.setVisible(show)
         if show and was_hidden:
             self.resizeDocks([self.panel_inspector_dock], [312], Qt.Orientation.Horizontal)
@@ -2573,7 +2600,9 @@ class ProjectWindow(QMainWindow):
         view.applied.connect(
             lambda: self._commit_inline_control_points(first, other, layer, revision)
         )
-        view.cancelled.connect(lambda: self._close_inline_editor("Control point editing cancelled."))
+        view.cancelled.connect(
+            lambda: self._close_inline_editor("Control point editing cancelled.")
+        )
         view.pair_change_requested.connect(
             lambda new_other, new_layer: self._switch_control_points_pair(
                 first,
@@ -2644,9 +2673,7 @@ class ProjectWindow(QMainWindow):
                     make_pair(layer, left, right, points),
                 )
                 if points
-                else without_pairs(
-                    self.project.control_pairs, layer=layer, panels=(left, right)
-                )
+                else without_pairs(self.project.control_pairs, layer=layer, panels=(left, right))
             )
         except ValueError as error:
             self._error("Could not save control points", error)
@@ -2913,8 +2940,10 @@ class ProjectWindow(QMainWindow):
         if not hasattr(self, "enhance_panels_action"):
             return
         cli_found = locate_rc_astro(load_rc_astro_preferences()) is not None
-        enabled = bool(self.project.panels) and can_edit and (
-            cli_found or self.project.enhancement.enabled
+        enabled = (
+            bool(self.project.panels)
+            and can_edit
+            and (cli_found or self.project.enhancement.enabled)
         )
         self.enhance_panels_action.setEnabled(enabled)
         if not cli_found and not self.project.enhancement.enabled:
@@ -2926,8 +2955,51 @@ class ProjectWindow(QMainWindow):
                 "Configure and run RC Astro BlurXTerminator and NoiseXTerminator on panels."
             )
 
-    def _enhance_panels(self) -> None:
-        if self._is_running() or not self.project.panels:
+    def _selected_panel_rows(self) -> tuple[int, ...]:
+        model = self.panels.selectionModel()
+        rows = sorted(
+            {
+                index.row()
+                for index in model.selectedRows()
+                if 0 <= index.row() < len(self.project.panels)
+                and not self.panels.isRowHidden(index.row())
+            }
+        )
+        if not rows:
+            current = self.panels.currentIndex()
+            if (
+                current.isValid()
+                and 0 <= current.row() < len(self.project.panels)
+                and not self.panels.isRowHidden(current.row())
+            ):
+                rows = [current.row()]
+        return tuple(rows)
+
+    def _restore_panel_selection(self, rows: tuple[int, ...]) -> None:
+        valid = [
+            row
+            for row in rows
+            if 0 <= row < len(self.panels.properties.rows) and not self.panels.isRowHidden(row)
+        ]
+        if not valid:
+            return
+        model = self.panels.selectionModel()
+        with QSignalBlocker(model):
+            model.clearSelection()
+            flags = (
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+            )
+            for row in valid:
+                model.select(self.panels.model().index(row, 0), flags)
+            model.setCurrentIndex(
+                self.panels.model().index(valid[0], 0),
+                QItemSelectionModel.SelectionFlag.NoUpdate,
+            )
+        self._selection_changed()
+        self._sync_enhance_tab()
+
+    def _sync_enhance_tab(self) -> None:
+        if not hasattr(self, "enhance_tab"):
             return
         prefs = load_rc_astro_preferences()
         can_run = locate_rc_astro(prefs) is not None
@@ -2936,46 +3008,89 @@ class ProjectWindow(QMainWindow):
             if can_run
             else "Install the RC Astro CLI, then use Settings > RC Astro… to check it."
         )
-        dialog = EnhancePanelsDialog(
+        can_edit = bool(self.project.panels) and not self._is_running()
+        self.enhance_tab.set_state(
             self.project,
+            self._selected_panel_rows(),
+            self._enhancement_states,
+            can_edit=can_edit,
             can_run=can_run,
             run_hint=run_hint,
-            current_states=dict(self._enhancement_states),
-            parent=self,
         )
-        try:
-            if not dialog.exec():
-                return
-            updated = dialog.result_project()
-            run_requested = dialog.run_requested
-        finally:
-            dialog.deleteLater()
-        committed = updated != self.project and self._commit_project(
-            updated, "Change RC Astro enhancement"
+
+    def _enhance_panels(self) -> None:
+        if not self.project.panels:
+            return
+        if self.pages.currentIndex() != _PANELS:
+            self.navigation.setCurrentRow(_PANELS)
+            self.pages.setCurrentIndex(_PANELS)
+        self.panel_inspector_toggle.setChecked(True)
+        self._sync_panel_inspector_visibility()
+        self.inspector_tabs.setCurrentWidget(self.enhance_tab)
+        self._sync_enhance_tab()
+
+    @Slot(bool, object)
+    def _enhance_settings_edited(self, enabled: bool, settings: EnhancementSettings) -> None:
+        if self._is_running() or not self.project.panels:
+            return
+        saved_rows = self._selected_panel_rows()
+        updated = replace(
+            self.project,
+            enhancement=ProjectEnhancement(
+                enabled=enabled,
+                settings=settings,
+                tools=self.project.enhancement.tools,
+            ),
         )
-        if run_requested:
-            if self._enhancement_status_job is not None:
-                self._enhancement_status_job.cancel()
-            self._enhancement_status_again = False
-            self._launch_job(
-                EnhanceJob(self.project, prefs.executable, prefs.device, self),
-                "Enhancing panels with RC Astro…",
-            )
-            if committed:
-                self._refresh(self.panels.currentIndex().row())
-        elif committed:
-            self._refresh(self.panels.currentIndex().row())
+        if updated != self.project and self._commit_project(updated, "Change RC Astro enhancement"):
+            self._refresh(saved_rows[0] if saved_rows else -1)
+            self._restore_panel_selection(saved_rows)
+
+    @Slot(object, bool)
+    def _enhance_panels_toggled(self, rows: tuple[int, ...], flag: bool) -> None:
+        if self._is_running() or not self.project.panels:
+            return
+        valid = {row for row in rows if 0 <= row < len(self.project.panels)}
+        if not valid:
+            return
+        saved_rows = self._selected_panel_rows()
+        panels = tuple(
+            replace(panel, enhance=flag) if index in valid else panel
+            for index, panel in enumerate(self.project.panels)
+        )
+        updated = replace(self.project, panels=panels)
+        label = "Enhance selected panels" if flag else "Stop enhancing selected panels"
+        if updated != self.project and self._commit_project(updated, label):
+            self._refresh(saved_rows[0] if saved_rows else -1)
+            self._restore_panel_selection(saved_rows)
+
+    @Slot()
+    def _run_enhance(self) -> None:
+        if self._is_running() or not self.project.panels:
+            return
+        prefs = load_rc_astro_preferences()
+        if locate_rc_astro(prefs) is None:
+            return
+        if self._enhancement_status_job is not None:
+            self._enhancement_status_job.cancel()
+        self._enhancement_status_again = False
+        self._launch_job(
+            EnhanceJob(self.project, prefs.executable, prefs.device, self),
+            "Enhancing panels with RC Astro…",
+        )
 
     def _finish_enhance(self, job: EnhanceJob) -> None:
         if job.cancelled or job.cancellation_requested:
             self.progress.setValue(0)
             self._report_operation("Enhancement cancelled.")
             self._start_enhancement_status(force=True)
+            self._sync_enhance_tab()
             return
         if job.result is None or job.error is not None:
             self.progress.setValue(0)
             self._report_operation("Enhancement failed.", detail=job.error or "Unknown error.")
             self._start_enhancement_status(force=True)
+            self._sync_enhance_tab()
             return
         project_with_tools, report = job.result
         self.progress.setValue(100)
@@ -2984,6 +3099,7 @@ class ProjectWindow(QMainWindow):
             self._clear_preview()
         self._start_enhancement_status(force=True)
         self._refresh(self.panels.currentIndex().row())
+        self._sync_enhance_tab()
         self._report_operation(
             f"Enhanced {len(report.built)} panel(s) ({len(report.reused)} reused)."
         )
@@ -3921,6 +4037,7 @@ class ProjectWindow(QMainWindow):
         self.plate_solve_settings_action.setEnabled(can_edit)
         self.gpu_settings_action.setEnabled(can_edit)
         self._refresh_enhance_action(can_edit)
+        self._sync_enhance_tab()
         self.viewport.resolution_box.setEnabled(can_edit)
         self._editor.setEnabled(can_edit)
         self.settings_button.setEnabled(can_edit)

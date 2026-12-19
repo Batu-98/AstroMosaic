@@ -1,4 +1,4 @@
-"""Offscreen UI tests for Enhance Panels dialog, EnhanceJob and panel badges."""
+"""Offscreen UI tests for EnhanceTab, EnhanceJob and panel badges."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from astromosaic.storage.project import FileReference, MosaicProject, ProjectPan
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QApplication
 
-    from astromosaic.ui.enhance_panels import EnhancePanelsDialog
     from astromosaic.ui.project_window import ProjectWindow
 
 _FAKE_CLI = Path(__file__).resolve().parents[1] / "fixtures" / "fake_rc_astro.py"
@@ -87,7 +86,7 @@ def _close_window(window: ProjectWindow, app: QApplication) -> None:
     app.processEvents()
 
 
-def test_enhance_panels_dialog_settings_validation_and_run_hint(
+def test_enhance_tab_settings_validation_and_run_hint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app(monkeypatch)
@@ -95,56 +94,63 @@ def test_enhance_panels_dialog_settings_validation_and_run_hint(
 
     from PySide6.QtCore import Qt
 
-    from astromosaic.ui.enhance_panels import EnhancePanelsDialog
+    from astromosaic.ui.enhance_tab import EnhanceTab
 
     project = _two_panel_project(tmp_path, enabled=False)
     hint = "Install the RC Astro CLI, then use Settings > RC Astro… to check it."
-    dialog: EnhancePanelsDialog = EnhancePanelsDialog(
-        project, can_run=False, run_hint=hint
+    tab = EnhanceTab()
+    emitted: list[tuple[bool, EnhancementSettings]] = []
+    tab.settings_edited.connect(lambda enabled, settings: emitted.append((enabled, settings)))
+    tab.set_state(
+        project,
+        (0, 1),
+        {},
+        can_edit=True,
+        can_run=False,
+        run_hint=hint,
     )
-    dialog.show()
+    tab.show()
     try:
-        _wait_until(
-            app,
-            lambda: dialog._job is None,
-            message="Timed out waiting for EnhancePanelsDialog panel check.",
-        )
-        assert not dialog.run_button.isEnabled()
-        assert dialog.run_hint_label.text() == hint
+        assert not tab.run_button.isEnabled()
+        assert tab.run_hint_label.text() == hint
+        assert not tab.selected_check.isEnabled()
 
-        dialog.enabled_check.setChecked(True)
-        dialog.bxt_enabled.setChecked(False)
-        dialog.nxt_enabled.setChecked(False)
-        dialog.accept()
-        assert dialog.result() == 0
-        assert dialog.error_label.isVisible()
-        assert dialog.error_label.text() == "Enable at least one product."
+        tab.enabled_check.setChecked(True)
+        assert len(emitted) == 1
+        assert emitted[-1][0] is True
+        assert tab.selected_check.isEnabled()
+        assert tab.selected_check.checkState() == Qt.CheckState.Checked
 
-        dialog.bxt_enabled.setChecked(True)
-        dialog.bxt_correct_only.setChecked(False)
-        dialog.sharpen_stars.setValue(0.4)
-        dialog.adjust_star_halos.setValue(0.2)
-        dialog.sharpen_nonstellar.setValue(0.6)
-        dialog.auto_nonstellar_radius.setChecked(False)
-        dialog.sky_only.setChecked(False)
+        tab.bxt_enabled.setChecked(False)
+        tab.nxt_enabled.setChecked(False)
+        assert tab.error_label.isVisible()
+        assert tab.error_label.text() == "Enable at least one product."
+        assert len(emitted) == 2  # turning off bxt emitted; turning off nxt did not
 
-        dialog.nxt_enabled.setChecked(True)
-        dialog.denoise.setValue(0.8)
-        dialog.separate_color.setChecked(True)
-        dialog.denoise_color.setValue(0.5)
-        dialog.iterations.setValue(3)
+        tab.bxt_enabled.setChecked(True)
+        tab.bxt_correct_only.setChecked(False)
+        tab.sharpen_stars.setValue(0.4)
+        tab.sharpen_stars.editingFinished.emit()
+        tab.adjust_star_halos.setValue(0.2)
+        tab.adjust_star_halos.editingFinished.emit()
+        tab.sharpen_nonstellar.setValue(0.6)
+        tab.sharpen_nonstellar.editingFinished.emit()
+        tab.auto_nonstellar_radius.setChecked(False)
+        tab.sky_only.setChecked(False)
 
-        item = dialog.panel_list.item(1)
-        assert item is not None
-        item.setCheckState(Qt.CheckState.Unchecked)
+        tab.nxt_enabled.setChecked(True)
+        tab.denoise.setValue(0.8)
+        tab.denoise.editingFinished.emit()
+        tab.separate_color.setChecked(True)
+        tab.denoise_color.setValue(0.5)
+        tab.denoise_color.editingFinished.emit()
+        tab.iterations.setValue(3)
+        tab.iterations.editingFinished.emit()
 
-        dialog._accept_apply()
-        assert dialog.result() == 1
-        assert not dialog.run_requested
-
-        updated = dialog.result_project()
-        assert updated.enhancement.enabled is True
-        assert updated.enhancement.settings == EnhancementSettings(
+        assert not tab.error_label.isVisible()
+        enabled, settings = emitted[-1]
+        assert enabled is True
+        assert settings == EnhancementSettings(
             bxt=BxtSettings(
                 correct_only=False,
                 sharpen_stars=0.4,
@@ -159,15 +165,70 @@ def test_enhance_panels_dialog_settings_validation_and_run_hint(
                 iterations=3,
             ),
         )
-        assert updated.panels[0].enhance is True
-        assert updated.panels[1].enhance is False
     finally:
-        dialog.close()
-        dialog.deleteLater()
+        tab.deleteLater()
         app.processEvents()
 
 
-def test_panel_row_stores_enhancement_badge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enhance_tab_tristate_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtCore import Qt
+
+    from astromosaic.ui.enhance_tab import EnhanceTab
+
+    panels = (
+        ProjectPanel(_write_fits(tmp_path / "panel1.fits"), enhance=True),
+        ProjectPanel(_write_fits(tmp_path / "panel2.fits"), enhance=False),
+    )
+    project = MosaicProject(panels=panels, enhancement=ProjectEnhancement(enabled=True))
+    tab = EnhanceTab()
+    toggled: list[tuple[tuple[int, ...], bool]] = []
+    tab.panels_toggled.connect(lambda rows, flag: toggled.append((rows, flag)))
+    try:
+        tab.set_state(
+            project,
+            (0, 1),
+            {0: "Enhanced", 1: "Missing"},
+            can_edit=True,
+            can_run=True,
+            run_hint="",
+        )
+        assert tab.selection_label.text() == "2 panels selected"
+        assert tab.selected_check.checkState() == Qt.CheckState.PartiallyChecked
+        assert tab.status_label.text() == "Enhanced 1 · Off 1"
+        assert tab.run_button.isEnabled()
+
+        tab.selected_check.click()
+        assert tab.selected_check.checkState() == Qt.CheckState.Checked
+        assert toggled == [((0, 1), True)]
+
+        tab.selected_check.click()
+        assert tab.selected_check.checkState() == Qt.CheckState.Unchecked
+        assert toggled[-1] == ((0, 1), False)
+
+        tab.set_state(
+            project,
+            (0, 99),
+            {0: "Missing"},
+            can_edit=True,
+            can_run=True,
+            run_hint="",
+        )
+        assert tab.selection_label.text() == "1 panel selected: panel1.fits"
+        assert tab.status_label.text() == "Missing 1"
+
+        tab.set_state(project, (), {}, can_edit=True, can_run=True, run_hint="")
+        assert tab.selection_label.text() == "No panel selected"
+        assert not tab.selected_check.isEnabled()
+        assert tab.status_label.text() == ""
+    finally:
+        tab.deleteLater()
+        app.processEvents()
+
+
+def test_panel_row_stores_enhancement_badge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _app(monkeypatch)
     from astromosaic.ui.panel_table import panel_row
 
@@ -182,6 +243,8 @@ def test_window_enhance_action_job_and_badges(
 ) -> None:
     app = _app(monkeypatch)
     monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
 
     import astromosaic.ui.project_window as project_window
     from astromosaic.ui.mosaic_job import EnhanceJob
@@ -217,6 +280,26 @@ def test_window_enhance_action_job_and_badges(
         window._set_project(enabled_project, None)
         assert window.enhance_panels_action.isEnabled()
 
+        window._enhance_panels()
+        assert window.inspector_tabs.currentWidget() is window.enhance_tab
+        assert window.panel_inspector_toggle.isChecked()
+
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection = window.panels.selectionModel()
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
+        app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+
+        window._enhance_panels_toggled((0, 1), False)
+        assert all(not p.enhance for p in window.project.panels)
+        assert window._selected_panel_rows() == (0, 1)
+
+        window._enhance_panels_toggled((0, 1), True)
+        assert all(p.enhance for p in window.project.panels)
+        assert window._selected_panel_rows() == (0, 1)
+
         _wait_until(
             app,
             lambda: window._enhancement_status_job is None,
@@ -249,102 +332,263 @@ def test_window_enhance_action_job_and_badges(
         _close_window(window, app)
 
 
-def test_enhance_panels_dialog_accept_and_close_while_checking(
+def test_enhance_tab_disables_all_controls_when_not_editable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app(monkeypatch)
-    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    from astromosaic.ui.enhance_tab import EnhanceTab
 
-    from PySide6.QtTest import QTest
-
-    from astromosaic.ui.enhance_panels import EnhancePanelsDialog
-
-    project = _two_panel_project(tmp_path, enabled=True)
-    accepted_dialog = EnhancePanelsDialog(project, can_run=True, run_hint="")
-    accepted_dialog.show()
-    accepted_dialog.accept()
-    QTest.qWait(300)
-    app.processEvents()
-    accepted_dialog.deleteLater()
-    app.processEvents()
-
-    closed_dialog = EnhancePanelsDialog(project, can_run=True, run_hint="")
-    closed_dialog.show()
-    closed_dialog.close()
-    QTest.qWait(300)
-    app.processEvents()
-    closed_dialog.deleteLater()
-    app.processEvents()
-
-
-def test_enhance_panels_dialog_run_requires_enabled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    app = _app(monkeypatch)
-    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
-
-    from astromosaic.ui.enhance_panels import EnhancePanelsDialog
-
-    project = _two_panel_project(tmp_path, enabled=False)
-    dialog = EnhancePanelsDialog(project, can_run=True, run_hint="")
-    dialog.show()
-    try:
-        _wait_until(
-            app,
-            lambda: dialog._job is None,
-            message="Timed out waiting for EnhancePanelsDialog panel check.",
-        )
-        assert not dialog.enabled_check.isChecked()
-        assert not dialog.run_button.isEnabled()
-
-        dialog._accept_run()
-        assert not dialog.run_requested
-        assert dialog.result() == 0
-
-        dialog.enabled_check.setChecked(True)
-        assert dialog.run_button.isEnabled()
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        app.processEvents()
-
-
-def test_enhance_panels_dialog_displays_current_states(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    app = _app(monkeypatch)
-    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
-
-    from astromosaic.ui.enhance_panels import EnhancePanelsDialog
-
-    project = replace(
-        _two_panel_project(tmp_path, enabled=True),
+    panels = (
+        ProjectPanel(_write_fits(tmp_path / "panel1.fits"), enhance=True),
+        ProjectPanel(_write_fits(tmp_path / "panel2.fits"), enhance=True),
+    )
+    project = MosaicProject(
+        panels=panels,
         enhancement=ProjectEnhancement(
             enabled=True,
             settings=EnhancementSettings(
-                bxt=BxtSettings(sharpen_stars=0.25),
-                nxt=None,
+                bxt=BxtSettings(correct_only=False),
+                nxt=NxtSettings(denoise_color=0.5),
             ),
         ),
     )
-    dialog = EnhancePanelsDialog(
-        project,
-        can_run=True,
-        run_hint="",
-        current_states={0: "Enhanced", 1: "Missing"},
-    )
-    dialog.show()
+    tab = EnhanceTab()
     try:
+        tab.set_state(project, (0, 1), {}, can_edit=False, can_run=True, run_hint="")
+        for control in (
+            tab.enabled_check,
+            tab.bxt_enabled,
+            tab.bxt_correct_only,
+            tab.sky_only,
+            tab.sharpen_stars,
+            tab.adjust_star_halos,
+            tab.sharpen_nonstellar,
+            tab.auto_nonstellar_radius,
+            tab.nxt_enabled,
+            tab.denoise,
+            tab.separate_color,
+            tab.denoise_color,
+            tab.iterations,
+            tab.selected_check,
+            tab.run_button,
+        ):
+            assert not control.isEnabled()
+    finally:
+        tab.deleteLater()
+        app.processEvents()
+
+
+def test_enhance_tab_run_requires_an_enhanced_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from astromosaic.ui.enhance_tab import EnhanceTab
+
+    panels = (
+        ProjectPanel(_write_fits(tmp_path / "panel1.fits"), enhance=False),
+        ProjectPanel(_write_fits(tmp_path / "panel2.fits"), enhance=False),
+    )
+    project = MosaicProject(panels=panels, enhancement=ProjectEnhancement(enabled=True))
+    tab = EnhanceTab()
+    try:
+        tab.set_state(project, (0, 1), {}, can_edit=True, can_run=True, run_hint="")
+        assert not tab.run_button.isEnabled()
+
+        with_one = replace(project, panels=(replace(panels[0], enhance=True), panels[1]))
+        tab.set_state(with_one, (0, 1), {}, can_edit=True, can_run=True, run_hint="")
+        assert tab.run_button.isEnabled()
+    finally:
+        tab.deleteLater()
+        app.processEvents()
+
+
+def test_enhance_tab_bxt_manual_enables_default_sharpen_spins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from astromosaic.ui.enhance_tab import EnhanceTab
+
+    project = _two_panel_project(tmp_path, enabled=True)
+    tab = EnhanceTab()
+    try:
+        tab.set_state(project, (0, 1), {}, can_edit=True, can_run=True, run_hint="")
+        spins = (tab.sharpen_stars, tab.adjust_star_halos, tab.sharpen_nonstellar)
+        assert tab.bxt_correct_only.isChecked()
+        assert all(not spin.isEnabled() for spin in spins)
+
+        tab.bxt_correct_only.setChecked(False)
+        assert all(spin.isEnabled() for spin in spins)
+        assert all(spin.value() == 0.25 for spin in spins)
+    finally:
+        tab.deleteLater()
+        app.processEvents()
+
+
+def test_window_enhance_settings_edited_commits_and_adds_undo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=False), None)
+        assert window._history.undo_label is None
+
+        edited = EnhancementSettings(BxtSettings(), NxtSettings(denoise=0.5))
+        window.enhance_tab.settings_edited.emit(True, edited)
+
+        assert window.project.enhancement.enabled is True
+        assert window.project.enhancement.settings.nxt is not None
+        assert window.project.enhancement.settings.nxt.denoise == 0.5
+        assert window._history.undo_label == "Change RC Astro enhancement"
+        window._undo()
+        assert window.project.enhancement.enabled is False
+        assert window._history.undo_label is None
+    finally:
+        _close_window(window, app)
+
+
+def test_window_run_enhance_launches_once_when_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.mosaic_job import EnhanceJob
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    launched: list[tuple[object, str]] = []
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
         _wait_until(
             app,
-            lambda: dialog._job is None,
-            message="Timed out waiting for EnhancePanelsDialog panel check.",
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for EnhancementStatusJob.",
         )
-        item0 = dialog.panel_list.item(0)
-        item1 = dialog.panel_list.item(1)
-        assert item0 is not None and item0.text() == "panel1.fits — Enhanced"
-        assert item1 is not None and item1.text() == "panel2.fits — Missing"
+        monkeypatch.setattr(window, "_launch_job", lambda job, msg: launched.append((job, msg)))
+
+        window.enhance_tab.run_requested.emit()
+        assert len(launched) == 1
+        assert isinstance(launched[0][0], EnhanceJob)
+
+        monkeypatch.setattr(window, "_is_running", lambda: True)
+        window.enhance_tab.run_requested.emit()
+        assert len(launched) == 1
+        monkeypatch.delattr(window, "_is_running")
     finally:
-        dialog.close()
-        dialog.deleteLater()
+        for job, _msg in launched:
+            if isinstance(job, EnhanceJob):
+                job.deleteLater()
+        _close_window(window, app)
+
+
+def test_window_multi_selection_survives_toggle_and_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection = window.panels.selectionModel()
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
         app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+
+        window.enhance_tab.panels_toggled.emit((0, 1), False)
+        assert not any(panel.enhance for panel in window.project.panels)
+        assert window._selected_panel_rows() == (0, 1)
+        window.enhance_tab.panels_toggled.emit((0, 1), True)
+        assert all(panel.enhance for panel in window.project.panels)
+        assert window._selected_panel_rows() == (0, 1)
+        window._refresh(window.panels.currentIndex().row())
+        assert window._selected_panel_rows() == (0, 1)
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for EnhancementStatusJob.",
+        )
+    finally:
+        _close_window(window, app)
+
+
+def test_window_filename_filter_narrows_enhance_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    import astromosaic.ui.project_window as project_window
+    from astromosaic.ui.project_window import ProjectWindow
+    from astromosaic.ui.rc_astro_settings import RcAstroPreferences
+
+    monkeypatch.setattr(
+        project_window,
+        "load_rc_astro_preferences",
+        lambda: RcAstroPreferences(executable=_FAKE_CLI, device="cpu"),
+    )
+    monkeypatch.setattr(project_window, "locate_rc_astro", lambda prefs: prefs.executable)
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection = window.panels.selectionModel()
+        selection.clearSelection()
+        selection.select(window.panels.model().index(0, 0), flags)
+        selection.select(window.panels.model().index(1, 0), flags)
+        app.processEvents()
+        assert window._selected_panel_rows() == (0, 1)
+
+        window.filename_filter.setText("panel1.fits")
+        app.processEvents()
+        assert 1 not in window._selected_panel_rows()
+        assert window.enhance_tab.selection_label.text() == "1 panel selected: panel1.fits"
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for EnhancementStatusJob.",
+        )
+    finally:
+        _close_window(window, app)

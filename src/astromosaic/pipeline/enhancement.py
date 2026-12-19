@@ -75,9 +75,10 @@ class ProductRunner(Protocol):
 @dataclass(frozen=True, slots=True)
 class BxtSettings:
     correct_only: bool = True
-    sharpen_stars: float = 0.0
-    adjust_star_halos: float = 0.0
-    sharpen_nonstellar: float = 0.0
+    # Starting strengths for when correct-only is turned off (owner, 2026-12-19).
+    sharpen_stars: float = 0.25
+    adjust_star_halos: float = 0.25
+    sharpen_nonstellar: float = 0.25
     auto_nonstellar_radius: bool = True
     sky_only: bool = True
 
