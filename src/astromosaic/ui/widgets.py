@@ -624,9 +624,10 @@ class CollapsibleSection(QFrame):
         self._apply_expanded(expanded)
         self.toggle.toggled.connect(self._toggled)
 
-    def add_header_widget(self, widget: QWidget) -> None:
-        """Insert a widget into the section header before the summary badge."""
-        self._header.insertWidget(self._header.indexOf(self.summary_badge), widget)
+    def add_header_widget(self, widget: QWidget, *, leading: bool = False) -> None:
+        """Insert a widget into the section header at the start or before the summary badge."""
+        index = 0 if leading else self._header.indexOf(self.summary_badge)
+        self._header.insertWidget(index, widget)
 
     def set_summary(self, text: str) -> None:
         """Show a short status summary in the section header (especially helpful when collapsed)."""
@@ -823,34 +824,50 @@ class SidebarSummary(QWidget):
 
 
 class OrbitIndicator(QWidget):
-    """Compact animated orbiting-planet indicator shown beside the job progress bar."""
+    """Compact orbiting-planet activity marker shown at the left of the status bar."""
 
-    _SIZE = 18
+    _SIZE = 26
     _TICK_MS = 33
     _PERIOD_MS = 1600.0
-    _RX = 7.0
-    _RY = 3.5
+    _RX = 10.0
+    _RY = 5.0
     _TILT_DEG = -20.0
-    _STAR_RADIUS = 3.5
-    _PLANET_RADIUS = 1.8
+    _STAR_RADIUS = 5.0
+    _PLANET_RADIUS = 2.6
     _TRAIL_STEPS = 4
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedSize(self._SIZE, self._SIZE)
         self.setAccessibleName("Job activity")
-        self.setToolTip("Working…")
+        self.setToolTip("Idle")
+        self._active = False
         self._phase = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(self._TICK_MS)
         self._timer.timeout.connect(self._advance)
+
+    def is_active(self) -> bool:
+        return self._active
+
+    def set_active(self, active: bool) -> None:
+        if active == self._active:
+            return
+        self._active = active
+        self.setToolTip("Working…" if active else "Idle")
+        if active and self.isVisible():
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+        self.update()
 
     def is_animating(self) -> bool:
         return self._timer.isActive()
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
-        if not self._timer.isActive():
+        if self._active and not self._timer.isActive():
             self._timer.start()
 
     def hideEvent(self, event: QHideEvent) -> None:
@@ -902,15 +919,22 @@ class OrbitIndicator(QWidget):
 
     def paintEvent(self, event: QPaintEvent) -> None:
         del event
-        tokens = theme_tokens()
-        accent = QColor(tokens.accent)
-        ring = QColor(tokens.text_muted)
-        ring.setAlphaF(0.35)
         cx = self.width() / 2.0
         cy = self.height() / 2.0
         painter = QPainter(self)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if not self._active:
+                dot = QColor(255, 255, 255)
+                dot.setAlphaF(0.55)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(dot)
+                painter.drawEllipse(QPointF(cx, cy), 2.0, 2.0)
+                return
+
+            white = QColor(255, 255, 255)
+            ring = QColor(255, 255, 255)
+            ring.setAlphaF(0.35)
 
             painter.save()
             painter.translate(cx, cy)
@@ -920,7 +944,7 @@ class OrbitIndicator(QWidget):
             painter.drawEllipse(QRectF(-self._RX, -self._RY, 2.0 * self._RX, 2.0 * self._RY))
             painter.restore()
 
-            self._draw_planet_layer(painter, cx, cy, accent, near=False)
+            self._draw_planet_layer(painter, cx, cy, white, near=False)
 
             pulse = 1.0 + 0.12 * sin(2.0 * pi * self._phase)
             outer = self._STAR_RADIUS * pulse
@@ -936,9 +960,9 @@ class OrbitIndicator(QWidget):
                     star.lineTo(pt)
             star.closeSubpath()
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(accent)
+            painter.setBrush(white)
             painter.drawPath(star)
 
-            self._draw_planet_layer(painter, cx, cy, accent, near=True)
+            self._draw_planet_layer(painter, cx, cy, white, near=True)
         finally:
             painter.end()

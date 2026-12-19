@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStyle,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -30,6 +31,7 @@ from astromosaic.pipeline.enhancement import (
     settings_from_json,
 )
 from astromosaic.storage.project import MosaicProject
+from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import CollapsibleSection, ToggleSwitch
 
@@ -51,7 +53,6 @@ class EnhanceTab(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("enhanceTab")
-        self.setMinimumWidth(264)
         self.setMaximumWidth(540)
 
         self._selected_rows: tuple[int, ...] = ()
@@ -107,21 +108,28 @@ class EnhanceTab(QFrame):
             parent=content,
         )
         self.settings_button = QToolButton(self.rc_astro_section)
+        self.settings_button.setObjectName("sectionHeaderButton")
         self.settings_button.setAutoRaise(True)
-        self.settings_button.setIcon(ui_icon("settings", size=14))
-        self.settings_button.setIconSize(QSize(14, 14))
-        self.settings_button.setFixedSize(22, 22)
+        hover = theme_tokens().elevated_hover
+        self.settings_button.setStyleSheet(
+            "QToolButton#sectionHeaderButton { padding: 0px; border: 0px; background: transparent; }"
+            f"QToolButton#sectionHeaderButton:hover {{ background: {hover}; border-radius: 4px; }}"
+        )
+        self.settings_button.setIcon(ui_icon("settings", size=16))
+        self.settings_button.setIconSize(QSize(16, 16))
+        self.settings_button.setFixedSize(24, 24)
         self.settings_button.setToolTip("RC Astro settings: CLI location and processing device")
         self.settings_button.setAccessibleName("RC Astro settings")
         self.settings_button.clicked.connect(self.settings_requested.emit)
         self.rc_astro_section.add_header_widget(self.settings_button)
+        self.enabled_check = ToggleSwitch("", self.rc_astro_section)
+        self.enabled_check.setToolTip("Enhance with RC Astro")
+        self.enabled_check.setAccessibleName("Enhance with RC Astro")
+        self.enabled_check.toggled.connect(self._commit_settings)
+        self.rc_astro_section.add_header_widget(self.enabled_check, leading=True)
         body = self.rc_astro_section.body
         body_layout = self.rc_astro_section.body_layout
         body_layout.setSpacing(6)
-
-        self.enabled_check = ToggleSwitch("Enhance with RC Astro", body)
-        self.enabled_check.toggled.connect(self._commit_settings)
-        body_layout.addWidget(self.enabled_check)
 
         bxt_row = QHBoxLayout()
         bxt_row.setContentsMargins(0, 2, 0, 0)
@@ -231,6 +239,26 @@ class EnhanceTab(QFrame):
         outer.addWidget(self._scroll, 1)
 
         self._sync_controls()
+        outer_margins = outer.contentsMargins()
+        content_margins = layout.contentsMargins()
+        # Measure the section body too: it is hidden when the section starts collapsed.
+        section_layout = self.rc_astro_section.layout()
+        assert section_layout is not None
+        section_margins = section_layout.contentsMargins()
+        body_width = (
+            self.rc_astro_section.body.minimumSizeHint().width()
+            + section_margins.left()
+            + section_margins.right()
+        )
+        needed = (
+            max(content.minimumSizeHint().width(), body_width)
+            + outer_margins.left()
+            + outer_margins.right()
+            + content_margins.left()
+            + content_margins.right()
+            + self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+        )
+        self.setMinimumWidth(max(264, needed))
 
     @staticmethod
     def _unit_spin(value: float, tooltip: str, parent: QWidget) -> QDoubleSpinBox:

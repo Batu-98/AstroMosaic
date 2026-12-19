@@ -23,18 +23,39 @@ def test_orbit_indicator_animates_and_paints(monkeypatch: pytest.MonkeyPatch) ->
 
     indicator = OrbitIndicator()
     try:
+        assert not indicator.is_active()
+        assert not indicator.is_animating()
+        indicator.show()
+        app.processEvents()
+        assert not indicator.is_animating()
+        idle = indicator.grab().toImage()
+        idle_colors = {idle.pixel(x, y) for y in range(idle.height()) for x in range(idle.width())}
+        assert len(idle_colors) > 1  # background plus static white dot
+
+        indicator.set_active(True)
+        assert indicator.is_active()
+        assert indicator.is_animating()
+        QTest.qWait(120)
+        first = indicator.grab().toImage()
+        assert any(
+            first.pixelColor(x, y).red() >= 200
+            and first.pixelColor(x, y).green() >= 200
+            and first.pixelColor(x, y).blue() >= 200
+            for y in range(first.height())
+            for x in range(first.width())
+        )
+        QTest.qWait(400)
+        assert indicator.grab().toImage() != first  # the planet moved
+
+        indicator.hide()
+        app.processEvents()
         assert not indicator.is_animating()
         indicator.show()
         app.processEvents()
         assert indicator.is_animating()
-        QTest.qWait(120)
-        first = indicator.grab().toImage()
-        colors = {first.pixel(x, y) for y in range(first.height()) for x in range(first.width())}
-        assert len(colors) > 2  # background plus a drawn star, ring and planet
-        QTest.qWait(400)
-        assert indicator.grab().toImage() != first  # the planet moved
-        indicator.hide()
-        app.processEvents()
+
+        indicator.set_active(False)
+        assert not indicator.is_active()
         assert not indicator.is_animating()
     finally:
         indicator.deleteLater()

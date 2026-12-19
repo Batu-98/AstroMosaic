@@ -351,7 +351,10 @@ def test_window_enhance_console_status_and_indicator(
     try:
         window.show()
         app.processEvents()
-        assert not window.activity_indicator.isVisible()
+        assert window.activity_indicator.isVisible()
+        status_layout = window.status.parentWidget().layout()
+        assert status_layout is not None
+        assert status_layout.itemAt(0).widget() is window.activity_indicator
 
         window._set_project(_two_panel_project(tmp_path, enabled=True), None)
         _wait_until(
@@ -359,17 +362,18 @@ def test_window_enhance_console_status_and_indicator(
             lambda: window._enhancement_status_job is None,
             message="Timed out waiting for initial EnhancementStatusJob.",
         )
+        window._update_activity_indicator()
+        assert not window.activity_indicator.is_active()
 
         window._run_enhance()
         assert window.job is not None
-        assert window.activity_indicator.isVisible()
+        window._update_activity_indicator()
+        assert window.activity_indicator.is_active()
         _wait_until(
             app,
             lambda: window.job is None,
             message="Timed out waiting for EnhanceJob.",
         )
-        assert not window.activity_indicator.isVisible()
-
         console = window.command_panel.output.toPlainText()
         assert "Enhancing panel 1 (" in console
         assert any(line.startswith("Panel 1 (") and " s" in line for line in console.splitlines())
@@ -379,6 +383,8 @@ def test_window_enhance_console_status_and_indicator(
             lambda: window._enhancement_status_job is None,
             message="Timed out waiting for post-enhance EnhancementStatusJob.",
         )
+        window._update_activity_indicator()
+        assert not window.activity_indicator.is_active()
         window._run_enhance()
         _wait_until(
             app,
@@ -736,3 +742,73 @@ def test_enhance_job_indices_builds_only_requested_panels(
         assert window._enhancement_states == {0: "Enhanced", 1: "Missing"}
     finally:
         _close_window(window, app)
+
+
+def test_window_activity_indicator_tracks_background_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _app(monkeypatch)
+    from astromosaic.ui.project_window import ProjectWindow
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        assert window.job is None
+        window._thumbnail_job = object()  # type: ignore[assignment]
+        window._update_activity_indicator()
+        assert window.activity_indicator.is_active()
+    finally:
+        window._thumbnail_job = None
+        window._update_activity_indicator()
+        assert not window.activity_indicator.is_active()
+        _close_window(window, app)
+
+
+def test_enhance_tab_fits_minimum_width_and_places_switch_in_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtCore import QPoint
+
+    from astromosaic.ui.enhance_tab import EnhanceTab
+
+    tab = EnhanceTab()
+    tab.show()
+    tab.resize(tab.minimumWidth(), 700)
+    app.processEvents()
+    try:
+        viewport = tab._scroll.viewport()
+        for widget in (
+            tab.run_selected_button,
+            tab.adjust_star_halos,
+            tab.denoise_color,
+            tab.iterations,
+        ):
+            right_edge = widget.mapTo(viewport, QPoint(widget.width(), 0)).x()
+            assert right_edge <= viewport.width()
+
+        assert tab.enabled_check.parentWidget() is tab.rc_astro_section
+        assert tab.enabled_check.parentWidget() is not tab.rc_astro_section.body
+        assert tab.enabled_check.x() < tab.rc_astro_section.toggle.x()
+    finally:
+        tab.deleteLater()
+        app.processEvents()
+
+
+def test_enhance_tab_gear_icon_draws_under_theme(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _app(monkeypatch)
+    from astromosaic.ui.appearance import apply_theme
+    from astromosaic.ui.enhance_tab import EnhanceTab
+
+    apply_theme("Dark")
+    tab = EnhanceTab()
+    tab.show()
+    app.processEvents()
+    try:
+        image = tab.settings_button.grab().toImage()
+        colors = {image.pixel(x, y) for y in range(image.height()) for x in range(image.width())}
+        assert len(colors) >= 3
+    finally:
+        tab.deleteLater()
+        app.processEvents()

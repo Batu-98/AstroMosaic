@@ -1031,6 +1031,8 @@ class ProjectWindow(QMainWindow):
         status_row = QHBoxLayout(status_frame)
         status_row.setContentsMargins(10, 4, 10, 4)
         status_row.setSpacing(8)
+        self.activity_indicator = OrbitIndicator()
+        status_row.addWidget(self.activity_indicator)
         self.status = QLabel("Add linear FITS, TIFF, or XISF panels to begin.")
         self.status.setAccessibleName("Workspace status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -1050,9 +1052,7 @@ class ProjectWindow(QMainWindow):
         self.solve_info_link.linkActivated.connect(lambda _href: self._complete_solve_info())
         self.solve_info_link.hide()
         status_row.addWidget(self.solve_info_link)
-        self.activity_indicator = OrbitIndicator()
         status_row.addWidget(self.progress_elapsed)
-        status_row.addWidget(self.activity_indicator)
         status_row.addWidget(self.progress)
         status_row.addWidget(self.progress_percent)
         status_row.addWidget(self.cancel_button)
@@ -1082,6 +1082,10 @@ class ProjectWindow(QMainWindow):
         self.panels.properties.invalidEdit.connect(self._invalid_panel_edit)
         self._refresh_recent()
         self._refresh()
+        self._activity_timer = QTimer(self)
+        self._activity_timer.setInterval(150)
+        self._activity_timer.timeout.connect(self._update_activity_indicator)
+        self._activity_timer.start()
 
     def show_workspace(self, screen: QScreen | None = None) -> None:
         self._workspace_restored = True
@@ -3853,11 +3857,25 @@ class ProjectWindow(QMainWindow):
             self._detail_job.cancel()
 
     def _show_job_progress(self, visible: bool, *, timed: bool = False) -> None:
-        # Only a running job animates; a finished Plate Solve keeps its bar but not the orbit.
-        self.activity_indicator.setVisible(visible and self._is_running())
         self.progress.setVisible(visible)
         self.progress_percent.setVisible(visible)
         self.progress_elapsed.setVisible(visible and timed)
+        self._update_activity_indicator()
+
+    def _background_busy(self) -> bool:
+        return (
+            self.job is not None
+            or self._inspection_job is not None
+            or self._enhancement_status_job is not None
+            or self._thumbnail_job is not None
+            or self._detail_job is not None
+            or self._scene_detail_job is not None
+            or self.command_panel.is_running
+        )
+
+    @Slot()
+    def _update_activity_indicator(self) -> None:
+        self.activity_indicator.set_active(self._background_busy())
 
     @Slot(int)
     def _show_job_percentage(self, percentage: int) -> None:
@@ -4711,6 +4729,7 @@ class ProjectWindow(QMainWindow):
             self._adaptive_timer.stop()
             self._detail_timer.stop()
             self._solve_timer.stop()
+            self._activity_timer.stop()
             app = QApplication.instance()
             if isinstance(app, QApplication):
                 with suppress(RuntimeError):
