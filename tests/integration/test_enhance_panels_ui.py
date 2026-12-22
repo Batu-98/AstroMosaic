@@ -18,6 +18,7 @@ from astromosaic.pipeline.enhancement import (
     NxtSettings,
     ProjectEnhancement,
 )
+from astromosaic.pipeline.project_enhancement import PanelEnhancementState
 from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
 
 if TYPE_CHECKING:
@@ -1254,5 +1255,156 @@ def test_window_set_project_same_files_clears_multi_selection(
             lambda: window._enhancement_status_job is None,
             message="Timed out waiting for EnhancementStatusJob.",
         )
+    finally:
+        _close_window(window, app)
+
+
+def test_enhance_tab_bxt_note_and_cache_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtCore import Qt
+
+    from astromosaic.ui.enhance_tab import EnhanceTab
+
+    panels = (
+        ProjectPanel(_write_fits(tmp_path / "p1.fits"), enhance=True),
+        ProjectPanel(_write_fits(tmp_path / "p2.fits"), enhance=True),
+        ProjectPanel(_write_fits(tmp_path / "p3.fits"), enhance=False),
+    )
+    project = MosaicProject(panels=panels, enhancement=ProjectEnhancement(enabled=True))
+    ground_note = "BlurXTerminator skips ground-only panels."
+    linear_note = "BlurXTerminator needs linear data; this panel's samples are stretched."
+    details = {
+        0: PanelEnhancementState(0, "enhanced", ("nxt",), ground_note, 1_300_000_000),
+        1: PanelEnhancementState(1, "missing", ("nxt",), ground_note, 900_000_000),
+        2: PanelEnhancementState(2, "off", (), linear_note, 500_000_000),
+    }
+    tab = EnhanceTab()
+    base_min_width = tab.minimumWidth()
+    try:
+        assert tab.bxt_note_label.textFormat() == Qt.TextFormat.PlainText
+        assert tab.cache_label.textFormat() == Qt.TextFormat.PlainText
+        assert tab.bxt_note_label.wordWrap()
+        assert tab.cache_label.wordWrap()
+        assert (
+            tab.cache_label.toolTip()
+            == "Estimated disk space of the enhanced copies. They can be rebuilt at any time."
+        )
+
+        # Without details both labels are hidden.
+        tab.set_state(project, (0, 1), {}, can_edit=True, can_run=True, run_hint="")
+        assert tab.bxt_note_label.isHidden()
+        assert tab.cache_label.isHidden()
+
+        # One selected enhanced panel shows the note text directly; mixed GB/MB cache text.
+        tab.set_state(project, (0,), {}, can_edit=True, can_run=True, run_hint="", details=details)
+        assert not tab.bxt_note_label.isHidden()
+        assert tab.bxt_note_label.text() == ground_note
+        assert not tab.cache_label.isHidden()
+        assert tab.cache_label.text() == "Cache: about 2.2 GB for 2 panels, 900 MB still to build"
+        assert tab.minimumWidth() == base_min_width
+
+        # Several selected panels use the count form and ignore non-enhanced panels.
+        tab.set_state(
+            project, (0, 1, 2), {}, can_edit=True, can_run=True, run_hint="", details=details
+        )
+        assert tab.bxt_note_label.text() == f"2 of 3 selected: {ground_note}"
+
+        # The labels wrap instead of widening the tab.
+        assert tab.minimumSizeHint().width() <= base_min_width
+
+        # Sizes round up from zero and switch to GB at the rounded gigabyte.
+        for size, text in ((2560, "1 MB"), (999_600_000, "1.0 GB")):
+            tab.set_state(
+                project,
+                (0,),
+                {},
+                can_edit=True,
+                can_run=True,
+                run_hint="",
+                details={0: PanelEnhancementState(0, "enhanced", ("nxt",), None, size)},
+            )
+            assert tab.cache_label.text() == f"Cache: about {text} for 1 panel"
+
+        # Non-enhanced panel alone hides the BXT note.
+        tab.set_state(project, (2,), {}, can_edit=True, can_run=True, run_hint="", details=details)
+        assert tab.bxt_note_label.isHidden()
+
+        # Single panel in MB (singular) and enhancement off hides both.
+        single_details = {0: PanelEnhancementState(0, "missing", ("bxt",), None, 400_000_000)}
+        single_project = replace(project, panels=(panels[0],))
+        tab.set_state(
+            single_project,
+            (0,),
+            {},
+            can_edit=True,
+            can_run=True,
+            run_hint="",
+            details=single_details,
+        )
+        assert tab.bxt_note_label.isHidden()
+        assert tab.cache_label.text() == "Cache: about 400 MB for 1 panel, 400 MB still to build"
+
+        # Zero sum hides cache label.
+        zero_details = {0: PanelEnhancementState(0, "enhanced", ("bxt",), None, 0)}
+        tab.set_state(
+            single_project,
+            (0,),
+            {},
+            can_edit=True,
+            can_run=True,
+            run_hint="",
+            details=zero_details,
+        )
+        assert tab.cache_label.isHidden()
+
+        # Enhancement disabled hides both labels.
+        disabled = replace(project, enhancement=ProjectEnhancement(enabled=False))
+        tab.set_state(
+            disabled, (0, 1), {}, can_edit=True, can_run=True, run_hint="", details=details
+        )
+        assert tab.bxt_note_label.isHidden()
+        assert tab.cache_label.isHidden()
+    finally:
+        tab.deleteLater()
+        app.processEvents()
+
+
+def test_window_enhancement_details_and_cache_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    window = ProjectWindow(use_gpu=False)
+    try:
+        window._set_project(_two_panel_project(tmp_path, enabled=True), None)
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for EnhancementStatusJob.",
+        )
+        assert set(window._enhancement_details) == {0, 1}
+        assert not window.enhance_tab.cache_label.isHidden()
+
+        # Removing a panel clears stale details.
+        window.panels.selectRow(0)
+        window._remove()
+        assert window._enhancement_details == {}
+        assert window.enhance_tab.cache_label.isHidden()
+
+        # Wait for the re-run after removal, then turn enhancement off.
+        _wait_until(
+            app,
+            lambda: window._enhancement_status_job is None,
+            message="Timed out waiting for post-remove EnhancementStatusJob.",
+        )
+        assert set(window._enhancement_details) == {0}
+        window._enhance_settings_edited(False, window.project.enhancement.settings)
+        assert window._enhancement_details == {}
+        assert window.enhance_tab.cache_label.isHidden()
     finally:
         _close_window(window, app)

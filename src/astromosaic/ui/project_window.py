@@ -88,6 +88,7 @@ from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
 from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
+from astromosaic.pipeline.project_enhancement import PanelEnhancementState
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.sky_ground import detect_workflow, needs_estimate
 from astromosaic.pipeline.workflow import (
@@ -316,6 +317,7 @@ class ProjectWindow(QMainWindow):
         self._enhancement_status_again = False
         self._enhancement_project: MosaicProject | None = None
         self._enhancement_states: dict[int, str] = {}
+        self._enhancement_details: dict[int, PanelEnhancementState] = {}
         self._thumbnail_job: MaskThumbnailJob | None = None
         self._thumbnails_tried: set[tuple[Path, SourceFingerprint]] = set()
         self._inspected_panels: tuple[ProjectPanel, ...] = ()
@@ -1452,11 +1454,13 @@ class ProjectWindow(QMainWindow):
         self._enhancement_status_again = False
         self._enhancement_project = None
         self._enhancement_states.clear()
+        self._enhancement_details.clear()
 
     def _start_enhancement_status(self, *, force: bool = False) -> None:
         if not self.project.enhancement.enabled or not self.project.panels:
             self._enhancement_project = None
             self._enhancement_states.clear()
+            self._enhancement_details.clear()
             return
         if self._is_running() or self._close_after_job:
             return
@@ -1501,6 +1505,9 @@ class ProjectWindow(QMainWindow):
                 }
                 if job.result is not None
                 else {}
+            )
+            self._enhancement_details = (
+                {state.index: state for state in job.result} if job.result is not None else {}
             )
         job.deleteLater()
         if self._close_after_job:
@@ -3041,6 +3048,7 @@ class ProjectWindow(QMainWindow):
             can_run=can_run,
             run_hint=run_hint,
             can_open_settings=can_open_settings,
+            details=self._enhancement_details,
         )
 
     @Slot(bool, object)

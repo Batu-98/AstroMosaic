@@ -30,12 +30,20 @@ from astromosaic.pipeline.enhancement import (
     NxtSettings,
     settings_from_json,
 )
+from astromosaic.pipeline.project_enhancement import PanelEnhancementState
 from astromosaic.storage.project import MosaicProject
 from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import CollapsibleSection, ToggleSwitch
 
 _STATUS_ORDER: tuple[str, ...] = ("Enhanced", "Missing", "Outdated", "Off")
+
+
+def _format_size(size_bytes: int) -> str:
+    megabytes = max(1, round(size_bytes / 1_000_000))
+    if megabytes >= 1000:
+        return f"{size_bytes / 1_000_000_000:.1f} GB"
+    return f"{megabytes} MB"
 
 
 class EnhanceTab(QFrame):
@@ -89,6 +97,13 @@ class EnhanceTab(QFrame):
         self.status_label.setProperty("muted", True)
         self.status_label.setWordWrap(True)
         outer.addWidget(self.status_label)
+
+        self.bxt_note_label = QLabel("", self)
+        self.bxt_note_label.setProperty("muted", True)
+        self.bxt_note_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.bxt_note_label.setWordWrap(True)
+        self.bxt_note_label.setVisible(False)
+        outer.addWidget(self.bxt_note_label)
 
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
@@ -229,6 +244,16 @@ class EnhanceTab(QFrame):
         self.run_hint_label.setVisible(False)
         layout.addWidget(self.run_hint_label)
 
+        self.cache_label = QLabel("", content)
+        self.cache_label.setProperty("muted", True)
+        self.cache_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.cache_label.setWordWrap(True)
+        self.cache_label.setToolTip(
+            "Estimated disk space of the enhanced copies. They can be rebuilt at any time."
+        )
+        self.cache_label.setVisible(False)
+        layout.addWidget(self.cache_label)
+
         self.error_label = QLabel("", content)
         self.error_label.setWordWrap(True)
         self.error_label.setVisible(False)
@@ -281,6 +306,7 @@ class EnhanceTab(QFrame):
         can_run: bool,
         run_hint: str,
         can_open_settings: bool = True,
+        details: Mapping[int, PanelEnhancementState] | None = None,
     ) -> None:
         valid_selected = tuple(i for i in selected if 0 <= i < len(project.panels))
         self._selected_rows = valid_selected
@@ -356,9 +382,65 @@ class EnhanceTab(QFrame):
 
         self.error_label.setText("")
         self.error_label.setVisible(False)
+        bxt_note = self._bxt_note_text(project, valid_selected, details)
+        self.bxt_note_label.setText(bxt_note)
+        self.bxt_note_label.setVisible(bool(bxt_note))
         self.run_hint_label.setText(run_hint if not can_run else "")
         self.run_hint_label.setVisible(not can_run and bool(run_hint))
+        cache_text = self._cache_text(project, details)
+        self.cache_label.setText(cache_text)
+        self.cache_label.setVisible(bool(cache_text))
         self._sync_controls()
+
+    @staticmethod
+    def _bxt_note_text(
+        project: MosaicProject,
+        selected: tuple[int, ...],
+        details: Mapping[int, PanelEnhancementState] | None,
+    ) -> str:
+        if not project.enhancement.enabled or not details or not selected:
+            return ""
+        counts: Counter[str] = Counter()
+        for index in selected:
+            if not project.panels[index].enhance:
+                continue
+            detail = details.get(index)
+            if detail is not None and detail.bxt_note:
+                counts[detail.bxt_note] += 1
+        if not counts:
+            return ""
+        if len(selected) == 1:
+            return next(iter(counts))
+        total = len(selected)
+        return "\n".join(f"{count} of {total} selected: {note}" for note, count in counts.items())
+
+    @staticmethod
+    def _cache_text(
+        project: MosaicProject,
+        details: Mapping[int, PanelEnhancementState] | None,
+    ) -> str:
+        if not project.enhancement.enabled or not details:
+            return ""
+        total_bytes = 0
+        missing_bytes = 0
+        panel_count = 0
+        for index, panel in enumerate(project.panels):
+            if not panel.enhance:
+                continue
+            detail = details.get(index)
+            if detail is None or detail.status == "off":
+                continue
+            total_bytes += detail.entry_bytes
+            panel_count += 1
+            if detail.status == "missing":
+                missing_bytes += detail.entry_bytes
+        if total_bytes <= 0:
+            return ""
+        unit = "panel" if panel_count == 1 else "panels"
+        text = f"Cache: about {_format_size(total_bytes)} for {panel_count} {unit}"
+        if missing_bytes > 0:
+            text += f", {_format_size(missing_bytes)} still to build"
+        return text
 
     @staticmethod
     def _selection_status_text(
