@@ -14,15 +14,26 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
-### Q-073 - Pale rim along the ridge at the sky-ground stitch edge
+### Q-074 - Sky and rock mislabelled beyond the refinement band
 
 - **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-18 / 2026-12-18
+- **Opened / updated:** 2026-12-22 / 2026-12-22
+- **Affected phase:** Automatic Sky + Ground masks and edge refinement (export and preview).
+- **Problem:** The refinement moves the sky/ground edge by at most two mask cells (about 38 source pixels). Rock that the saved mask labels sky farther than that stays sky: some source panels of `pano16` and `s4_sg` keep flat-cut summit caps. The cell correction only returns ground to sky, not the reverse. One small pale patch also remains at the top right of the enhanced `pano16` crop at x5300 y4450.
+- **Current assumption:** Rare and small; the mask editor can correct it by hand.
+- **Next action / responsibility:** Lead: test a sky-to-ground cell correction with the same references, checked on `pano16` and `s4_sg`, without turning dark clouds into ground.
+- **Closure condition:** The summit caps are ground without a manual edit, with a regression test, or the owner accepts the manual edit.
+
+### Q-073 - Pale rim along the ridge at the sky-ground stitch edge
+
+- **Status / priority:** Resolved / P2
+- **Opened / updated:** 2026-12-18 / 2026-12-22
 - **Affected phase:** Sky + Ground composition and seam blending (export and preview). Found during the [R9](docs/core_base_update.md#r9--rc-astro-panel-enhancement) R9.6 halo check.
 - **Problem:** On the `pano16` Sky + Ground export, a pale rim and light patches run along the rock ridges just above the sky-ground mask edge (`output/r9-acceptance/halo_check.png`, 1:1 crops at x5300 y4450 and x9300 y4700; not versioned). They are easiest to see in the enhanced export, where the noise is lower. The owner judged on 2026-12-18 that the edge comes from stitching, not from BXT or NXT. Ground was placed only for panels 4 and 5 in that composition. Cause unknown; candidates to check are the seam feather or blend weights at the mask edge, sky pixels from a neighbour panel showing through near the ridge, and sky-mask dilation or erosion.
 - **Current assumption:** Not caused by R9 enhancement; it does not block R9.
-- **Next action / responsibility:** Lead: reproduce on the plain export with a stronger stretch or a smoothed crop, map which panels and weights contribute at the rim, then fix in the composition or blending code with a focused test.
-- **Closure condition:** The rim is gone or explained on `pano16`, with before and after crops and a regression test.
+- **Resolution (2026-12-22, branch `q073-ridge-rim`):** The rim was sky that the mask labels ground, drawn from the ground layer with the ground tone (no additive sky terms). Two causes: the guided filter follows the saved labels, so a label edge one or two cells above the ridge kept a strip of sky as ground; and the cell correction measured its tolerance in noise spreads, so noise reduction made it refuse plain sky (the large patch in the enhanced export only). The band is now reassigned from the local sky and ground levels beyond it, the cell tolerance has a floor of 8% of the sky-ground difference, and the sky layer drops the three pixels of ridge blur beside the ground ([`edge_refine.py`](src/astromosaic/pipeline/edge_refine.py), [`horizon_gap.py`](src/astromosaic/pipeline/horizon_gap.py)).
+- **Evidence:** Before and after crops of both windows, plain and enhanced: `output/r9-acceptance/q073/before_after.png`; bushes and branches of `s4_sg`: `s4_look.png` (not versioned). Regression tests in `test_edge_refine.py` and `test_horizon_gap.py`. What is left is tracked in [Q-074](#q-074---sky-and-rock-mislabelled-beyond-the-refinement-band).
+- **Closure condition:** The rim is gone or explained on `pano16`, with before and after crops and a regression test. **Met.**
 
 ### Q-072 - R9 RC Astro enhancement open items
 
