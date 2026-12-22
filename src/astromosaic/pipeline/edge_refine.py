@@ -19,13 +19,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import (
     distance_transform_cdt,
-    maximum_filter,
     maximum_filter1d,
-    uniform_filter,
 )
 from scipy.ndimage import label as ndimage_label
 from scipy.spatial import cKDTree
@@ -116,11 +115,17 @@ def _level_reach(band_px: int) -> int:
 
 
 def _box(values: NDArray[np.floating], radius: int) -> NDArray[np.float32]:
-    return np.asarray(uniform_filter(values, size=2 * radius + 1, mode="nearest"), dtype=np.float32)
+    size = (2 * radius + 1, 2 * radius + 1)
+    data = np.asarray(values, dtype=np.float32)
+    return np.asarray(cv2.blur(data, size, borderType=cv2.BORDER_REPLICATE), dtype=np.float32)
 
 
 def _near(labels: NDArray[np.bool_], reach: int) -> NDArray[np.bool_]:
-    return np.asarray(maximum_filter(labels, size=2 * reach + 1, mode="constant"), dtype=np.bool_)
+    kernel = np.ones((2 * reach + 1, 2 * reach + 1), dtype=np.uint8)
+    grown = cv2.dilate(
+        labels.astype(np.uint8), kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0
+    )
+    return np.asarray(grown > 0, dtype=np.bool_)
 
 
 def refine_labels(
