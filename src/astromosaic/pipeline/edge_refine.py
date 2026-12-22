@@ -3,8 +3,10 @@
 The editor grid is about 19 source pixels per cell, too coarse for the composed edge along
 a ridge or a tree line. Inside a band around the boundary, every pixel is assigned to sky
 or ground again: the ground indicator of the saved labels is smoothed with a guided filter
-whose guide is the image's brightness, and thresholded at one half. Labels outside the
-band, and in columns that hold only one label, are not touched. The result depends only on
+whose guide is the image's brightness, and thresholded at one half. The filter follows the
+saved labels, so a label edge about one cell off the ridge keeps a strip of sky as ground (or
+of ground as sky). A second step therefore compares each pixel of the band with the sky and
+ground levels measured beyond the band. Labels outside the band are not touched. The result depends only on
 the labels and the pixels inside ``refinement_halo`` of a pixel, so any tiling gives the
 same labels.
 """
@@ -19,7 +21,12 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.ndimage import distance_transform_cdt, maximum_filter1d, uniform_filter
+from scipy.ndimage import (
+    distance_transform_cdt,
+    maximum_filter,
+    maximum_filter1d,
+    uniform_filter,
+)
 from scipy.ndimage import label as ndimage_label
 from scipy.spatial import cKDTree
 
@@ -38,6 +45,13 @@ from astromosaic.io import PanelSource
 EDGE_BAND_CELLS = 2  # cells on each side of the boundary that the refinement may reassign
 _STRIPS = 16  # evenly spaced strips that give the guide's variance
 _STRIP_ROWS = 16
+_LEVEL_SMOOTH = 2  # box radius of the brightness compared with the sky and ground levels
+_LEVEL_SHARE = 0.005  # smallest share of the level window that each label must fill
+_LEVEL_CONTRAST = 0.15  # smallest sky-ground difference, of the sky level, that decides
+_SPECK_RADIUS = 5  # box radius around a pixel taken from the ground
+_SPECK_SKY = 0.4  # smallest sky share of that box; below it the pixel is noise on the ground
+_STAR_RADIUS = 10  # box radius around a bright pixel; mostly sky there means it is a star
+_STAR_GROUND = 0.3  # largest ground share of that box for a star
 
 # Cell correction before the pixel refinement (see ``sky_corrected_mask``).
 SKY_RETURN_CELLS = 6  # ground cells this close to the sky may go back to the sky
@@ -48,6 +62,9 @@ _NEAREST = 12  # references used per cell: the nearest ones of each label
 _MIN_REFERENCES = 3
 _TOLERANCE = 4.0  # robust spreads a sky-like cell may differ from the sky references
 _SPREAD_FLOOR = 0.02  # of the sky reference level, so a flat sky does not reject every cell
+# ... or this share of the sky-ground difference: noise reduction shrinks the measured spread
+# far below the real differences between sky cells, and then refused plain sky.
+_CONTRAST_FLOOR = 0.08
 _LOW_PERCENTILE = 5  # dark detail such as a twig lowers it; stars do not raise it
 _HIGH_PERCENTILE = 95  # lit detail such as a bright crown raises it
 
@@ -88,11 +105,22 @@ def shared_refiners(context: JobContext = DEFAULT_JOB_CONTEXT) -> Iterator[None]
 
 def refinement_halo(band_px: int, radius: int) -> int:
     """Pixels around a tile that ``refine_labels`` needs to give tiling-independent labels."""
-    return band_px + 2 * radius + 1
+    guided = band_px + 2 * radius + 1
+    levels = _level_reach(band_px) + band_px
+    return max(guided, levels) + _LEVEL_SMOOTH + _SPECK_RADIUS + _STAR_RADIUS
+
+
+def _level_reach(band_px: int) -> int:
+    """Box radius of the sky and ground levels: past the band on both sides of the boundary."""
+    return 2 * band_px
 
 
 def _box(values: NDArray[np.floating], radius: int) -> NDArray[np.float32]:
     return np.asarray(uniform_filter(values, size=2 * radius + 1, mode="nearest"), dtype=np.float32)
+
+
+def _near(labels: NDArray[np.bool_], reach: int) -> NDArray[np.bool_]:
+    return np.asarray(maximum_filter(labels, size=2 * reach + 1, mode="constant"), dtype=np.bool_)
 
 
 def refine_labels(
@@ -102,7 +130,70 @@ def refine_labels(
     radius: int,
     eps: float,
 ) -> NDArray[np.uint8]:
-    """Labels with every sky/ground boundary pixel band reassigned on the guide image."""
+    """Labels with the sky/ground boundary band reassigned on the guide image."""
+    guided = guided_labels(luma, labels, band_px, radius, eps)
+    return _level_labels(np.asarray(luma, dtype=np.float32), labels, guided, band_px)
+
+
+def _level_labels(
+    luma: NDArray[np.float32],
+    labels: NDArray[np.uint8],
+    guided: NDArray[np.uint8],
+    band_px: int,
+) -> NDArray[np.uint8]:
+    """``guided`` with the band's pixels that sit at the other side's brightness reassigned.
+
+    The ground level is a local mean beyond ``band_px`` of the saved boundary; the sky level
+    starts at half that distance, because automatic masks err toward ground. Ground within half the difference of the sky level becomes
+    sky, on both sides, so rock brighter than the sky stays ground. Sky nearer to the ground
+    level becomes ground only where the ground is darker, because a star would otherwise match
+    a bright ground. Without both levels or enough contrast the guided label stands.
+    """
+    sky, ground = labels == SKY, labels == FOREGROUND
+    band = (sky & _near(ground, band_px)) | (ground & _near(sky, band_px))
+    if not band.any():
+        return guided
+    reach = _level_reach(band_px)
+
+    def level(reference: NDArray[np.bool_]) -> tuple[NDArray[np.float32], NDArray[np.bool_]]:
+        share = _box(reference.astype(np.float32), reach)
+        total = _box(np.where(reference, luma, np.float32(0)), reach)
+        mean = np.asarray(total / np.maximum(share, 1e-6), dtype=np.float32)
+        return mean, share > _LEVEL_SHARE
+
+    sky_level, sky_known = level(sky & ~_near(ground, band_px // 2))
+    ground_level, ground_known = level(ground & ~band)
+    contrast = sky_level - ground_level
+    decided = (
+        band & sky_known & ground_known & (np.abs(contrast) > _LEVEL_CONTRAST * np.abs(sky_level))
+    )
+    if not decided.any():
+        return guided
+    # 0 at the ground level, 1 at the sky level.
+    position = (_box(luma, _LEVEL_SMOOTH) - ground_level) / np.where(decided, contrast, 1)
+    result = guided.copy()
+    returned = decided & (guided == FOREGROUND) & (np.abs(position - 1) < 0.5)
+    result[returned] = SKY
+    darker = decided & (contrast > 0)
+    result[darker & (guided == SKY) & (position < 0.5)] = FOREGROUND
+    sky_share = _box((result == SKY).astype(np.float32), _SPECK_RADIUS)
+    result[returned & (sky_share < _SPECK_SKY)] = FOREGROUND
+    # A star is brighter than both levels; it belongs to the sky that surrounds it.
+    bright = darker & (result == FOREGROUND) & (position >= 1.5)
+    if bright.any():
+        ground_share = _box((result == FOREGROUND).astype(np.float32), _STAR_RADIUS)
+        result[bright & (ground_share < _STAR_GROUND)] = SKY
+    return result
+
+
+def guided_labels(
+    luma: NDArray[np.floating],
+    labels: NDArray[np.uint8],
+    band_px: int,
+    radius: int,
+    eps: float,
+) -> NDArray[np.uint8]:
+    """Labels with the band around each vertical sky/ground boundary set by a guided filter."""
     guide = np.asarray(luma, dtype=np.float32)
     sky, ground = labels == SKY, labels == FOREGROUND
     # A boundary lies between vertically adjacent sky and ground pixels of one column.
@@ -337,10 +428,14 @@ def _sky_like(
         warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN rows are not usable anyway
         center = np.nanmedian(sky, axis=1)
         spread = 1.4826 * np.nanmedian(np.abs(sky - center[:, None]), axis=1)
-        spread = np.maximum(spread, np.maximum(_SPREAD_FLOOR * np.abs(center), 1e-12))
+        ground_center = np.nanmedian(ground, axis=1)
+        floor = np.maximum(
+            _SPREAD_FLOOR * np.abs(center), _CONTRAST_FLOOR * np.abs(center - ground_center)
+        )
+        spread = np.maximum(spread, np.maximum(floor, 1e-12))
         value = features[cells[:, 0], cells[:, 1]]
         to_sky = np.abs(value - center) / spread
-        to_ground = np.abs(value - np.nanmedian(ground, axis=1)) / spread
+        to_ground = np.abs(value - ground_center) / spread
     like = (
         usable
         & (to_sky.max(axis=1) <= _TOLERANCE)

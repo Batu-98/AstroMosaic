@@ -15,6 +15,7 @@ from astromosaic.io import PanelSource, open_panel
 from astromosaic.io.tiff_metadata import TiffPhotoMetadata
 from astromosaic.pipeline.edge_refine import (
     EdgeRefiner,
+    guided_labels,
     refine_labels,
     refinement_halo,
     shared_refiners,
@@ -196,3 +197,68 @@ def test_shared_scope_measures_a_panel_once_with_identical_settings(tmp_path: Pa
         third = _CountingSource(raw)
         assert EdgeRefiner.for_panel(third, mask) == alone
     assert third.reads == first.reads
+
+
+def _offset_labels(truth: NDArray[np.bool_], rows: int) -> NDArray[np.uint8]:
+    """Labels whose ground starts ``rows`` pixels above the true ground."""
+    grown = truth.copy()
+    grown[:-rows] |= truth[rows:]
+    return np.where(grown, FOREGROUND, SKY).astype(np.uint8)
+
+
+def _refined(image: NDArray[np.float32], labels: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    return refine_labels(image, labels, BAND, RADIUS, _eps(image))
+
+
+@pytest.mark.parametrize("noise", [0.5, 12.0])
+def test_a_label_edge_well_above_the_ridge_snaps_to_it(noise: float) -> None:
+    truth = _ridge()
+    rng = np.random.default_rng(5)
+    image = np.asarray(np.where(truth, 30.0, 100.0) + rng.normal(0, noise, truth.shape), np.float32)
+    refined = _refined(image, _offset_labels(truth, 28))
+    wanted = np.where(truth, FOREGROUND, SKY)
+    assert np.sum(refined != wanted) < 3 * WIDTH  # the labels start 28 px off in every column
+
+
+def test_a_label_edge_beside_a_steep_wall_snaps_to_it() -> None:
+    _, x = np.mgrid[0:HEIGHT, 0:WIDTH]
+    truth = np.asarray(x >= 300)
+    truth[350:] = True
+    labels = np.where((x >= 275) | truth, FOREGROUND, SKY).astype(np.uint8)
+    refined = _refined(_image(truth), labels)
+    rows = slice(60, 250)
+    assert np.mean(refined[rows, 275:297] == SKY) > 0.98
+    assert np.mean(refined[rows, 303:] == FOREGROUND) > 0.98
+
+
+def test_a_star_between_the_label_edge_and_the_ridge_is_sky() -> None:
+    truth = _ridge()
+    image = _image(truth)
+    top = int(np.argmax(truth[:, 300]))
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH]
+    image += np.asarray(900.0 * np.exp(-((y - top + 16) ** 2 + (x - 300) ** 2) / 8.0), np.float32)
+    refined = _refined(image, _offset_labels(truth, 28))
+    assert np.mean(refined[top - 24 : top - 8, 292:308] == SKY) > 0.97
+
+
+def test_ground_brighter_than_the_sky_and_lit_rock_stay_ground() -> None:
+    truth = _ridge()
+    rng = np.random.default_rng(2)
+    noise = rng.normal(0, 2.0, truth.shape)
+    labels = _offset_labels(truth, 1)
+    lit = np.asarray(np.where(truth, 200.0, 100.0) + noise, np.float32)
+    assert np.mean(_refined(lit, labels)[truth] == FOREGROUND) > 0.995
+    # A lit rim, brighter than the sky, on ground that is dark below it.
+    rim = truth & ~np.roll(truth, 30, axis=0)
+    rimmed = np.asarray(np.where(rim, 220.0, np.where(truth, 30.0, 100.0)) + noise, np.float32)
+    kept = _refined(rimmed, labels)
+    assert np.mean(kept[rim] == FOREGROUND) > 0.9
+
+
+def test_low_contrast_leaves_the_guided_result() -> None:
+    truth = _ridge()
+    rng = np.random.default_rng(4)
+    image = np.asarray(np.where(truth, 95.0, 100.0) + rng.normal(0, 4.0, truth.shape), np.float32)
+    labels = _offset_labels(truth, 28)
+    guided = guided_labels(image, labels, BAND, RADIUS, _eps(image))
+    assert np.array_equal(_refined(image, labels), guided)

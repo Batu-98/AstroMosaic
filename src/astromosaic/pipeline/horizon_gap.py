@@ -6,7 +6,9 @@ where neither layer has data. ``GapFilledSource`` extends a *Sky + Ground* panel
 pixels downward by ``band_px`` rows with a smooth background fitted to the panel's own
 star-free sky just above its boundary, plus noise of the local sky level so the strip
 does not read as a flat band. The composition uses the fill only where the ground layer
-does not cover.
+does not cover. The fill also replaces the ``_EDGE_TRIM`` sky pixels beside the ground: the
+lens blur mixes the ridge into them, and where the ridge of another panel lies elsewhere they
+would draw a dark line in the sky.
 
 The fill depends only on the source pixel position: a pixel is filled when a sky pixel
 lies at most ``band_px`` rows above it in its column, and its noise is a hash of its
@@ -21,7 +23,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from astropy.io.fits import Header
 from numpy.typing import NDArray
-from scipy.ndimage import distance_transform_edt, gaussian_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter, maximum_filter
 
 from astromosaic.core import PanelDescriptor, Region, Tile
 from astromosaic.core.job import JobContext
@@ -42,6 +44,7 @@ _STEP = 256
 _SMOOTH_SIGMA = 12.0  # source pixels; the local colour the fill takes from the sky beside it
 _TRUNCATE = 3.0  # the smoothing kernel's extent in sigma
 _SMOOTH_HALO = int(_TRUNCATE * _SMOOTH_SIGMA + 0.5)  # the kernel radius scipy uses: 36 px
+_EDGE_TRIM = 3  # sky pixels beside the ground that hold part of the ridge's blur
 _SEED = 0x5EED
 _MASK64 = np.uint64(0xFFFFFFFFFFFFFFFF)
 
@@ -190,6 +193,17 @@ def _hash_normal(x: NDArray[np.int64], y: NDArray[np.int64], channel: int) -> Fl
     return np.asarray(np.sqrt(-2.0 * np.log(u1)) * np.cos(2.0 * np.pi * u2), dtype=np.float64)
 
 
+def _trimmed(sky: NDArray[np.bool_], ground: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """``sky`` without the pixels beside the ground, except where the trim would leave none.
+
+    Every removed pixel lies close to a kept one, so the fill always covers it; a patch of sky
+    too thin for the trim stays whole.
+    """
+    core = sky & ~maximum_filter(ground, size=2 * _EDGE_TRIM + 1, mode="constant")
+    near_core = maximum_filter(core, size=2 * _EDGE_TRIM + 3, mode="constant")
+    return np.asarray(core | (sky & ~near_core), dtype=np.bool_)
+
+
 class GapFilledSource:
     """A *Sky + Ground* panel's sky pixels, extended ``band_px`` rows below their lower edge."""
 
@@ -212,7 +226,7 @@ class GapFilledSource:
         if refiner is not None:
             provenance += (EDGE_REFINE_MARK,)
         if self._band > 0:
-            provenance += (f"horizon-gap-v2-{self._band}",)
+            provenance += (f"horizon-gap-v3-{self._band}",)
         self.descriptor: PanelDescriptor = replace(
             panel, mask_provenance=panel.mask_provenance + provenance
         )
@@ -272,7 +286,12 @@ class GapFilledSource:
     def _margin(self) -> int:
         """Source pixels read around a tile: the edge refiner's halo, or the fill's reach."""
         halo = self._refiner.halo if self._refiner is not None else 0
-        return halo + (self._band + _SMOOTH_HALO if self._band > 0 else 0)
+        return halo + (self._reach + _SMOOTH_HALO + 2 * _EDGE_TRIM + 1 if self._band > 0 else 0)
+
+    @property
+    def _reach(self) -> int:
+        """Fill distance from the trimmed sky: the band below the untrimmed boundary."""
+        return self._band + _EDGE_TRIM
 
     def tile_bytes(self, region: Region) -> int:
         margin = self._margin
@@ -289,6 +308,8 @@ class GapFilledSource:
         # plain view reads only its core labels and may take them from a shared window.
         tile, labels = self._reads.read(reach, fresh=self._band > 0)
         sky = tile.valid & (labels == SKY)
+        if self._band > 0:
+            sky = _trimmed(sky, labels == FOREGROUND)
         inner = (
             slice(actual.y - reach.y, actual.y - reach.y + actual.height),
             slice(actual.x - reach.x, actual.x - reach.x + actual.width),
@@ -314,7 +335,7 @@ class GapFilledSource:
         Only a box that holds every fill candidate of the tile plus ``band`` around it takes
         the distance transform: a sky pixel nearer than ``band`` to the tile lies inside it.
         """
-        band = self._band
+        band = self._reach
         height, width = sky.shape
         candidates = readable[inner] & ~sky[inner]
         if not candidates.any():

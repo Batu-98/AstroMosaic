@@ -149,7 +149,7 @@ def test_plain_source_has_no_fill_and_a_distinct_cache_provenance(tmp_path: Path
         region = Region(0, 0, WIDTH, HEIGHT)
         assert not plain.read_tile(region).valid[RIDGE:].any()
         assert source.read_tile(region).valid[RIDGE : RIDGE + BAND].all()
-        assert f"horizon-gap-v2-{BAND}" in source.descriptor.mask_provenance
+        assert f"horizon-gap-v3-{BAND}" in source.descriptor.mask_provenance
         assert not any("horizon-gap" in item for item in plain.descriptor.mask_provenance)
 
 
@@ -161,6 +161,27 @@ def test_width_beyond_the_frame_is_clipped(tmp_path: Path) -> None:
             Region(0, 0, WIDTH, HEIGHT)
         )
     assert tile.valid.all()
+
+
+def test_the_ridge_blur_beside_the_ground_does_not_reach_the_sky(tmp_path: Path) -> None:
+    image = _noisy()
+    image[RIDGE:] -= 800.0
+    image[RIDGE - 2 : RIDGE] -= 400.0  # the lens mixes the dark ridge into the last sky rows
+    filled = _filled(tmp_path, image, _mask())
+    rows = slice(RIDGE - 3, RIDGE + BAND)
+    assert np.isfinite(filled[rows]).all()
+    assert abs((filled[RIDGE - 2 : RIDGE] - _truth()[RIDGE - 2 : RIDGE]).mean()) < NOISE
+
+
+def test_a_strip_of_sky_too_thin_to_trim_stays_covered(tmp_path: Path) -> None:
+    from astromosaic.pipeline.horizon_gap import _trimmed
+
+    sky = np.zeros((60, 60), dtype=np.bool_)
+    sky[:20] = True
+    sky[40:44, 10:30] = True
+    kept = _trimmed(sky, ~sky)
+    assert not kept[17:20].any() and kept[:17].all()
+    assert np.array_equal(kept[40:44], sky[40:44])
 
 
 def _block_mask(left: int, right: int, top: int = RIDGE) -> SourceMask:
