@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -63,7 +64,9 @@ def _wait_until(app: QApplication, predicate: object, *, message: str) -> None:
     from PySide6.QtTest import QTest
 
     assert callable(predicate)
-    for _ in range(250):
+    # Generous: a wait that gives up deletes a window with a running job, which aborts the process.
+    deadline = monotonic() + 60
+    while monotonic() < deadline:
         app.processEvents()
         if predicate():
             return
@@ -75,11 +78,7 @@ def _close_window(window: ProjectWindow, app: QApplication) -> None:
     if not window.close():
         _wait_until(
             app,
-            lambda: (
-                window.job is None
-                and window._inspection_job is None
-                and window._enhancement_status_job is None
-            ),
+            lambda: not window._background_busy(),
             message="Timed out waiting for ProjectWindow background jobs to stop.",
         )
         window.close()
@@ -363,6 +362,11 @@ def test_window_enhance_console_status_and_indicator(
             lambda: window._enhancement_status_job is None,
             message="Timed out waiting for initial EnhancementStatusJob.",
         )
+        _wait_until(
+            app,
+            lambda: not window._background_busy(),
+            message="Timed out waiting for the initial panel jobs.",
+        )
         window._update_activity_indicator()
         assert not window.activity_indicator.is_active()
 
@@ -383,6 +387,11 @@ def test_window_enhance_console_status_and_indicator(
             app,
             lambda: window._enhancement_status_job is None,
             message="Timed out waiting for post-enhance EnhancementStatusJob.",
+        )
+        _wait_until(
+            app,
+            lambda: not window._background_busy(),
+            message="Timed out waiting for the panel jobs after enhancing.",
         )
         window._update_activity_indicator()
         assert not window.activity_indicator.is_active()
