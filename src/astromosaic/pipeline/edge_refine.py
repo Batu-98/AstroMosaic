@@ -14,7 +14,7 @@ same labels.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -79,6 +79,7 @@ class _RefinerScope:
     """Refiners already measured in one scope, so a panel's strips are read once."""
 
     context: JobContext
+    hand_masks: tuple[SourceMask, ...] = ()
     # Keyed by the mask object and the source descriptor; the value keeps the mask alive
     # so its id cannot be reused by another mask while the scope is open.
     refiners: dict[tuple[int, PanelDescriptor], tuple[SourceMask, EdgeRefiner | None]] = field(
@@ -93,15 +94,18 @@ _SCOPE: ContextVar[_RefinerScope | None] = ContextVar("edge_refiner_scope", defa
 
 
 @contextmanager
-def shared_refiners(context: JobContext = DEFAULT_JOB_CONTEXT) -> Iterator[None]:
+def shared_refiners(
+    context: JobContext = DEFAULT_JOB_CONTEXT, hand_masks: Iterable[SourceMask] = ()
+) -> Iterator[None]:
     """Share each panel's refiner between the layer sets opened inside this block.
 
     A Sky + Ground panel opens once for the sky set and once for the ground set with the same
     mask object; inside the block the second ``EdgeRefiner.for_panel`` reuses the first
     result instead of reading the strips again. ``context`` lets the strip reads stop on
-    cancellation when the caller does not pass a context of its own.
+    cancellation when the caller does not pass a context of its own. ``hand_masks`` are the
+    masks the user made: ``cell_corrected_mask`` keeps their sky cells sky.
     """
-    token = _SCOPE.set(_RefinerScope(context))
+    token = _SCOPE.set(_RefinerScope(context, tuple(hand_masks)))
     try:
         yield
     finally:
@@ -318,7 +322,8 @@ def cell_corrected_mask(
 
     The estimate can also leave a summit or a branch in the sky, higher than the pixel
     refinement reaches, which cuts it off flat. Sky cells within ``GROUND_TAKE_CELLS`` of the
-    ground that are as dark as the ground nearby then become ground, see ``_ground_like``.
+    ground that are as dark as the ground nearby then become ground, see ``_ground_like``. Masks
+    the user made (``shared_refiners``) keep their sky cells.
 
     The correction is per cell and per panel, so every tiling sees the same labels. Inside
     ``shared_refiners`` a panel is corrected once.
@@ -351,7 +356,10 @@ def cell_corrected_mask(
         _sky_like(np.delete(features, 1, axis=-1), candidates, sky_references, ground_references),
     )
     result = np.where(returned, SKY, grid).astype(np.uint8)
-    taken = _taken_by_ground(source, mask, result, features, context)
+    if scope is not None and mask in scope.hand_masks:
+        taken = np.zeros(grid.shape, dtype=np.bool_)
+    else:
+        taken = _taken_by_ground(source, mask, result, features, context)
     result[taken] = FOREGROUND
     corrected = (
         SourceMask(mask.source_size, result.tobytes()) if returned.any() or taken.any() else mask

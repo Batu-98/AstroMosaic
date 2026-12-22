@@ -1090,7 +1090,12 @@ def _layer_sets(
     intent: SkyRenderIntent = "preview" if preview else "photo" if photo else "scientific"
     with ExitStack() as stack:
         # Both sets open each Sky + Ground panel; its edge refiner is measured only once.
-        with shared_refiners(context):
+        hand_masks = [
+            panel.source_mask
+            for panel in project.panels
+            if panel.source_mask is not None and panel.mask_state not in ("auto", "review")
+        ]
+        with shared_refiners(context, hand_masks):
             sky = stack.enter_context(
                 _prepare_mosaic(
                     spec=project.render,

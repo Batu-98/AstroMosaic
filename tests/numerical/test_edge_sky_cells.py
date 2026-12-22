@@ -165,6 +165,14 @@ def test_a_summit_labelled_sky_becomes_ground(tmp_path: Path) -> None:
     assert np.all(grid[(share == 0.0) & (mask.grid() == SKY)] == SKY)
 
 
+def test_sky_the_user_painted_stays_sky(tmp_path: Path) -> None:
+    summit, mask = _with_summit(_truth())
+    path = _write(tmp_path, _image(summit, 30.0))
+    with shared_refiners(hand_masks=[mask]):
+        grid = _corrected(path, mask)
+    assert np.all(grid[mask.grid() == SKY] == SKY)
+
+
 def test_a_dark_cloud_on_the_ridge_stays_sky(tmp_path: Path) -> None:
     truth = _truth()
     cloud, mask = _with_summit(truth)
