@@ -45,6 +45,18 @@ When Align leaves a sky panel unlinked or a ground panel *Ground unplaced*, sele
 
 Both editors create one undoable project edit, saved in the project (manifest version 19).
 
+#### Enhance panels with RC Astro (optional)
+
+RC Astro's BlurXTerminator (BXT) and NoiseXTerminator (NXT) are separate commercial products. AstroMosaic does not include or download them. If you have installed and licensed the RC Astro command-line tool, AstroMosaic can run it on your panels before Align. Your original files stay unchanged: the results are cached copies that Align, the preview and the export then use. [Design](adr/0044-external-rc-astro-enhancement.md)
+
+1. Open the **Enhance** tab beside **Panel** in the inspector and turn on the **RC Astro** switch. The settings icon beside it sets the path of the tool and the compute device.
+2. Select panels in the table and turn **Use enhanced version** on or off for them.
+3. Set the strengths. BXT starts as **Correct only** and **Sky only**; NXT starts with denoise 0.6 and a separate color strength of 0.9.
+4. Choose **Run all**, or **Run selected** for the selected panels. The tab shows each selection's state and the estimated cache size, and the console lists the steps, warnings and errors.
+5. Run **Align** again: a change of the enhancement settings makes a saved alignment out of date.
+
+BXT needs linear data, so it is skipped for stretched panels and for ground-only panels, and the tab says why; NXT still runs on them. To export on a computer without RC Astro, turn the switch off.
+
 For a sky preview, use **Add Panels** and **Plate Solve** in **Panels**, then switch to **Preview** and choose **Build Preview**. The preview area shows the next step while it is empty. **Auto Frame** starts on in a new desktop project. Use **Use Preview Grid** to adopt a fitted sky grid for export, or set a grid in **Mosaic Settings**. Use the layer selector for sky, composition or ground in **Sky + Ground** mode. [Sky workflow](phase-3c.md#desktop-workflow)
 
 Enter decimal values in desktop settings and panel cells using your system decimal separator, such as `1,5` in Turkish or `1.5` in English. Leave out digit grouping separators. The desktop crop field still uses commas between its four integer coordinates. CLI arguments and project files use a decimal point.
@@ -134,6 +146,14 @@ poetry run astromosaic mosaic output/pano-optics.astromosaic -o output/pano.tif 
 ```
 
 `mosaic <project>` estimates the masks, plate solves, aligns and exports the composition (or the sky, with the reason, when no ground is placed) and saves `<stem>.flow.astromosaic`. Recover an unlinked pair with `project set-control-points <project> --layer sky --panels 2 3 --point LX LY RX RY …` (repeat `--point` per pair in one call, zero-based source pixels; the call replaces saved points unless `--add` is given, and `--clear` removes them), name lens groups with `project set-lens-group --panel N --group NAME` (or `--auto`), and list both with `project control-points`.
+
+With your own RC Astro command-line tool installed, check it with `tools rc-astro`, then set and build the enhanced copies. `project export` and `mosaic` build missing copies first:
+
+```powershell
+poetry run astromosaic tools rc-astro
+poetry run astromosaic project set-enhancement output/pano.astromosaic --bxt --nxt --denoise 0.6 -o output/pano-rc.astromosaic
+poetry run astromosaic project enhance output/pano-rc.astromosaic -o output/pano-enhanced.astromosaic --progress
+```
 
 Use `solve` to reuse a validated WCS or try the configured local ASTAP CLI followed by Gaia. New solutions must pass catalog match and RMS checks within the default 120-second panel budget. Install the catalogs and the ASTAP CLI separately. [Offline solver setup](phase-2.md#offline-solvers) · [Plate solve validation](phase-36-results.md)
 

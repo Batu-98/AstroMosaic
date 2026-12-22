@@ -2,7 +2,7 @@
 
 Free, open-source mosaic software for nightscape and deep-sky astrophotography on Windows. Stitch Milky Way panoramas over a foreground, or deep-sky panels, from calibrated FITS, TIFF and XISF files. The sky is aligned by its stars against a built-in star catalog, so wide-field panels need no external plate solver, and the ground by its features, as separate layers, with a GPU preview.
 
-**[Download AstroMosaic 0.3.0 for Windows 11 x64](https://github.com/Batu-98/AstroMosaic/releases/latest)** · [User guide](docs/guide.md) · [Report an issue or ask a question](https://github.com/Batu-98/AstroMosaic/issues)
+**[Download AstroMosaic 0.4.0 for Windows 11 x64](https://github.com/Batu-98/AstroMosaic/releases/latest)** · [User guide](docs/guide.md) · [Report an issue or ask a question](https://github.com/Batu-98/AstroMosaic/issues)
 
 ## Install
 
@@ -20,6 +20,7 @@ The builds are not code-signed yet. SmartScreen may show "Windows protected your
 - **Alignment you can rescue:** manual star or ground control points when an automatic link fails, and lens groups.
 - **Projections:** TAN, ZEA, stereographic, equirectangular, cylindrical, Mercator and Panini, with drag-to-rotate, rulers and guides.
 - **Seams and tone:** joint tonal correction and feathered blending.
+- **Optional RC Astro enhancement:** run BlurXTerminator and NoiseXTerminator on the panels before Align, through your own installed and licensed RC Astro command-line tool. AstroMosaic does not include it and works fully without it. [Setup](docs/guide.md#enhance-panels-with-rc-astro-optional)
 - **Science-friendly output:** float32 FITS, TIFF and XISF exports with WCS, and sRGB photo TIFFs with transparency.
 
 Feedback from real panorama sets is the most useful help right now: open an issue with what worked and what did not.
