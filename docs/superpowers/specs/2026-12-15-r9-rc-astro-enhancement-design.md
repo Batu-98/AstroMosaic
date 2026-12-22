@@ -90,7 +90,7 @@ The photo profile decides which products are allowed:
 - **BXT** needs linear data. It is enabled only for panels whose decoded samples are linear: linear projects, and photo panels with a linear assignment such as `linear-srgb`.
 - **NXT** accepts linear and stretched data and is allowed for every panel.
 
-The Enhance tab does not yet show why BXT is unavailable for a panel (the removed dialog did).
+The Enhance tab shows why BXT is unavailable for the selected panels.
 
 ## 5. Sky and ground
 

@@ -109,6 +109,23 @@ def lgpl_section(included: list[Distribution]) -> list[str]:
     ]
 
 
+def external_tools_section() -> list[str]:
+    """Name the optional tools AstroMosaic starts but does not contain."""
+    return [
+        "## Optional external tools (not included)",
+        "",
+        "AstroMosaic can start the RC Astro command-line tool (BlurXTerminator and",
+        "NoiseXTerminator) when the user has installed it. RC Astro is closed-source,",
+        "commercial software under its own license, needs its own product licenses, and is",
+        "not covered by the GPL. This package contains no RC Astro program, library or",
+        "AI model, and AstroMosaic does not download any. RC Astro, BlurXTerminator and",
+        "NoiseXTerminator are products of RC Astro, <https://www.rc-astro.com/>, which is not",
+        "affiliated with AstroMosaic. RC Astro's license does not allow its outputs to be",
+        "used to train AI models.",
+        "",
+    ]
+
+
 def catalog_section(bundle: Path) -> list[str]:
     manifest_path = bundle / "catalog" / "manifest.json"
     if not manifest_path.is_file():
@@ -173,6 +190,7 @@ def write_notices(bundle: Path) -> None:
                 *runtime_section(native_paths),
                 *lgpl_section(included),
                 *catalog_section(bundle),
+                *external_tools_section(),
             ]
         ),
         encoding="utf-8",
