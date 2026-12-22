@@ -550,7 +550,7 @@ Requested by the owner on 2026-12-15, for users who have installed the stand-alo
   - An optional per-project enhancement step on the decoded panel before Align, BXT then NXT. AstroMosaic writes its own input with an invertible [0, 1] value map and blends BXT through the sky mask.
   - A rebuildable per-user enhancement cache.
   - Manifest version 21 for the settings.
-  - A desktop RC Astro preferences page, an *Enhance Panels…* dialog and panel badges.
+  - A desktop RC Astro preferences page, an *Enhance* tab beside the Panel Inspector and panel badges.
   - CLI `tools rc-astro`, `project set-enhancement` and `project enhance`.
 - **Acceptance (on `pano16`, real CLI):**
   - 5 of 5 panels enhanced, with full-panel times recorded.
@@ -568,7 +568,7 @@ Requested by the owner on 2026-12-15, for users who have installed the stand-alo
   - RC Astro is never shipped or downloaded, so Q-005 is unaffected.
   - Enhanced frames are excluded from the mask training samples ([SG later note](#sg--sky-and-ground-layers-s1s5)).
   - CI uses a fake CLI.
-- **Status (2026-12-15):** Planned; design written, ADR proposed.
+- **Status (2026-12-22):** Implemented and accepted on `pano16`. The preferred NXT strengths and export-time NXT stay open for the owner (Q-072 items 2 and 3).
 
 ## 13. Risks
 

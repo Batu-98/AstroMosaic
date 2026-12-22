@@ -84,6 +84,12 @@ from astromosaic.photometry.photo_settings import (
 )
 from astromosaic.pipeline.composition import LayerView, layered_raster
 from astromosaic.pipeline.edge_refine import shared_refiners
+from astromosaic.pipeline.enhancement import (
+    EnhancedRaster,
+    EnhancementTools,
+    ProjectEnhancement,
+    settings_from_json,
+)
 from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_tone import apply_ground_tone, fit_ground_tone
@@ -140,6 +146,8 @@ _GROUND_OFFSET_SCHEMA_VERSION = 18
 _CONTROL_SCHEMA_VERSION = 19
 # Anchors from star patterns on the bundled catalog (R8).
 _PATTERN_ANCHOR_SCHEMA_VERSION = 20
+# RC Astro panel enhancement settings and tool versions (R9).
+_ENHANCEMENT_SCHEMA_VERSION = 21
 _MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
@@ -211,6 +219,7 @@ class ProjectPanel:
     photo_ev: float = 0.0
     mask_state: MaskState | None = None  # None: no automatic state (edited or legacy)
     lens_group: str | None = None  # panels with a name link only within that name (R6b)
+    enhance: bool = True  # False: left out of the project's RC Astro enhancement (R9)
 
     def __post_init__(self) -> None:
         validate_lens_group(self.lens_group)
@@ -312,6 +321,7 @@ class MosaicProject:
     ground_solution: GroundSolution | None = None
     ground_offset: GroundOffset = GroundOffset()
     control_pairs: tuple[ControlPair, ...] = ()
+    enhancement: ProjectEnhancement = ProjectEnhancement()
     load_notes: tuple[str, ...] = field(default=(), compare=False)
 
     def validate(self) -> None:
@@ -348,10 +358,16 @@ class MosaicProject:
         project with its images keeps the solution.
         """
         digest = sha256(b"astromosaic-alignment-sources-v2\n")
+        enhancement = self.enhancement
+        token = enhancement.alignment_token() if enhancement.enabled else None
         for index, panel in enumerate(self.panels):
             fp = panel.source.fingerprint
             name = json.dumps(panel.source.path.name)
             digest.update(f"{index}:{name}:{fp.size_bytes}:{fp.modified_ns}\n".encode())
+            if token is not None and panel.enhance:
+                # Only enhanced panels add a line, so projects without enhancement keep
+                # their saved alignments (R9).
+                digest.update(f"{index}:rc-astro:{token}\n".encode())
         return digest.hexdigest()
 
     def current_alignment(self) -> AlignmentSolution | None:
@@ -425,6 +441,7 @@ class _PanelInputs(TypedDict):
     photo_inputs: NotRequired[PhotoInputs]
     cameras: NotRequired[dict[int, CameraGeometry]]
     tonal: NotRequired[TonalSettings]
+    enhanced: NotRequired[dict[int, EnhancedRaster]]  # by input (local) index (R9)
 
 
 class _GroundPanelInputs(_PanelInputs):
@@ -440,16 +457,41 @@ def _check_reference(role: str, reference: FileReference, context: JobContext) -
 
 @contextmanager
 def open_project_sky_panel(
-    panel: ProjectPanel, max_working_bytes: int, context: JobContext
+    panel: ProjectPanel,
+    max_working_bytes: int,
+    context: JobContext,
+    enhancement: EnhancedRaster | None = None,
 ) -> Iterator[PanelSource]:
-    """Use the saved sky selection when solving one project panel."""
+    """Use the saved sky selection when solving one project panel.
+
+    ``enhancement`` serves the panel's RC Astro entry (Align); plate solving and inspection
+    read the plain file.
+    """
     _check_reference("Source", panel.source, context)
     if panel.sky_mask is not None:
         _check_reference("Sky mask", panel.sky_mask, context)
     with open_panel(
-        panel.source.path, max_tile_bytes=max_working_bytes, sky_mask=panel.sky_input()
+        panel.source.path,
+        max_tile_bytes=max_working_bytes,
+        sky_mask=panel.sky_input(),
+        enhancement=enhancement.wrap if enhancement is not None else None,
     ) as source:
         yield source
+
+
+def _local_enhancements(
+    project: MosaicProject,
+    indices: Sequence[int],
+    context: JobContext,
+    required: bool,
+) -> dict[int, EnhancedRaster]:
+    """The RC Astro entries of the input panels ``indices``, keyed by input (local) index."""
+    from astromosaic.pipeline.project_enhancement import resolve_enhancements
+
+    found = resolve_enhancements(
+        project, indices, context, required=required, max_tile_bytes=project.render.working_bytes
+    )
+    return {local: found[index] for local, index in enumerate(indices) if index in found}
 
 
 @dataclass(frozen=True, slots=True)
@@ -673,7 +715,7 @@ def project_sky_bands(project: MosaicProject, context: JobContext) -> dict[str, 
 
 def _verified_inputs(
     project: MosaicProject, context: JobContext, band: str | None = None, *,
-    use_photo: bool = False,
+    use_photo: bool = False, require_enhancement: bool = False,
 ) -> _PanelInputs:
     sky_masks = {}
     filter_name = project.filter_name
@@ -740,6 +782,9 @@ def _verified_inputs(
              if panel.photo_profile is not None},
             {index: panel.photo_ev for index, panel in enumerate(panels) if panel.photo_ev},
         )
+    enhanced = _local_enhancements(project, indices, context, require_enhancement)
+    if enhanced:
+        inputs["enhanced"] = enhanced
     return inputs
 
 
@@ -797,6 +842,7 @@ def _verified_ground_inputs(
     sky_indices: Sequence[int],
     *,
     use_photo: bool = False,
+    require_enhancement: bool = False,
 ) -> _GroundRender | None:
     """Ground contributors in the frame of the sky layer, or None without a current ground solution."""
     solution = project.current_ground_solution()
@@ -860,6 +906,9 @@ def _verified_ground_inputs(
             },
             {local: panel.photo_ev for local, panel in enumerate(panels) if panel.photo_ev},
         )
+    enhanced = _local_enhancements(project, indices, context, require_enhancement)
+    if enhanced:
+        inputs["enhanced"] = enhanced
     return _GroundRender(inputs, placement, left_out, lens.focal_px, tuple(indices))
 
 
@@ -878,7 +927,7 @@ def validate_project_sky(
         spec=project.render,
         destination=destination,
         context=context,
-        **_verified_inputs(project, context, band),
+        **_verified_inputs(project, context, band, require_enhancement=True),
     )
 
 
@@ -889,7 +938,7 @@ def render_project(
         destination=destination,
         spec=project.render,
         context=context,
-        **_verified_inputs(project, context, band),
+        **_verified_inputs(project, context, band, require_enhancement=True),
     )
 
 
@@ -911,7 +960,9 @@ def render_project_photo(
             tone, auto_frame=grid is None and project.auto_frame_preview,
             frame_locks=project.frame_locks,
         ),
-        **_verified_inputs(project, context, band, use_photo=True),
+        **_verified_inputs(
+            project, context, band, use_photo=True, require_enhancement=True
+        ),
     )
 
 
@@ -1015,15 +1066,24 @@ GROUND_STALE = "The ground solution is missing or stale; run Align."
 
 @contextmanager
 def _layer_sets(
-    project: MosaicProject, context: JobContext, *, photo: bool = False, preview: bool = False
+    project: MosaicProject,
+    context: JobContext,
+    *,
+    photo: bool = False,
+    preview: bool = False,
+    require_enhancement: bool | None = None,
 ) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic, _GroundRender]]:
     """The prepared sky and ground sets of a Sky + Ground project on one output grid.
 
     ``preview`` prepares them as the desktop sky preview does (decode cache pyramids, visual
     photo panels), which the GPU viewer scene needs.
     """
-    sky_inputs = _verified_inputs(project, context, use_photo=photo)
-    ground = _verified_ground_inputs(project, context, project.sky_indices(), use_photo=photo)
+    # Exports refuse missing RC Astro entries; previews show those panels plain.
+    required = not preview if require_enhancement is None else require_enhancement
+    sky_inputs = _verified_inputs(project, context, use_photo=photo, require_enhancement=required)
+    ground = _verified_ground_inputs(
+        project, context, project.sky_indices(), use_photo=photo, require_enhancement=required
+    )
     if ground is None:
         raise ValueError(GROUND_STALE)
     band = _capped_gap_band(ground, sky_inputs["sky_masks"])
@@ -1147,9 +1207,16 @@ def _layer_plan(
 
 @contextmanager
 def _project_layered(
-    project: MosaicProject, context: JobContext, view: LayerView, *, photo: bool = False
+    project: MosaicProject,
+    context: JobContext,
+    view: LayerView,
+    *,
+    photo: bool = False,
+    require_enhancement: bool = True,
 ) -> Iterator[_RasterPlan]:
-    with _layer_sets(project, context, photo=photo) as (sky, ground_set, ground):
+    with _layer_sets(
+        project, context, photo=photo, require_enhancement=require_enhancement
+    ) as (sky, ground_set, ground):
         yield _layer_plan(sky, ground_set, ground, view)
 
 
@@ -1161,13 +1228,18 @@ def _project_layer(
     *,
     view: LayerView = "composite",
     photo: bool = False,
+    require_enhancement: bool = True,
 ) -> Iterator[_RasterPlan]:
     if layer == "ground" and project.workflow != "sky-ground":
         raise ValueError("The ground layer needs a Sky + Ground project.")
     if project.workflow != "sky-ground":
         raise ValueError("The composition and ground layers need a Sky + Ground project.")
     with _project_layered(
-        project, context, "ground" if layer == "ground" else view, photo=photo
+        project,
+        context,
+        "ground" if layer == "ground" else view,
+        photo=photo,
+        require_enhancement=require_enhancement,
     ) as plan:
         yield plan
 
@@ -1224,7 +1296,9 @@ def preview_project_layer(
             )
 
     def preview(photo: bool) -> PreviewFrame:
-        with _project_layer(project, layer, context, view=view, photo=photo) as raster:
+        with _project_layer(
+            project, layer, context, view=view, photo=photo, require_enhancement=False
+        ) as raster:
             if window is not None:
                 return _preview_detail(raster, window, context)
             return _preview_raster(
@@ -1403,7 +1477,9 @@ def inspect_project_export(
     if photo_grid is not None:
         return preflight_sky_mosaic(
             spec=photo_grid, context=context, intent="photo",
-            **_verified_inputs(project, context, band, use_photo=True),
+            **_verified_inputs(
+                project, context, band, use_photo=True, require_enhancement=True
+            ),
         )
     if layer == "sky":
         return validate_project_sky(project, context, band=band)
@@ -1513,6 +1589,10 @@ def save_project(
         schema_version = _CONTROL_SCHEMA_VERSION
     if alignment is not None and _has_pattern_anchor(alignment):
         schema_version = _PATTERN_ANCHOR_SCHEMA_VERSION
+    enhancement = project.enhancement
+    excluded = [i for i, panel in enumerate(project.panels) if not panel.enhance]
+    if not enhancement.is_default or excluded:
+        schema_version = _ENHANCEMENT_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1548,6 +1628,9 @@ def save_project(
         **({
             "control_pairs": [pair.to_json() for pair in project.control_pairs]
         } if project.control_pairs else {}),
+        **({
+            "enhancement": _encode_enhancement(enhancement, excluded)
+        } if schema_version >= _ENHANCEMENT_SCHEMA_VERSION else {}),
         **({
             "guides": [
                 {"axis": guide.axis, "position": guide.position} for guide in project.guides
@@ -1846,6 +1929,43 @@ def _anchor_sources(alignment: object) -> set[object]:
     }
 
 
+def _encode_enhancement(
+    enhancement: ProjectEnhancement, excluded: Sequence[int]
+) -> dict[str, object]:
+    settings = enhancement.settings
+    return {
+        "enabled": enhancement.enabled,
+        "bxt": asdict(settings.bxt) if settings.bxt is not None else None,
+        "nxt": asdict(settings.nxt) if settings.nxt is not None else None,
+        "excluded_panels": list(excluded),
+        "tools": enhancement.tools.to_json() if enhancement.tools is not None else None,
+    }
+
+
+def _decode_enhancement(
+    value: object, panel_count: int
+) -> tuple[ProjectEnhancement, frozenset[int]]:
+    """The enhancement block and the excluded panel indices; off when the block is absent."""
+    if value is None:
+        return ProjectEnhancement(), frozenset()
+    record = _object(value)
+    enabled = record["enabled"]
+    if not isinstance(enabled, bool):
+        raise ValueError("Invalid RC Astro enhancement switch.")
+    excluded = record["excluded_panels"]
+    if not isinstance(excluded, list) or any(
+        isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < panel_count
+        for i in excluded
+    ):
+        raise ValueError("Invalid RC Astro enhancement panel exclusions.")
+    tools = record["tools"]
+    return ProjectEnhancement(
+        enabled,
+        settings_from_json({"bxt": record["bxt"], "nxt": record["nxt"]}),
+        EnhancementTools.from_json(tools) if tools is not None else None,
+    ), frozenset(excluded)
+
+
 def load_project(path: Path) -> MosaicProject:
     with path.open("rb") as stream:
         payload = stream.read(_MAX_MANIFEST_BYTES + 1)
@@ -1854,7 +1974,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _PATTERN_ANCHOR_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _ENHANCEMENT_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -1886,6 +2006,9 @@ def load_project(path: Path) -> MosaicProject:
             data.get("alignment")
         ):
             raise ValueError("Star pattern anchors require project manifest version 20.")
+        if "enhancement" in data and schema_version < _ENHANCEMENT_SCHEMA_VERSION:
+            raise ValueError("RC Astro enhancement requires project manifest version 21.")
+        enhancement, excluded = _decode_enhancement(data.get("enhancement"), len(data["panels"]))
         control = data.get("control_pairs", [])
         if not isinstance(control, list):
             raise ValueError("Expected a control pair list.")
@@ -1902,8 +2025,11 @@ def load_project(path: Path) -> MosaicProject:
             )
         project = MosaicProject(
             tuple(
-                _decode_panel(record, directory, schema_version)
-                for record in data["panels"]
+                replace(panel, enhance=False) if index in excluded else panel
+                for index, panel in enumerate(
+                    _decode_panel(record, directory, schema_version)
+                    for record in data["panels"]
+                )
             ),
             _decode_render(data["render"], schema_version),
             filter_name,
@@ -1927,6 +2053,7 @@ def load_project(path: Path) -> MosaicProject:
             ),
             ground_offset=_decode_ground_offset(data.get("ground_offset")),
             control_pairs=tuple(ControlPair.from_json(item) for item in control),
+            enhancement=enhancement,
             load_notes=load_notes,
         )
         project.validate()

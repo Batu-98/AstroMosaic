@@ -19,6 +19,7 @@ from astromosaic.astrometry.hints import read_optics
 from astromosaic.astrometry.registration import components
 from astromosaic.core.job import JobContext
 from astromosaic.geometry.camera import LensIntrinsics, LensProjection
+from astromosaic.pipeline.enhancement import EnhancedRaster
 from astromosaic.storage.project import MosaicProject, ProjectPanel, open_project_sky_panel
 
 # Panels whose focal lengths in pixels differ by less than this share a lens group.
@@ -294,13 +295,14 @@ def _panel_features(
     max_working_bytes: int,
     context: JobContext,
     projection: LensProjection,
+    enhancement: EnhancedRaster | None = None,
 ) -> PanelFeatures:
     # Detection reads the source directly. A decode cache entry of its own was slower on
     # the first run (Test1 11.4 s against 7.1 s) and duplicated about 400 MiB per panel,
     # because the preview entries are keyed by photo color settings.
     begin = perf_counter()
     try:
-        with open_project_sky_panel(panel, max_working_bytes, context) as source:
+        with open_project_sky_panel(panel, max_working_bytes, context, enhancement) as source:
             optics = read_optics(source.header).with_overrides(panel.optics)
             descriptor = source.descriptor
             lens = panel_lens(
@@ -328,6 +330,7 @@ def build_panel_graph(
     projection: LensProjection = "rectilinear",
     all_pairs: bool = False,
     on_stage: Callable[[str], None] | None = None,
+    enhanced: Mapping[int, EnhancedRaster] | None = None,
 ) -> PanelGraph:
     """Detect stars on every sky panel and link the panels of each lens group.
 
@@ -337,6 +340,7 @@ def build_panel_graph(
     started = perf_counter()
     features: list[PanelFeatures] = []
     sky = set(project.sky_indices())
+    enhanced_map = {} if enhanced is None else enhanced
     for index, panel in enumerate(project.panels):
         context.check_cancelled()
         if index not in sky:
@@ -344,7 +348,16 @@ def build_panel_graph(
             continue
         if on_stage is not None:
             on_stage(f"Detecting stars in panel {index + 1}")
-        features.append(_panel_features(index, panel, max_working_bytes, context, projection))
+        features.append(
+            _panel_features(
+                index,
+                panel,
+                max_working_bytes,
+                context,
+                projection,
+                enhanced_map.get(index),
+            )
+        )
         if context.on_progress is not None:
             context.on_progress(index + 1, len(project.panels))
     detected = perf_counter()

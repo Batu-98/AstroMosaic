@@ -24,6 +24,7 @@ from astromosaic.display import (
     normalize_tile,
     stretch_rgba,
 )
+from astromosaic.external.rc_astro import RcAstroUnavailable, find_executable, probe
 from astromosaic.io import open_panel
 from astromosaic.io.fits import open_fits_sky_mask
 from astromosaic.photometry.photo import PhotoTone
@@ -42,6 +43,12 @@ from astromosaic.pipeline.mosaic import (
     RenderSpec,
     SkyCalibrationError,
     SkyCalibrationRequirement,
+)
+from astromosaic.pipeline.project_enhancement import (
+    EnhanceReport,
+    PanelEnhancementState,
+    enhance_project,
+    panel_enhancement_states,
 )
 from astromosaic.pipeline.sky_ground import (
     apply_mask_estimates,
@@ -128,6 +135,48 @@ class PanelInspectionJob(_ProjectJob[tuple[PanelInspection, ...]]):
 
     def perform(self, context: JobContext) -> tuple[PanelInspection, ...]:
         return tuple(inspect_project_panel(panel, context) for panel in self.project.panels)
+
+
+class EnhancementStatusJob(_ProjectJob[tuple[PanelEnhancementState, ...]]):
+    """Evaluate per-panel RC Astro enhancement status off the UI thread."""
+
+    def perform(self, context: JobContext) -> tuple[PanelEnhancementState, ...]:
+        return tuple(panel_enhancement_states(self.project, context))
+
+
+class EnhanceJob(BackgroundJob[tuple[MosaicProject, EnhanceReport]]):
+    """Build missing RC Astro enhancement cache entries for a project."""
+
+    label = "RC Astro enhancement"
+    progress_label = "Enhancing panels"
+    progress_units = "panels"
+
+    def __init__(
+        self,
+        project: MosaicProject,
+        executable: Path | None,
+        device: str | None,
+        parent: QObject,
+        indices: tuple[int, ...] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.project = project
+        self.executable = executable
+        self.device = device
+        self.indices = indices
+
+    def perform(self, context: JobContext) -> tuple[MosaicProject, EnhanceReport]:
+        found = find_executable(self.executable)
+        if found is None:
+            raise RcAstroUnavailable("The RC Astro CLI was not found.")
+        setup = probe(found)
+        return enhance_project(
+            self.project,
+            setup,
+            context,
+            indices=self.indices,
+            device=self.device,
+        )
 
 
 class PanelIntakeJob(BackgroundJob[tuple[FileReference, ...]]):

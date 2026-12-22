@@ -16,6 +16,7 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 from PySide6.QtCore import (
+    QItemSelectionModel,
     QModelIndex,
     QPoint,
     QRect,
@@ -61,6 +62,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
+    QTabWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -83,8 +85,10 @@ from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.masks import FOREGROUND, SKY, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
 from astromosaic.pipeline.alignment import AlignOptions
+from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
 from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
+from astromosaic.pipeline.project_enhancement import PanelEnhancementState
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.sky_ground import detect_workflow, needs_estimate
 from astromosaic.pipeline.workflow import (
@@ -115,6 +119,7 @@ from astromosaic.ui.control_points_dialog import (
     LensGroupsDialog,
 )
 from astromosaic.ui.edit_history import EditHistory
+from astromosaic.ui.enhance_tab import EnhanceTab
 from astromosaic.ui.export_review import (
     ExportDescription,
     ExportRequest,
@@ -130,6 +135,8 @@ from astromosaic.ui.mosaic_job import (
     AlignJob,
     AutoMaskJob,
     ControlPointJob,
+    EnhanceJob,
+    EnhancementStatusJob,
     ExportReviewJob,
     ForegroundJob,
     MaskEditorJob,
@@ -155,11 +162,17 @@ from astromosaic.ui.plate_solve_settings import (
 from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 from astromosaic.ui.preview_state import PreviewSelection, PreviewState
 from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectSettings
+from astromosaic.ui.rc_astro_settings import (
+    RcAstroSettings,
+    load_rc_astro_preferences,
+    locate_rc_astro,
+)
 from astromosaic.ui.role_colors import ROLE_COLORS, ROLE_LABELS
 from astromosaic.ui.sky_viewport import SkyViewport
 from astromosaic.ui.solve_info_dialog import SolveInfoDialog, camera_rows
 from astromosaic.ui.widgets import (
     EmptyProjectCard,
+    OrbitIndicator,
     SidebarSummary,
     StepState,
     ThemeSwitch,
@@ -197,6 +210,7 @@ _Job = (
     | PlateSolveJob
     | PanelLinksJob
     | AlignJob
+    | EnhanceJob
 )
 _SIMPLE_LAYERS: tuple[Layer, ...] = ("sky",)
 _SKY_GROUND_LAYERS: tuple[Layer, ...] = ("sky", "composition", "ground")
@@ -294,10 +308,16 @@ class ProjectWindow(QMainWindow):
         self.active_control_points: ControlPointsView | None = None
         self._mask_editor_context: tuple[int, int, object] | None = None
         self._revision = self._job_revision = self._inspection_revision = self._detail_revision = 0
+        self._enhancement_revision = 0
         self._saved: MosaicProject | None = self.project
         self.project_path: Path | None = None
         self.job: _Job | None = None
         self._inspection_job: PanelInspectionJob | None = None
+        self._enhancement_status_job: EnhancementStatusJob | None = None
+        self._enhancement_status_again = False
+        self._enhancement_project: MosaicProject | None = None
+        self._enhancement_states: dict[int, str] = {}
+        self._enhancement_details: dict[int, PanelEnhancementState] = {}
         self._thumbnail_job: MaskThumbnailJob | None = None
         self._thumbnails_tried: set[tuple[Path, SourceFingerprint]] = set()
         self._inspected_panels: tuple[ProjectPanel, ...] = ()
@@ -397,6 +417,9 @@ class ProjectWindow(QMainWindow):
         self.propose_mask = panel_menu.addAction("Auto Sky Mask…", self._propose_mask)
         settings_menu = self.menuBar().addMenu("&Settings")
         self.gpu_settings_action = settings_menu.addAction("GPU Acceleration…", self._gpu_settings)
+        self.rc_astro_settings_action = settings_menu.addAction(
+            "RC Astro…", self._rc_astro_settings
+        )
         tools_menu = self.menuBar().addMenu("&Tools")
         self.plate_solve_settings_action = tools_menu.addAction(
             "Plate Solve Settings…", self._plate_solve_settings
@@ -700,6 +723,9 @@ class ProjectWindow(QMainWindow):
         self.table_view.currentTextChanged.connect(self.panels.show_view)
         self.panels.properties.panelEdited.connect(self._update_panel)
         self.panels.selectionModel().currentRowChanged.connect(self._selection_changed)
+        self.panels.selectionModel().selectionChanged.connect(
+            lambda _selected, _deselected: self._sync_enhance_tab()
+        )
         self.recent_list = QListWidget()
         self.recent_list.setAccessibleName("Recent projects")
         self.recent_list.itemActivated.connect(self._open_recent_item)
@@ -733,19 +759,28 @@ class ProjectWindow(QMainWindow):
         controls.addWidget(self.panel_content, 1)
         self.pages.addWidget(self._editor)
 
-        # Full-height resizable right dock for Panel Inspector (extends beside Command Panel)
+        # Full-height resizable right dock for Panel Inspector and Enhance tabs
         inspector_container = QWidget(self)
         inspector_outer = QVBoxLayout(inspector_container)
         inspector_outer.setContentsMargins(0, 6, 10, 6)
         inspector_outer.setSpacing(0)
-        self.panel_inspector = PanelInspector(self._preferences, inspector_container)
+        self.inspector_tabs = QTabWidget(inspector_container)
+        self.inspector_tabs.setDocumentMode(True)
+        self.panel_inspector = PanelInspector(self._preferences, self.inspector_tabs)
         self.panel_inspector.panel_edited.connect(self._update_panel)
         self.panel_inspector.role_selected.connect(self._set_role)
         self.panel_inspector.edit_mask_requested.connect(self._edit_mask)
         self.panel_inspector.control_points_requested.connect(self._edit_control_points)
         self.panel_inspector.solve_info_requested.connect(self._complete_solve_info)
         self.panel_inspector.full_settings_requested.connect(self._panel_settings)
-        inspector_outer.addWidget(self.panel_inspector, 1)
+        self.enhance_tab = EnhanceTab(self._preferences, self.inspector_tabs)
+        self.enhance_tab.settings_edited.connect(self._enhance_settings_edited)
+        self.enhance_tab.panels_toggled.connect(self._enhance_panels_toggled)
+        self.enhance_tab.run_requested.connect(self._run_enhance)
+        self.enhance_tab.settings_requested.connect(lambda: self._rc_astro_settings())
+        self.inspector_tabs.addTab(self.panel_inspector, "Panel")
+        self.inspector_tabs.addTab(self.enhance_tab, "Enhance")
+        inspector_outer.addWidget(self.inspector_tabs, 1)
 
         self.panel_inspector_dock = QDockWidget("Panel Inspector", self)
         self.panel_inspector_dock.setObjectName("panelInspectorDock")
@@ -755,7 +790,7 @@ class ProjectWindow(QMainWindow):
         self.panel_inspector_dock.setWidget(inspector_container)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel_inspector_dock)
         self.panel_inspector_dock.hide()
-        self.panel_inspector.hide()
+        self.inspector_tabs.hide()
         self.pages.currentChanged.connect(lambda _index: self._sync_panel_inspector_visibility())
 
         # Preview page: ultra-clean top bar, edge-to-edge canvas with floating tools, right inspector
@@ -998,6 +1033,8 @@ class ProjectWindow(QMainWindow):
         status_row = QHBoxLayout(status_frame)
         status_row.setContentsMargins(10, 4, 10, 4)
         status_row.setSpacing(8)
+        self.activity_indicator = OrbitIndicator()
+        status_row.addWidget(self.activity_indicator)
         self.status = QLabel("Add linear FITS, TIFF, or XISF panels to begin.")
         self.status.setAccessibleName("Workspace status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -1024,7 +1061,9 @@ class ProjectWindow(QMainWindow):
         self.open_export_folder_button = QPushButton("Open Folder")
         self.open_export_folder_button.setIcon(ui_icon("open", size=14))
         self.open_export_folder_button.setProperty("subtle", True)
-        self.open_export_folder_button.setToolTip("Open the folder containing the last exported mosaic.")
+        self.open_export_folder_button.setToolTip(
+            "Open the folder containing the last exported mosaic."
+        )
         self.open_export_folder_button.clicked.connect(self._open_last_export_folder)
         self.open_export_folder_button.hide()
         status_row.addWidget(self.open_export_folder_button)
@@ -1045,6 +1084,10 @@ class ProjectWindow(QMainWindow):
         self.panels.properties.invalidEdit.connect(self._invalid_panel_edit)
         self._refresh_recent()
         self._refresh()
+        self._activity_timer = QTimer(self)
+        self._activity_timer.setInterval(150)
+        self._activity_timer.timeout.connect(self._update_activity_indicator)
+        self._activity_timer.start()
 
     def show_workspace(self, screen: QScreen | None = None) -> None:
         self._workspace_restored = True
@@ -1186,6 +1229,7 @@ class ProjectWindow(QMainWindow):
         self._revision += 1
         self._set_solve_summary("")
         self._invalidate_panel_inspection()
+        self._invalidate_enhancement_status()
         self._refresh(self.panels.currentIndex().row())
         self._report_operation(summary)
 
@@ -1233,6 +1277,13 @@ class ProjectWindow(QMainWindow):
         alignment = self._alignment_labels()
         ground = self._ground_labels()
         state = self._workflow_state()
+        kept_current = self.panels.currentIndex().row()
+        kept_rows = self._selected_panel_rows() if hasattr(self, "enhance_tab") else ()
+        kept_paths = {
+            self.panels.properties.rows[row].panel.source.path
+            for row in kept_rows
+            if 0 <= row < len(self.panels.properties.rows)
+        }
         rows = [
             panel_row(
                 panel,
@@ -1243,6 +1294,11 @@ class ProjectWindow(QMainWindow):
                 self._mask_preview(panel),
                 ground[index],
                 state.status_text(index),
+                enhancement=(
+                    self._enhancement_states.get(index)
+                    if self.project.enhancement.enabled
+                    else None
+                ),
             )
             for index, panel in enumerate(self.project.panels)
         ]
@@ -1266,7 +1322,17 @@ class ProjectWindow(QMainWindow):
         self.command_panel.set_project_path(self.project_path)
         self._refresh_history_actions()
         self._layer_controls()
+        restored = tuple(
+            index for index, row in enumerate(rows) if row.panel.source.path in kept_paths
+        )
+        if len(restored) > 1 and (selected < 0 or selected in restored):
+            self._restore_panel_selection(
+                restored,
+                current=selected if selected >= 0 else kept_current,
+            )
+        self._sync_enhance_tab()
         self._start_panel_inspection()
+        self._start_enhancement_status()
         self._start_mask_thumbnails()
         if self._live_pending and not self._is_running():
             self._preview_timer.start()
@@ -1290,8 +1356,11 @@ class ProjectWindow(QMainWindow):
         rows = self.panels.properties.rows
         self.panel_filters.setVisible(bool(rows))
         visible = 0
-        selected = -1
-        with QSignalBlocker(self.panels.selectionModel()):
+        model = self.panels.selectionModel()
+        selected_rows = {index.row() for index in model.selectedRows()}
+        visible_selected: list[int] = []
+        current = -1
+        with QSignalBlocker(model):
             for index, row in enumerate(rows):
                 path = row.panel.source.path
                 matches = (
@@ -1301,18 +1370,45 @@ class ProjectWindow(QMainWindow):
                 )
                 self.panels.setRowHidden(index, not matches)
                 visible += matches
-                if matches and path == self._selected_panel:
-                    selected = index
-            if selected < 0:
-                self.panels.selectionModel().clear()
-            elif self.panels.currentIndex().row() != selected:
-                self.panels.selectRow(selected)
+                if matches:
+                    if index in selected_rows:
+                        visible_selected.append(index)
+                    if path == self._selected_panel:
+                        current = index
+            if visible_selected:
+                flags = (
+                    QItemSelectionModel.SelectionFlag.Deselect
+                    | QItemSelectionModel.SelectionFlag.Rows
+                )
+                for selected_row in selected_rows:
+                    if selected_row not in visible_selected:
+                        model.select(self.panels.model().index(selected_row, 0), flags)
+            if current >= 0:
+                if current not in visible_selected:
+                    self.panels.selectRow(current)
+                elif model.currentIndex().row() != current:
+                    model.setCurrentIndex(
+                        self.panels.model().index(current, 0),
+                        QItemSelectionModel.SelectionFlag.NoUpdate,
+                    )
+                self._selected_panel = rows[current].panel.source.path
+            elif visible_selected:
+                current = visible_selected[0]
+                if model.currentIndex().row() != current:
+                    model.setCurrentIndex(
+                        self.panels.model().index(current, 0),
+                        QItemSelectionModel.SelectionFlag.NoUpdate,
+                    )
+                self._selected_panel = rows[current].panel.source.path
+            else:
+                model.clear()
         active = bool(name) or band is not None or wcs is not None
         count = f"{visible}/{len(rows)}" if active else str(len(rows))
         self.panel_heading.setText(f"Panels ({count})" if rows else "Panels")
         self.clear_filters_button.setEnabled(active)
         self.panels.viewport().update()
         self._selection_changed()
+        self._sync_enhance_tab()
 
     @Slot()
     def _clear_panel_filters(self) -> None:
@@ -1351,6 +1447,76 @@ class ProjectWindow(QMainWindow):
             self._inspection_revision = self._revision
             job.finished.connect(self._finish_panel_inspection)
             job.start()
+
+    def _invalidate_enhancement_status(self) -> None:
+        if self._enhancement_status_job is not None:
+            self._enhancement_status_job.cancel()
+        self._enhancement_status_again = False
+        self._enhancement_project = None
+        self._enhancement_states.clear()
+        self._enhancement_details.clear()
+
+    def _start_enhancement_status(self, *, force: bool = False) -> None:
+        if not self.project.enhancement.enabled or not self.project.panels:
+            self._enhancement_project = None
+            self._enhancement_states.clear()
+            self._enhancement_details.clear()
+            return
+        if self._is_running() or self._close_after_job:
+            return
+        if self._enhancement_status_job is not None:
+            if force:
+                self._enhancement_status_again = True
+                self._enhancement_status_job.cancel()
+            elif self._enhancement_revision != self._revision:
+                self._enhancement_status_job.cancel()
+            return
+        if (
+            not force
+            and self._enhancement_project is not None
+            and self._enhancement_project.panels == self.project.panels
+            and self._enhancement_project.enhancement == self.project.enhancement
+            and self._enhancement_project.photo_settings.profile
+            == self.project.photo_settings.profile
+        ):
+            return
+        self._enhancement_status_again = False
+        job = EnhancementStatusJob(self.project, self)
+        self._enhancement_status_job = job
+        self._enhancement_revision = self._revision
+        job.finished.connect(self._finish_enhancement_status)
+        job.start()
+
+    @Slot()
+    def _finish_enhancement_status(self) -> None:
+        job, self._enhancement_status_job = self._enhancement_status_job, None
+        assert job is not None
+        again = self._enhancement_status_again
+        self._enhancement_status_again = False
+        if self._enhancement_revision == self._revision and not job.cancellation_requested:
+            # A failed check (an unreadable panel) is remembered too, so the refresh below
+            # does not start the same failing check again.
+            self._enhancement_project = job.project
+            self._enhancement_states = (
+                {
+                    state.index: state.status.capitalize()
+                    for state in job.result
+                    if state.status != "off"
+                }
+                if job.result is not None
+                else {}
+            )
+            self._enhancement_details = (
+                {state.index: state for state in job.result} if job.result is not None else {}
+            )
+        job.deleteLater()
+        if self._close_after_job:
+            self._finish_close_if_ready()
+            return
+        if again or self._enhancement_revision != self._revision:
+            self._start_enhancement_status(force=again)
+            return
+        self._refresh(self.panels.currentIndex().row())
 
     def _start_mask_thumbnails(self) -> None:
         """Read display images for saved masks that have no thumbnail yet."""
@@ -1738,7 +1904,7 @@ class ProjectWindow(QMainWindow):
             and self.panel_inspector_toggle.isChecked()
         )
         was_hidden = self.panel_inspector_dock.isHidden()
-        self.panel_inspector.setVisible(show)
+        self.inspector_tabs.setVisible(show)
         self.panel_inspector_dock.setVisible(show)
         if show and was_hidden:
             self.resizeDocks([self.panel_inspector_dock], [312], Qt.Orientation.Horizontal)
@@ -1847,12 +2013,14 @@ class ProjectWindow(QMainWindow):
         self._selected_sky_band = None
         self._layer_chosen = False
         self._invalidate_panel_inspection()
+        self._invalidate_enhancement_status()
         self._history = EditHistory(project)
         self._revision += 1
         self._saved = None if project.load_notes else project
         self.project_path = path
         self.progress.setValue(0)
         self._show_job_progress(False)
+        self.panels.selectionModel().clear()
         self._refresh()
         self._clear_panel_filters()
         self._advance_workflow()
@@ -2181,6 +2349,7 @@ class ProjectWindow(QMainWindow):
         panels = self.project.panels
         removed = panels[index].source.path
         kept = [other for other in range(len(panels)) if other != index]
+        self._invalidate_enhancement_status()
         if self._commit_project(
             replace(
                 self.project,
@@ -2476,7 +2645,9 @@ class ProjectWindow(QMainWindow):
         view.applied.connect(
             lambda: self._commit_inline_control_points(first, other, layer, revision)
         )
-        view.cancelled.connect(lambda: self._close_inline_editor("Control point editing cancelled."))
+        view.cancelled.connect(
+            lambda: self._close_inline_editor("Control point editing cancelled.")
+        )
         view.pair_change_requested.connect(
             lambda new_other, new_layer: self._switch_control_points_pair(
                 first,
@@ -2547,9 +2718,7 @@ class ProjectWindow(QMainWindow):
                     make_pair(layer, left, right, points),
                 )
                 if points
-                else without_pairs(
-                    self.project.control_pairs, layer=layer, panels=(left, right)
-                )
+                else without_pairs(self.project.control_pairs, layer=layer, panels=(left, right))
             )
         except ValueError as error:
             self._error("Could not save control points", error)
@@ -2801,6 +2970,204 @@ class ProjectWindow(QMainWindow):
                 self._report_operation("Saved local plate solve settings.")
         finally:
             dialog.deleteLater()
+
+    def _rc_astro_settings(self) -> None:
+        dialog = RcAstroSettings(self)
+        dialog.operation_summary.connect(self.command_panel.append_summary)
+        try:
+            if dialog.exec():
+                self._report_operation("Saved RC Astro settings.")
+                self._set_running()
+        finally:
+            dialog.deleteLater()
+        self._sync_enhance_tab()
+
+    def _selected_panel_rows(self) -> tuple[int, ...]:
+        model = self.panels.selectionModel()
+        rows = sorted(
+            {
+                index.row()
+                for index in model.selectedRows()
+                if 0 <= index.row() < len(self.project.panels)
+                and not self.panels.isRowHidden(index.row())
+            }
+        )
+        if not rows:
+            current = self.panels.currentIndex()
+            if (
+                current.isValid()
+                and 0 <= current.row() < len(self.project.panels)
+                and not self.panels.isRowHidden(current.row())
+            ):
+                rows = [current.row()]
+        return tuple(rows)
+
+    def _restore_panel_selection(
+        self, rows: tuple[int, ...], current: int | None = None
+    ) -> None:
+        valid = [
+            row
+            for row in rows
+            if 0 <= row < len(self.panels.properties.rows) and not self.panels.isRowHidden(row)
+        ]
+        if not valid:
+            return
+        active = current if current in valid else valid[0]
+        model = self.panels.selectionModel()
+        with QSignalBlocker(model):
+            model.clearSelection()
+            flags = (
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+            )
+            for row in valid:
+                model.select(self.panels.model().index(row, 0), flags)
+            model.setCurrentIndex(
+                self.panels.model().index(active, 0),
+                QItemSelectionModel.SelectionFlag.NoUpdate,
+            )
+        self._selection_changed()
+        self._sync_enhance_tab()
+
+    def _sync_enhance_tab(self) -> None:
+        if not hasattr(self, "enhance_tab"):
+            return
+        prefs = load_rc_astro_preferences()
+        can_run = locate_rc_astro(prefs) is not None
+        run_hint = (
+            ""
+            if can_run
+            else "Install the RC Astro CLI, then use Settings > RC Astro… to check it."
+        )
+        can_open_settings = not self._is_running()
+        can_edit = bool(self.project.panels) and can_open_settings
+        self.enhance_tab.set_state(
+            self.project,
+            self._selected_panel_rows(),
+            self._enhancement_states,
+            can_edit=can_edit,
+            can_run=can_run,
+            run_hint=run_hint,
+            can_open_settings=can_open_settings,
+            details=self._enhancement_details,
+        )
+
+    @Slot(bool, object)
+    def _enhance_settings_edited(self, enabled: bool, settings: EnhancementSettings) -> None:
+        if self._is_running() or not self.project.panels:
+            return
+        saved_rows = self._selected_panel_rows()
+        current_row = self.panels.currentIndex().row()
+        updated = replace(
+            self.project,
+            enhancement=ProjectEnhancement(
+                enabled=enabled,
+                settings=settings,
+                tools=self.project.enhancement.tools,
+            ),
+        )
+        if updated != self.project and self._commit_project(updated, "Change RC Astro enhancement"):
+            self._refresh(saved_rows[0] if saved_rows else -1)
+            self._restore_panel_selection(saved_rows, current=current_row)
+
+    @Slot(object, bool)
+    def _enhance_panels_toggled(self, rows: tuple[int, ...], flag: bool) -> None:
+        if self._is_running() or not self.project.panels:
+            return
+        valid = {row for row in rows if 0 <= row < len(self.project.panels)}
+        if not valid:
+            return
+        saved_rows = self._selected_panel_rows()
+        current_row = self.panels.currentIndex().row()
+        panels = tuple(
+            replace(panel, enhance=flag) if index in valid else panel
+            for index, panel in enumerate(self.project.panels)
+        )
+        updated = replace(self.project, panels=panels)
+        label = "Enhance selected panels" if flag else "Stop enhancing selected panels"
+        if updated != self.project and self._commit_project(updated, label):
+            self._refresh(saved_rows[0] if saved_rows else -1)
+            self._restore_panel_selection(saved_rows, current=current_row)
+
+    @Slot(object)
+    def _run_enhance(self, indices: object = None) -> None:
+        if self._is_running() or not self.project.panels:
+            return
+        prefs = load_rc_astro_preferences()
+        if locate_rc_astro(prefs) is None:
+            return
+        subset: tuple[int, ...] | None = None
+        if isinstance(indices, tuple):
+            valid = tuple(
+                i
+                for i in indices
+                if isinstance(i, int)
+                and not isinstance(i, bool)
+                and 0 <= i < len(self.project.panels)
+            )
+            if not valid:
+                self._report_operation("No enhanced panel selected.")
+                return
+            subset = valid
+        if self._enhancement_status_job is not None:
+            self._enhancement_status_job.cancel()
+        self._enhancement_status_again = False
+        message = (
+            "Enhancing selected panels with RC Astro…"
+            if subset is not None
+            else "Enhancing panels with RC Astro…"
+        )
+        self._launch_job(
+            EnhanceJob(self.project, prefs.executable, prefs.device, self, indices=subset),
+            message,
+        )
+
+    def _finish_enhance(self, job: EnhanceJob) -> None:
+        if job.cancelled or job.cancellation_requested:
+            self.progress.setValue(0)
+            self._report_operation("Enhancement cancelled.")
+            self._start_enhancement_status(force=True)
+            self._sync_enhance_tab()
+            return
+        if job.result is None or job.error is not None:
+            detail = job.error or "Unknown error."
+            self.progress.setValue(0)
+            self.command_panel.append_summary(f"RC Astro error: {detail}")
+            self._report_operation("Enhancement failed.", detail=detail)
+            self._start_enhancement_status(force=True)
+            self._sync_enhance_tab()
+            return
+        project_with_tools, report = job.result
+        self.progress.setValue(100)
+        self._commit_project(project_with_tools, "Build enhanced panels")
+        if report.built:
+            self._clear_preview()
+        self._start_enhancement_status(force=True)
+        self._refresh(self.panels.currentIndex().row())
+        self._sync_enhance_tab()
+        panels = self.project.panels
+        for index in report.built:
+            name = panels[index].source.path.name
+            timings = ", ".join(
+                f"{product.upper()} {secs:.1f} s"
+                for product, secs in report.seconds.get(index, {}).items()
+            )
+            line = (
+                f"Panel {index + 1} ({name}): {timings}"
+                if timings
+                else f"Panel {index + 1} ({name})"
+            )
+            self.command_panel.append_summary(line)
+        for index in report.reused:
+            name = panels[index].source.path.name
+            self.command_panel.append_summary(f"Panel {index + 1} ({name}): reused from cache")
+        for index, messages in report.warnings.items():
+            for message in messages:
+                self.command_panel.append_summary(
+                    f"RC Astro warning (panel {index + 1}): {message}"
+                )
+        self._report_operation(
+            f"Enhanced {len(report.built)} panel(s) ({len(report.reused)} reused)."
+        )
 
     def _plate_solve(self) -> None:
         self._start_plate_solve()
@@ -3548,6 +3915,22 @@ class ProjectWindow(QMainWindow):
         self.progress.setVisible(visible)
         self.progress_percent.setVisible(visible)
         self.progress_elapsed.setVisible(visible and timed)
+        self._update_activity_indicator()
+
+    def _background_busy(self) -> bool:
+        return (
+            self.job is not None
+            or self._inspection_job is not None
+            or self._enhancement_status_job is not None
+            or self._thumbnail_job is not None
+            or self._detail_job is not None
+            or self._scene_detail_job is not None
+            or self.command_panel.is_running
+        )
+
+    @Slot()
+    def _update_activity_indicator(self) -> None:
+        self.activity_indicator.set_active(self._background_busy())
 
     @Slot(int)
     def _show_job_percentage(self, percentage: int) -> None:
@@ -3733,7 +4116,9 @@ class ProjectWindow(QMainWindow):
             action.setEnabled(can_edit)
         self.recent_menu.setEnabled(can_edit)
         self.plate_solve_settings_action.setEnabled(can_edit)
+        self.rc_astro_settings_action.setEnabled(can_edit)
         self.gpu_settings_action.setEnabled(can_edit)
+        self._sync_enhance_tab()
         self.viewport.resolution_box.setEnabled(can_edit)
         self._editor.setEnabled(can_edit)
         self.settings_button.setEnabled(can_edit)
@@ -3754,7 +4139,7 @@ class ProjectWindow(QMainWindow):
         if self._job_revision != self._revision:
             return
         self.progress.setValue((100 * done) // total)
-        if job is not None and self.cancel_button.isEnabled():
+        if job is not None and not isinstance(job, EnhanceJob) and self.cancel_button.isEnabled():
             self.status.setText(f"{job.progress_label} {done:,} / {total:,} {job.progress_units}.")
 
     @Slot(str)
@@ -3765,6 +4150,14 @@ class ProjectWindow(QMainWindow):
             self.status.setText("Measuring photo overlaps…")
         elif stage == "photo-stars":
             self.status.setText("Checking stellar flux…")
+        elif isinstance(self.job, EnhanceJob):
+            self.status.setText(stage)
+            suffix = " · starting"
+            if stage.endswith(suffix):
+                label = stage.removesuffix(suffix)
+                if label.startswith("Panel "):
+                    label = "panel " + label.removeprefix("Panel ")
+                self.command_panel.append_summary(f"Enhancing {label}…")
 
     @Slot(int, str)
     def _plate_solve_progress(self, percentage: int, status: str) -> None:
@@ -3835,6 +4228,8 @@ class ProjectWindow(QMainWindow):
             self._finish_panel_links(job)
         elif isinstance(job, AlignJob):
             self._finish_align(job)
+        elif isinstance(job, EnhanceJob):
+            self._finish_enhance(job)
         elif job.result is not None:
             self.progress.setValue(100)
             self._last_export_path = job.destination
@@ -4350,6 +4745,7 @@ class ProjectWindow(QMainWindow):
             self._close_after_job
             and not self._is_running()
             and self._inspection_job is None
+            and self._enhancement_status_job is None
             and self._detail_job is None
             and self._scene_detail_job is None
             and self._thumbnail_job is None
@@ -4361,6 +4757,7 @@ class ProjectWindow(QMainWindow):
         if (
             self._is_running()
             or self._inspection_job is not None
+            or self._enhancement_status_job is not None
             or self._detail_job is not None
             or self._scene_detail_job is not None
             or self._thumbnail_job is not None
@@ -4373,6 +4770,8 @@ class ProjectWindow(QMainWindow):
             self._cancel()
             if self._inspection_job is not None:
                 self._inspection_job.cancel()
+            if self._enhancement_status_job is not None:
+                self._enhancement_status_job.cancel()
             if self._thumbnail_job is not None:
                 self._thumbnail_job.cancel()
             if self._detail_job is not None:
@@ -4386,6 +4785,7 @@ class ProjectWindow(QMainWindow):
             self._adaptive_timer.stop()
             self._detail_timer.stop()
             self._solve_timer.stop()
+            self._activity_timer.stop()
             app = QApplication.instance()
             if isinstance(app, QApplication):
                 with suppress(RuntimeError):
@@ -4397,3 +4797,4 @@ class ProjectWindow(QMainWindow):
         else:
             event.ignore()
             self._start_panel_inspection()
+            self._start_enhancement_status()

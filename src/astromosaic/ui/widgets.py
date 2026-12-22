@@ -8,15 +8,17 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QHideEvent,
     QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
     QPen,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -133,7 +135,9 @@ class ToggleSwitch(QCheckBox):
                 focus_pen = QPen(QColor(tokens.link), 1.5)
                 painter.setPen(focus_pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(track.adjusted(-1.0, -1.0, 1.0, 1.0), radius + 1, radius + 1)
+                painter.drawRoundedRect(
+                    track.adjusted(-1.0, -1.0, 1.0, 1.0), radius + 1, radius + 1
+                )
 
             margin = 3.0
             diameter = self._TRACK_H - 2 * margin
@@ -174,9 +178,7 @@ class ThemeSwitch(QAbstractButton):
         self.toggled.connect(lambda _checked: self._sync_tooltip())
 
     def _sync_tooltip(self) -> None:
-        self.setToolTip(
-            "Switch to Light theme" if self.isChecked() else "Switch to Dark theme"
-        )
+        self.setToolTip("Switch to Light theme" if self.isChecked() else "Switch to Dark theme")
 
     def sizeHint(self) -> QSize:
         return QSize(self._W, self._H)
@@ -202,7 +204,9 @@ class ThemeSwitch(QAbstractButton):
             if self.hasFocus():
                 painter.setPen(QPen(QColor(tokens.link), 1.5))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(track.adjusted(-0.5, -0.5, 0.5, 0.5), radius + 0.5, radius + 0.5)
+                painter.drawRoundedRect(
+                    track.adjusted(-0.5, -0.5, 0.5, 0.5), radius + 0.5, radius + 0.5
+                )
 
             # Sliding circular thumb under the active icon (left = Dark moon, right = Light sun)
             margin = 3.0
@@ -302,8 +306,12 @@ class _ProjectionTile(QToolButton):
 
             if self.code == "TAN":
                 painter.drawRect(box)
-                painter.drawLine(QPointF(box.center().x(), box.top()), QPointF(box.center().x(), box.bottom()))
-                painter.drawLine(QPointF(box.left(), box.center().y()), QPointF(box.right(), box.center().y()))
+                painter.drawLine(
+                    QPointF(box.center().x(), box.top()), QPointF(box.center().x(), box.bottom())
+                )
+                painter.drawLine(
+                    QPointF(box.left(), box.center().y()), QPointF(box.right(), box.center().y())
+                )
             elif self.code in ("ZEA", "STG"):
                 painter.drawEllipse(box.adjusted(3.0, 0.0, -3.0, 0.0))
                 inner = 5.5 if self.code == "ZEA" else 7.2
@@ -322,11 +330,19 @@ class _ProjectionTile(QToolButton):
                 painter.drawRect(box)
                 painter.drawLine(QPointF(gx, box.top()), QPointF(gx, box.bottom()))
                 offset = 2.6 if self.code == "CEA" else 5.2
-                painter.drawLine(QPointF(box.left(), gy - offset), QPointF(box.right(), gy - offset))
-                painter.drawLine(QPointF(box.left(), gy + offset), QPointF(box.right(), gy + offset))
+                painter.drawLine(
+                    QPointF(box.left(), gy - offset), QPointF(box.right(), gy - offset)
+                )
+                painter.drawLine(
+                    QPointF(box.left(), gy + offset), QPointF(box.right(), gy + offset)
+                )
             else:  # PANINI: straight verticals + curved horizontal bow
-                painter.drawLine(QPointF(box.left(), box.top() + 2), QPointF(box.left(), box.bottom() - 2))
-                painter.drawLine(QPointF(box.right(), box.top() + 2), QPointF(box.right(), box.bottom() - 2))
+                painter.drawLine(
+                    QPointF(box.left(), box.top() + 2), QPointF(box.left(), box.bottom() - 2)
+                )
+                painter.drawLine(
+                    QPointF(box.right(), box.top() + 2), QPointF(box.right(), box.bottom() - 2)
+                )
                 painter.drawLine(QPointF(gx, box.top()), QPointF(gx, box.bottom()))
                 top_arc = QPainterPath()
                 top_arc.moveTo(box.left(), box.top() + 2)
@@ -444,7 +460,9 @@ class StretchHistogram(QWidget):
         self.setMinimumHeight(56)
         self.setMaximumHeight(68)
         self.setAccessibleName("Preview luminance histogram")
-        self.setToolTip("Luminance distribution of the current preview. Drag horizontally to adjust stretch.")
+        self.setToolTip(
+            "Luminance distribution of the current preview. Drag horizontally to adjust stretch."
+        )
         self._bins: np.ndarray = np.zeros(64, dtype=np.float32)
         self._has_data = False
         self._midtones = 25
@@ -569,6 +587,7 @@ class CollapsibleSection(QFrame):
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
+        self._header = header
 
         self.toggle = QToolButton(self)
         self.toggle.setObjectName("collapsibleToggle")
@@ -604,6 +623,11 @@ class CollapsibleSection(QFrame):
         self.toggle.setChecked(expanded)
         self._apply_expanded(expanded)
         self.toggle.toggled.connect(self._toggled)
+
+    def add_header_widget(self, widget: QWidget, *, leading: bool = False) -> None:
+        """Insert a widget into the section header at the start or before the summary badge."""
+        index = 0 if leading else self._header.indexOf(self.summary_badge)
+        self._header.insertWidget(index, widget)
 
     def set_summary(self, text: str) -> None:
         """Show a short status summary in the section header (especially helpful when collapsed)."""
@@ -797,3 +821,148 @@ class SidebarSummary(QWidget):
             self.align_label.setProperty("badge", False)
             self.align_label.setProperty("badgeState", align_state)
         repolish(self.align_label)
+
+
+class OrbitIndicator(QWidget):
+    """Compact orbiting-planet activity marker shown at the left of the status bar."""
+
+    _SIZE = 26
+    _TICK_MS = 33
+    _PERIOD_MS = 1600.0
+    _RX = 10.0
+    _RY = 5.0
+    _TILT_DEG = -20.0
+    _STAR_RADIUS = 5.0
+    _PLANET_RADIUS = 2.6
+    _TRAIL_STEPS = 4
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(self._SIZE, self._SIZE)
+        self.setAccessibleName("Job activity")
+        self.setToolTip("Idle")
+        self._active = False
+        self._phase = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(self._TICK_MS)
+        self._timer.timeout.connect(self._advance)
+
+    def is_active(self) -> bool:
+        return self._active
+
+    def set_active(self, active: bool) -> None:
+        if active == self._active:
+            return
+        self._active = active
+        self.setToolTip("Working…" if active else "Idle")
+        if active and self.isVisible():
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+        self.update()
+
+    def is_animating(self) -> bool:
+        return self._timer.isActive()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if self._active and not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _advance(self) -> None:
+        self._phase = (self._phase + self._TICK_MS / self._PERIOD_MS) % 1.0
+        self.update()
+
+    def _orbit_point(self, phase: float, cx: float, cy: float) -> tuple[QPointF, float]:
+        angle = 2.0 * pi * phase
+        ex = self._RX * cos(angle)
+        ey = self._RY * sin(angle)
+        tilt = self._TILT_DEG * pi / 180.0
+        ct, st = cos(tilt), sin(tilt)
+        return QPointF(cx + ex * ct - ey * st, cy + ex * st + ey * ct), sin(angle)
+
+    def _draw_planet_layer(
+        self,
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        accent: QColor,
+        *,
+        near: bool,
+    ) -> None:
+        painter.setPen(Qt.PenStyle.NoPen)
+        for step in range(self._TRAIL_STEPS, 0, -1):
+            trail_phase = (self._phase - step * 0.045) % 1.0
+            pos, depth_sin = self._orbit_point(trail_phase, cx, cy)
+            if (depth_sin >= 0.0) != near:
+                continue
+            depth = (depth_sin + 1.0) * 0.5
+            radius = self._PLANET_RADIUS * (0.72 + 0.28 * depth) * (1.0 - step * 0.14)
+            color = QColor(accent)
+            color.setAlphaF((0.45 + 0.55 * depth) * (1.0 - step / (self._TRAIL_STEPS + 1)) * 0.65)
+            painter.setBrush(color)
+            painter.drawEllipse(pos, radius, radius)
+
+        pos, depth_sin = self._orbit_point(self._phase, cx, cy)
+        if (depth_sin >= 0.0) == near:
+            depth = (depth_sin + 1.0) * 0.5
+            radius = self._PLANET_RADIUS * (0.72 + 0.28 * depth)
+            color = QColor(accent)
+            color.setAlphaF(0.45 + 0.55 * depth)
+            painter.setBrush(color)
+            painter.drawEllipse(pos, radius, radius)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        del event
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if not self._active:
+                dot = QColor(255, 255, 255)
+                dot.setAlphaF(0.55)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(dot)
+                painter.drawEllipse(QPointF(cx, cy), 2.0, 2.0)
+                return
+
+            white = QColor(255, 255, 255)
+            ring = QColor(255, 255, 255)
+            ring.setAlphaF(0.35)
+
+            painter.save()
+            painter.translate(cx, cy)
+            painter.rotate(self._TILT_DEG)
+            painter.setPen(QPen(ring, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QRectF(-self._RX, -self._RY, 2.0 * self._RX, 2.0 * self._RY))
+            painter.restore()
+
+            self._draw_planet_layer(painter, cx, cy, white, near=False)
+
+            pulse = 1.0 + 0.12 * sin(2.0 * pi * self._phase)
+            outer = self._STAR_RADIUS * pulse
+            inner = outer * 0.32
+            star = QPainterPath()
+            for idx in range(8):
+                angle = idx * pi / 4.0
+                radius = outer if idx % 2 == 0 else inner
+                pt = QPointF(cx + cos(angle) * radius, cy + sin(angle) * radius)
+                if idx == 0:
+                    star.moveTo(pt)
+                else:
+                    star.lineTo(pt)
+            star.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(white)
+            painter.drawPath(star)
+
+            self._draw_planet_layer(painter, cx, cy, white, near=True)
+        finally:
+            painter.end()

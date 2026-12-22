@@ -52,6 +52,8 @@ Both packages carry the AstroMosaic star catalog in `catalog/`: a separately lic
 
 ASTAP is optional for nightscapes with this catalog. Install the ASTAP CLI and star databases separately from their upstream releases. Configure their local paths in the desktop or pass them to the CLI. Seiza bindings ship with these builds. Obtain the matching Seiza Gaia catalog and blind index separately. Use the credit and usage terms of the particular catalog package. ASTAP's D-series data and the Seiza catalogs are derived from Gaia data processed by ESA's Gaia Data Processing and Analysis Consortium. [ASTAP downloads and credits](https://sourceforge.net/projects/astap-program/files/star_databases/) · [Seiza catalog setup](phase-2.md#catalog-setup-and-updates) · [ESA Gaia DR3](https://gea.esac.esa.int/archive/documentation/GDR3/index.html)
 
+RC Astro (BlurXTerminator and NoiseXTerminator) is an optional, separately licensed commercial tool that users install themselves. The packages contain no RC Astro file and the application downloads none. `THIRD_PARTY_NOTICES.md` and the release notes say so. [ADR-0044](adr/0044-external-rc-astro-enhancement.md)
+
 Download public DSS reference images from their archives for optional reproduction. Follow the archive's image terms. The source distribution provides fixture recipes, synthetic fixtures and reports. [MAST DSS copyright notice](https://archive.stsci.edu/dss/copyright.html) · [Reference-field setup](phase-35.md#m42-offline-astrometry-and-documents-catalogs)
 
 ## Verification status
