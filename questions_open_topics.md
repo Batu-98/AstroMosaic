@@ -16,13 +16,15 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-074 - Sky and rock mislabelled beyond the refinement band
 
-- **Status / priority:** Open / P2
+- **Status / priority:** Resolved / P2
 - **Opened / updated:** 2026-12-22 / 2026-12-22
 - **Affected phase:** Automatic Sky + Ground masks and edge refinement (export and preview).
 - **Problem:** The refinement moves the sky/ground edge by at most two mask cells (about 38 source pixels). Rock that the saved mask labels sky farther than that stays sky: some source panels of `pano16` and `s4_sg` keep flat-cut summit caps. The cell correction only returns ground to sky, not the reverse. One small pale patch also remains at the top right of the enhanced `pano16` crop at x5300 y4450.
 - **Current assumption:** Rare and small; the mask editor can correct it by hand.
-- **Next action / responsibility:** Lead: test a sky-to-ground cell correction with the same references, checked on `pano16` and `s4_sg`, without turning dark clouds into ground.
-- **Closure condition:** The summit caps are ground without a manual edit, with a regression test, or the owner accepts the manual edit.
+- **Resolution (2026-12-22, branch `q074-sky-to-ground`):** The caps were sky in the saved masks. `cell_corrected_mask` (before: `sky_corrected_mask`) in [`edge_refine.py`](src/astromosaic/pipeline/edge_refine.py) now also turns sky cells within 6 cells of the ground into ground when their color medians and high brightness percentile are near the ground level and they join the ground. It decides only where the ground is darker than the sky in every color; sky references start beyond the candidates. The pale patch was a bright star that kept its cells labelled ground; patches of up to 6 cells that share no side with other ground now ignore the high percentile. Saved masks stay as they are.
+- **Evidence:** `output/q074/before_after.png` (not versioned); crops of every changed cell group in `pano16` and `s4_sg` show rock or branches. On the automatic masks of `panaroma1` 21 cells changed, all shown groups on trees. Regression tests in `test_edge_sky_cells.py`, including dark and bright clouds.
+- **Known limits:** No real panel with a dark cloud on the ridge was available; that case is tested on synthetic images only. Summits brighter than the sky, and thin branches and twigs, still need the mask editor.
+- **Closure condition:** The summit caps are ground without a manual edit, with a regression test, or the owner accepts the manual edit. **Met.**
 
 ### Q-073 - Pale rim along the ridge at the sky-ground stitch edge
 
@@ -902,7 +904,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Opened / updated** 2026-12-06
 - **Affected workflow** Sky + Ground masks, composition edges.
 - **Problem:** The automatic estimate labels domes of plain sky 3-4 cells (about 50-70 px) above a ridge, a bush or a crown as ground, taller than the 2-cell band of the pixel edge refinement. With the beta 45 ground tone (gains and vignetting only) the ground layer drew that sky brighter than the sky layer: pale halos along the `s4_sg` cliff (owner report).
-- **Mitigation (branch `sg-sky-cells`):** `sky_corrected_mask` in [`edge_refine.py`](src/astromosaic/pipeline/edge_refine.py) returns ground cells within 6 cells of the sky to the sky when their low and high brightness percentiles and median color match the nearest sky references and not the ground ones, and they join the sky. It runs at render time, so saved masks and the ground solution stay as they are.
+- **Mitigation (branch `sg-sky-cells`):** `cell_corrected_mask` (then `sky_corrected_mask`) in [`edge_refine.py`](src/astromosaic/pipeline/edge_refine.py) returns ground cells within 6 cells of the sky to the sky when their low and high brightness percentiles and median color match the nearest sky references and not the ground ones, and they join the sky. It runs at render time, so saved masks and the ground solution stay as they are.
 - **Next action:** Decide whether the estimator itself should stop growing these domes (would change saved masks and need a re-Align), and measure the one-time decode cache rebuild that a changed mask causes.
 
 ### Q-062 - S5 real set with separate ground frames

@@ -64,7 +64,7 @@ from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_su
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
-from astromosaic.pipeline.edge_refine import EdgeRefiner, sky_corrected_mask
+from astromosaic.pipeline.edge_refine import EdgeRefiner, cell_corrected_mask
 from astromosaic.pipeline.enhancement import EnhancedRaster, EnhancementRecord
 from astromosaic.pipeline.feather import feather_weight, feather_width
 from astromosaic.pipeline.framing import (
@@ -1498,9 +1498,9 @@ def _open_sky_mosaic(
                     )
                     refiner = None
                     if refine_edges:
-                        # Plain sky that the mask labels ground goes back to the sky first;
+                        # Cells that plainly carry the wrong label are changed first;
                         # the refiner then sharpens the corrected boundary.
-                        content = sky_corrected_mask(raw, content)
+                        content = cell_corrected_mask(raw, content)
                         if isinstance(sky_mask, SourceMask):
                             sky_mask = content
                         refiner = EdgeRefiner.for_panel(raw, content)
