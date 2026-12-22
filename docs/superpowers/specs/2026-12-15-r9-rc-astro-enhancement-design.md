@@ -158,7 +158,7 @@ Run from source on the owner workstation with the real CLI:
 2. **Second run.** The project opens again with all cache hits and no CLI runs.
 3. **Changes.** Changing a setting or the sky mask rebuilds only the affected entries. A setting change makes the alignment stale; a sky mask edit does not, the same as for plain panels (owner decision 2026-12-19, Q-072 item 7).
 4. **No CLI.** With the CLI renamed away, preview shows the plain panels with the warning, and export refuses with the named reason.
-5. **Same output from CLI and desktop.** The CLI `project enhance` followed by `mosaic` gives the same export as the desktop flow.
+5. **Same output from CLI and desktop.** The CLI `project enhance` followed by `mosaic` gives the same export as the desktop flow. Both must use the same Align options: the desktop takes the ASTAP catalog from Plate Solve Settings, the CLI from `--astap-catalog`.
 6. **Cancellation** during a full-panel run leaves no partial entry or temporary file.
 7. **Packaged beta.** The Windows build finds the installed CLI and repeats check 1 on `pano16`, at least for one product.
 

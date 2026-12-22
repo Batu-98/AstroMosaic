@@ -1,7 +1,7 @@
 # ADR-0044 Panel enhancement through the user's RC Astro CLI
 
 - **Date** 2026-12-15
-- **Status** Proposed. Stage [R9](../core_base_update.md#r9--rc-astro-panel-enhancement), [design](../superpowers/specs/2026-12-15-r9-rc-astro-enhancement-design.md), open items [Q-072](../../questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items).
+- **Status** Accepted (2026-12-22). Stage [R9](../core_base_update.md#r9--rc-astro-panel-enhancement), [design](../superpowers/specs/2026-12-15-r9-rc-astro-enhancement-design.md), open items [Q-072](../../questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items).
 
 ## Context
 
