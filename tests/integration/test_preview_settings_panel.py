@@ -53,6 +53,12 @@ def _close(app, window) -> None:  # type: ignore[no-untyped-def]
 
     window._saved = window.project
     window.close()
+    # A running job defers the close; deleting the window before it ends aborts the process.
+    deadline = monotonic() + 15
+    while window.isVisible() and monotonic() < deadline:
+        app.processEvents()
+        sleep(0.01)
+    assert not window.isVisible(), window.status.text()
     window.deleteLater()
     app.processEvents()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
