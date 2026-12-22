@@ -14,7 +14,7 @@ same labels.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -52,7 +52,7 @@ _SPECK_SKY = 0.4  # smallest sky share of that box; below it the pixel is noise 
 _STAR_RADIUS = 10  # box radius around a bright pixel; mostly sky there means it is a star
 _STAR_GROUND = 0.3  # largest ground share of that box for a star
 
-# Cell correction before the pixel refinement (see ``sky_corrected_mask``).
+# Cell correction before the pixel refinement (see ``cell_corrected_mask``).
 SKY_RETURN_CELLS = 6  # ground cells this close to the sky may go back to the sky
 _SKY_REFERENCE_GAP = 2  # sky reference cells keep this many cells from the ground
 _SKY_REFERENCE_REACH = 12  # ... and lie within this many cells of it
@@ -66,6 +66,12 @@ _SPREAD_FLOOR = 0.02  # of the sky reference level, so a flat sky does not rejec
 _CONTRAST_FLOOR = 0.08
 _LOW_PERCENTILE = 5  # dark detail such as a twig lowers it; stars do not raise it
 _HIGH_PERCENTILE = 95  # lit detail such as a bright crown raises it
+_STAR_CELLS = 6  # a ground patch this small inside the sky may be a bright star
+GROUND_TAKE_CELLS = 6  # sky cells this close to the ground may become ground
+# A sky cell becomes ground when it lies this far from the ground (0) toward the sky (1), at
+# most: the median of every color, and the high percentile, which any visible sky raises.
+_GROUND_MEDIAN = 0.5
+_GROUND_HIGH = 0.6
 
 
 @dataclass(slots=True)
@@ -73,6 +79,7 @@ class _RefinerScope:
     """Refiners already measured in one scope, so a panel's strips are read once."""
 
     context: JobContext
+    hand_masks: tuple[SourceMask, ...] = ()
     # Keyed by the mask object and the source descriptor; the value keeps the mask alive
     # so its id cannot be reused by another mask while the scope is open.
     refiners: dict[tuple[int, PanelDescriptor], tuple[SourceMask, EdgeRefiner | None]] = field(
@@ -87,15 +94,18 @@ _SCOPE: ContextVar[_RefinerScope | None] = ContextVar("edge_refiner_scope", defa
 
 
 @contextmanager
-def shared_refiners(context: JobContext = DEFAULT_JOB_CONTEXT) -> Iterator[None]:
+def shared_refiners(
+    context: JobContext = DEFAULT_JOB_CONTEXT, hand_masks: Iterable[SourceMask] = ()
+) -> Iterator[None]:
     """Share each panel's refiner between the layer sets opened inside this block.
 
     A Sky + Ground panel opens once for the sky set and once for the ground set with the same
     mask object; inside the block the second ``EdgeRefiner.for_panel`` reuses the first
     result instead of reading the strips again. ``context`` lets the strip reads stop on
-    cancellation when the caller does not pass a context of its own.
+    cancellation when the caller does not pass a context of its own. ``hand_masks`` are the
+    masks the user made: ``cell_corrected_mask`` keeps their sky cells sky.
     """
-    token = _SCOPE.set(_RefinerScope(context))
+    token = _SCOPE.set(_RefinerScope(context, tuple(hand_masks)))
     try:
         yield
     finally:
@@ -296,10 +306,10 @@ def _strip_statistics(source: PanelSource, context: JobContext) -> tuple[float, 
     return variance, float(np.median(values)) if values.size else 0.0
 
 
-def sky_corrected_mask(
+def cell_corrected_mask(
     source: PanelSource, mask: SourceMask, context: JobContext | None = None
 ) -> SourceMask:
-    """``mask`` with the ground cells near the sky that look like sky given back to the sky.
+    """``mask`` with the cells near its boundary that plainly carry the wrong label changed.
 
     The automatic estimate can label a dome of plain sky above a ridge or a bush as ground,
     taller than the pixel refinement's band, and the ground layer then draws that sky with
@@ -308,8 +318,15 @@ def sky_corrected_mask(
     brightness (a twig lowers the first, a lit crown raises the second) and its median color. A cell within
     ``_TOLERANCE`` robust spreads of the sky and nearer to the sky than to the ground goes
     back to the sky when it joins the sky. The test is two-sided, so it holds for ground both
-    darker and brighter than the sky. The correction is per cell and per panel, so every
-    tiling sees the same labels. Inside ``shared_refiners`` a panel is corrected once.
+    darker and brighter than the sky.
+
+    The estimate can also leave a summit or a branch in the sky, higher than the pixel
+    refinement reaches, which cuts it off flat. Sky cells within ``GROUND_TAKE_CELLS`` of the
+    ground that are as dark as the ground nearby then become ground, see ``_ground_like``. Masks
+    the user made (``shared_refiners``) keep their sky cells.
+
+    The correction is per cell and per panel, so every tiling sees the same labels. Inside
+    ``shared_refiners`` a panel is corrected once.
     """
     if SKY not in mask.labels or FOREGROUND not in mask.labels:
         return mask
@@ -334,14 +351,74 @@ def sky_corrected_mask(
     returned = _sky_like(features, candidates, sky_references, ground_references)
     joined, _ = ndimage_label(sky | returned)
     returned &= np.isin(joined, np.unique(joined[sky]))
+    returned |= _star_patches(
+        ground & ~returned,
+        _sky_like(np.delete(features, 1, axis=-1), candidates, sky_references, ground_references),
+    )
+    result = np.where(returned, SKY, grid).astype(np.uint8)
+    if scope is not None and mask in scope.hand_masks:
+        taken = np.zeros(grid.shape, dtype=np.bool_)
+    else:
+        taken = _taken_by_ground(source, mask, result, features, context)
+    result[taken] = FOREGROUND
     corrected = (
-        SourceMask(mask.source_size, np.where(returned, SKY, grid).astype(np.uint8).tobytes())
-        if returned.any()
-        else mask
+        SourceMask(mask.source_size, result.tobytes()) if returned.any() or taken.any() else mask
     )
     if scope is not None:
         scope.corrected[key] = (mask, corrected)
     return corrected
+
+
+def _star_patches(ground: NDArray[np.bool_], dark_like: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Small separate ground patches that only a bright star keeps from the sky.
+
+    ``dark_like`` marks the cells that match the sky without the high percentile, which one
+    bright star raises. A lit crown also raises it, so only patches of a few cells count that
+    share no side with other ground after the return to the sky.
+    """
+    patches, count = ndimage_label(ground)
+    sizes = np.bincount(patches.ravel(), minlength=count + 1)
+    other = np.bincount(patches[ground & ~dark_like], minlength=count + 1)
+    star = (sizes <= _STAR_CELLS) & (other == 0)
+    star[0] = False
+    return np.asarray(star[patches], dtype=np.bool_)
+
+
+def _taken_by_ground(
+    source: PanelSource,
+    mask: SourceMask,
+    grid: NDArray[np.uint8],
+    features: NDArray[np.float64],
+    context: JobContext,
+) -> NDArray[np.bool_]:
+    """Sky cells of ``grid`` that look like the ground they join.
+
+    ``features`` holds the cells measured so far; the missing ones are read here.
+    """
+    sky, ground = grid == SKY, grid == FOREGROUND
+    if not sky.any() or not ground.any():
+        return np.zeros(grid.shape, dtype=np.bool_)
+    to_sky = distance_transform_cdt(~sky, metric="chessboard")
+    to_ground = distance_transform_cdt(~ground, metric="chessboard")
+    candidates = sky & (to_ground <= GROUND_TAKE_CELLS)
+    # Sky beyond the candidates, so a mislabelled summit is not its own sky reference.
+    sky_references = (
+        sky
+        & (to_ground > GROUND_TAKE_CELLS)
+        & (to_ground <= GROUND_TAKE_CELLS + _SKY_REFERENCE_REACH)
+    )
+    ground_references = (
+        ground
+        & (to_sky > _SKY_REFERENCE_GAP)
+        & (to_sky <= _SKY_REFERENCE_GAP + _SKY_REFERENCE_REACH)
+    )
+    missing = (candidates | sky_references | ground_references) & np.isnan(features).all(axis=-1)
+    measured = np.where(
+        missing[..., None], _cell_features(source, mask, missing, context), features
+    )
+    taken = _ground_like(measured, candidates, sky_references, ground_references)
+    joined, _ = ndimage_label(ground | taken)
+    return np.asarray(taken & np.isin(joined, np.unique(joined[ground])), dtype=np.bool_)
 
 
 def _cell_edges(span: int, cells: int) -> NDArray[np.int64]:
@@ -446,6 +523,45 @@ def _sky_like(
         & (to_sky.max(axis=1) <= _TOLERANCE)
         & (np.linalg.norm(to_ground, axis=1) > np.linalg.norm(to_sky, axis=1))
     )
+    result[cells[like, 0], cells[like, 1]] = True
+    return result
+
+
+def _ground_like(
+    features: NDArray[np.float64],
+    candidates: NDArray[np.bool_],
+    sky_references: NDArray[np.bool_],
+    ground_references: NDArray[np.bool_],
+) -> NDArray[np.bool_]:
+    """Candidate cells that are as dark as their nearest ground references.
+
+    Only ground darker than the sky in every color decides: a glow or a bright cloud beside
+    lit ground would otherwise match it. Haze and dark clouds stay sky because they lie near
+    the sky level, and a cell that is only partly ground is left to the pixel refinement.
+    """
+    measured = np.isfinite(features).all(axis=-1)
+    cells = np.argwhere(candidates & measured)
+    result = np.zeros(candidates.shape, dtype=np.bool_)
+    if not len(cells):
+        return result
+    sky = _nearest(features, sky_references & measured, cells)
+    ground = _nearest(features, ground_references & measured, cells)
+    if sky is None or ground is None:
+        return result
+    usable = (np.isfinite(sky).all(axis=-1).sum(axis=1) >= _MIN_REFERENCES) & (
+        np.isfinite(ground).all(axis=-1).sum(axis=1) >= _MIN_REFERENCES
+    )
+    cells, sky, ground = cells[usable], sky[usable], ground[usable]
+    if not len(cells):
+        return result
+    # The high percentile and the color medians; the low one says little about a dark cell.
+    sky_level = np.nanmedian(sky[..., 1:], axis=1)
+    ground_level = np.nanmedian(ground[..., 1:], axis=1)
+    contrast = sky_level - ground_level
+    decided = (contrast > _LEVEL_CONTRAST * np.abs(sky_level)).all(axis=1)
+    offset = features[cells[:, 0], cells[:, 1], 1:] - ground_level
+    share = np.r_[_GROUND_HIGH, np.full(contrast.shape[1] - 1, _GROUND_MEDIAN)]
+    like = decided & (offset < share * contrast).all(axis=1)
     result[cells[like, 0], cells[like, 1]] = True
     return result
 

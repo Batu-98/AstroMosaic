@@ -1,8 +1,9 @@
-"""Ground cells of an automatic mask that are plain sky return to the sky before refinement.
+"""Cells of an automatic mask that plainly carry the wrong label change before refinement.
 
 The automatic estimate can label a dome of sky cells above a ridge or a bush as ground, taller
-than the pixel refinement's band. ``sky_corrected_mask`` compares each ground cell near the
-sky with nearby sky and ground cells and gives back the ones that look like sky.
+than the pixel refinement's band. ``cell_corrected_mask`` compares each ground cell near the
+sky with nearby sky and ground cells and gives back the ones that look like sky. It also
+gives the ground the sky cells that are as dark as the ground they join, such as a summit.
 """
 
 from pathlib import Path
@@ -13,7 +14,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
 from astromosaic.io import open_panel
-from astromosaic.pipeline.edge_refine import shared_refiners, sky_corrected_mask
+from astromosaic.pipeline.edge_refine import cell_corrected_mask, shared_refiners
 
 WIDTH, HEIGHT = 3840, 1280
 COLUMNS, ROWS = bounded_grid((WIDTH, HEIGHT), MASK_EDGE)
@@ -70,7 +71,7 @@ def _write(tmp_path: Path, image: NDArray[np.float32]) -> Path:
 
 def _corrected(path: Path, mask: SourceMask) -> NDArray[np.uint8]:
     with open_panel(path) as raw:
-        return sky_corrected_mask(raw, mask).grid()
+        return cell_corrected_mask(raw, mask).grid()
 
 
 def test_a_false_ground_dome_over_dark_ground_returns_to_the_sky(tmp_path: Path) -> None:
@@ -108,12 +109,103 @@ def test_thin_branches_in_the_dome_stay_ground(tmp_path: Path) -> None:
     assert np.all(grid[twig_cells & dome] == FOREGROUND)
 
 
+def test_a_bright_star_leaves_no_ground_patch_in_the_returned_sky(tmp_path: Path) -> None:
+    truth = _truth()
+    share = _cells(truth)
+    mask, dome = _mask_with_dome(share)
+    image = _image(truth, 30.0)
+    row = int(np.flatnonzero(dome[:, 160])[1])  # inside the dome, away from the real ground
+    top, left = row * CELL, 160 * CELL
+    image[top + 3 : top + 7, left + 3 : left + 7] = 5000.0
+    grid = _corrected(_write(tmp_path, image), mask)
+    assert np.all(grid[dome] == SKY)
+    assert np.all(grid[share >= 0.1] == FOREGROUND)
+
+
+def test_a_star_patch_that_meets_the_ground_at_a_corner_returns(tmp_path: Path) -> None:
+    truth = _truth()
+    share = _cells(truth)
+    ground = share > 0.0
+    top = int(np.argmax(ground[:, 160]))
+    patch = np.zeros_like(ground)
+    patch[top - 3 : top - 1, 159:161] = True
+    patch[top - 1, 161] = True  # meets the patch above and the ground only at corners
+    ground[top, 161] = False
+    ground[top, 162] = True
+    mask = SourceMask(
+        (WIDTH, HEIGHT), np.where(ground | patch, FOREGROUND, SKY).astype(np.uint8).tobytes()
+    )
+    image = _image(truth, 30.0)
+    for row, column in np.argwhere(patch):
+        y, x = row * CELL + 3, column * CELL + 3
+        image[y : y + 4, x : x + 4] = 5000.0
+    grid = _corrected(_write(tmp_path, image), mask)
+    assert np.all(grid[patch & (share == 0.0)] == SKY)
+
+
+SUMMIT_CELLS = 5
+
+
+def _with_summit(truth: NDArray[np.bool_]) -> tuple[NDArray[np.bool_], SourceMask]:
+    """A summit above the ridge, and a mask that labels all of it sky."""
+    labels = np.where(_cells(truth) > 0.0, FOREGROUND, SKY).astype(np.uint8)
+    x = np.arange(WIDTH)
+    ridge = np.argmax(truth, axis=0)
+    height = SUMMIT_CELLS * CELL * np.clip(1 - np.abs(x - 1600) / 120.0, 0, None)
+    summit = np.arange(HEIGHT)[:, None] >= (ridge - height)[None, :]
+    return summit, SourceMask((WIDTH, HEIGHT), labels.tobytes())
+
+
+def test_a_summit_labelled_sky_becomes_ground(tmp_path: Path) -> None:
+    summit, mask = _with_summit(_truth())
+    share = _cells(summit)
+    grid = _corrected(_write(tmp_path, _image(summit, 30.0)), mask)
+    assert (mask.grid()[share >= 0.99] == SKY).sum() > 20  # the mask misses the summit
+    assert np.all(grid[share >= 0.99] == FOREGROUND)
+    assert np.all(grid[(share == 0.0) & (mask.grid() == SKY)] == SKY)
+
+
+def test_sky_the_user_painted_stays_sky(tmp_path: Path) -> None:
+    summit, mask = _with_summit(_truth())
+    path = _write(tmp_path, _image(summit, 30.0))
+    with shared_refiners(hand_masks=[mask]):
+        grid = _corrected(path, mask)
+    assert np.all(grid[mask.grid() == SKY] == SKY)
+
+
+def test_a_dark_cloud_on_the_ridge_stays_sky(tmp_path: Path) -> None:
+    truth = _truth()
+    cloud, mask = _with_summit(truth)
+    image = _image(truth, 30.0)
+    image[cloud & ~truth] *= 0.75  # a quarter darker than the sky, still far from the ground
+    grid = _corrected(_write(tmp_path, image), mask)
+    assert np.all(grid[mask.grid() == SKY] == SKY)
+
+
+def test_a_bright_cloud_beside_bright_ground_stays_sky(tmp_path: Path) -> None:
+    truth = _truth()
+    cloud, mask = _with_summit(truth)
+    image = _image(truth, 180.0)
+    image[cloud & ~truth] = 170.0
+    grid = _corrected(_write(tmp_path, image), mask)
+    assert np.all(grid[mask.grid() == SKY] == SKY)
+
+
+def test_a_dark_patch_that_does_not_touch_the_ground_stays_sky(tmp_path: Path) -> None:
+    truth = _truth()
+    _, mask = _with_summit(truth)
+    image = _image(truth, 30.0)
+    image[RIDGE - 110 : RIDGE - 80, 1600:1640] = 30.0
+    grid = _corrected(_write(tmp_path, image), mask)
+    assert np.all(grid[mask.grid() == SKY] == SKY)
+
+
 def test_a_mask_without_both_labels_comes_back_unchanged(tmp_path: Path) -> None:
     truth = _truth()
     labels = np.full((ROWS, COLUMNS), SKY, dtype=np.uint8)
     mask = SourceMask((WIDTH, HEIGHT), labels.tobytes())
     with open_panel(_write(tmp_path, _image(truth, 30.0))) as raw:
-        assert sky_corrected_mask(raw, mask) is mask
+        assert cell_corrected_mask(raw, mask) is mask
 
 
 def test_the_shared_scope_corrects_a_mask_once(tmp_path: Path) -> None:
@@ -122,7 +214,7 @@ def test_the_shared_scope_corrects_a_mask_once(tmp_path: Path) -> None:
     path = _write(tmp_path, _image(truth, 30.0))
     with shared_refiners():
         with open_panel(path) as raw:
-            first = sky_corrected_mask(raw, mask)
+            first = cell_corrected_mask(raw, mask)
         with open_panel(path) as raw:
-            second = sky_corrected_mask(raw, mask)
+            second = cell_corrected_mask(raw, mask)
     assert second is first

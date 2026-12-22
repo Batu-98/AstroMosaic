@@ -17,6 +17,7 @@ from composition_scene import SIZE, scene_project, srgb_icc  # noqa: E402
 import astromosaic.pipeline.edge_refine as edge_refine  # noqa: E402
 import astromosaic.storage.project as project_module  # noqa: E402
 from astromosaic.core.job import JobContext, MosaicCancelled  # noqa: E402
+from astromosaic.core.masks import MaskState  # noqa: E402
 from astromosaic.io import PanelSource  # noqa: E402
 from astromosaic.io.decode_cache import CACHE_ENV, DecodeCache  # noqa: E402
 from astromosaic.pipeline.mosaic import _write_raster as write_raster  # noqa: E402
@@ -43,6 +44,25 @@ def test_both_layer_sets_measure_each_panel_edge_once(
     with _layer_sets(project, JobContext()) as (sky, ground_set, _):
         assert len(sky.panels) == len(ground_set.panels) == 3
     assert len(measured) == 3  # three Sky + Ground panels, not once per layer set
+
+
+@pytest.mark.parametrize(("state", "corrected"), [("auto", 3), ("review", 3), (None, 0)])
+def test_only_automatic_masks_give_sky_cells_to_the_ground(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: MaskState | None, corrected: int
+) -> None:
+    calls: list[object] = []
+    original = edge_refine._taken_by_ground
+
+    def counting(*args: Any) -> Any:
+        calls.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(edge_refine, "_taken_by_ground", counting)
+    project = scene_project(tmp_path)
+    panels = tuple(replace(panel, mask_state=state) for panel in project.panels)
+    with _layer_sets(replace(project, panels=panels), JobContext()):
+        pass
+    assert len(calls) == corrected
 
 
 def test_gap_band_is_capped_at_a_quarter_of_the_frame_height(
