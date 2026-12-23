@@ -1,6 +1,6 @@
 # Camera RAW Import Implementation Plan
 
-> **For agentic workers:** Executed with the project's lead and coder workflow ([CLAUDE.md](../../../CLAUDE.md)): the lead writes the tasks marked *(lead)*, agy codes the tasks marked *(agy)* from briefs built on them through the `agy-team` skill, and the lead reviews every diff. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** Executed with the project's lead and coder workflow ([CLAUDE.md](../../../CLAUDE.md)): the lead writes the tasks marked *(lead)*, agy codes the tasks marked *(agy)* from briefs built on them through the `agy-team` skill, and the lead reviews every diff. agy Neon High also reviews the lead's own tasks before each commit (owner, 2026-12-23): `review.py <changed paths> --brief <task brief>`; the lead confirms each finding before acting on it. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A project uses NEF, ARW and other camera RAW files directly as panels, with values below black kept.
 

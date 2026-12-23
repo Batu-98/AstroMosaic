@@ -15,6 +15,7 @@ dependencies = [
     "imagecodecs (>=2026.11.11,<2027.0.0)",
     "tifffile>=2026.11.12,<2027",
     "opencv-python-headless (>=4.12,<5)",
+    "rawpy (>=0.28,<0.29)",
 ]
 
 [project.optional-dependencies]
