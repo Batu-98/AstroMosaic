@@ -11,9 +11,11 @@ from pathlib import Path
 from PyInstaller.archive.readers import CArchiveReader
 
 SUPPLEMENTS = Path(__file__).with_name("notices")
-MICROSOFT_RUNTIME = ("vcruntime140", "msvcp140", "concrt140", "vccorlib140")
+MICROSOFT_RUNTIME = ("vcruntime140", "msvcp140", "concrt140", "vccorlib140", "vcomp140")
 MICROSOFT_TERMS = "https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files"
 MICROSOFT_REDIST = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
+# The LibRaw source commit built into each supported rawpy wheel.
+LIBRAW_SOURCES = {"0.28.0": ("0.22.2", "b93f6e45c194f5df9b02a43b1af9a54b4f41f33f")}
 
 
 def package_name(name: str) -> str:
@@ -109,6 +111,29 @@ def lgpl_section(included: list[Distribution]) -> list[str]:
     ]
 
 
+def libraw_section(included: list[Distribution]) -> list[str]:
+    """Name LibRaw and the libraries inside its DLL, with the matching source."""
+    version = next((dist.version for dist in included if package_name(dist.name) == "rawpy"), None)
+    if version is None:
+        return []
+    if version not in LIBRAW_SOURCES:
+        raise ValueError(f"Add the LibRaw source and notices of rawpy {version} first.")
+    libraw, commit = LIBRAW_SOURCES[version]
+    return [
+        "## LibRaw (camera RAW files)",
+        "",
+        f"LibRaw {libraw} is used under LGPL-2.1 as the unmodified dynamic library",
+        f"`_internal/rawpy/raw_r.dll` from the rawpy {version} wheel. You may replace it with a",
+        "compatible build. The DLL also contains zlib, libjpeg-turbo, JasPer and Little CMS;",
+        "their license texts are in `ThirdParty/rawpy/upstream`. This software is based in part",
+        "on the work of the Independent JPEG Group. Corresponding source:",
+        "",
+        f"- [LibRaw {libraw}](https://github.com/LibRaw/LibRaw/tree/{commit})",
+        f"- [rawpy v{version} with its build scripts](https://github.com/letmaik/rawpy/tree/v{version})",
+        "",
+    ]
+
+
 def external_tools_section() -> list[str]:
     """Name the optional tools AstroMosaic starts but does not contain."""
     return [
@@ -189,6 +214,7 @@ def write_notices(bundle: Path) -> None:
                 "",
                 *runtime_section(native_paths),
                 *lgpl_section(included),
+                *libraw_section(included),
                 *catalog_section(bundle),
                 *external_tools_section(),
             ]

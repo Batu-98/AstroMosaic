@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -15,9 +16,15 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from numpy.typing import NDArray
 
+from astromosaic.astrometry.solve import SolverAttempt, SolveResult, write_solution
 from astromosaic.core import Region
 from astromosaic.geometry import tan_output_wcs
 from astromosaic.io import open_panel
+from astromosaic.io.decode_cache import CACHE_ENV
+from astromosaic.pipeline.mosaic import RenderSpec
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from raw_dng import write_dng  # noqa: E402
 
 SIZE = (64, 48)
 CENTER = (359.999, 20.0)
@@ -207,6 +214,63 @@ def check_bands(
     assert result["band"] == "O III" and fits.getheader(output)["FILTER"] == "O III"
 
 
+def check_raw(cli: Path, cwd: Path) -> None:
+    """The packaged LibRaw develops a RAW file to the same colors as the source checkout."""
+    source = cwd / "camera panel.dng"
+    rows, columns = np.indices((64, 96))
+    write_dng(source, (900 + 8 * columns + 12 * rows).astype(np.uint16))
+    size = (96, 64)
+    whole = Region(0, 0, *size)
+    # Each runtime has its own cache, so the package cannot reuse a file developed here.
+    os.environ[CACHE_ENV] = str(cwd / "source cache")
+    sidecar = cwd / "camera panel.wcs"
+    with open_panel(source) as panel:
+        expected = panel.read_tile(whole).pixels
+        grid = RenderSpec(CENTER, size, SCALE).output_geometry()
+        attempt = SolverAttempt("gaia-dr3", "solved", "package check")
+        write_solution(sidecar, panel, SolveResult(grid, "gaia-dr3", (attempt,)))
+
+    os.environ[CACHE_ENV] = str(cwd / "package cache")
+    report = run_cli(cli, cwd, "inspect", str(source))
+    assert report["camera_raw"] is True and report["channel_layout"] == "rgb"
+    manifest, warm = cwd / "RAW.astromosaic", cwd / "RAW warm.astromosaic"
+    run_cli(
+        cli,
+        cwd,
+        "project",
+        "create",
+        str(source),
+        "-o",
+        str(manifest),
+        "--wcs",
+        f"1={sidecar}",
+        "--assume-surface-brightness",
+        "--center",
+        *map(str, CENTER),
+        "--size",
+        *map(str, size),
+        "--scale",
+        str(SCALE),
+        "--json",
+    )
+    choice = ("--raw-white-balance", "as-shot:1")
+    run_cli(cli, cwd, "project", "set-photo", str(manifest), "-o", str(warm), *choice, "--json")
+    saved = json.loads(warm.read_text(encoding="utf-8"))
+    assert saved["version"] == 22
+    assert saved["photo"]["raw_white_balance"]["panel"] == source.name
+
+    pixels = []
+    for project in (manifest, warm):
+        output = project.with_suffix(".tif")
+        run_cli(cli, cwd, "project", "export", str(project), "-o", str(output), "--json")
+        with open_panel(output) as result:
+            pixels.append(result.read_tile(whole).pixels)
+    assert list((cwd / "package cache").glob("raw-*")), "The package developed no RAW file."
+    inner = (slice(4, -4), slice(4, -4))
+    np.testing.assert_allclose(pixels[0][inner], expected[inner], rtol=1e-3)
+    assert np.abs(pixels[1][inner] - pixels[0][inner]).max() > 0.01 * expected[inner].max()
+
+
 def check_bundle(bundle: Path) -> None:
     with TemporaryDirectory(prefix="AstroMosaic package check ") as scratch:
         cwd = Path(scratch)
@@ -215,6 +279,7 @@ def check_bundle(bundle: Path) -> None:
         cli = runtime / "astromosaic-cli.exe"
         assert not list(runtime.rglob("Qt6Core.dll")), "The headless bundle contains Qt."
         assert run_cli(cli, cwd, "smoke", "--spawn")["spawned"] is True
+        check_raw(cli, cwd)
         width, height = SIZE
         target = tan_output_wcs(CENTER, SIZE, SCALE, 0.0, Region(0, 0, width, height))
         header = target.to_header()
@@ -261,7 +326,8 @@ def check_bundle(bundle: Path) -> None:
                 report = run_cli(cli, cwd, "solve", str(xisf))
                 assert report["stage"] == "existing-wcs"
         print(
-            "Passed frozen worker spawning, FITS/TIFF/XISF exports, ZEA, and saved band selection."
+            "Passed frozen worker spawning, camera RAW import, FITS/TIFF/XISF exports, ZEA, "
+            "and saved band selection."
         )
 
 

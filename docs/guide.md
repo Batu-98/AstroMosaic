@@ -7,6 +7,7 @@ AstroMosaic assembles calibrated, integrated, linear astrophotography panels int
 ## Features
 
 - Import and export monochrome FITS, as well as mono and RGB linear TIFF and uncompressed XISF. Sky exports store float32 samples, world coordinate system (WCS) metadata, and coverage in one file. [FITS and TIFF workflow](adr/0006-dual-fits-and-tiff-workflow.md) · [XISF interchange](phase-5a.md)
+- Import camera RAW files (NEF, ARW, CR2, CR3, DNG, RAF, ORF, RW2, PEF) as linear RGB panels. [Camera RAW panels](#camera-raw-panels)
 - Reuse validated WCS or plate solve offline with local ASTAP or Gaia catalogs. Refine relative alignment and brightness for mono panels.
 - Build sky mosaics on a TAN or ZEA grid and preview or export individual filter bands on the same grid.
 - Build nightscape mosaics in **Sky + Ground** mode: automatic sky masks, star links for the sky, ground links for the foreground, and one composition with a sky and a ground layer. [Sky and ground layers](core_base_update.md#sg--sky-and-ground-layers-s1s5)
@@ -36,6 +37,16 @@ poetry run python -m astromosaic.ui
 4. **Export**, then **Export** in the dialog after choosing the format and path.
 
 The panel table's **Status** column names each panel's next step. Use **Edit Sky Mask** from the panel's context menu when a horizon needs correction. Camera TIFFs without a brightness unit tag need a photo profile first (**Mosaic Settings → Photo**, or `project set-photo --photo-profile linear-srgb`).
+
+#### Camera RAW panels
+
+Add camera RAW files as they come from the camera; there is no need to convert them to TIFF first. **Add Panels**, drag and drop and `project create` accept `.nef`, `.arw`, `.cr2`, `.cr3`, `.dng`, `.raf`, `.orf`, `.rw2` and `.pef`, also mixed with TIFF panels. The files stay unchanged and the project refers to them directly. [Design](superpowers/specs/2026-12-23-raw-import-design.md) · [ADR-0045](adr/0045-camera-raw-import.md)
+
+- **Development.** The first preview or Align develops each file once into linear color without sharpening, noise reduction or automatic brightening. Later steps read the stored result.
+- **Tested cameras.** Results were checked with the Nikon D5300 and the Sony A7R. Other models show *not tested* in the panel details; compare the colors of the first mosaic with a developed photo. Monochrome, four-color and already demosaiced files are refused with the reason.
+- **Color.** RAW panels are linear and need no photo profile. Their profile field shows *Camera RAW (linear)*, and the project profile applies only to the other panels.
+- **White balance.** RAW panels use the camera's daylight white balance. **Mosaic Settings → Photo → RAW white balance** can use the as-shot values of one panel for all RAW panels of the same camera model instead. In the CLI, use `project set-photo <project> -o <copy> --raw-white-balance as-shot:2`, or `daylight` to go back. The alignment stays valid after a change; RC Astro results of RAW panels have to be made again. Projects with an as-shot choice need AstroMosaic 0.5 or later (manifest version 22).
+- **Disk space.** The developed panels are in the per-user decode cache: about 0.25 GB per 24-megapixel file and 0.37 GB per 36-megapixel file, preview levels included. The cache holds up to 20 GiB and removes the least recently used entries. Set the environment variable `ASTROMOSAIC_DECODE_CACHE_GIB` to change the limit. Deleting the cache is safe; the files are developed again.
 
 #### Control points and lens groups
 
@@ -79,7 +90,7 @@ Desktop export opens one dialog with the effective grid, dimensions, format, alp
 
 The desktop opens on **Panels** and restores its last window bounds and Command Panel arrangement. The first launch opens maximized. Choose **View → Reset Workspace** for the default layout. Use the left menu or its Up and Down keys to switch between **Panels** and **Preview**. Tab from the menu returns to the last available control in the selected view. Select **View → Preview Focus Mode** or press **Ctrl+Shift+F** from Preview to hide the Command Panel. Exit the mode from the same menu, the shortcut, or **Exit Focus Mode**.
 
-An empty workspace offers **Open Project** and **Add Panels**. Open a recent project from the Panels list or **File → Recent Projects**. The File menu also lets you remove unavailable entries or clear the list. Drop one `.astromosaic` project to open it or drop a group of FITS, TIFF or XISF panels to add them as one undoable edit.
+An empty workspace offers **Open Project** and **Add Panels**. Open a recent project from the Panels list or **File → Recent Projects**. The File menu also lets you remove unavailable entries or clear the list. Drop one `.astromosaic` project to open it or drop a group of FITS, TIFF, XISF or camera RAW panels to add them as one undoable edit.
 
 The status area follows the current job in either view. Use **Expand Command Panel** to read the transcript or enter a command. Collapse it to recover workspace height. **Tools → Command Panel** shows or hides the panel controls. **Cancel Job** is available in the shared status area during work, including when the transcript is hidden.
 
@@ -99,7 +110,7 @@ The **Command Panel** opens at startup and records summaries of desktop operatio
 
 Use **Edit → Undo** with **Ctrl+Z** and **Redo** with **Ctrl+Y** or **Ctrl+Shift+Z**. The Sky Mask and Control Points editors use the same shortcuts for their drafts. Applying a draft creates one project edit. Save keeps the history for the open session. New, Open and Close clear it. Each history keeps up to 100 steps or 8 MiB of project or draft values and drops the oldest steps first. [Desktop edit history](phase-9.md)
 
-Build a visual sky preview from RGB UInt16 TIFFs with supported profiles to enable **Export Photo Mosaic**. Use the **Photo** tab in **Mosaic Settings** for profile, exposure and brightness choices, and **Panel Settings → Photo** for per-panel profile or EV overrides. A photo preview opens in **Preserve Tone**, or in **Use Preview Tone** when the unstretched image would look nearly black, as linear data tagged sRGB does; your own choice then holds until you open another project. For such linear exports, assign **linear sRGB** in the Photo tab for correct tone. Choose **Preserve Tone** or **Use Preview Tone** to write a tagged 16-bit TIFF at the full preview grid resolution. [Photo workflow and CLI](phase-8.md#8c-photo-color-and-exposure-workflow)
+Build a visual sky preview from camera RAW files or RGB UInt16 TIFFs with supported profiles to enable **Export Photo Mosaic**. Use the **Photo** tab in **Mosaic Settings** for profile, exposure and brightness choices, and **Panel Settings → Photo** for per-panel profile or EV overrides. A photo preview opens in **Preserve Tone**, or in **Use Preview Tone** when the unstretched image would look nearly black, as linear data tagged sRGB does; your own choice then holds until you open another project. For such linear exports, assign **linear sRGB** in the Photo tab for correct tone. Choose **Preserve Tone** or **Use Preview Tone** to write a tagged 16-bit TIFF at the full preview grid resolution. [Photo workflow and CLI](phase-8.md#8c-photo-color-and-exposure-workflow)
 
 With **Live Sky Preview** enabled, an opened sky preview refreshes as its inputs change. Zoom for **1:1** detail and use **Edit Crop** to adjust the automatic bounds on the full grid. **Apply Crop** saves the selected pixel rectangle in the project grid for the next export. [Framing locks and crop controls](phase-3c.md#adaptive-framing-and-interactive-crop)
 
