@@ -3760,3 +3760,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Noted:** BXT at 0.25 changes little on `pano16`: star peaks rise by about 1 to 3% (median) against *Correct only*, with the same background noise.
 - **Not checked:** the Enhance tab by hand in the package, a clean machine, CI on `ac332c3` (still running at the time of this entry). The workstation reported one monitor, so the desktop opened on the primary one.
 - **Next:** Owner check of 0.4.1b1; design and build R5b multiband blending.
+
+### 2026-12-23 - R5b multiband spike: no gain over Feather
+
+- **Done:** A throwaway comparison on the sky layer, approved by the owner; no application code changed. Feather (current) against A (coarse tones blended in bands over the whole mosaic, fine detail from one panel) and D (the same coarse blend, fine detail averaged as now). Scripts, numbers and images are in `output/r5b-spike` (not versioned). D was added after the first `pano16` result.
+- **Noise:** A raises it in the overlaps by 1.26-1.35 times on `pano16` and 1.39-1.72 times on `panaroma1`. D matches Feather.
+- **Stars:** With A, peaks are 3-31% higher and sizes change by -5 to +1%. No doubled stars were seen with Feather in the crops viewed.
+- **Seams:** The step at Feather's seams and frame edges is close to that of shifted control lines (`panaroma1` P95 7.0% against 7.0%, and 8.8% against 8.3%), so this measure cannot rank the methods. A and D are not lower on the seams in either set.
+- **Finding:** At extreme contrast `panaroma1` shows a dark pattern along the panel borders with every method, also without blending, and Feather shows it least. The likely cause is vignetting or gradient left by the tonal solve (R5a); this is not isolated. See [Q-075](questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern).
+- **Checked:** A window built from four tiles equals the single-tile one exactly, so A would fit the tiled export.
+- **Next:** Owner decision in Q-075.
