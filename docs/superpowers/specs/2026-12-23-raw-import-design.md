@@ -1,6 +1,6 @@
 # Camera RAW import
 
-Deferred item of stage [R1](../../core_base_update.md#r1--fast-render-core), tracked in [Q-009](../../../questions_open_topics.md#q-009---dual-fits-and-tiff-workflows-and-camera-raw-import). The owner chose the approach on 2026-12-23. Status: waiting for the owner's approval of this document.
+Deferred item of stage [R1](../../core_base_update.md#r1--fast-render-core), tracked in [Q-009](../../../questions_open_topics.md#q-009---dual-fits-and-tiff-workflows-and-camera-raw-import). The owner chose the approach on 2026-12-23. Status: approved by the owner on 2026-12-23. [Implementation plan](../plans/2026-12-23-raw-import.md).
 
 ## 1. Intent
 
