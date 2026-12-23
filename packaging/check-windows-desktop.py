@@ -46,6 +46,7 @@ from astromosaic.display import normalize_tile
 from astromosaic.geometry import read_panel_geometry, tan_output_wcs
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import open_panel
+from astromosaic.io.decode_cache import CACHE_ENV
 from astromosaic.pipeline.alignment import AlignResult
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import (
@@ -68,6 +69,7 @@ GPU_MOSAIC: dict[str, object] = {}
 SIMPLE_MANIFEST = "Simple.astromosaic"
 SKY_GROUND_MANIFEST = "Sky ground.astromosaic"
 SLOW_MANIFEST = "Cancel.astromosaic"
+RAW_TIMEOUT_MS = 900_000
 
 
 # Fixtures -----------------------------------------------------------------------------
@@ -870,11 +872,49 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
 # Runners ------------------------------------------------------------------------------
 
 
+def check_raw_project(window: ProjectWindow, project: Path, output: Path) -> dict[str, object]:
+    """Preview an aligned project of camera RAW files and export its photo with preserved tone."""
+    cache = Path.cwd() / "raw cache"  # empty, so that this runtime develops the files itself
+    with patch.dict(os.environ, {CACHE_ENV: str(cache)}):
+        report = _raw_project_report(window, project, output)
+    developed = len(list(cache.glob("raw-*/entry.json")))
+    assert developed, "This runtime developed no camera RAW file."
+    return report
+
+
+def _raw_project_report(window: ProjectWindow, project: Path, output: Path) -> dict[str, object]:
+    _, open_action, _, _ = window._file_actions
+    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(project), "")):
+        open_action.trigger()
+    idle(window, RAW_TIMEOUT_MS)
+    window.panels.selectRow(0)
+    label = window.panel_inspector.color_info.text()
+    assert label.startswith("Camera RAW (linear)") and "White balance: Daylight" in label, label
+    window.preview_button.click()
+    idle(window, RAW_TIMEOUT_MS)
+    frame = window.viewport.frame
+    assert frame is not None and frame.photo_levels is not None, window.status.text()
+    window.viewport.tone_box.setCurrentIndex(1)
+    with export_dialog(output):
+        window.start_button.click()
+        wait_for(window, lambda: window.job is None, RAW_TIMEOUT_MS)
+    assert window.status.text().startswith(f"Saved {output.name}"), window.status.text()
+    with tifffile.TiffFile(output) as tiff:
+        page = tiff.pages[0]
+        assert page.dtype == np.uint16 and page.shape[-1] == 4, (page.dtype, page.shape)
+    return {"panels": len(window.project.panels), "color": label, "output": str(output)}
+
+
 def _refuse_modal(*args: object, **kwargs: object) -> object:
     raise AssertionError(f"Unexpected modal dialog: {args[1:3] if len(args) > 2 else args}")
 
 
-def run_checks(backend: str, solve_fixtures: Path | None, directory: Path) -> dict[str, object]:
+def run_checks(
+    backend: str,
+    solve_fixtures: Path | None,
+    directory: Path,
+    raw: tuple[Path, Path] | None = None,
+) -> dict[str, object]:
     """Drive one desktop window through every check and return the report."""
     app = QApplication.instance() or QApplication([sys.argv[0]])
     assert isinstance(app, QApplication)
@@ -907,6 +947,7 @@ def run_checks(backend: str, solve_fixtures: Path | None, directory: Path) -> di
                 if solve_fixtures is not None
                 else None
             )
+            raw_project = check_raw_project(window, *raw) if raw is not None else None
             return {
                 "backend": backend,
                 "platform": platform,
@@ -920,6 +961,7 @@ def run_checks(backend: str, solve_fixtures: Path | None, directory: Path) -> di
                 "sky_ground": sky_ground,
                 "command_panel": commands,
                 "plate_solve": plate_solve,
+                "raw_project": raw_project,
                 "gpu_mosaic": GPU_MOSAIC or None,
             }
         finally:
@@ -958,16 +1000,18 @@ def verify_report(report: dict[str, Any], backend: str, solve_fixtures: Path | N
         assert report["plate_solve"]["fallback"] == "gaia-dr3"
 
 
-def frozen_check(backend: str, solve_fixtures: Path | None) -> None:
+def frozen_check(backend: str, solve_fixtures: Path | None, raw: tuple[Path, Path] | None) -> None:
     runtime = Path(sys.executable).parent / "_internal"
     assert Path(sys._MEIPASS).resolve() == runtime.resolve()  # type: ignore[attr-defined]
     app = QApplication([sys.argv[0]])
     platform = "offscreen" if backend == "CPU" else "windows"
     assert app.platformName() == platform, app.platformName()
-    print(json.dumps(run_checks(backend, solve_fixtures, Path.cwd())))
+    print(json.dumps(run_checks(backend, solve_fixtures, Path.cwd(), raw)))
 
 
-def in_process_check(backend: str, solve_fixtures: Path | None) -> None:
+def in_process_check(
+    backend: str, solve_fixtures: Path | None, raw: tuple[Path, Path] | None
+) -> None:
     """Run the checks from a source checkout, for example on a development machine or CI."""
     if backend == "CPU":
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -976,14 +1020,20 @@ def in_process_check(backend: str, solve_fixtures: Path | None) -> None:
         previous = Path.cwd()
         os.chdir(directory)
         try:
-            report = run_checks(backend, solve_fixtures, directory)
+            report = run_checks(backend, solve_fixtures, directory, raw)
         finally:
             os.chdir(previous)
     verify_report(report, backend, solve_fixtures)
     print(json.dumps(report))
 
 
-def check_bundle(bundle: Path, probe: Path, backend: str, solve_fixtures: Path | None) -> None:
+def check_bundle(
+    bundle: Path,
+    probe: Path,
+    backend: str,
+    solve_fixtures: Path | None,
+    raw: tuple[Path, Path] | None,
+) -> None:
     env = {
         key: value
         for key, value in os.environ.items()
@@ -1002,6 +1052,8 @@ def check_bundle(bundle: Path, probe: Path, backend: str, solve_fixtures: Path |
         command = [str(check), "--backend", backend]
         if solve_fixtures is not None:
             command.extend(("--solve-fixtures", str(solve_fixtures.resolve())))
+        if raw is not None:
+            command.extend(("--raw-project", *map(str, raw)))
         result = subprocess.run(
             command,
             cwd=working,
@@ -1011,7 +1063,7 @@ def check_bundle(bundle: Path, probe: Path, backend: str, solve_fixtures: Path |
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=300 if solve_fixtures is not None else 240,
+            timeout=(300 if solve_fixtures is not None else 240) + (3600 if raw is not None else 0),
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if result.returncode:
@@ -1027,6 +1079,13 @@ if __name__ == "__main__":
     frozen = getattr(sys, "frozen", False)
     parser.add_argument("--backend", choices=("CPU", "OpenGL"), default="CPU")
     parser.add_argument("--solve-fixtures", type=Path, help="Local Phase 2 fixture directory.")
+    parser.add_argument(
+        "--raw-project",
+        type=Path,
+        nargs=2,
+        metavar=("PROJECT", "TIFF"),
+        help="Also export this aligned project of camera RAW files to a new photo TIFF.",
+    )
     if not frozen:
         parser.add_argument(
             "--in-process",
@@ -1036,11 +1095,17 @@ if __name__ == "__main__":
         parser.add_argument("bundle", type=Path, nargs="?")
         parser.add_argument("probe", type=Path, nargs="?")
     args = parser.parse_args()
+    raw_files = tuple(path.resolve() for path in args.raw_project) if args.raw_project else None
+    if raw_files is not None:
+        if not raw_files[0].is_file():
+            parser.error(f"The project does not exist: {raw_files[0]}")
+        if raw_files[1].exists():
+            parser.error(f"The TIFF already exists: {raw_files[1]}")
     if frozen:
-        frozen_check(args.backend, args.solve_fixtures)
+        frozen_check(args.backend, args.solve_fixtures, raw_files)
     elif args.in_process:
-        in_process_check(args.backend, args.solve_fixtures)
+        in_process_check(args.backend, args.solve_fixtures, raw_files)
     else:
         if args.bundle is None or args.probe is None:
             parser.error("Give the desktop bundle and the check executable, or --in-process.")
-        check_bundle(args.bundle, args.probe, args.backend, args.solve_fixtures)
+        check_bundle(args.bundle, args.probe, args.backend, args.solve_fixtures, raw_files)
