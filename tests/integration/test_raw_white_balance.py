@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,7 @@ import tifffile
 from composition_scene import scene_project
 from raw_dng import write_dng
 
+from astromosaic.cli import main as cli_main
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT as JOB
 from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.io import raw as raw_io
@@ -192,3 +194,254 @@ def test_white_balance_survives_removing_its_panel(tmp_path: Path) -> None:
     path = tmp_path / "kept.astromosaic"
     save_project(path, kept)
     assert load_project(path).photo_settings.raw_white_balance == balance
+
+
+def _make_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    pytest.importorskip("PySide6")
+    import os
+
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    app.setQuitOnLastWindowClosed(False)
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    window = ProjectWindow(use_gpu=False, preferences=settings)
+    secondary = next((screen for screen in app.screens() if screen != app.primaryScreen()), None)
+    window.show_workspace(secondary)
+
+    def idle() -> None:
+        deadline = monotonic() + 15
+        while window.job is not None or window._inspection_job is not None:
+            app.processEvents()
+            assert monotonic() < deadline, window.status.text()
+            sleep(0.005)
+
+    return app, window, idle
+
+
+def _mixed_project(tmp_path: Path) -> tuple[MosaicProject, Path, Path, Path]:
+    first = _raw(tmp_path / "first.dng", as_shot=(1.9, 1.0, 1.5))
+    tiff = tmp_path / "middle.tif"
+    tifffile.imwrite(tiff, np.full((32, 32, 3), 100, np.uint16))
+    second = _raw(tmp_path / "second.dng", as_shot=(2.2, 1.0, 1.3))
+    project = MosaicProject(
+        tuple(ProjectPanel(FileReference.capture(path)) for path in (first, tiff, second))
+    )
+    return project, first, tiff, second
+
+
+def test_cli_white_balance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    project, _first, _tiff, second = _mixed_project(tmp_path)
+    source = tmp_path / "source.astromosaic"
+    save_project(source, project)
+    expected = raw_io.as_shot_white_balance(second)
+
+    chosen = tmp_path / "chosen.astromosaic"
+    assert (
+        cli_main(
+            [
+                "project",
+                "set-photo",
+                str(source),
+                "-o",
+                str(chosen),
+                "--raw-white-balance",
+                "as-shot:3",
+            ]
+        )
+        == 0
+    )
+    assert load_project(chosen).photo_settings.raw_white_balance == expected
+
+    kept = tmp_path / "kept.astromosaic"
+    assert cli_main(["project", "set-photo", str(chosen), "-o", str(kept)]) == 0
+    assert load_project(kept).photo_settings.raw_white_balance == expected
+
+    cleared = tmp_path / "cleared.astromosaic"
+    assert (
+        cli_main(
+            [
+                "project",
+                "set-photo",
+                str(kept),
+                "-o",
+                str(cleared),
+                "--raw-white-balance",
+                "daylight",
+            ]
+        )
+        == 0
+    )
+    assert load_project(cleared).photo_settings.raw_white_balance is None
+    assert json.loads(cleared.read_text("utf-8"))["version"] < 22
+
+    capsys.readouterr()
+    for bad in ("as-shot:9", "as-shot:0", "as-shot:x", "warm", "as-shot:2"):
+        out = tmp_path / f"bad-{bad.replace(':', '-')}.astromosaic"
+        assert (
+            cli_main(
+                ["project", "set-photo", str(source), "-o", str(out), "--raw-white-balance", bad]
+            )
+            != 0
+        )
+        captured = capsys.readouterr()
+        assert (captured.err or captured.out).strip()
+        assert not out.exists()
+
+
+def test_desktop_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PySide6")
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    _app, window, idle = _make_window(tmp_path, monkeypatch)
+    try:
+        tiff = tmp_path / "only.tif"
+        tifffile.imwrite(tiff, np.full((32, 32, 3), 100, np.uint16))
+        tiff_dialog = ProjectSettings(_single(tiff), window)
+        assert tiff_dialog.raw_white_balance is None
+        tiff_dialog.close()
+
+        project, first, _tiff, second = _mixed_project(tmp_path)
+        dialog = ProjectSettings(project, window)
+        combo = dialog.raw_white_balance
+        assert combo is not None
+        assert [combo.itemText(i) for i in range(combo.count())] == [
+            "Daylight",
+            f"As shot, from panel 1 ({first.name})",
+            f"As shot, from panel 3 ({second.name})",
+        ]
+        assert combo.currentIndex() == 0
+
+        combo.setCurrentIndex(2)
+        chosen = dialog.settings()
+        expected = raw_io.as_shot_white_balance(second)
+        assert chosen.photo_settings.raw_white_balance == expected
+        dialog.close()
+
+        def fail(_path: Path) -> RawWhiteBalance:
+            raise AssertionError("as_shot_white_balance must not be called")
+
+        monkeypatch.setattr(raw_io, "as_shot_white_balance", fail)
+        unchanged = ProjectSettings(chosen, window)
+        assert unchanged.raw_white_balance is not None
+        assert unchanged.raw_white_balance.currentIndex() == 2
+        assert unchanged.settings() == chosen
+        unchanged.close()
+
+        missing_project = _with(
+            replace(project, panels=(project.panels[0], project.panels[1])), WARM
+        )
+        missing_dialog = ProjectSettings(missing_project, window)
+        missing_combo = missing_dialog.raw_white_balance
+        assert missing_combo is not None
+        assert missing_combo.currentText() == f"As shot, from {WARM.panel}"
+        assert missing_dialog.settings() == missing_project
+        missing_combo.setCurrentIndex(0)
+        assert missing_dialog.settings().photo_settings.raw_white_balance is None
+        missing_dialog.close()
+
+        window._commit_project(project, "Add panels")
+        window._commit_project(chosen, "Change white balance")
+        window._refresh()
+        idle()
+        assert window.project.photo_settings.raw_white_balance == expected
+        assert window.undo_action.isEnabled()
+        window.undo_action.trigger()
+        idle()
+        assert window.project.photo_settings.raw_white_balance is None
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_inspector_names_the_white_balance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PySide6")
+    from astromosaic.storage.project import PanelInspection
+    from astromosaic.ui.panel_table import panel_row
+
+    _app, window, _idle = _make_window(tmp_path, monkeypatch)
+    try:
+        project, first, tiff, _second = _mixed_project(tmp_path)
+        window.panels.properties.refresh(
+            [
+                panel_row(project.panels[0], None, None, None),
+                panel_row(project.panels[1], None, None, None),
+            ]
+        )
+        raw_info = PanelInspection(
+            "Missing",
+            "RAW",
+            camera_model=CAMERA,
+            photo_color_hint="Camera RAW",
+        )
+        tiff_info = PanelInspection(
+            "Missing",
+            "TIFF",
+            camera_model=CAMERA,
+            photo_color_hint="sRGB",
+        )
+        for balance, expected in (
+            (None, "White balance: Daylight"),
+            (WARM, f"White balance: As shot, from {WARM.panel}"),
+            (
+                replace(WARM, camera="ILCE-7R"),
+                "White balance: Daylight (the as-shot values are from another camera)",
+            ),
+        ):
+            window._commit_project(_with(project, balance), "Change white balance")
+            window._sync_panel_inspector(0, raw_info, source_ready=True, can_link=True)
+            assert window.panel_inspector.color_info.text() == f"Camera RAW\n{expected}"
+        window._sync_panel_inspector(1, tiff_info, source_ready=True, can_link=True)
+        assert "White balance:" not in window.panel_inspector.color_info.text()
+        assert first.exists() and tiff.exists()
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_white_balance_refreshes_enhancement_badges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PySide6")
+    from astromosaic.ui import project_window as window_module
+
+    started: list[MosaicProject] = []
+
+    class FakeSignal:
+        def connect(self, _slot: Any) -> None:
+            pass
+
+    class FakeJob:
+        def __init__(self, project: MosaicProject, _parent: Any) -> None:
+            self.finished = FakeSignal()
+            started.append(project)
+
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(window_module, "EnhancementStatusJob", FakeJob)
+    _app, window, _idle = _make_window(tmp_path, monkeypatch)
+    try:
+        project = replace(
+            _single(_raw(tmp_path / "a.dng")),
+            enhancement=ProjectEnhancement(enabled=True, tools=TOOLS),
+        )
+        window._commit_project(project, "Set project")
+        window._enhancement_project = window.project
+        window._start_enhancement_status()
+        assert started == []
+
+        window._commit_project(_with(project, WARM), "Change white balance")
+        window._start_enhancement_status()
+        assert len(started) == 1
+        assert started[0].photo_settings.raw_white_balance == WARM
+    finally:
+        window._enhancement_status_job = None
+        window._saved = window.project
+        window.close()

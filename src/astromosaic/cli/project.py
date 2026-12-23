@@ -419,6 +419,13 @@ def _add_photo_options(parser: ArgumentParser) -> None:
         "--gradient", action=BooleanOptionalAction, default=None,
         help="Fit sky gradients in the Standard tonal solve of aligned projects.",
     )
+    parser.add_argument(
+        "--raw-white-balance", metavar="CHOICE",
+        help=(
+            "White balance of camera RAW panels: daylight, or as-shot:N for the "
+            "camera's own values of panel N."
+        ),
+    )
 
 
 def _photo_options(
@@ -426,6 +433,8 @@ def _photo_options(
 ) -> MosaicProject:
     from typing import cast
 
+    from astromosaic.core.raw import RawWhiteBalance
+    from astromosaic.io import RAW_SUFFIXES
     from astromosaic.photometry.photo_settings import PROFILE_LABELS, PhotoProfile, ProfileMode
 
     def profile(value: str) -> PhotoProfile:
@@ -458,6 +467,28 @@ def _photo_options(
             )
         except (OSError, ValueError) as error:
             raise ValueError(f"{panel.source.path.name}: {error}") from error
+
+    def white_balance(value: str) -> RawWhiteBalance | None:
+        if value == "daylight":
+            return None
+        prefix, colon, text = value.partition(":")
+        if prefix != "as-shot" or not colon or not text.isascii() or not text.isdigit():
+            raise ValueError(
+                f"Expected daylight or as-shot:N for --raw-white-balance, got {value!r}."
+            )
+        number = int(text)
+        if not 1 <= number <= count:
+            raise ValueError(
+                f"Panel {number} is out of range for --raw-white-balance (1 to {count})."
+            )
+        path = panels[number - 1].source.path
+        if path.suffix.casefold() not in RAW_SUFFIXES:
+            raise ValueError(f"Panel {number} ({path.name}) is not a camera RAW file.")
+        from astromosaic.io.raw import as_shot_white_balance
+
+        context.check_cancelled()
+        return as_shot_white_balance(path)
+
     saved = project.photo_settings
     return replace(
         project,
@@ -475,6 +506,9 @@ def _photo_options(
             if arguments.vignetting is not None
             else saved.vignetting,
             gradient=arguments.gradient if arguments.gradient is not None else saved.gradient,
+            raw_white_balance=white_balance(arguments.raw_white_balance)
+            if arguments.raw_white_balance is not None
+            else saved.raw_white_balance,
         ),
     )
 

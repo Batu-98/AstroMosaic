@@ -85,6 +85,7 @@ from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.masks import FOREGROUND, SKY, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
 from astromosaic.io import RAW_SUFFIXES, open_panel
+from astromosaic.photometry.photo_settings import raw_white_balance_note
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
 from astromosaic.pipeline.mask_preview import mask_preview
@@ -1481,6 +1482,8 @@ class ProjectWindow(QMainWindow):
             and self._enhancement_project.enhancement == self.project.enhancement
             and self._enhancement_project.photo_settings.profile
             == self.project.photo_settings.profile
+            and self._enhancement_project.photo_settings.raw_white_balance
+            == self.project.photo_settings.raw_white_balance
         ):
             return
         self._enhancement_status_again = False
@@ -1931,6 +1934,11 @@ class ProjectWindow(QMainWindow):
         status_val = row.values.get("Status")
         align_val = row.values.get("Alignment")
         needs_optics = status_val in ("Needs focal length", "Needs pixel size")
+        white_balance_note = (
+            raw_white_balance_note(self.project.photo_settings, info.camera_model)
+            if info is not None and row.panel.source.path.suffix.casefold() in RAW_SUFFIXES
+            else None
+        )
         self.panel_inspector.set_panel(
             index,
             row.panel,
@@ -1941,6 +1949,7 @@ class ProjectWindow(QMainWindow):
             can_link=can_link,
             source_ready=source_ready,
             needs_optics=needs_optics,
+            white_balance_note=white_balance_note,
         )
 
     @Slot(QPoint)

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.core import Region
 from astromosaic.core.masks import ForegroundTag
+from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.geometry import SkyProjection
 from astromosaic.io import RAW_SUFFIXES
 from astromosaic.photometry.background import BackgroundMode
@@ -316,6 +317,42 @@ class ProjectSettings(_SettingsDialog):
         self.photo_profile = _PhotoProfileFields(
             photo, self, project.photo_settings.profile, inherit=False
         )
+        raw_panels = [
+            (number, panel.source.path)
+            for number, panel in enumerate(project.panels, 1)
+            if panel.source.path.suffix.casefold() in RAW_SUFFIXES
+        ]
+        saved_balance = project.photo_settings.raw_white_balance
+        self.raw_white_balance: QComboBox | None = None
+        self._white_balance_index = 0
+        if raw_panels or saved_balance is not None:
+            combo = QComboBox()
+            combo.setToolTip(
+                "White balance of camera RAW panels. "
+                "As-shot values apply to panels of the same camera model."
+            )
+            combo.addItem("Daylight", None)
+            for number, path in raw_panels:
+                combo.addItem(f"As shot, from panel {number} ({path.name})", path)
+            selected = 0
+            if saved_balance is not None:
+                match = next(
+                    (
+                        row
+                        for row, (_, path) in enumerate(raw_panels, 1)
+                        if path.name == saved_balance.panel
+                    ),
+                    None,
+                )
+                if match is not None:
+                    selected = match
+                else:
+                    selected = combo.count()
+                    combo.addItem(f"As shot, from {saved_balance.panel}", saved_balance)
+            combo.setCurrentIndex(selected)
+            self._white_balance_index = selected
+            self.raw_white_balance = combo
+            photo.addRow("RAW white balance", combo)
         self.buttons()
 
     def _add_view_angles(self) -> None:
@@ -463,6 +500,18 @@ class ProjectSettings(_SettingsDialog):
         )
         profile = self.photo_profile.settings()
         assert profile is not None
+        raw_white_balance = self.project.photo_settings.raw_white_balance
+        if (
+            self.raw_white_balance is not None
+            and self.raw_white_balance.currentIndex() != self._white_balance_index
+        ):
+            selected = self.raw_white_balance.currentData()
+            if selected is None or isinstance(selected, RawWhiteBalance):
+                raw_white_balance = selected
+            elif isinstance(selected, Path):
+                from astromosaic.io.raw import as_shot_white_balance
+
+                raw_white_balance = as_shot_white_balance(selected)
         project = replace(
             self.project,
             render=spec,
@@ -471,7 +520,11 @@ class ProjectSettings(_SettingsDialog):
             filter_name=self.filter.text().strip() or None,
             assume_surface_brightness=self.assume.isChecked(),
             refinement=refinement,
-            photo_settings=replace(self.project.photo_settings, profile=profile),
+            photo_settings=replace(
+                self.project.photo_settings,
+                profile=profile,
+                raw_white_balance=raw_white_balance,
+            ),
         )
         project.validate()
         return project

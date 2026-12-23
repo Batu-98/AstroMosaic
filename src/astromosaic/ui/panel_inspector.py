@@ -291,6 +291,7 @@ class PanelInspector(QFrame):
         can_link: bool = False,
         source_ready: bool = False,
         needs_optics: bool = False,
+        white_balance_note: str | None = None,
     ) -> None:
         self._index = index
         self._panel = panel
@@ -393,9 +394,10 @@ class PanelInspector(QFrame):
                 (info.filter_name or "Auto") if info is not None else "Auto"
             )
             self.ev_box.setValue(float(panel.photo_ev))
-            self.color_info.setText(
-                (info.photo_color_hint or "Standard") if info is not None else "Checking…"
-            )
+            color_text = (info.photo_color_hint or "Standard") if info is not None else "Checking…"
+            if white_balance_note is not None:
+                color_text = f"{color_text}\nWhite balance: {white_balance_note}"
+            self.color_info.setText(color_text)
 
         self.optics_section.set_summary(
             f"{panel.optics.focal_length_mm or embedded.focal_length_mm or '?'} mm"
