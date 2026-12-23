@@ -1,18 +1,10 @@
 name: Windows build
 
 # Builds the portable Windows desktop and CLI bundles from the locked
-# environment, runs the packaged CLI check and uploads the ZIPs. This is the
-# build that a code-signing service (Q-065) will sign.
+# environment, runs the packaged CLI check and uploads the ZIPs. Started by hand
+# only: releases are built and checked locally (docs/windows-release.md).
 
 on:
-  push:
-    tags: ["v*"]
-  pull_request:
-    paths:
-      - "packaging/**"
-      - ".github/workflows/windows-build.yml"
-      - "pyproject.toml"
-      - "poetry.lock"
   workflow_dispatch:
 
 permissions:
@@ -31,16 +23,36 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: pipx install poetry
       - run: poetry check --lock
       - name: Sync the locked build environment
         run: poetry sync --only main,build -E desktop -E gaia
+      # The star catalog is not versioned. Take it from a published package,
+      # pinned by checksum; update both values when the catalog changes.
+      - name: Fetch the star catalog component
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_TAG: v0.4.0
+          CATALOG_ZIP: astromosaic-cli-0.4.0-windows-x64.zip
+          CATALOG_SHA256: fd352f7831161a74a2ca50f96b3acce16753ebcb77f359c85bc8dc5c06eb6220
+        run: |
+          gh release download $env:CATALOG_TAG --pattern $env:CATALOG_ZIP --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the catalog package.' }
+          $zip = Join-Path $env:RUNNER_TEMP $env:CATALOG_ZIP
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:CATALOG_SHA256) {
+            throw 'The catalog package does not match its checksum.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/package"
+          $manifest = @(Get-ChildItem "$env:RUNNER_TEMP/package" -Recurse -Filter manifest.json |
+            Where-Object { $_.Directory.Name -eq 'catalog' })
+          if ($manifest.Count -ne 1) { throw 'Expected one catalog folder in the package.' }
+          "STAR_CATALOG=$($manifest[0].DirectoryName)" >> $env:GITHUB_ENV
       - name: Build both bundles
-        run: .\packaging\build-windows.ps1
+        run: .\packaging\build-windows.ps1 -StarCatalog $env:STAR_CATALOG
       - name: Check the packaged CLI
         run: |
           poetry install --only dev --no-root
@@ -68,11 +80,11 @@ jobs:
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS-windows.txt
           Get-Content dist/SHA256SUMS-windows.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: astromosaic-windows-x64
           path: |
             dist/*-windows-x64.zip
             dist/SHA256SUMS-windows.txt
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
