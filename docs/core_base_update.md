@@ -568,7 +568,20 @@ Requested by the owner on 2026-12-15, for users who have installed the stand-alo
   - RC Astro is never shipped or downloaded, so Q-005 is unaffected.
   - Enhanced frames are excluded from the mask training samples ([SG later note](#sg--sky-and-ground-layers-s1s5)).
   - CI uses a fake CLI.
-- **Status (2026-12-22):** Implemented and accepted on `pano16`. The preferred NXT strengths and export-time NXT stay open for the owner (Q-072 items 2 and 3).
+- **Status (2026-12-22):** Implemented and accepted on `pano16`. The owner settled the defaults and kept NXT off the export on 2026-12-23 (Q-072 items 2 and 3).
+
+### R10 — GPU viewer on other graphics cards
+
+Goal added by the owner on 2026-12-23 (Q-046). It follows the R5b multiband blending.
+
+- **Goal:** The GPU mosaic viewer is tested and reported as supported on AMD and Intel graphics as well as NVIDIA.
+- **Scope:**
+  - Run the read-back parity tests against the CPU model on at least one AMD card, one Intel integrated GPU and one Intel Arc card where available.
+  - Set the texture budget on drivers without `GL_NVX_gpu_memory_info` or `GL_ATI_meminfo`, and on GPUs that share system memory.
+  - Add a blocklist entry or a workaround for each driver defect found.
+  - A check the owner or a tester can run from the package, which writes a report without private data: renderer name, driver version, parity results and frame times.
+- **Acceptance:** On each listed GPU the parity tests pass, `pano16` opens and pans without an error, and the texture use stays within the budget. A GPU that fails uses the CPU preview without a user action. The guide lists the tested GPUs and drivers.
+- **Impact:** Display only; export and saved projects do not change. The testing needs hardware that the owner workstation does not have, so it depends on testers or borrowed machines. Until then only the NVIDIA RTX 4070 is reported as tested, and the CPU fallback covers other cards when a check fails.
 
 ## 13. Risks
 

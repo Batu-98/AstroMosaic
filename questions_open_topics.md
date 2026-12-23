@@ -85,7 +85,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-069 - Cold Sky + Ground composition preview takes about 9 minutes
 
-- **Status / priority:** Open / P2 (about 35 s; was 579 s)
+- **Status / priority:** Resolved / P2 (about 35 s; was 579 s)
 - **Opened / updated:** 2026-12-12 / 2026-12-23
 - **Affected phase:** SG composition previews after Align; R7 real-data acceptance.
 - **Impact and evidence:** On `pano16-denoise` (`s4_sg.astromosaic`, 5 panels, overview 2048, empty decode cache) the first composition preview took 515 s before the 2026-12-12 decode cache change and 579 s after it; warm runs take 15.8 s and 15.0 s. The sky-only cold preview of the same panels takes 16 s, so the time is in first-run Sky + Ground work (ground sets, plain sky twins, masks or edge refinement), not in the sky cache. Not profiled yet; the 64 s difference between the two runs is not explained.
@@ -95,6 +95,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Progress (2026-12-12, later):** Single-pass build of the sky, twin and ground entries: cold composition 57 s to 37.6 s against `16652da`, identical cache entries. [Entry](progression.md#2026-12-12---single-pass-decode-cache-build-of-sky--ground-views-q-069)
 - **Review (2026-12-23):** Last measured with the Q-073 ridge fix (2026-12-22): about 35 s cold, 6 s warm. The Q-074 correction adds up to 1.3 s per panel to a cold run; the total was not measured again.
 - **Next action / responsibility:** Owner: accept about 35 s cold (6 s warm) or ask for further work (gap fill and averaging cost, warm preview time).
+- **Resolution (2026-12-23):** The owner accepted the current times.
 - **Closure condition:** The stage that dominates is known, and the cold composition preview is fixed or its cost is recorded as accepted by the owner.
 
 ### Q-068 - Split `ProjectWindow` (`project_window.py`, about 4,360 lines)
@@ -356,7 +357,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-045 - Nightscape reorientation inputs and targets
 
-- **Status / priority** Open / P3 (was P1)
+- **Status / priority** Resolved / P1
 - **Opened / updated** 2026-11-28
 - **Affected workflow** Stage R0 of the [nightscape reorientation plan](docs/core_base_update.md#r0--reorientation-records) and every later stage gate.
 - **Impact and evidence** The owner chose wide-angle nightscape mosaics as the primary use case, moved scientific mode fully to the background and required multi-anchor placement instead of a single solved panel. The regression set lacks a multi-panel owner nightscape and a fisheye or ultra-wide set. The speed and quality targets are initial proposals that have not been measured on the current build. [Decisions](docs/core_base_update.md#23-owner-decisions-recorded-2026-11-28) · [Targets](docs/core_base_update.md#22-success-measures)
@@ -367,11 +368,12 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Progress** 2026-11-29. The owner confirmed the Section 2.2 targets and started R1.
 - **Review (2026-12-23)** The regression manifest exists, the owner accepted the targets (2026-11-29) and nightscape releases have shipped since 0.1.0. Two planned items are not in the code: camera RAW import (R1, Q-009) and multiband blending with optimized seams (R5b; panels blend with feathering). Only two sets are missing: a fisheye or ultra-wide set and the M31 FITS control. The owner can close this topic by dropping both.
 - **Next action / responsibility** The owner reviews the baseline mosaic visually and optionally supplies a fisheye or ultra-wide set. The agent locates or recreates the M31 FITS control.
+- **Resolution (2026-12-23)** The owner dropped the fisheye or ultra-wide set and the M31 control from the regression set.
 - **Closure condition** The regression manifest with hashes exists, baseline metrics are recorded for every set and the owner accepts the R1–R7 targets.
 
 ### Q-046 - GPU mosaic viewer scope and the compute sampler
 
-- **Status / priority** Open / P3 (was P1)
+- **Status / priority** Resolved / P1
 - **Opened / updated** 2026-11-29 / 2026-12-23
 - **Affected workflow** Desktop sky preview; stage R1 (masked-panel GPU item) and the new [R4a GPU mosaic viewer](docs/core_base_update.md#r4a--gpu-mosaic-viewer).
 - **Impact and evidence**
@@ -388,6 +390,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   1. ~~Start R4a right after R1, or after R3.~~ After R3.
   2. Which GPU families must be supported.
   3. Whether the settled view must show the final multiband blend.
+- **Resolution (2026-12-23)** The owner accepted the proposal: support is reported for the tested NVIDIA GPU, other cards fall back to the CPU, and the settled view follows the export's blend. Testing on other cards is a planned goal, [R10](docs/core_base_update.md#r10--gpu-viewer-on-other-graphics-cards).
 - **Closure condition** The owner's remaining choices are recorded in the plan.
 
 ### Q-047 - R2 link acceptance margin and agreement with plate solves

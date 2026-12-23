@@ -12,8 +12,8 @@ The fixed regression set for stages R1–R7 of the [reorientation plan](core_bas
 | `panaroma1` (reserve) | 23 Nikon D5300 NEF panels in `data/panaroma1/nef-raw-files/` (24 mm, f/4, 10 s, ISO 6400, three rows, 18 minutes) | Camera RAW, multi-anchor placement, sky-only upper row, sky rotation, vignetting and seams | 10 of 23 solved; 10-panel export 492 s with non-default output limit and units flag. |
 | Public Dead Tree 20 mm | Four linear TIFFs from Nikon Z 6 NEFs ([preparation](public-test-data.md#prepare-the-wide-angle-tiffs)) | Short focal length, strong distortion | 0 of 4 solved (blind search timed out). |
 | Public Milky Way Tree 35 mm | Three linear TIFFs from Nikon D750 NEFs | Wide-field control | 0 of 3 solved (one rejected at 5.17 px P95, two timed out). |
-| Fisheye or ultra-wide | Not yet supplied | Projection types and refraction | No baseline. |
-| Legacy M31 FITS control | The two-panel M31 project used in [Q-035](../questions_open_topics.md#q-035---desktop-panel-import-and-sky-preview-latency); not yet located | Maintained scientific path | No baseline. |
+| Fisheye or ultra-wide | Dropped by the owner on 2026-12-23 | Projection types and refraction | No baseline. |
+| Legacy M31 FITS control | The two-panel M31 project used in [Q-035](../questions_open_topics.md#q-035---desktop-panel-import-and-sky-preview-latency); dropped by the owner on 2026-12-23 | Maintained scientific path | No baseline. |
 
 The R0 baseline ran on an Intel Core i5-14600K (14 cores, 20 threads), 63.7 GiB RAM, NVIDIA RTX 4070 and NVMe SSD, with the current source build, local Gaia DR3 and ASTAP, a scale hint only, no sky masks and a 120 s panel budget. The `panaroma1` NEFs were developed outside the application for this baseline only. `pano16-denoise` is the master test set, `pano16` its raw source and `panaroma1` the reserve for multi-row and larger runs; until camera RAW import lands, both are developed with the same [preparation tool](../tools/prepare_owner_nef_baseline.py), which accepts NEF and ARW:
 
