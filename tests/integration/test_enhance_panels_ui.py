@@ -505,7 +505,7 @@ def test_enhance_tab_run_requires_an_enhanced_panel(
         app.processEvents()
 
 
-def test_enhance_tab_bxt_manual_enables_default_sharpen_spins(
+def test_enhance_tab_bxt_starts_with_default_sharpen_strengths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app(monkeypatch)
@@ -516,12 +516,12 @@ def test_enhance_tab_bxt_manual_enables_default_sharpen_spins(
     try:
         tab.set_state(project, (0, 1), {}, can_edit=True, can_run=True, run_hint="")
         spins = (tab.sharpen_stars, tab.adjust_star_halos, tab.sharpen_nonstellar)
-        assert tab.bxt_correct_only.isChecked()
-        assert all(not spin.isEnabled() for spin in spins)
-
-        tab.bxt_correct_only.setChecked(False)
+        assert not tab.bxt_correct_only.isChecked()
         assert all(spin.isEnabled() for spin in spins)
         assert all(spin.value() == 0.25 for spin in spins)
+
+        tab.bxt_correct_only.setChecked(True)
+        assert all(not spin.isEnabled() for spin in spins)
     finally:
         tab.deleteLater()
         app.processEvents()

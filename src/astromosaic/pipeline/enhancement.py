@@ -74,8 +74,8 @@ class ProductRunner(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class BxtSettings:
-    correct_only: bool = True
-    # Starting strengths for when correct-only is turned off (owner, 2026-12-19).
+    # Defaults chosen by the owner: sharpening on (2026-12-23) at 0.25 (2026-12-19).
+    correct_only: bool = False
     sharpen_stars: float = 0.25
     adjust_star_halos: float = 0.25
     sharpen_nonstellar: float = 0.25

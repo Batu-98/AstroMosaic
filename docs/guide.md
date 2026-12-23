@@ -51,7 +51,7 @@ RC Astro's BlurXTerminator (BXT) and NoiseXTerminator (NXT) are separate commerc
 
 1. Open the **Enhance** tab beside **Panel** in the inspector and turn on the **RC Astro** switch. The settings icon beside it sets the path of the tool and the compute device.
 2. Select panels in the table and turn **Use enhanced version** on or off for them.
-3. Set the strengths. BXT starts as **Correct only** and **Sky only**; NXT starts with denoise 0.6 and a separate color strength of 0.9.
+3. Set the strengths. BXT starts with sharpening strengths of 0.25 on the sky only (turn on **Correct only** to fix star shapes without sharpening); NXT starts with denoise 0.6 and a separate color strength of 0.9.
 4. Choose **Run all**, or **Run selected** for the selected panels. The tab shows each selection's state and the estimated cache size, and the console lists the steps, warnings and errors.
 5. Run **Align** again: a change of the enhancement settings makes a saved alignment out of date.
 
