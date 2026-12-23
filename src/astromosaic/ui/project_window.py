@@ -84,6 +84,8 @@ from astromosaic.astrometry.solve import read_solution_diagnostics
 from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.masks import FOREGROUND, SKY, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
+from astromosaic.io import RAW_SUFFIXES, open_panel
+from astromosaic.photometry.photo_settings import raw_white_balance_note
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
 from astromosaic.pipeline.mask_preview import mask_preview
@@ -196,7 +198,7 @@ _PROJECTION_KEEPS_GRID_SETTING = "preview/projectionKeepsGrid"
 _PREVIEW_SETTINGS_PANEL_SETTING = "view/previewSettingsPanel"
 _PANEL_INSPECTOR_SETTING = "view/panelInspector"
 _PANELS, _PREVIEW, _MASK_STUDIO, _POINTS_STUDIO = range(4)
-_PANEL_SUFFIXES = frozenset((".fits", ".fit", ".fts", ".tif", ".tiff", ".xisf"))
+_PANEL_SUFFIXES = frozenset((".fits", ".fit", ".fts", ".tif", ".tiff", ".xisf")) | RAW_SUFFIXES
 _Button = QMessageBox.StandardButton
 _Job = (
     MosaicJob
@@ -552,7 +554,9 @@ class ProjectWindow(QMainWindow):
         main_panel_row.addWidget(self.open_button)
         self.add_button = QPushButton("Add Panels…")
         self.add_button.setIcon(ui_icon("add", size=14))
-        self.add_button.setToolTip("Add linear FITS, TIFF, or XISF panels to this mosaic.")
+        self.add_button.setToolTip(
+            "Add linear FITS, TIFF or XISF panels, or camera RAW files, to this mosaic."
+        )
         self.add_button.clicked.connect(self._add)
         main_panel_row.addWidget(self.add_button)
         self.align_button = QPushButton("Align")
@@ -1035,7 +1039,7 @@ class ProjectWindow(QMainWindow):
         status_row.setSpacing(8)
         self.activity_indicator = OrbitIndicator()
         status_row.addWidget(self.activity_indicator)
-        self.status = QLabel("Add linear FITS, TIFF, or XISF panels to begin.")
+        self.status = QLabel("Add linear FITS, TIFF or XISF panels, or camera RAW files, to begin.")
         self.status.setAccessibleName("Workspace status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -1478,6 +1482,8 @@ class ProjectWindow(QMainWindow):
             and self._enhancement_project.enhancement == self.project.enhancement
             and self._enhancement_project.photo_settings.profile
             == self.project.photo_settings.profile
+            and self._enhancement_project.photo_settings.raw_white_balance
+            == self.project.photo_settings.raw_white_balance
         ):
             return
         self._enhancement_status_again = False
@@ -1762,7 +1768,9 @@ class ProjectWindow(QMainWindow):
         self._set_primary_action(action)
 
         if not self.project.panels:
-            hint = "In Panels, choose Add Panels… to add linear FITS, TIFF, or XISF files."
+            hint = (
+                "In Panels, choose Add Panels… to add linear FITS, TIFF, XISF or camera RAW files."
+            )
         elif isinstance(self.job, PreviewJob):
             hint = "Preparing the preview…"
         elif not idle:
@@ -1926,6 +1934,11 @@ class ProjectWindow(QMainWindow):
         status_val = row.values.get("Status")
         align_val = row.values.get("Alignment")
         needs_optics = status_val in ("Needs focal length", "Needs pixel size")
+        white_balance_note = (
+            raw_white_balance_note(self.project.photo_settings, info.camera_model)
+            if info is not None and row.panel.source.path.suffix.casefold() in RAW_SUFFIXES
+            else None
+        )
         self.panel_inspector.set_panel(
             index,
             row.panel,
@@ -1936,6 +1949,7 @@ class ProjectWindow(QMainWindow):
             can_link=can_link,
             source_ready=source_ready,
             needs_optics=needs_optics,
+            white_balance_note=white_balance_note,
         )
 
     @Slot(QPoint)
@@ -2177,8 +2191,12 @@ class ProjectWindow(QMainWindow):
         names, _ = QFileDialog.getOpenFileNames(self, "Add Panels", "", PANEL_FILES)
         if not names:
             return
+        paths = tuple(map(Path, names))
+        if any(path.suffix.casefold() in RAW_SUFFIXES for path in paths):
+            self._launch_job(PanelIntakeJob(paths, self), "Checking panel files…")
+            return
         try:
-            self._add_paths(tuple(map(Path, names)))
+            self._add_paths(paths)
         except (OSError, ValueError) as error:
             self._error("Add failed", error)
 
@@ -2240,7 +2258,9 @@ class ProjectWindow(QMainWindow):
         elif suffixes <= _PANEL_SUFFIXES:
             self._launch_job(PanelIntakeJob(paths, self), "Checking dropped panel files…")
         else:
-            self._report_operation("Drop an AstroMosaic project or FITS, TIFF or XISF panels.")
+            self._report_operation(
+                "Drop an AstroMosaic project or FITS, TIFF, XISF or camera RAW panels."
+            )
 
     def _relink(self) -> None:
         index = self.panels.currentIndex().row()
@@ -2255,6 +2275,9 @@ class ProjectWindow(QMainWindow):
                 self._error("Relink failed", error)
 
     def _relink_panel(self, index: int, path: Path) -> None:
+        if path.suffix.casefold() in RAW_SUFFIXES:
+            with open_panel(path):
+                pass
         if not self._commit_project(self.project.relink_panel(index, path), "Relink Panel"):
             self._invalidate_panel_inspection()
         self._refresh(index)
@@ -4212,7 +4235,7 @@ class ProjectWindow(QMainWindow):
                 self._report_operation("Panel intake cancelled.")
             else:
                 self._report_operation(
-                    "Could not add dropped panels.", detail=job.error or "Unknown error."
+                    "Could not add panels.", detail=job.error or "Unknown error."
                 )
         elif isinstance(job, ForegroundJob):
             self._finish_foreground_check(job)

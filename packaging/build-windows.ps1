@@ -13,7 +13,7 @@ try {
         }
     }
     $Python = (Resolve-Path -LiteralPath $Python).Path
-    & $Python -c "import PyInstaller, seiza; from imagecodecs import _cms, _imcd; from PySide6 import QtCore"
+    & $Python -c "import PyInstaller, rawpy, seiza; from imagecodecs import _cms, _imcd; from PySide6 import QtCore"
     if ($LASTEXITCODE -ne 0) {
         throw 'Sync the locked main/build environment with the desktop and gaia extras.'
     }

@@ -19,6 +19,7 @@ from astromosaic.astrometry.hints import read_optics
 from astromosaic.astrometry.registration import components
 from astromosaic.core.job import JobContext
 from astromosaic.geometry.camera import LensIntrinsics, LensProjection
+from astromosaic.io import develop_raw_panels
 from astromosaic.pipeline.enhancement import EnhancedRaster
 from astromosaic.storage.project import MosaicProject, ProjectPanel, open_project_sky_panel
 
@@ -341,6 +342,14 @@ def build_panel_graph(
     features: list[PanelFeatures] = []
     sky = set(project.sky_indices())
     enhanced_map = {} if enhanced is None else enhanced
+    # A missing, changed or unusable file fails its own panel below, not the job.
+    sources = [project.panels[i].source for i in sorted(sky) if i not in enhanced_map]
+    develop_raw_panels(
+        [source.path for source in sources if source.status() == "Ready"],
+        max_working_bytes,
+        replace(context, on_stage=on_stage),
+        skip_unusable=True,
+    )
     for index, panel in enumerate(project.panels):
         context.check_cancelled()
         if index not in sky:

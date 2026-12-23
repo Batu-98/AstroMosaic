@@ -632,7 +632,8 @@ class PanelTable(QTableView):
                 painter.drawText(
                     self.viewport().rect().adjusted(24, 16, -24, -16),
                     Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                    "No panels loaded yet.\nDrop FITS, TIFF, or XISF files here, or click Add Panels… above.",
+                    "No panels loaded yet.\n"
+                    "Drop FITS, TIFF, XISF or camera RAW files here, or click Add Panels… above.",
                 )
             finally:
                 painter.end()

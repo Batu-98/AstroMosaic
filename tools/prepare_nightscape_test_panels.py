@@ -150,7 +150,7 @@ def develop_series(root: Path, files: Sequence[str], target: Path) -> dict[str, 
 def decoder_versions() -> dict[str, str]:
     import rawpy
 
-    return dict(rawpy_version=rawpy.__version__, libraw_version=rawpy.libraw_version)
+    return dict(rawpy_version=rawpy.__version__, libraw_version=rawpy.libraw_version)  # type: ignore[attr-defined]
 
 
 def prepare(root: Path, destination: Path) -> None:

@@ -183,7 +183,7 @@ class PanelIntakeJob(BackgroundJob[tuple[FileReference, ...]]):
     """Check the complete drop before committing a project edit."""
 
     label = "panel intake"
-    progress_label = "Checking dropped panels"
+    progress_label = "Checking panels"
     progress_units = "files"
 
     def __init__(self, paths: tuple[Path, ...], parent: QObject) -> None:

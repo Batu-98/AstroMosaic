@@ -5,7 +5,8 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-23
-- **Beta 0.4.1b1 (2026-12-23)** Local build of `ac332c3` with the Q-074 summit fix and BXT sharpening at 0.25 by default, verified in source and package. The R5b multiband spike showed no seam gain over Feather, so the owner shelved it. The remaining panel pattern was measured and partly explained; the next step is in [Q-075](questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern). GitHub Actions is on again. [Entry](#2026-12-23---owner-decisions-actions-and-beta-041b1)
+- **Camera RAW import, beta 0.5.0b1 (2026-12-23)** RAW files work as panels in the CLI and the desktop, with a project-wide white balance (manifest version 22). Built from `fd4328d` on branch `raw-import`, checked in source and package; not merged into `main` or pushed. Open: the owner's comparison by eye, the merge decision, and three Neon reviews. [Entry](#2026-12-23---camera-raw-in-the-desktop-white-balance-and-beta-050b1-tasks-6-8)
+- **Beta 0.4.1b1 (2026-12-23)** Local build of `ac332c3` with the Q-074 summit fix and BXT sharpening at 0.25 by default, verified in source and package. The R5b multiband spike showed no seam gain over Feather, so the owner shelved it. The remaining panel pattern was measured and partly explained. Next: camera RAW import, whose [design](docs/superpowers/specs/2026-12-23-raw-import-design.md) and [implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md) are approved; work runs on branch `raw-import`. Tasks 1-5 are done: RAW files work from the CLI through alignment to export, on both real sets. See [Q-075](questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern). GitHub Actions is on again. [Entry](#2026-12-23---owner-decisions-actions-and-beta-041b1)
 - **R9 done (2026-12-22)** RC Astro panel enhancement (R9.1–R9.6) passes its `pano16` acceptance, including bit-identical desktop and CLI exports, and is merged into `main`. [Release 0.4.0](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.4.0) is published (tag `v0.4.0` on `b220803`). The owner settled the NXT and BXT defaults and kept NXT off the export on 2026-12-23 ([Q-072](questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items)). The pale rim along the ridge ([Q-073](questions_open_topics.md#q-073---pale-rim-along-the-ridge-at-the-sky-ground-stitch-edge)) is fixed, merged into `main` and in 0.4.0. The flat-cut summit caps ([Q-074](questions_open_topics.md#q-074---sky-and-rock-mislabelled-beyond-the-refinement-band)) are fixed and in 0.4.1b1.
 - **Nightscape stages (2026-12-09)** SG S1-S5 merged into `main`. R6a (guided workflow) and R6b (manual control points, lens groups; [ADR-0042](docs/adr/0042-manual-control-points.md)) are implemented and pass the source suite on branch `claude/project-thread-po4skt`; R7 (real-data acceptance, beta 46, 0.1.0 release records) is next. [R6b entry](#2026-12-09---r6a-closed-r6b-implemented)
 - **Active baseline:** Architecture plan revision 4.0 reorients the product toward nightscape mosaics with stages R0–R7 ([ADR-0034](docs/adr/0034-nightscape-product-reorientation.md), [reorientation plan](docs/core_base_update.md)). Revision 3.12 added [Phase 7 delivery stages](astro_mosaic_python_first_architecture_en.md#105-phase-7-delivery-stages). [ADR-0023](docs/adr/0023-terrain-control-point-registration.md) records the translation and similarity decision. [ADR-0017](docs/adr/0017-astap-first-validated-solving.md) records the solver policy. See [ADR-0003](docs/adr/0003-windows-first-platform-scope.md) for Windows scope, [ADR-0006](docs/adr/0006-dual-fits-and-tiff-workflow.md) for formats, and [ADR-0007](docs/adr/0007-sky-and-foreground-mosaics.md) for mixed panels.
@@ -3781,3 +3782,56 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not explained:** The rest of the blue excess, and the dark columns that remain with a curve per channel. Star flux cannot settle it yet: only green is measured.
 - **Tiles:** The difference between one and four tiles also occurs with Feather at a reduced output size. Each tile picks its own reduced image level, which changes stars and noise. The smoothed sky has a median difference of 0% in the two windows measured; a third window gave no value.
 - **Next:** Owner decision in Q-075.
+
+### 2026-12-23 - Camera RAW import design written
+
+- **Decided (owner):** RAW import comes next. The RAW file stays the project source and is developed once into the cache.
+- **Done:** [Design document](docs/superpowers/specs/2026-12-23-raw-import-design.md). No application code or dependency changed.
+- **Checked:** Trial developments of one NEF, one ARW and a synthetic DNG keep values below black. Channel means of the camera files are within 1.0% of the mosaic, at 0.6-0.8 s per panel.
+- **Next:** Owner review of the design, then the implementation plan.
+
+### 2026-12-23 - Camera RAW design approved, implementation plan written
+
+- **Decided (owner):** The RAW import design is approved.
+- **Done:** [Implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md) with eight tasks on branch `raw-import`. No application code or dependency changed.
+- **Checked:** A small synthetic DNG with the D5300 name gives LibRaw the camera matrix, rotation and exposure data, so CI can cover the reader without camera files. LibRaw errors are not `ValueError`, so the reader converts them.
+- **Next:** Owner review of the plan, then Task 1.
+
+### 2026-12-23 - Camera RAW import started (Task 1)
+
+- **Decided (owner):** The implementation plan is approved. agy Neon High also reviews the code the lead writes.
+- **Done:** `rawpy` 0.28.0 added to the dependencies and lock file, [ADR-0045](docs/adr/0045-camera-raw-import.md), and a writer for synthetic DNG test files.
+- **Next:** Task 2, metadata and development.
+
+### 2026-12-23 - Camera RAW panels work from the CLI, both real sets run (Tasks 2-5)
+
+- **Done:** RAW files open as linear sRGB panels, are developed once into the decode cache, and pass through preview, export, photometry, alignment and enhancement. `inspect` reports `camera_raw` and `camera_tested`; `project create` refuses an unusable RAW file.
+- **Neon review:** It found real defects, now fixed and tested: Sky + Ground CPU, ground and detail previews failed or used the wrong scale for RAW; two in-process caches ignored the white balance; one bad file stopped a whole alignment; a damaged cache entry was deleted in place. The second review approved both parts. One small repair race it named was fixed afterwards, without a third review.
+- **Files:** All 28 have the expected size, orientation, exposure and focal length, and the same SHA-256 before and after. At most 0.0006% of the developed samples are 0 (limit 0.01%). Channel means pass the 1.5% check on one file of each camera.
+- **Development:** `panaroma1` takes 16.5 s for 23 files (limit 30 s), 2.2-2.9 s per file with several at once. Opening the set again develops nothing.
+
+| Set | Source | Panels linked | Alignment P95 (px) | Align (s) | Export (s) |
+| --- | --- | --- | --- | --- | --- |
+| `pano16` | RAW | 5 of 5 | 0.60 | 37.6 | 63.3 |
+| `pano16` | TIFF | 5 of 5 | 0.62 | 34.5 | 73.5 |
+| `panaroma1` | RAW | 23 of 23 | 0.82 | 165.5 | 272.4 |
+| `panaroma1` | TIFF | 23 of 23 | 0.81 | 202.1 | 267.0 |
+
+- **Conditions:** The two `panaroma1` runs shared the computer with each other and with reviews, so their times are upper values. The RAW alignment time includes development on `pano16` only. The `panaroma1` exports need an output limit above the default 2 GiB; 16 GiB was set in the test projects.
+- **Memory:** The working set peaks at 3.1 GiB (`pano16`) and 5.3 GiB (`panaroma1`) in RAW exports, against 2.1 and 1.7 GiB from TIFF. The private memory of the `pano16` RAW export peaks at 1.3 GiB; the rest is mapped cache files. Private memory was not measured on `panaroma1`. A repeated `pano16` export is bit-identical.
+- **Q-075 repeated:** The blue corner residual falls from +12% to +7% on `panaroma1` and from +10% to +7% on `pano16`. Red and green stay the same on `panaroma1`. Dark areas lose their purple cast. Seam steps after the solve are P95 2.5% against 2.8% on `pano16` and 6.2% against 5.0% on `panaroma1`. [Q-075](questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern)
+- **Next:** Task 6, the desktop. The owner's comparison by eye, desktop against CLI exports and the packaged build are still open.
+
+### 2026-12-23 - Camera RAW in the desktop, white balance and beta 0.5.0b1 (Tasks 6-8)
+
+- **Done:** Add Panels, drag and drop and Relink accept camera RAW files and refuse unusable ones with the reason. One project-wide white balance for RAW panels, daylight or the as-shot values of one panel, in the CLI (`--raw-white-balance`) and in Mosaic Settings; the panel details name it. Only projects with an as-shot choice use manifest version 22. The packages name LibRaw, its source commit and the libraries in its DLL. New [guide section](docs/guide.md#camera-raw-panels).
+- **Neon review:** It approved the white balance model and, in a second round, the packaging change and the guide. The first round found that the packaged CLI check never developed a RAW file; it now exports one and compares it with the source checkout. Findings on the desktop and white balance choice (agy's code) were fixed and tested without another review round.
+- **Review still open (agy quota):** The new option `--raw-project` of `packaging/check-windows-desktop.py` (not in the packages, not committed yet), the fixes made after the desktop and white balance reviews, and the earlier fix of the decode cache repair race. These reviews come before a merge.
+- **Same output everywhere:** With preserved tone, both real sets give bit-identical photo exports from the CLI, from the desktop, and from the CLI with an empty cache (`pano16` 21547 x 7144, `panaroma1` 18360 x 18396).
+- **Checked (source):** Full suite in four parallel parts: 1254 passed, 18 skipped, 1 failed. The failure depends on the test order and also occurs with the source of `main` ([Q-076](questions_open_topics.md#q-076---a-desktop-test-fails-after-another-test-file)). Ruff and the lock check are clean. mypy reports 24 errors, none in a file this branch changes.
+- **Beta:** Built from a clean worktree of `fd4328d5a3a76174441a80b427909e9f2f641b0e` (`.tooling/desktop-0.5.0b1`, `poetry.lock`, catalog dr4-g10-1): `dist/AstroMosaic-0.5.0b1-windows-x64/AstroMosaic.exe` (SHA-256 `5EE6F8C2BD895B671CDC8856A4493EA870C38F247C535C152E255B4D839034C8`) and `dist/astromosaic-cli-0.5.0b1-windows-x64/astromosaic-cli.exe` (`ACCFECEDC0D86229453550213019DAAC101A0B6E7C76DFA4388F07907B5F3361`), each with `BUILD-INFO.json`. Each package grows by about 3 MB.
+- **Checked (package):** CLI check with a RAW file, desktop check on CPU and OpenGL, version 0.5.0b1 in the CLI and the window title. The packaged CLI reads one NEF and one ARW. The `pano16` RAW exports of the packaged CLI and desktop are bit-identical to the source export.
+- **Checked (package, whole workflow):** The packaged CLI created a `pano16` project from the five ARW files, aligned it (5 of 5 placed, link P95 0.60 px, 46 s with development), anchored it with its own catalog and exported it. The source with the same catalog gives the same alignment and a bit-identical TIFF. The earlier source runs had no catalog, so their frame is not anchored and has another size.
+- **Checked (as-shot white balance on real files):** Changing it keeps the alignment and develops nothing again. In the source desktop the open preview is dropped at once, and the export after a new preview is bit-identical to the packaged CLI export. The sky median changes from (7305, 4568, 3816) to (6079, 4316, 4575).
+- **Not checked:** The new dialogs by hand, a clean machine, cameras other than the D5300 and A7R.
+- **Next:** Owner: compare the RAW and TIFF exports by eye and decide on the merge. Lead: the open Neon reviews and the commit of the packaging check, then Q-076 and the cause of the corner residual in Q-075.

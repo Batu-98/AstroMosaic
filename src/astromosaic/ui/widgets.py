@@ -663,7 +663,10 @@ class WorkflowStepper(QWidget):
 
         self._steps: list[QLabel] = []
         titles = (
-            ("1. Add Panels", "Import linear FITS, TIFF, or XISF panels to build your mosaic."),
+            (
+                "1. Add Panels",
+                "Import linear FITS, TIFF or XISF panels, or camera RAW files, to build your mosaic.",
+            ),
             ("2. Align", "Match stars (and ground in Sky + Ground mode) to register panels."),
             ("3. Preview & Export", "Inspect projection, tone, crop, and export the final mosaic."),
         )
@@ -735,7 +738,7 @@ class EmptyProjectCard(QFrame):
         text_col.addWidget(title)
 
         subtitle = QLabel(
-            "Drag and drop FITS, TIFF, or XISF panels anywhere into this window, "
+            "Drag and drop FITS, TIFF, XISF or camera RAW panels anywhere into this window, "
             "or choose an option to begin.",
             self,
         )
@@ -751,7 +754,9 @@ class EmptyProjectCard(QFrame):
         self.add_cta = QPushButton("Add Panels…", self)
         self.add_cta.setProperty("primary", True)
         self.add_cta.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.add_cta.setToolTip("Choose linear FITS, TIFF, or XISF images to add to this project.")
+        self.add_cta.setToolTip(
+            "Choose linear FITS, TIFF, XISF or camera RAW images to add to this project."
+        )
         self.add_cta.clicked.connect(self.add_requested)
         actions.addWidget(self.add_cta)
 

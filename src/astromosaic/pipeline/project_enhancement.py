@@ -26,6 +26,7 @@ from numpy.typing import NDArray
 from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
 from astromosaic.core.masks import FOREGROUND, SourceMask
+from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.external.rc_astro import (
     RcAstroSetup,
     RcAstroUnavailable,
@@ -126,14 +127,21 @@ def _ground_fingerprint(
     return "|".join(parts) or None
 
 
-def open_raw(panel: ProjectPanel, max_tile_bytes: int) -> AbstractContextManager[PanelSource]:
+def open_raw(
+    panel: ProjectPanel, max_tile_bytes: int, white_balance: RawWhiteBalance | None = None
+) -> AbstractContextManager[PanelSource]:
     """The reader an entry is built from and wrapped around: the file with its FITS mask.
 
     An attached FITS sky mask is applied by the reader itself, so the entry keeps that
     validity; an edited mask is a selection applied afterwards, so the entry is full frame.
     """
     supplied = panel.sky_mask.path if panel.sky_mask is not None else None
-    return open_panel(panel.source.path, max_tile_bytes=max_tile_bytes, sky_mask=supplied)
+    return open_panel(
+        panel.source.path,
+        max_tile_bytes=max_tile_bytes,
+        sky_mask=supplied,
+        raw_white_balance=white_balance,
+    )
 
 
 def plan_panel(project: MosaicProject, index: int, source: PanelSource) -> PanelEnhancement | None:
@@ -155,6 +163,7 @@ def plan_panel(project: MosaicProject, index: int, source: PanelSource) -> Panel
     ground = _ground_mask(panel) if settings.bxt is not None and settings.bxt.sky_only else None
     key = None
     tools = enhancement.tools
+    metadata = source.photo_metadata
     if tools is not None and all(product in tools.versions() for product in settings.products):
         key = entry_key(
             panel.source.path,
@@ -163,6 +172,7 @@ def plan_panel(project: MosaicProject, index: int, source: PanelSource) -> Panel
             cli_version=tools.cli_version,
             ml_versions=tools.versions(),
             ground_fingerprint=_ground_fingerprint(panel, ground, source),
+            raw_settings=metadata.raw.settings if metadata and metadata.raw else None,
         )
     return PanelEnhancement(index, settings, ground, linear, key)
 
@@ -185,12 +195,13 @@ def resolve_enhancements(
     if not project.enhancement.enabled:
         return {}
     cache = cache if cache is not None else default_enhancement_cache()
+    balance = project.photo_settings.raw_white_balance
     found: dict[int, EnhancedRaster] = {}
     missing: list[str] = []
     for index in indices:
         context.check_cancelled()
         panel = project.panels[index]
-        with open_raw(panel, max_tile_bytes) as raw:
+        with open_raw(panel, max_tile_bytes, balance) as raw:
             plan = plan_panel(project, index, raw)
         if plan is None:
             continue
@@ -216,10 +227,11 @@ def missing_enhancements(
     if not project.enhancement.enabled:
         return []
     cache = cache if cache is not None else default_enhancement_cache()
+    balance = project.photo_settings.raw_white_balance
     result = []
     for index, panel in enumerate(project.panels):
         context.check_cancelled()
-        with open_raw(panel, 32 * 1024**2) as raw:
+        with open_raw(panel, 32 * 1024**2, balance) as raw:
             plan = plan_panel(project, index, raw)
         if plan is None:
             continue
@@ -282,6 +294,7 @@ def enhance_project(
         raise ValueError("The enhancement cache is turned off.")
     tools = tools if tools is not None else current_tools(setup, enhancement.settings)
     updated = replace(project, enhancement=replace(enhancement, tools=tools))
+    balance = project.photo_settings.raw_white_balance
     chosen = range(len(project.panels)) if indices is None else indices
     built: list[int] = []
     reused: list[int] = []
@@ -293,7 +306,7 @@ def enhance_project(
         context.check_cancelled()
         panel = updated.panels[index]
         label = f"Panel {index + 1} ({panel.source.path.name})"
-        with open_raw(panel, max_tile_bytes) as raw:
+        with open_raw(panel, max_tile_bytes, balance) as raw:
             plan = plan_panel(updated, index, raw)
             if plan is not None and plan.key is not None:
                 keep.add(plan.key)
@@ -331,7 +344,7 @@ def enhance_project(
         if index in chosen_set or not panel.enhance:
             continue
         context.check_cancelled()
-        with open_raw(panel, max_tile_bytes) as raw:
+        with open_raw(panel, max_tile_bytes, balance) as raw:
             plan = plan_panel(updated, index, raw)
         if plan is not None and plan.key is not None:
             keep.add(plan.key)
@@ -363,11 +376,12 @@ def panel_enhancement_states(
     panels no product applies to.
     """
     cache = cache if cache is not None else default_enhancement_cache()
+    balance = project.photo_settings.raw_white_balance
     states: list[PanelEnhancementState] = []
     requested = project.enhancement.settings.bxt is not None
     for index, panel in enumerate(project.panels):
         context.check_cancelled()
-        with open_raw(panel, 32 * 1024**2) as raw:
+        with open_raw(panel, 32 * 1024**2, balance) as raw:
             plan = plan_panel(project, index, raw)
             descriptor = raw.descriptor
             linear = samples_linear(raw, panel, project)
@@ -446,10 +460,11 @@ def enhancement_summary(project: MosaicProject) -> dict[str, object]:
     summary: dict[str, object] = {"enabled": enhancement.enabled}
     if not enhancement.enabled:
         return summary
+    balance = project.photo_settings.raw_white_balance
     panels: list[int] = []
     products: set[str] = set()
     for index, panel in enumerate(project.panels):
-        with open_raw(panel, 32 * 1024**2) as raw:
+        with open_raw(panel, 32 * 1024**2, balance) as raw:
             plan = plan_panel(project, index, raw)
         if plan is not None:
             panels.append(index + 1)

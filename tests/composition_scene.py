@@ -9,6 +9,7 @@ import numpy as np
 import tifffile
 from astropy.io import fits
 from numpy.typing import NDArray
+from raw_dng import write_dng
 from scipy.ndimage import map_coordinates
 from scipy.spatial.transform import Rotation
 
@@ -49,6 +50,7 @@ def scene_project(
     drift_deg: float = 0.0,
     *,
     photo: bool = False,
+    raw: bool = False,
     ground_gain: Sequence[float] | None = None,
 ) -> MosaicProject:
     rows = np.arange(WORLD.height, dtype=np.float32)[:, None] * np.ones((1, WORLD.width))
@@ -64,7 +66,10 @@ def scene_project(
         ridge_view = view_of(ridge, rotation)
         if ground_gain is not None:
             view = np.where(ridge_view > 0.5, view * np.float32(ground_gain[i]), view)
-        if photo:  # an RGB UInt16 TIFF, the input of the photo path
+        if raw:  # a camera RAW file with its black level at 600
+            path = tmp_path / f"p{i}.dng"
+            write_dng(path, np.rint(600 + view * 200.0).astype(np.uint16))
+        elif photo:  # an RGB UInt16 TIFF, the input of the photo path
             path = tmp_path / f"p{i}.tif"
             levels = np.clip(view * 2000.0, 0, 65535).astype(np.uint16)
             tifffile.imwrite(path, np.stack([levels] * 3, axis=-1), photometric="rgb")

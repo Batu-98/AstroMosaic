@@ -35,7 +35,7 @@ from astromosaic.photometry.stellar_gain import (
     check_stellar_gain,
     matched_apertures,
 )
-from astromosaic.pipeline.photo_color import PhotoColor, PhotoTileSource
+from astromosaic.pipeline.photo_color import PhotoColor, PhotoTileSource, raw_settings
 from astromosaic.resampling import sample, source_window
 
 _CELLS = 8
@@ -458,6 +458,7 @@ def prepare_photo_fit(
                     panel.color.preset,
                     panel.source.photo_metadata.exposure if panel.source.photo_metadata else None,
                     panel.ev,
+                    raw_settings(panel.source),
                 )
                 for panel in panels
             ),

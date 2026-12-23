@@ -66,12 +66,14 @@ from astromosaic.core.masks import (
     Workflow,
     bounded_grid,
 )
+from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.geometry import read_panel_geometry
 from astromosaic.geometry.camera import PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
-from astromosaic.io import PanelSource, SkyMask, open_panel
+from astromosaic.io import RAW_SUFFIXES, PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
 from astromosaic.io.fits import optional_header_text
+from astromosaic.io.tiff_metadata import RawOrigin
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.photometry.photo_settings import (
@@ -148,6 +150,8 @@ _CONTROL_SCHEMA_VERSION = 19
 _PATTERN_ANCHOR_SCHEMA_VERSION = 20
 # RC Astro panel enhancement settings and tool versions (R9).
 _ENHANCEMENT_SCHEMA_VERSION = 21
+# As-shot white balance for camera RAW panels.
+_RAW_SCHEMA_VERSION = 22
 _MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
@@ -442,6 +446,7 @@ class _PanelInputs(TypedDict):
     cameras: NotRequired[dict[int, CameraGeometry]]
     tonal: NotRequired[TonalSettings]
     enhanced: NotRequired[dict[int, EnhancedRaster]]  # by input (local) index (R9)
+    raw_white_balance: RawWhiteBalance | None
 
 
 class _GroundPanelInputs(_PanelInputs):
@@ -508,6 +513,14 @@ class PanelInspection:
     catalog_pixel_size: bool = False
 
 
+def _raw_label(raw: RawOrigin, camera: str | None) -> str:
+    if raw.tested:
+        return "Camera RAW (linear)"
+    if camera is None:
+        return "Camera RAW (linear), unknown camera, not tested"
+    return "Camera RAW (linear), camera not tested"
+
+
 def inspect_project_panel(panel: ProjectPanel, context: JobContext) -> PanelInspection:
     """Inspect source headers and validate the WCS selected by the project."""
     try:
@@ -529,7 +542,9 @@ def inspect_project_panel(panel: ProjectPanel, context: JobContext) -> PanelInsp
         optional_header_text(header, "TELESCOP"),
         positive_header_number(header.get("PIXSCALE")),
         (
-            "Embedded sRGB ICC" if descriptor.icc_encoding == "srgb"
+            _raw_label(photo.raw, optional_header_text(header, "INSTRUME"))
+            if photo is not None and photo.raw is not None
+            else "Embedded sRGB ICC" if descriptor.icc_encoding == "srgb"
             else "Embedded ICC" if descriptor.icc_encoding is not None
             else "EXIF/XMP sRGB" if photo is not None and photo.exif_srgb
             else "No photo profile declared"
@@ -764,6 +779,7 @@ def _verified_inputs(
             i: p.band_override for i, p in enumerate(panels) if p.band_override is not None
         },
         "refinement": None if cameras else project.refinement,
+        "raw_white_balance": project.photo_settings.raw_white_balance,
     }
     if cameras:
         # The bundle adjustment already registered the stars, so refinement is not repeated.
@@ -895,6 +911,7 @@ def _verified_ground_inputs(
             for local, index in enumerate(indices)
         },
         "ground_masks": ground_masks,
+        "raw_white_balance": project.photo_settings.raw_white_balance,
     }
     if use_photo:
         inputs["photo_inputs"] = PhotoInputs(
@@ -1315,6 +1332,11 @@ def preview_project_layer(
                 resolution_scale=resolution_scale,
             )
 
+    if any(
+        project.panels[index].source.path.suffix.lower() in RAW_SUFFIXES
+        for index in _layer_contributors(project)
+    ):
+        return preview(photo=True)  # the scale of the GPU scene, also in detail windows
     try:
         return preview(photo=False)
     except ValueError:
@@ -1343,14 +1365,19 @@ def _uses_srgb_samples(source: PanelSource) -> bool:
     )
 
 
-def _layer_uses_srgb_samples(project: MosaicProject, context: JobContext) -> bool:
-    """Whether a sky or ground contributor of the layered sets holds sRGB-encoded samples."""
+def _layer_contributors(project: MosaicProject) -> list[int]:
+    """The panels of the sky and ground sets of a layered project."""
     ground = {
         index
         for index, panel in enumerate(project.panels)
         if panel.source_mask is not None and FOREGROUND in panel.source_mask.labels
     }
-    for index in sorted(set(project.sky_indices()) | ground):
+    return sorted(set(project.sky_indices()) | ground)
+
+
+def _layer_uses_srgb_samples(project: MosaicProject, context: JobContext) -> bool:
+    """Whether a sky or ground contributor of the layered sets holds sRGB-encoded samples."""
+    for index in _layer_contributors(project):
         context.check_cancelled()
         with open_panel(project.panels[index].source.path) as source:
             if _uses_srgb_samples(source):
@@ -1598,6 +1625,9 @@ def save_project(
     excluded = [i for i, panel in enumerate(project.panels) if not panel.enhance]
     if not enhancement.is_default or excluded:
         schema_version = _ENHANCEMENT_SCHEMA_VERSION
+    balance = project.photo_settings.raw_white_balance
+    if balance is not None:
+        schema_version = _RAW_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1620,6 +1650,7 @@ def save_project(
                     "vignetting": project.photo_settings.vignetting,
                     "gradient": project.photo_settings.gradient,
                 } if tonal_terms else {}),
+                **({"raw_white_balance": asdict(balance)} if balance is not None else {}),
             }
         } if schema_version >= _PHOTO_SCHEMA_VERSION else {}),
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
@@ -1750,8 +1781,21 @@ def _decode_profile(value: object, directory: Path) -> PhotoProfile:
     return PhotoProfile(cast(ProfileMode, mode), digest=digest)
 
 
-def _decode_photo(value: object, directory: Path) -> PhotoSettings:
+def _decode_white_balance(value: object) -> RawWhiteBalance:
     record = _object(value)
+    multipliers, camera, panel = record["multipliers"], record["camera"], record["panel"]
+    if not isinstance(multipliers, list) or len(multipliers) != 3:
+        raise ValueError("Expected three camera RAW white balance multipliers.")
+    if not isinstance(camera, str) or not isinstance(panel, str):
+        raise ValueError("Invalid camera RAW white balance source.")
+    red, green, blue = (_number(item) for item in multipliers)
+    return RawWhiteBalance((red, green, blue), camera, panel)
+
+
+def _decode_photo(value: object, directory: Path, schema_version: int) -> PhotoSettings:
+    record = _object(value)
+    if "raw_white_balance" in record and schema_version < _RAW_SCHEMA_VERSION:
+        raise ValueError("A camera RAW white balance requires project manifest version 22.")
     exposure, brightness = record["exposure"], record["brightness"]
     vignetting, gradient = record.get("vignetting", True), record.get("gradient", True)
     if not isinstance(exposure, str) or not isinstance(brightness, str):
@@ -1764,6 +1808,9 @@ def _decode_photo(value: object, directory: Path) -> PhotoSettings:
         cast(BrightnessMode, brightness),
         vignetting,
         gradient,
+        _decode_white_balance(record["raw_white_balance"])
+        if "raw_white_balance" in record
+        else None,
     )
 
 
@@ -1979,7 +2026,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _ENHANCEMENT_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _RAW_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -2043,7 +2090,7 @@ def load_project(path: Path) -> MosaicProject:
             auto_frame_preview=auto_frame,
             frame_locks=_decode_frame_locks(data.get("frame_locks", []), schema_version),
             photo_settings=(
-                _decode_photo(data["photo"], directory)
+                _decode_photo(data["photo"], directory, schema_version)
                 if schema_version >= _PHOTO_SCHEMA_VERSION else PhotoSettings()
             ),
             alignment=(

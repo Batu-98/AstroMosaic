@@ -329,18 +329,18 @@ def _run_tools_rc_astro(arguments: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None, *, context: JobContext | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="astromosaic", description="Work with linear FITS, TIFF, and XISF panels."
+        prog="astromosaic", description="Work with linear FITS, TIFF and XISF panels and camera RAW files."
     )
     parser.add_argument("--version", action="version", version=version("astromosaic"))
     commands = parser.add_subparsers(dest="command", required=True)
 
-    inspect = commands.add_parser("inspect", help="Read FITS, TIFF, or XISF image metadata.")
+    inspect = commands.add_parser("inspect", help="Read FITS, TIFF, XISF or camera RAW metadata.")
     inspect.add_argument("path", type=Path)
     smoke = commands.add_parser("smoke", help="Run a small synthetic FITS/WCS processing job.")
     smoke.add_argument("--spawn", action="store_true", help="Run the job in a spawned worker.")
     solve = commands.add_parser("solve", help="Resolve a panel with local astrometry.")
     solve.add_argument(
-        "path", type=Path, help="Linear FITS, TIFF, or XISF panel, or an AstroMosaic project."
+        "path", type=Path, help="Linear FITS, TIFF or XISF panel, camera RAW file, or an AstroMosaic project."
     )
     solve.add_argument("--panel", type=int, help="One-based panel number in the saved project.")
     solve.add_argument("-o", "--output", type=Path, help="Save a new JSON WCS sidecar on success.")
@@ -495,7 +495,7 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
             with open_panel(arguments.path) as panel:
                 header = panel.header
                 optics = read_optics(header)
-                result = {
+                report: dict[str, object] = {
                     **asdict(panel.descriptor),
                     "camera_model": optional_header_text(header, "INSTRUME"),
                     "telescope_model": optional_header_text(header, "TELESCOP"),
@@ -503,6 +503,11 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
                     "optical_scale_arcsec": optics.scales_arcsec(),
                     "embedded_scale_arcsec": positive_header_number(header.get("PIXSCALE")),
                 }
+                photo = panel.photo_metadata
+                if photo is not None and photo.raw is not None:
+                    report["camera_raw"] = True
+                    report["camera_tested"] = photo.raw.tested
+                result = report
             job.check_cancelled()
         elif arguments.command == "mosaic":
             if (

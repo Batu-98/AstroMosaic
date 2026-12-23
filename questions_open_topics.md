@@ -14,14 +14,26 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-076 - A desktop test fails after another test file
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-23 / 2026-12-23
+- **Affected phase:** Source tests of the desktop; possibly the filename filter of the panel table.
+- **Problem:** `test_actual_size_and_detector_selection_share_the_preview_geometry` in `tests/integration/test_phase10_workspace.py` fails when `test_desktop_project_history.py` runs before it in the same process. Filtering the table by the other panel's name then moves the selection to that panel, where the test expects the hidden panel to stay selected.
+- **Evidence:** Repeated twice with this order; the file passes alone and after `test_ui_redesign.py` or `test_raw_source.py`. It fails the same way with the source of `main` at `72ebb85`, so camera RAW import did not cause it.
+- **Current assumption:** State left by an earlier window (focus or selection) decides the result, so the real desktop could also behave either way. Not investigated.
+- **Next action / responsibility:** Lead: find which state differs, then fix the filter or the test.
+- **Closure condition:** The two files pass in either order.
+
 ### Q-075 - R5b multiband against the remaining panel pattern
 
 - **Status / priority:** Open / P2
 - **Opened / updated:** 2026-12-23 / 2026-12-23
 - **Affected phase:** [R5](docs/core_base_update.md#r5--seams-multiband-blending-and-brightness) (R5a tonal solve, R5b blending).
 - **Impact and evidence:** The multiband spike shows no seam gain over Feather. Taking the detail from one panel gives higher star peaks but 1.3-1.7 times the noise in the overlaps. `panaroma1` keeps a dark pattern along the panel borders with every blending method, faintly visible in a strong nightscape stretch. The residual depends on radius and color; clipping at zero in the external RAW development explains about half of the blue part on the one NEF tested, and a vignetting curve per channel alone does not remove the pattern. [Measurement](progression.md#2026-12-23---panel-pattern-measured-against-frame-position-q-075) · [Spike](progression.md#2026-12-23---r5b-multiband-spike-no-seam-gain-over-feather)
+- **Repeated on RAW panels (2026-12-23):** Corner residual relative to the frame center, RAW against TIFF: `panaroma1` red -8% / -8%, green -13% / -13%, blue +7% / +12%; `pano16` red -4% / 0%, green -14% / -19%, blue +7% / +10%. Without the clipping at zero the blue excess is smaller, but the red and green residuals stay. The held-out median differences do not improve (`panaroma1` blue 8.1% against 7.2%), and the tail of the `panaroma1` seam steps is larger (P95 6.2% against 5.0%). [Entry](progression.md#2026-12-23---camera-raw-panels-work-from-the-cli-both-real-sets-run-tasks-2-5)
 - **Current assumption:** Part of the pattern comes from the prepared TIFFs, part from the tonal model. The dark columns that stay with a curve per channel are not explained. The reduced image level chosen per tile changes stars and noise, not the median sky level.
-- **Next action / responsibility:** Multiband is shelved (owner, 2026-12-23). Owner: decide whether RAW import comes next, keeping values below black. Then lead: repeat the measurement on RAW-imported panels before changing the vignetting model.
+- **Next action / responsibility:** Multiband is shelved (owner, 2026-12-23). The RAW measurement is done. Lead, after the RAW import is released: find why green and red fall at the corners before changing the vignetting model.
 - **Closure condition:** The cause of the pattern is known and it is reduced or accepted, and the plan states what happens to R5b multiband.
 
 ### Q-074 - Sky and rock mislabelled beyond the refinement band
@@ -219,7 +231,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Progress** 2026-11-28. Camera RAW import is activated for stage R1 of the nightscape reorientation because the primary owner set is NEF. The plan uses `rawpy` with linear output and EXIF metadata. [R1 scope](docs/core_base_update.md#r1--fast-render-core)
 - **Progress** 2026-11-29. The owner deferred RAW import until the other R1 items are done, because they do not depend on it. NEF sets stay developed outside the application until then.
 - **Review (2026-12-23):** The FITS and TIFF part is verified in source and packages. The clean-machine run is tracked in Q-065. Camera RAW import is not implemented (no `rawpy` dependency), and the R1 items it waited for are done.
-- **Next action / responsibility:** Owner: decide whether to schedule RAW import (NEF, ARW). Earlier list: Repeat the [packaged Windows exports](docs/phase-3f.md#windows-evidence) on a clean Windows installation. Define and verify channel-specific calibration before enabling RGB photometric refinement. Revisit camera models and decoder compatibility when camera RAW import is requested.
+- **Progress (2026-12-23):** Camera RAW import is implemented on branch `raw-import` for the CLI and the desktop, with a project-wide white balance (manifest version 22) and package notices. Both owner sets run from RAW to export. [ADR-0045](docs/adr/0045-camera-raw-import.md) · [User guide](docs/guide.md#camera-raw-panels)
+- **Next action / responsibility:** Owner: compare the RAW and TIFF exports of both sets by eye, then decide on the merge into `main`. Lead: other camera models stay marked *not tested* until a real file was checked. [Design](docs/superpowers/specs/2026-12-23-raw-import-design.md) · [Implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md). Earlier list: Repeat the [packaged Windows exports](docs/phase-3f.md#windows-evidence) on a clean Windows installation. Define and verify channel-specific calibration before enabling RGB photometric refinement.
 - **Closure condition:** Validate FITS and TIFF sample integrity, metadata, memory, and reproducible import-to-mosaic workflows on Windows. If camera RAW is activated, establish separate acceptance criteria for the selected models.
 
 ### Q-010 - Foreground recognition, masks, and composition

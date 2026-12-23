@@ -35,7 +35,13 @@ from astromosaic.core.masks import (
     SourceMask,
     grid_cells,
 )
-from astromosaic.io import LabelRefiner, PanelSource, SharedReads, select_content
+from astromosaic.io import (
+    LabelRefiner,
+    PanelSource,
+    SharedReads,
+    clipped_samples,
+    select_content,
+)
 
 MIN_SAMPLES = 400  # star-free samples needed to fit the 5-term surface (80 per term)
 _STRIP_MIN = 64  # source rows above the boundary that the fit reads
@@ -276,6 +282,9 @@ class GapFilledSource:
     def build_window(self) -> AbstractContextManager[None]:
         """Share each read window with the panel's other views during a cache build."""
         return self._reads.window()
+
+    def clipped_samples(self, region: Region) -> NDArray[np.bool_] | None:
+        return clipped_samples(self._source, region)
 
     @property
     def content_reach(self) -> ContentReach:
