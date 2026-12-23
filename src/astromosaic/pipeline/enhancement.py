@@ -300,13 +300,15 @@ def entry_key(
     cli_version: str,
     ml_versions: Mapping[str, float],
     ground_fingerprint: str | None,
+    raw_settings: str | None = None,
 ) -> str:
     """The cache entry of one source, its enhancement settings, tool and model versions.
 
     ``ground_fingerprint`` identifies the ground mask that limited BXT; ``None`` when BXT ran
-    on the whole frame (or not at all).
+    on the whole frame (or not at all). ``raw_settings`` describes the development and white
+    balance of a camera RAW panel.
     """
-    identity = dict(
+    identity: dict[str, object] = dict(
         tag=ADAPTER_TAG,
         path=str(path.resolve()).lower() if os.name == "nt" else str(path.resolve()),
         size_bytes=descriptor.fingerprint.size_bytes,
@@ -319,6 +321,8 @@ def entry_key(
         ml_versions={key: float(ml_versions[key]) for key in settings.products},
         ground=ground_fingerprint,
     )
+    if raw_settings is not None:
+        identity["raw"] = raw_settings
     return sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 
 

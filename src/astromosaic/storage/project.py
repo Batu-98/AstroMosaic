@@ -66,12 +66,14 @@ from astromosaic.core.masks import (
     Workflow,
     bounded_grid,
 )
+from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.geometry import read_panel_geometry
 from astromosaic.geometry.camera import PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
-from astromosaic.io import PanelSource, SkyMask, open_panel
+from astromosaic.io import RAW_SUFFIXES, PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
 from astromosaic.io.fits import optional_header_text
+from astromosaic.io.tiff_metadata import RawOrigin
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.photometry.photo_settings import (
@@ -442,6 +444,7 @@ class _PanelInputs(TypedDict):
     cameras: NotRequired[dict[int, CameraGeometry]]
     tonal: NotRequired[TonalSettings]
     enhanced: NotRequired[dict[int, EnhancedRaster]]  # by input (local) index (R9)
+    raw_white_balance: NotRequired[RawWhiteBalance | None]
 
 
 class _GroundPanelInputs(_PanelInputs):
@@ -508,6 +511,14 @@ class PanelInspection:
     catalog_pixel_size: bool = False
 
 
+def _raw_label(raw: RawOrigin, camera: str | None) -> str:
+    if raw.tested:
+        return "Camera RAW (linear)"
+    if camera is None:
+        return "Camera RAW (linear), unknown camera, not tested"
+    return "Camera RAW (linear), camera not tested"
+
+
 def inspect_project_panel(panel: ProjectPanel, context: JobContext) -> PanelInspection:
     """Inspect source headers and validate the WCS selected by the project."""
     try:
@@ -529,7 +540,9 @@ def inspect_project_panel(panel: ProjectPanel, context: JobContext) -> PanelInsp
         optional_header_text(header, "TELESCOP"),
         positive_header_number(header.get("PIXSCALE")),
         (
-            "Embedded sRGB ICC" if descriptor.icc_encoding == "srgb"
+            _raw_label(photo.raw, optional_header_text(header, "INSTRUME"))
+            if photo is not None and photo.raw is not None
+            else "Embedded sRGB ICC" if descriptor.icc_encoding == "srgb"
             else "Embedded ICC" if descriptor.icc_encoding is not None
             else "EXIF/XMP sRGB" if photo is not None and photo.exif_srgb
             else "No photo profile declared"
@@ -1315,6 +1328,11 @@ def preview_project_layer(
                 resolution_scale=resolution_scale,
             )
 
+    if any(
+        project.panels[index].source.path.suffix.lower() in RAW_SUFFIXES
+        for index in _layer_contributors(project)
+    ):
+        return preview(photo=True)  # the scale of the GPU scene, also in detail windows
     try:
         return preview(photo=False)
     except ValueError:
@@ -1343,14 +1361,19 @@ def _uses_srgb_samples(source: PanelSource) -> bool:
     )
 
 
-def _layer_uses_srgb_samples(project: MosaicProject, context: JobContext) -> bool:
-    """Whether a sky or ground contributor of the layered sets holds sRGB-encoded samples."""
+def _layer_contributors(project: MosaicProject) -> list[int]:
+    """The panels of the sky and ground sets of a layered project."""
     ground = {
         index
         for index, panel in enumerate(project.panels)
         if panel.source_mask is not None and FOREGROUND in panel.source_mask.labels
     }
-    for index in sorted(set(project.sky_indices()) | ground):
+    return sorted(set(project.sky_indices()) | ground)
+
+
+def _layer_uses_srgb_samples(project: MosaicProject, context: JobContext) -> bool:
+    """Whether a sky or ground contributor of the layered sets holds sRGB-encoded samples."""
+    for index in _layer_contributors(project):
         context.check_cancelled()
         with open_panel(project.panels[index].source.path) as source:
             if _uses_srgb_samples(source):

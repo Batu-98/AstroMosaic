@@ -90,7 +90,10 @@ class PhotoPreparation:
             or self._inputs.profiles
             or any(
                 source.descriptor.icc_encoding is not None
-                or (source.photo_metadata is not None and source.photo_metadata.exif_srgb)
+                or (
+                    source.photo_metadata is not None
+                    and (source.photo_metadata.exif_srgb or source.photo_metadata.raw is not None)
+                )
                 for _, source, _ in opened
             )
         ):

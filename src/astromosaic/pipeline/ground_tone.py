@@ -21,6 +21,7 @@ from astromosaic.geometry.camera_sky import geometry_key
 from astromosaic.photometry import PanelCorrection, TonalTerms
 from astromosaic.photometry.ground_tone import GroundPair, GroundTone, solve_ground_tone
 from astromosaic.pipeline.mosaic import _PreparedMosaic, _WorkingBudget
+from astromosaic.pipeline.photo_color import raw_settings
 
 SAMPLE_WIDTH = 1536  # columns of the reduced sampling grid
 _EROSION = 4  # sampling-grid pixels kept away from each panel's coverage edge
@@ -103,6 +104,7 @@ def _key(prepared: _PreparedMosaic, anchors: Sequence[bool]) -> object:
                 getattr(panel.source, "content_key", None),
                 getattr(panel.source, "key", None),
                 getattr(panel.source, "decode_settings", None),
+                raw_settings(panel.source),
                 geometry_key(panel.geometry),
                 repr(panel.correction),
             )

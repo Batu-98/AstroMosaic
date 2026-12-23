@@ -13,7 +13,7 @@ from numpy.typing import NDArray
 from scipy.ndimage import maximum_filter
 
 from astromosaic.core import Region, Tile
-from astromosaic.io import PanelSource
+from astromosaic.io import PanelSource, clipped_samples
 from astromosaic.io.icc import is_matrix_profile, is_srgb_profile
 from astromosaic.photometry.photo_settings import PhotoProfile
 
@@ -98,7 +98,9 @@ def resolve_photo_profile(
     descriptor = source.descriptor
     metadata = source.photo_metadata
     if metadata is None or not metadata.uint16_rgb:
-        raise ValueError("requires RGB UInt16 TIFF for photo rendering.")
+        raise ValueError("requires a camera RAW file or an RGB UInt16 TIFF for photo rendering.")
+    if metadata.raw is not None:
+        return PhotoColor("linear-srgb", "camera-raw")  # known, so no assignment changes it
     assignment = default if panel is None else panel
     mode = assignment.mode
     origin = "project_assignment" if panel is None else "panel_assignment"
@@ -133,6 +135,12 @@ def resolve_photo_profile(
     raise ValueError(
         "does not declare a supported sRGB or matrix ICC profile. Assign a photo profile."
     )
+
+
+def raw_settings(source: PanelSource) -> tuple[str, ...]:
+    """What cache keys add for a camera RAW panel; nothing for other files."""
+    metadata = source.photo_metadata
+    return () if metadata is None or metadata.raw is None else (metadata.raw.settings,)
 
 
 class PhotoTileSource:
@@ -179,6 +187,7 @@ class PhotoTileSource:
                 str(self.sky_mask_fingerprint),
                 ",".join(descriptor.mask_provenance),
                 *((self.content_key,) if self.content_key is not None else ()),
+                *raw_settings(self),
             )
         )
 
@@ -208,7 +217,11 @@ class PhotoTileSource:
             raise ValueError("The photo source tile exceeds the configured byte budget.")
         tile = self._source.read_tile(region)
         if photometry:
-            saturated = np.any(tile.pixels == 65535, axis=-1) & tile.valid
+            # The camera matrix moves clipped RAW samples off 65535, so the source tells them.
+            clipped = clipped_samples(self._source, region)
+            if clipped is None:
+                clipped = np.any(tile.pixels == 65535, axis=-1)
+            saturated = clipped & tile.valid
             tile.valid[:] &= ~maximum_filter(saturated, size=11)
         if self._color.method == "matrix-icc":
             np.copyto(tile.pixels, 0, where=~tile.valid[..., None])

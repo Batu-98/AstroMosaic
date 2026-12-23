@@ -26,6 +26,7 @@ from numpy.typing import NDArray
 from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
 from astromosaic.core.masks import FOREGROUND, SourceMask
+from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.external.rc_astro import (
     RcAstroSetup,
     RcAstroUnavailable,
@@ -126,14 +127,21 @@ def _ground_fingerprint(
     return "|".join(parts) or None
 
 
-def open_raw(panel: ProjectPanel, max_tile_bytes: int) -> AbstractContextManager[PanelSource]:
+def open_raw(
+    panel: ProjectPanel, max_tile_bytes: int, white_balance: RawWhiteBalance | None = None
+) -> AbstractContextManager[PanelSource]:
     """The reader an entry is built from and wrapped around: the file with its FITS mask.
 
     An attached FITS sky mask is applied by the reader itself, so the entry keeps that
     validity; an edited mask is a selection applied afterwards, so the entry is full frame.
     """
     supplied = panel.sky_mask.path if panel.sky_mask is not None else None
-    return open_panel(panel.source.path, max_tile_bytes=max_tile_bytes, sky_mask=supplied)
+    return open_panel(
+        panel.source.path,
+        max_tile_bytes=max_tile_bytes,
+        sky_mask=supplied,
+        raw_white_balance=white_balance,
+    )
 
 
 def plan_panel(project: MosaicProject, index: int, source: PanelSource) -> PanelEnhancement | None:
@@ -155,6 +163,7 @@ def plan_panel(project: MosaicProject, index: int, source: PanelSource) -> Panel
     ground = _ground_mask(panel) if settings.bxt is not None and settings.bxt.sky_only else None
     key = None
     tools = enhancement.tools
+    metadata = source.photo_metadata
     if tools is not None and all(product in tools.versions() for product in settings.products):
         key = entry_key(
             panel.source.path,
@@ -163,6 +172,7 @@ def plan_panel(project: MosaicProject, index: int, source: PanelSource) -> Panel
             cli_version=tools.cli_version,
             ml_versions=tools.versions(),
             ground_fingerprint=_ground_fingerprint(panel, ground, source),
+            raw_settings=metadata.raw.settings if metadata and metadata.raw else None,
         )
     return PanelEnhancement(index, settings, ground, linear, key)
 
