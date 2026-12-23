@@ -333,8 +333,8 @@ For every set, record the metrics from [Section 2.2](#22-success-measures) autom
 | Phase 11 and ADR-0033 | Superseded by R2–R4. Keep the Test1 controls as baselines. Mark ADR-0033 *Superseded*. |
 | Q-016, Q-035, Q-044 | Re-scope to the new stages (geometry: R2–R3; latency: R1). |
 | XISF, ZEA, per-band output | Maintained under regression tests; no new work. |
-| Q-009 camera RAW | Activated: RAW import moves into R1 because the primary owner set is NEF. Deferred within R1 until the other R1 items are done (owner, 2026-11-29). |
-| Dependencies (RAW) | Add `rawpy` in R1 after the packaging and license notice check (rawpy MIT; LibRaw LGPL-2.1 or CDDL-1.0). |
+| Q-009 camera RAW | Activated: RAW import moves into R1 because the primary owner set is NEF. Deferred within R1 until the other R1 items are done (owner, 2026-11-29). Implemented 2026-12-23 ([ADR-0045](adr/0045-camera-raw-import.md), [design](superpowers/specs/2026-12-23-raw-import-design.md)). |
+| Dependencies (RAW) | `rawpy` 0.28.0 added 2026-12-23 (rawpy MIT; LibRaw used under LGPL-2.1). The Windows packages name LibRaw, its source commit and the libraries in its DLL. [Notices](windows-release.md#third-party-source-and-runtime-materials) |
 | Dependencies | Add `opencv-python-headless` in R1 after the packaging check. Numba only if R1 chooses the fallback kernel. |
 | New ADRs | ADR-0034 product reorientation; ADR-0035 camera-model sky geometry and multi-anchor placement; ADR-0036 decode cache, warp maps and parallel renderer; ADR-0037 visual blending and brightness model. |
 

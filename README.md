@@ -1,6 +1,6 @@
 # AstroMosaic
 
-Free, open-source mosaic software for nightscape and deep-sky astrophotography on Windows. Stitch Milky Way panoramas over a foreground, or deep-sky panels, from calibrated FITS, TIFF and XISF files. The sky is aligned by its stars against a built-in star catalog, so wide-field panels need no external plate solver, and the ground by its features, as separate layers, with a GPU preview.
+Free, open-source mosaic software for nightscape and deep-sky astrophotography on Windows. Stitch Milky Way panoramas over a foreground, or deep-sky panels, from camera RAW files or calibrated FITS, TIFF and XISF files. The sky is aligned by its stars against a built-in star catalog, so wide-field panels need no external plate solver, and the ground by its features, as separate layers, with a GPU preview.
 
 **[Download AstroMosaic 0.4.0 for Windows 11 x64](https://github.com/Batu-98/AstroMosaic/releases/latest)** · [User guide](docs/guide.md) · [Report an issue or ask a question](https://github.com/Batu-98/AstroMosaic/issues)
 
@@ -41,6 +41,7 @@ Windows 11 x64 is the tested platform.
 
 ## Key Capabilities & Processing Highlights
 
+- **Camera RAW Import:** Develops NEF, ARW and other RAW files once into linear RGB with LibRaw, without a separate RAW converter ([Camera RAW panels](docs/guide.md#camera-raw-panels)).
 - **Linear Multi-Format Support:** Ingests and exports monochrome FITS, linear 16-bit and 32-bit mono/RGB TIFF, and uncompressed XISF, preserving float32 intensity values, validity masks, and world coordinate system (WCS) metadata ([FITS and TIFF workflow](docs/adr/0006-dual-fits-and-tiff-workflow.md), [XISF interchange](docs/phase-5a.md)).
 - **Astrometric Plate Solving:** Wide-field panels are matched first against the built-in catalog's four-star patterns and accepted only above a log-odds threshold against chance matches ([R8 design](docs/superpowers/specs/2026-12-12-r8-wide-field-catalog-design.md)). Narrower panels use offline blind solving via local ASTAP (`astap_cli.exe`) with automatic database resolution and polynomial distortion (SIP) correction, with fallback to local Gaia DR3 catalogs ([Phase 3.6 results](docs/phase-36-results.md)).
 - **Sky + Ground Composition:** Aligns the sky by star links and the ground by feature links on one camera sphere model, with automatic sky masks, a guided flow from import to export, manual control points for panels that do not link and lens groups ([nightscape plan](docs/core_base_update.md), [user guide](docs/guide.md)).
@@ -61,7 +62,7 @@ Windows 11 x64 is the tested platform.
   - `cli/`: Headless CLI command structure, option parsers, and command dispatchers.
   - `core/`: Fundamental data types, project models, and coordinate definitions.
   - `geometry/`: Astrometric projection models (TAN, ZEA), distortion calculators, and coordinate transforms.
-  - `io/`: Scientific image format adapters (FITS, TIFF, XISF) and metadata extractors.
+  - `io/`: Scientific image format adapters (FITS, TIFF, XISF, camera RAW) and metadata extractors.
   - `photometry/`: Star flux measurements, background gradient estimation, and relative gain fitting.
   - `pipeline/`: Mosaic assembly engines, tile-based processors, and export builders.
   - `resampling/`: Reprojection algorithms, interpolation kernels, and blend weight calculations.
@@ -86,6 +87,7 @@ Windows 11 x64 is the tested platform.
   - `numpy` (>=2.0) and `scipy`: Fundamental numerical algorithms and spatial computations.
   - `astropy` and `reproject`: Astronomical coordinates, WCS handling, and image reprojection.
   - `sep`: Source extraction and stellar photometry.
+  - `rawpy` (LibRaw): Camera RAW decoding and demosaicing.
   - `tifffile` and `imagecodecs`: High-performance scientific TIFF decoding and encoding.
 - **Optional Feature Extras:**
   - `desktop`: PySide6-Essentials for the graphical user interface.
