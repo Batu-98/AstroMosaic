@@ -26,6 +26,7 @@ from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.core import Region
 from astromosaic.core.masks import ForegroundTag
 from astromosaic.geometry import SkyProjection
+from astromosaic.io import RAW_SUFFIXES
 from astromosaic.photometry.background import BackgroundMode
 from astromosaic.photometry.photo_settings import (
     PROFILE_LABELS,
@@ -40,7 +41,15 @@ from astromosaic.storage.project import FileReference, MosaicProject, ProjectPan
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 from astromosaic.ui.widgets import CollapsibleSection
 
-PANEL_FILES = "Linear panels (*.fits *.fit *.fts *.tif *.tiff *.xisf);;All files (*)"
+RAW_SUFFIX_ORDER: tuple[str, ...] = (
+    ".nef", ".arw", ".cr2", ".cr3", ".dng", ".raf", ".orf", ".rw2", ".pef"
+)
+_PANEL_SUFFIX_ORDER: tuple[str, ...] = (
+    ".fits", ".fit", ".fts", ".tif", ".tiff", ".xisf", *RAW_SUFFIX_ORDER
+)
+PANEL_FILES = (
+    f"Image panels ({' '.join(f'*{suffix}' for suffix in _PANEL_SUFFIX_ORDER)});;All files (*)"
+)
 _OVERRIDES: tuple[ForegroundTag | None, ...] = (None, "mixed", "sky-only")
 
 
@@ -106,15 +115,26 @@ class _SettingsDialog(QDialog):
 
 class _PhotoProfileFields:
     def __init__(
-        self, form: QFormLayout, parent: QWidget, profile: PhotoProfile | None, *, inherit: bool
+        self,
+        form: QFormLayout,
+        parent: QWidget,
+        profile: PhotoProfile | None,
+        *,
+        inherit: bool,
+        fixed_label: str | None = None,
     ) -> None:
         self.previous = profile
+        self._fixed = fixed_label is not None
         self.mode = QComboBox()
-        if inherit:
-            self.mode.addItem("Use project profile", "inherit")
-        for choice, label in PROFILE_LABELS.items():
-            self.mode.addItem(label, choice)
-        self.mode.setCurrentIndex(self.mode.findData(profile.mode if profile else "inherit"))
+        if fixed_label is not None:
+            self.mode.addItem(fixed_label, "fixed")
+            self.mode.setEnabled(False)
+        else:
+            if inherit:
+                self.mode.addItem("Use project profile", "inherit")
+            for choice, label in PROFILE_LABELS.items():
+                self.mode.addItem(label, choice)
+            self.mode.setCurrentIndex(self.mode.findData(profile.mode if profile else "inherit"))
         form.addRow("Input profile", self.mode)
         label = "ICC file"
         self.path = QLineEdit(str(profile.path) if profile is not None and profile.path else "")
@@ -138,7 +158,7 @@ class _PhotoProfileFields:
         form.addRow(label, file)
 
         def toggle() -> None:
-            enabled = self.mode.currentData() == "icc"
+            enabled = not self._fixed and self.mode.currentData() == "icc"
             self.path.setEnabled(enabled)
             browse.setEnabled(enabled)
 
@@ -146,6 +166,8 @@ class _PhotoProfileFields:
         toggle()
 
     def settings(self) -> PhotoProfile | None:
+        if self._fixed:
+            return self.previous
         mode = self.mode.currentData()
         if mode == "inherit":
             return None
@@ -516,7 +538,14 @@ class PanelSettings(_SettingsDialog):
         self.photo_source_info = QLabel("Checking source metadata…")
         self.photo_source_info.setTextFormat(Qt.TextFormat.PlainText)
         photo.addRow("Source color", self.photo_source_info)
-        self.photo_profile = _PhotoProfileFields(photo, self, panel.photo_profile, inherit=True)
+        is_raw = panel.source.path.suffix.casefold() in RAW_SUFFIXES
+        self.photo_profile = _PhotoProfileFields(
+            photo,
+            self,
+            panel.photo_profile,
+            inherit=True,
+            fixed_label="Camera RAW (linear)" if is_raw else None,
+        )
         self.photo_ev = QDoubleSpinBox()
         self.photo_ev.setRange(-16, 16)
         self.photo_ev.setDecimals(6)
