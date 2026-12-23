@@ -19,9 +19,9 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Status / priority:** Open / P2
 - **Opened / updated:** 2026-12-23 / 2026-12-23
 - **Affected phase:** [R5](docs/core_base_update.md#r5--seams-multiband-blending-and-brightness) (R5a tonal solve, R5b blending).
-- **Impact and evidence:** The multiband spike shows no visible gain over Feather and more noise in the overlaps when the detail comes from one panel. `panaroma1` keeps a dark pattern along the panel borders with every blending method. [Entry](progression.md#2026-12-23---r5b-multiband-spike-no-gain-over-feather)
+- **Impact and evidence:** The multiband spike shows no seam gain over Feather. Taking the detail from one panel gives higher star peaks but 1.3-1.7 times the noise in the overlaps. `panaroma1` keeps a dark pattern along the panel borders with every blending method, faintly visible in a strong nightscape stretch. [Entry](progression.md#2026-12-23---r5b-multiband-spike-no-seam-gain-over-feather)
 - **Current assumption:** The pattern is vignetting or gradient that the tonal solve leaves near the frame edges. Not isolated yet.
-- **Next action / responsibility:** Owner: decide whether to shelve multiband and work on the tonal solve instead. Then lead: measure the residual against the position in the frame on `panaroma1` before changing the model.
+- **Next action / responsibility:** Owner: decide whether to shelve multiband and work on the tonal solve instead. Then lead: measure the residual against the position in the frame on `panaroma1` before changing the model, and compare tiled and single-tile Feather output at a reduced output size.
 - **Closure condition:** The cause of the pattern is known and it is reduced or accepted, and the plan states what happens to R5b multiband.
 
 ### Q-074 - Sky and rock mislabelled beyond the refinement band
