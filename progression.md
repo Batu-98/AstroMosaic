@@ -3865,3 +3865,15 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked (package):** CLI check, desktop check on CPU and OpenGL, version in the CLI and the window title. Desktop and CLI developed `pano16` from its ARW files with empty caches and gave bit-identical TIFFs; after a cache file was emptied on purpose, the CLI repaired it and gave the same TIFF. Archive contents match the packages, and the uploaded files have the recorded checksums.
 - **Not checked:** A clean machine, `panaroma1` with this build, the dialogs by hand.
 - **Next:** Owner: try 0.5.0b2 and compare the RAW and TIFF exports. Lead: Q-076, RAW reads on the UI thread (Q-009), the corner residual (Q-075).
+
+### 2026-12-23 - RAW relink in the background, Q-076 resolved
+
+- **Changed (branch `ui-raw-reads-q076`):**
+  - Relinking a camera RAW panel checks the file in a background job that can be cancelled. A file with another size or time is still refused at once. A refused RAW file is now reported in the status line and the Command Panel, as for Add Panels, not in a dialog.
+  - Add Panels and Relink refuse to start while another job runs. A plate solve can start while the file dialog is open; the new job would have replaced it.
+  - A panel picked in the preview replaces the selection even while Ctrl or Shift is held ([Q-076](questions_open_topics.md#q-076---a-desktop-test-fails-after-another-test-file)).
+- **Corrected:** The earlier note that OK in Mosaic Settings pauses for 0.2-0.5 s was too general, also in the 0.5.0b2 notes. After the panel inspection the values are in memory; the call took 0.5 ms with two ARW files. It reads the file on the UI thread only if OK is chosen before the inspection has reached that panel. That case is left as it is.
+- **Measured (two Sony A7R ARW files, local disk):** The Relink call blocked the window for 154 ms before and 20 ms after.
+- **Checked:** Every desktop test file in five parallel parts: 225 passed, 11 skipped, with `test_phase10_workspace.py` and `test_desktop_project_history.py` run in both orders. New tests fail without the fixes, except the one for Mosaic Settings, which guards the present behavior. Ruff clean, mypy unchanged at 24 errors.
+- **Not checked:** The full suite, a package, a slow or network drive, an independent review. The agy quota was used up, so the lead wrote the code.
+- **Next:** Owner: decide on the merge. Lead: the corner residual (Q-075).
