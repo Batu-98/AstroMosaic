@@ -123,7 +123,7 @@ The sky layer is solved only from stars in the celestial frame. The foreground l
 
 ## 4. Data handling and caches
 
-- **Camera RAW import.** Decode RAW files with `rawpy` (LibRaw) into linear camera RGB: camera white balance, no gamma, no auto-brightening, AHD or similar demosaicing, highlight clipping flagged in the validity data. Keep EXIF (time, exposure, focal length, lens, GPS) as panel metadata for hints, lens grouping and refraction. Treat GPS position as private: never write it to logs or reports. The original file is never modified.
+- **Camera RAW import.** Decode RAW files with `rawpy` (LibRaw) into linear camera RGB: camera white balance, no gamma, no auto-brightening, AHD or similar demosaicing, highlight clipping flagged in the validity data. Keep values below the black level instead of clipping them at zero, which tints dark corners ([Q-075](../questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern)). Keep EXIF (time, exposure, focal length, lens, GPS) as panel metadata for hints, lens grouping and refraction. Treat GPS position as private: never write it to logs or reports. The original file is never modified.
 - **Decode once.** On import, decode each source into a float32 linear working cache (RAW development, sRGB or ICC decoding, TIFF strips, channel order) stored as an `.npy` memory map in the project cache. All later steps read that cache. This removes the repeated sRGB decoding and TIFF window reads that dominated the measured 16–34 s previews. *R1 implementation:* the cache is per user (`%LOCALAPPDATA%\AstroMosaic\cache\decode`, or `ASTROMOSAIC_DECODE_CACHE`; `off` disables it) rather than per project, because entries are keyed by source path and fingerprint and project files may sit in version-controlled folders. It is trimmed least recently used to a 20 GiB default (`ASTROMOSAIC_DECODE_CACHE_GIB`). Photo (sRGB and ICC) panels use it for preview and photo export; linear FITS and XISF panels still read directly.
 - **Pyramid.** Build 2×, 4×, 8× and 16× reduced levels with area averaging for preview, detection seeding and low-frequency blending bands.
 - **Identity.** Key each cache by source fingerprint and decoding settings. Caches stay rebuildable and outside version control. Report and bound their disk use (project setting; default 3× the decoded source size).
@@ -449,7 +449,7 @@ Delivered in two steps. The tonal solve comes first because it is independent of
   - Application in source space in the CPU renderer, the preview and export.
   - The *Vignetting* and *Gradient* toggles, CLI flags and the seam step report.
   - The chain fit and the per-pair stellar check are retired, and *Standard* maps to the joint solve.
-- **R5b scope, seams and blending:** Optimized seams with star avoidance; tiled multiband blending; Feather mode; per-panel include/exclude painting; seam diagnostics in the report.
+- **R5b scope, seams and blending:** *Multiband blending is shelved (owner, 2026-12-23): a comparison showed no seam gain over Feather ([Q-075](../questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern)).* Optimized seams with star avoidance; tiled multiband blending; Feather mode; per-panel include/exclude painting; seam diagnostics in the report.
 - **R5a acceptance:**
   - **Synthetic recovery.** On a synthetic panel set rendered from one sky with known gains (±30%), per-channel white balance differences, a vignetting falloff of 40% at the corner and relative plane gradients, the solve recovers:
     - gains within 0.5%;
@@ -572,7 +572,7 @@ Requested by the owner on 2026-12-15, for users who have installed the stand-alo
 
 ### R10 — GPU viewer on other graphics cards
 
-Goal added by the owner on 2026-12-23 (Q-046). It follows the R5b multiband blending.
+Goal added by the owner on 2026-12-23 (Q-046). It was planned to follow the R5b multiband blending, which is now shelved.
 
 - **Goal:** The GPU mosaic viewer is tested and reported as supported on AMD and Intel graphics as well as NVIDIA.
 - **Scope:**
