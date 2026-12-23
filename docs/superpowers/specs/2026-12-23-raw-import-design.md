@@ -26,12 +26,13 @@ Measured with rawpy 0.28.0 (LibRaw 0.22.2) on the owner workstation, outside the
 
 | File | Channel means against the mosaic, center and corner | Samples at 0 |
 |---|---|---|
-| Nikon D5300 NEF | within 1.0% | at most 0.001% |
-| Sony A7R ARW | within 0.3% | at most 0.0005% |
+| Nikon D5300 NEF | within 1.0% | about 0.001% |
+| Sony A7R ARW | within 0.9% | about 0.0005% |
 
   In the NEF corner blue should be 88.7 raw counts. An earlier run with a smaller pedestal gave 89.3; the usual clipped development gives 96.3. A small synthetic Bayer DNG gave 639.5 for 639.7. A second one with a different black level per channel showed that LibRaw leaves each channel's own level in the data, so the pedestal is per channel.
 - **Cost.** Development took 0.6 s (24 MP) and 0.8 s (36 MP), with a peak of 399 and 584 MiB for the whole process, about 16 bytes per pixel.
-- **Highlights.** The pedestal takes range from the top: after subtraction the lowest channel ceiling is 0.91 of full scale on both cameras.
+- **Highlights.** LibRaw normally scales the white balance so the smallest multiplier is 1, which clips red at 42% (D5300) or 36% (A7R) of the sensor range. An as-shot white balance applied later could not bring that back: its highlight ceiling on the D5300 would be 0.43 of full scale. With `HighlightMode.Ignore` the largest multiplier is 1, only the sensor's own saturation clips, and the ceiling is 1.0 for both white balances. One raw count still spans at least 1.4 stored steps. Accuracy and time stay the same.
+- **Saturation level.** The NEFs saturate at 16383, the reported white level. The ARWs reach 16596, slightly above it.
 - **White balance.** The camera's daylight multipliers are the same in all 23 NEFs and in all 5 ARWs. The as-shot values differ between the ARWs.
 - **Metadata.** rawpy gives exposure time, aperture, ISO and focal length. It does not give the camera model; tifffile reads that from NEF and ARW. The camera catalog already has the pixel size of both cameras.
 - **Packaging.** The Windows wheel is 2.4 MB unpacked and carries its license files (rawpy MIT, LibRaw LGPL-2.1 or CDDL-1.0). The project is GPL-3.0-only.
@@ -53,6 +54,7 @@ The owner chose A because the original stays the source and the cache can be del
 - **Panel details.** They show *Camera RAW*, the camera model and, for a camera other than the D5300 and A7R, *not tested*.
 - **Color.** A RAW panel is linear and needs no color profile. Its profile field shows *Camera RAW (linear)* and is disabled. A project-wide profile applies only to the other panels.
 - **White balance.** Photo settings get one project-wide choice for RAW panels: *Daylight* (default) or *As shot, from panel N*. It is hidden when the project has no RAW panel. In the CLI it is `project set-photo --raw-white-balance daylight|as-shot:N`.
+- **Unknown camera model.** The model cannot be read from every format (CR3 and RAF, for example). Such a panel shows *unknown camera, not tested*, gets no pixel size from the camera catalog and keeps the daylight white balance.
 - **Orientation.** The camera's rotation flag is applied, so a portrait frame appears upright and automatic sky masks see the sky at the top.
 - **Mixed projects.** RAW and TIFF panels may be used together.
 - **Problems.** An unsupported file is refused when it is added, with its name and the reason.
@@ -62,23 +64,22 @@ The owner chose A because the original stays the source and the cache can be del
 New module `astromosaic.io.raw`, without Qt. It imports rawpy only when a RAW file is opened. `open_panel` selects it by suffix and it implements `PanelSource`.
 
 1. **Opening** reads metadata only: size after rotation, camera, exposure, focal length, black and white level, daylight and as-shot multipliers, and the camera matrix. No pixels are developed.
-2. **Developing** happens on the first pixel read. LibRaw runs with AHD (its own method for X-Trans), 16 bits, linear, camera color, daylight multipliers scaled so the smallest is 1, `user_black=0` and the file's white level.
-3. **Reading** a tile turns the stored values into linear sRGB in float32. For channel `c`, with `D` the stored value, `b[c]` the black level of the channel, `W` the white level, `m` the daylight multipliers and `r` the ratio of the chosen white balance to daylight:
+2. **Developing** happens on the first pixel read. LibRaw runs with AHD (its own method for X-Trans), 16 bits, linear, camera color, daylight multipliers, `HighlightMode.Ignore` (LibRaw then scales the largest multiplier to 1), `user_black=0` and the file's white level.
+3. **Reading** a tile turns the stored values into linear sRGB in float32. For channel `c`, with `D` the stored value, `b[c]` the black level of the channel, `W` the white level, `m` the daylight multipliers scaled to a maximum of 1 and `w` the chosen white balance scaled to a minimum of 1:
 
 ```text
-pedestal[c] = b[c] * m[c] * 65535 / W
-value[c]    = (D[c] - pedestal[c]) * r[c]
-ceiling     = min over c of (65535 - pedestal[c]) * r[c]
-value[c]    = min(value[c], ceiling) * 65535 / ceiling
-RGB         = camera_to_srgb @ value
+raw[c]   = D[c] * W / (65535 * m[c])
+ceiling  = min over c of (W - b[c]) * w[c]
+value[c] = min((raw[c] - b[c]) * w[c], ceiling) * 65535 / ceiling
+RGB      = camera_to_srgb @ value
 ```
 
 - `camera_to_srgb` is the inverse of the camera matrix times the sRGB matrix, with each row of the product normalized to sum to 1, as LibRaw does. Neutral stays neutral.
-- The common ceiling makes clipped highlights white at 65535. Because the ceiling is below full scale, values are up to about 10% higher than in the prepared TIFFs. The factor is the same for all panels with the same camera, black level and white balance.
+- The common ceiling makes clipped highlights white at 65535. With equal black levels the scale is the same as in the prepared TIFFs.
 - Negative values and values above 65535 after the matrix are kept.
 - **Clipped pixels stay valid.** The plan proposed marking them invalid, but that would cut holes into bright stars. A pixel counts as clipped when any channel reaches `ceiling` before the matrix. The source reports these pixels separately, and star photometry excludes them the way it excludes 65535 in a TIFF today.
 - **Black level.** `b[c]` comes from the file, per channel. The two green levels are averaged; both tested cameras have one level for all channels (600 and 512).
-- **Self-check.** After development, each channel mean of a central block is compared with the same block of the mosaic (before rotation), clipped highlights left out. Above 3% difference the panel is refused with a message. This guards cameras whose black level LibRaw stores differently.
+- **Self-check.** After development, each channel mean of a central block, black level included, is compared with the same block of the mosaic (before rotation), clipped highlights left out. Above 1% difference the panel is refused with a message; the two cameras differ by about 0.1%. This catches a LibRaw that subtracted the black level anyway. It cannot catch a wrong black level in the file itself, which is one reason for the *not tested* note.
 - **Accepted files:** three-color Bayer or X-Trans mosaics with a known camera matrix. Monochrome, Foveon, four-color and already demosaiced files are refused.
 
 GPS position, capture time and lens name are not used by any current step, so they are not read into the panel metadata, stored or logged.
@@ -86,9 +87,10 @@ GPS position, capture time and lens name are not used by any current step, so th
 ## 6. Cache
 
 - A *developed* entry lives in the existing decode cache folder: a uint16 array read through a memory map, plus an index with the values Section 5 needs. It is written to a temporary folder and renamed when complete.
+- **Name:** `raw-<key>`, with an `entry.json` inside. The current trim step then orders these folders by last use and does not delete them as invalid, and neither do older versions that share the cache folder.
 - **Key:** path, size, modification time and a development version that includes the rawpy and LibRaw versions. The white balance is not in this key, because it is applied on reading.
 - **Reduced levels** keep their current form. Their key adds the development version and the white balance, so a change rebuilds the levels, not the development.
-- **Limit.** Developed entries count toward the 20 GiB limit. Entries of the open project are protected from trimming. The trim step must recognize developed entries; today it deletes any key-named folder without a decode index of the current schema. `panaroma1` needs about 3.3 GB for development.
+- **Limit.** Developed entries count toward the 20 GiB limit. Entries of the open project are protected from trimming. `panaroma1` needs about 3.3 GB for development.
 - **Cache turned off:** the same array goes to a temporary folder that is removed on close.
 - **Disk full or unwritable:** the job stops with a message that names the folder and the space needed.
 - **Memory.** A development reserves 20 bytes per pixel. Several run at once only while the working budget allows it; otherwise one at a time. If one does not fit, the message names the required budget.
@@ -110,7 +112,7 @@ The as-shot choice applies to panels of the same camera model. Panels of another
 
 ## 8. Testing
 
-- **Synthetic (CI).** A small Bayer DNG written by the test covers black level and noise below black, white balance, clipping, rotation, refusal, the self-check, cache reuse, cancellation and an incomplete entry. LibRaw found no camera matrix in the first trial file, so the tests need either a camera name LibRaw knows or a matrix supplied by the test.
+- **Synthetic (CI).** A small Bayer DNG written by the test covers equal and per-channel black levels, noise below black, both white balances, clipping, a dark panel that must pass the self-check, rotation, refusal, the self-check, cache reuse, cancellation and an incomplete entry. LibRaw found no camera matrix in the first trial file, so the tests need either a camera name LibRaw knows or a matrix supplied by the test.
 - **Real files (local).** One NEF and one ARW against their mosaics and prepared TIFFs, skipped when the files are missing.
 - **Regression.** The current TIFF, FITS and XISF tests pass unchanged.
 
@@ -140,6 +142,6 @@ Steps 1 and 2 are numerical work for the lead session. Steps 3 and 4 are mostly 
 These were not discussed with the owner and can be changed:
 
 - The list of accepted extensions, and refusing rather than guessing for unusual sensors.
-- The 3% self-check limit and the 1.5% and 30 s acceptance limits.
+- The 1% self-check limit and the 1.5% and 30 s acceptance limits.
 - *As shot* takes the values of one chosen panel. Free temperature and tint sliders are left out.
 - Three points differ from the [plan text](../../core_base_update.md#4-data-handling-and-caches): clipped pixels stay valid instead of being flagged in the validity data; daylight is the default white balance instead of the camera's as-shot value; GPS, capture time and lens name are left out until a step needs them. The plan is updated when this document is approved.
