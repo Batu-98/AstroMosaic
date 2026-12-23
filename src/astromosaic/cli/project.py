@@ -42,7 +42,7 @@ _REPORT_VERSION = 1
 def add_project_commands(parser: ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="project_command", required=True)
     create = commands.add_parser("create", help="Save a new project from panel paths.")
-    create.add_argument("panels", nargs="+", type=Path, help="Linear FITS, TIFF, or XISF panels.")
+    create.add_argument("panels", nargs="+", type=Path, help="Linear FITS, TIFF or XISF panels, or camera RAW files.")
     create.add_argument(
         "-o", "--output", required=True, type=Path, help="A new .astromosaic project path."
     )
