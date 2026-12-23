@@ -63,7 +63,7 @@ The owner chose A because the original stays the source and the cache can be del
 
 New module `astromosaic.io.raw`, without Qt. It imports rawpy only when a RAW file is opened. `open_panel` selects it by suffix and it implements `PanelSource`.
 
-1. **Opening** reads metadata only: size after rotation, camera, exposure, focal length, black and white level, daylight and as-shot multipliers, and the camera matrix. No pixels are developed.
+1. **Opening** reads metadata only: size after rotation, camera, exposure, focal length, black and white level, daylight and as-shot multipliers, and the camera matrix. Nothing is developed. LibRaw has to decode the sensor data to give these values (0.34 s for the NEF), so they are kept in memory and in the developed entry.
 2. **Developing** happens on the first pixel read. LibRaw runs with AHD (its own method for X-Trans), 16 bits, linear, camera color, daylight multipliers, `HighlightMode.Ignore` (LibRaw then scales the largest multiplier to 1), `user_black=0` and the file's white level.
 3. **Reading** a tile turns the stored values into linear sRGB in float32. For channel `c`, with `D` the stored value, `b[c]` the black level of the channel, `W` the white level, `m` the daylight multipliers scaled to a maximum of 1 and `w` the chosen white balance scaled to a minimum of 1:
 
@@ -77,9 +77,9 @@ RGB      = camera_to_srgb @ value
 - `camera_to_srgb` is the inverse of the camera matrix times the sRGB matrix, with each row of the product normalized to sum to 1, as LibRaw does. Neutral stays neutral.
 - The common ceiling makes clipped highlights white at 65535. With equal black levels the scale is the same as in the prepared TIFFs.
 - Negative values and values above 65535 after the matrix are kept.
-- **Clipped pixels stay valid.** The plan proposed marking them invalid, but that would cut holes into bright stars. A pixel counts as clipped when any channel reaches `ceiling` before the matrix. The source reports these pixels separately, and star photometry excludes them the way it excludes 65535 in a TIFF today.
+- **Clipped pixels stay valid.** The plan proposed marking them invalid, but that would cut holes into bright stars. A pixel counts as clipped when any channel reaches 99.9% of `ceiling` before the matrix; the margin covers the rounding of the stored values. The source reports these pixels separately, and star photometry excludes them the way it excludes 65535 in a TIFF today.
 - **Black level.** `b[c]` comes from the file, per channel. The two green levels are averaged; both tested cameras have one level for all channels (600 and 512).
-- **Self-check.** After development, each channel mean of a central block, black level included, is compared with the same block of the mosaic (before rotation), clipped highlights left out. Above 1% difference the panel is refused with a message; the two cameras differ by about 0.1%. This catches a LibRaw that subtracted the black level anyway. It cannot catch a wrong black level in the file itself, which is one reason for the *not tested* note.
+- **Self-check.** After development, each channel mean of a central block, black level included, is compared with the same block of the mosaic (before rotation), clipped highlights left out. Above 1% difference, and at least 4 raw counts, the panel is refused with a message; the two cameras differ by about 0.1%. This catches a LibRaw that subtracted the black level anyway. It cannot catch a wrong black level in the file itself, which is one reason for the *not tested* note.
 - **Accepted files:** three-color Bayer or X-Trans mosaics with a known camera matrix. Monochrome, Foveon, four-color and already demosaiced files are refused.
 
 GPS position, capture time and lens name are not used by any current step, so they are not read into the panel metadata, stored or logged.
@@ -87,7 +87,7 @@ GPS position, capture time and lens name are not used by any current step, so th
 ## 6. Cache
 
 - A *developed* entry lives in the existing decode cache folder: a uint16 array read through a memory map, plus an index with the values Section 5 needs. It is written to a temporary folder and renamed when complete.
-- **Name:** `raw-<key>`, with an `entry.json` inside. The current trim step then orders these folders by last use and does not delete them as invalid, and neither do older versions that share the cache folder.
+- **Name:** `raw-<key>`, with an `entry.json` inside. The trim step then orders these folders by last use and does not delete them as invalid, and neither do older versions that share the cache folder. Trimming must rename a folder before deleting it, because on Windows the current step can leave an open entry half deleted.
 - **Key:** path, size, modification time and a development version that includes the rawpy and LibRaw versions. The white balance is not in this key, because it is applied on reading.
 - **Reduced levels** keep their current form. Their key adds the development version and the white balance, so a change rebuilds the levels, not the development.
 - **Limit.** Developed entries count toward the 20 GiB limit. Entries of the open project are protected from trimming. `panaroma1` needs about 3.3 GB for development.

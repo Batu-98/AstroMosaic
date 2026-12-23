@@ -16,7 +16,7 @@
 - The original file is never written. GPS, capture time and lens name are never read, stored or logged.
 - TIFF, FITS and XISF projects do not change: their cache keys, manifests and pixels stay identical.
 - Accepted suffixes, any letter case: `.nef .arw .cr2 .cr3 .dng .raf .orf .rw2 .pef`. Tested cameras: `NIKON D5300`, `ILCE-7R`.
-- Self-check limit 1%, black level included. A development reserves 20 bytes per pixel.
+- Self-check limit: 1% of the mean with the black level included, but at least 4 raw counts. A development reserves 20 bytes per pixel.
 - Errors shown to the user are `ValueError` or `OSError` and name the file. `rawpy.LibRawError` is neither, so the reader converts it.
 - Work on branch `raw-import`. Tools run from `.venv\Scripts\`. Scoped tests per task, the full suite once in Task 8. Do not push or merge without the owner's OK.
 
@@ -130,8 +130,11 @@ def test_neutral_stays_neutral_and_clipped_is_white():
     # every channel at the sensor limit -> 65535 +/- 1 in R, G, B, clipped True
     # as-shot and daylight both reach 65535 from the same saturated raw values
 
+def test_only_green_saturated_is_clipped(tmp_path):               # flat patch: green 16383, red and blue 3000
+    # to_linear_srgb(develop(...)) flags the inside of the patch and nothing far from it
+
 def test_dark_panel_passes_and_lost_black_is_refused(tmp_path, monkeypatch):
-    develop(dark)                                                 # noisy(10): accepted
+    develop(dark)                                                 # noisy(10): accepted, also with black 0
     # postprocess patched to use user_black=600 -> ValueError matching "black level"
 
 @pytest.mark.parametrize("case", ["unknown matrix", "garbage", "empty"])
@@ -140,8 +143,8 @@ def test_unusable_files_are_refused_by_name(case, tmp_path):
 ```
 
 - [ ] **Step 2:** Run `pytest tests/numerical/test_raw_import.py -q`. Expected: the new tests FAIL on the missing module.
-- [ ] **Step 3: Implement `read_raw_info`.** Use `rawpy.RawPy()` with `open_file`, without `unpack`. Read the properties that do not unpack first and check that opening a NEF stays under 0.1 s; `black_level_per_channel` and `raw_pattern` may unpack, so leave them to `develop`. Make and Model come from tifffile's first page, `None` when tifffile cannot read the file. Refuse with a reason when `raw_type` is not `Flat`, `num_colors` is not 3, `color_desc` is not `b"RGBG"`, or the matrix is zero. Zero ISO, aperture, time or focal length becomes `None`. The matrix is `inv(row_normalized(rgb_xyz_matrix[:3] @ XYZ_FROM_SRGB))` in float64.
-- [ ] **Step 4: Implement `develop` and `to_linear_srgb`** with the recipe and formula of spec Section 5: AHD, `output_color=raw`, `output_bps=16`, `gamma=(1, 1)`, `no_auto_bright=True`, `adjust_maximum_thr=0`, `user_wb` = daylight with green repeated, `HighlightMode.Ignore`, `user_black=0`, `user_sat=white`, default flip. Read the levels after unpacking and before `postprocess`. A pixel is clipped when any channel reaches the ceiling before the matrix. The self-check:
+- [ ] **Step 3: Implement `read_raw_info`.** rawpy decodes the sensor data before it gives the matrix, the multipliers or the exposure (0.34 s for the NEF), so cache the result in the process by resolved path, size and modification time. The full check then runs when a file is added and also finds truncated files. Make and Model come from tifffile's first page, `None` when tifffile cannot read the file. Refuse with a reason when `raw_type` is not `Flat`, `num_colors` is not 3, `color_desc` is not `b"RGBG"`, or the matrix is zero. Zero ISO, aperture, time or focal length becomes `None`. The matrix is `inv(row_normalized(rgb_xyz_matrix[:3] @ XYZ_FROM_SRGB))` in float64.
+- [ ] **Step 4: Implement `develop` and `to_linear_srgb`** with the recipe and formula of spec Section 5: AHD, `output_color=raw`, `output_bps=16`, `gamma=(1, 1)`, `no_auto_bright=True`, `adjust_maximum_thr=0`, `user_wb` = daylight with green repeated, `HighlightMode.Ignore`, `user_black=0`, `user_sat=white`, default flip. Read the levels after unpacking and before `postprocess`. A pixel is clipped when any channel reaches 99.9% of the ceiling before the matrix. Without that margin, rounding hides pixels where only green is saturated: 17% of the 437 such pixels in the test NEF. The self-check:
 
 ```text
 half     = central half of the mosaic (rows h/4..3h/4, columns w/4..3w/4)
@@ -150,15 +153,15 @@ turn     = {0: 0, 3: 2, 5: 1, 6: 3}[flip]            # np.rot90 steps into the d
 skip the check when more than half of the block is clipped
 expected = mean of the unclipped mosaic samples per color (greens together)
 actual   = mean of raw[c] = D * W / (65535 * m[c]) over the same unclipped pixels
-refuse when any |actual / expected - 1| > 0.01
+refuse when any |actual - expected| > max(0.01 * expected, 4)
 ```
 
-- [ ] **Step 5:** Run the tests. Expected: PASS. Then compare one NEF and one ARW with their mosaics in a local test marked to skip without `data/`: center and corner means within 1.5% after black subtraction, at most 0.01% zeros. Expected: about 0.9%, as in the spec.
+- [ ] **Step 5:** Run the tests. Expected: PASS. Then compare one NEF and one ARW with their mosaics in a local test marked to skip without `data/`: center and corner means within 1.5% after black subtraction, at most 0.01% zeros, and every mosaic site at the white level flagged as clipped. Expected: about 0.9%, as in the spec.
 - [ ] **Step 6:** Commit `Develop camera RAW files with values below black`.
 
 ### Task 3: Developed entries, tile source and opening *(lead)*
 
-**Files:** Create `src/astromosaic/io/raw_source.py`. Modify `src/astromosaic/io/__init__.py`, `src/astromosaic/io/tiff_metadata.py`. Test: `tests/numerical/test_raw_source.py`.
+**Files:** Create `src/astromosaic/io/raw_source.py`. Modify `src/astromosaic/io/__init__.py`, `src/astromosaic/io/tiff_metadata.py`, `src/astromosaic/io/decode_cache.py` (`trim`). Test: `tests/numerical/test_raw_source.py`.
 
 **Interfaces - Consumes:** Task 2. **Produces:**
 
@@ -190,7 +193,8 @@ Decisions:
 
 - Descriptor: `channel_layout="rgb"`, `bitpix=-32`, no unit, WCS or ICC. Header: `FOCALLEN`, `INSTRUME`, then `add_catalog_pixel_size`. Metadata: `uint16_rgb=True` (it means RGB on the 0-65535 scale), `exif_srgb=False`, exposure with make and model casefolded as for TIFF.
 - `white_balance` applies only when its `camera` equals the file's model; otherwise daylight.
-- Entry folder: `pixels.npy` (uint16) and `entry.json` with schema, size and `RawLevels`. The key hashes resolved path, size, modification time and `development_version()`. Publish as `DecodeCache._build_group` does (`.part` folder, then rename) and touch `entry.json` on each open.
+- Entry folder: `pixels.npy` (uint16) and `entry.json` with schema, size, `RawLevels` and `RawInfo`. When the entry exists, opening reads `RawInfo` from it and does not call LibRaw. The key hashes resolved path, size, modification time and `development_version()`. Publish as `DecodeCache._build_group` does (`.part` folder, then rename) and touch `entry.json` on each open.
+- `DecodeCache.trim` deletes a folder in place today. With an open memory map on Windows that removes `entry.json` and leaves `pixels.npy` (checked). Rename the folder to a `.part` name first and skip it when the rename fails, as `EnhancementCache.trim` does.
 - Nothing is developed on open. The first `read_tile` finds or builds the entry. One process-wide lock runs these lazy developments one at a time.
 - `develop_files` prepares missing entries ahead: up to five at once while their 20 bytes per pixel fit `working_bytes`. It checks for cancellation before each file and reports `Developing camera RAW 3 of 23` through `on_stage`. It raises when one file alone does not fit, naming the MiB needed, also when the cache is off. With the cache off it develops nothing.
 - Cache off: the entry goes to a `tempfile` folder with the prefix `astromosaic-raw-`, removed when the panel closes. Release the memory map first; Windows cannot delete a mapped file.
@@ -198,14 +202,17 @@ Decisions:
 - [ ] **Step 1: Write the failing tests** (cache folder from `ASTROMOSAIC_DECODE_CACHE` in `tmp_path`, a counter patched around `develop`).
 
 ```python
-def test_opening_reads_no_pixels(): ...            # with open_panel(...): developed == 0
+def test_opening_develops_nothing(): ...           # with open_panel(...): developed == 0
 def test_tiles_match_the_whole_frame(): ...        # read_tile(region, halo=2) equals the slice; float32
-def test_second_open_reuses_the_entry(): ...       # developed == 1 after two opens
+def test_second_open_reuses_the_entry(): ...       # developed == 1 after two opens; the second, with the
+                                                   # process cache cleared, does not call read_raw_info
 def test_changed_file_develops_again(): ...        # rewritten with another mtime: developed == 2
 def test_white_balance_changes_settings_not_entry(): ...  # raw.entry equal, raw.settings differ
 def test_other_camera_keeps_daylight(): ...        # camera="ILCE-7R" on a D5300 file: same pixels
 def test_cache_off_uses_a_temporary_folder(): ...  # equal pixels; no astromosaic-raw-* folder after close
 def test_trim_keeps_raw_entries_within_the_limit(): ...   # DecodeCache.trim() leaves raw-<key>
+def test_trim_leaves_an_open_entry_whole(): ...    # limit 0, not in keep, panel open: both files stay;
+                                                   # closed: the folder goes. Also for a level entry
 def test_develop_files_reports_cancels_and_checks_memory(): ...
     # stages "Developing camera RAW 1 of 2", "... 2 of 2"; cancelled before file 2: one entry
     # working_bytes=1000 -> ValueError with the file name and "MiB"
@@ -251,7 +258,7 @@ def test_panel_label_names_the_camera_state(): ...
   - `resolve_photo_profile` returns the camera RAW color first when `metadata.raw` is set. The preview gate in `prepare_panels` also opens for a RAW source.
   - `PhotoTileSource.decode_settings` and `_decode_settings` append `raw.settings` only when `raw` is set.
   - `_read(photometry=True)` uses `clipped_samples` and falls back to the `== 65535` test. `GapFilledSource` forwards the method. `EnhancedPanelSource` does not, so an enhanced panel is never developed for it.
-  - `_decoded_panels` adds each panel's `raw.entry` to the names that `trim` keeps.
+  - `_decoded_panels` adds each panel's `raw.entry` to the names that `trim` keeps, before the branches that skip a panel.
   - `_open_sky_mosaic` calls `develop_files` for the RAW paths without an enhancement before `_fit_gap_models`. The panel graph in `alignment/graph.py` does the same before feature detection.
   - The three `open_panel` calls in `mosaic.py` and `open_raw` pass the white balance. Align, thumbnails and masks stay on daylight, so a white balance change leaves the alignment valid.
 - [ ] **Step 4:** Run the new tests with `test_mosaic.py`, `test_enhancement.py`, `test_photo_corrections.py`, `test_horizon_gap.py` and `test_decode_cache.py`, in parallel processes. Expected: PASS.
