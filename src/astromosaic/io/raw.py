@@ -23,6 +23,8 @@ import tifffile
 from numpy.typing import NDArray
 from scipy.ndimage import maximum_filter
 
+from astromosaic.core.raw import RawWhiteBalance
+
 if TYPE_CHECKING:
     import rawpy
 
@@ -348,3 +350,15 @@ def _levels_agree(
         if abs(actual - expected) > limit:
             return False
     return True
+
+
+def as_shot_white_balance(path: Path) -> RawWhiteBalance:
+    """The camera's own white balance in ``path``, for every panel of the same model."""
+    info = read_raw_info(path)
+    if info.camera is None:
+        raise ValueError(f"The camera model of {path.name} is unknown, so it cannot supply colors.")
+    if info.as_shot is None:
+        raise ValueError(f"{path.name} has no as-shot white balance.")
+    smallest = min(info.as_shot)
+    red, green, blue = (value / smallest for value in info.as_shot)
+    return RawWhiteBalance((red, green, blue), info.camera, path.name)

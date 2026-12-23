@@ -150,6 +150,8 @@ _CONTROL_SCHEMA_VERSION = 19
 _PATTERN_ANCHOR_SCHEMA_VERSION = 20
 # RC Astro panel enhancement settings and tool versions (R9).
 _ENHANCEMENT_SCHEMA_VERSION = 21
+# As-shot white balance for camera RAW panels.
+_RAW_SCHEMA_VERSION = 22
 _MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
@@ -444,7 +446,7 @@ class _PanelInputs(TypedDict):
     cameras: NotRequired[dict[int, CameraGeometry]]
     tonal: NotRequired[TonalSettings]
     enhanced: NotRequired[dict[int, EnhancedRaster]]  # by input (local) index (R9)
-    raw_white_balance: NotRequired[RawWhiteBalance | None]
+    raw_white_balance: RawWhiteBalance | None
 
 
 class _GroundPanelInputs(_PanelInputs):
@@ -777,6 +779,7 @@ def _verified_inputs(
             i: p.band_override for i, p in enumerate(panels) if p.band_override is not None
         },
         "refinement": None if cameras else project.refinement,
+        "raw_white_balance": project.photo_settings.raw_white_balance,
     }
     if cameras:
         # The bundle adjustment already registered the stars, so refinement is not repeated.
@@ -908,6 +911,7 @@ def _verified_ground_inputs(
             for local, index in enumerate(indices)
         },
         "ground_masks": ground_masks,
+        "raw_white_balance": project.photo_settings.raw_white_balance,
     }
     if use_photo:
         inputs["photo_inputs"] = PhotoInputs(
@@ -1621,6 +1625,9 @@ def save_project(
     excluded = [i for i, panel in enumerate(project.panels) if not panel.enhance]
     if not enhancement.is_default or excluded:
         schema_version = _ENHANCEMENT_SCHEMA_VERSION
+    balance = project.photo_settings.raw_white_balance
+    if balance is not None:
+        schema_version = _RAW_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1643,6 +1650,7 @@ def save_project(
                     "vignetting": project.photo_settings.vignetting,
                     "gradient": project.photo_settings.gradient,
                 } if tonal_terms else {}),
+                **({"raw_white_balance": asdict(balance)} if balance is not None else {}),
             }
         } if schema_version >= _PHOTO_SCHEMA_VERSION else {}),
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
@@ -1773,8 +1781,21 @@ def _decode_profile(value: object, directory: Path) -> PhotoProfile:
     return PhotoProfile(cast(ProfileMode, mode), digest=digest)
 
 
-def _decode_photo(value: object, directory: Path) -> PhotoSettings:
+def _decode_white_balance(value: object) -> RawWhiteBalance:
     record = _object(value)
+    multipliers, camera, panel = record["multipliers"], record["camera"], record["panel"]
+    if not isinstance(multipliers, list) or len(multipliers) != 3:
+        raise ValueError("Expected three camera RAW white balance multipliers.")
+    if not isinstance(camera, str) or not isinstance(panel, str):
+        raise ValueError("Invalid camera RAW white balance source.")
+    red, green, blue = (_number(item) for item in multipliers)
+    return RawWhiteBalance((red, green, blue), camera, panel)
+
+
+def _decode_photo(value: object, directory: Path, schema_version: int) -> PhotoSettings:
+    record = _object(value)
+    if "raw_white_balance" in record and schema_version < _RAW_SCHEMA_VERSION:
+        raise ValueError("A camera RAW white balance requires project manifest version 22.")
     exposure, brightness = record["exposure"], record["brightness"]
     vignetting, gradient = record.get("vignetting", True), record.get("gradient", True)
     if not isinstance(exposure, str) or not isinstance(brightness, str):
@@ -1787,6 +1808,9 @@ def _decode_photo(value: object, directory: Path) -> PhotoSettings:
         cast(BrightnessMode, brightness),
         vignetting,
         gradient,
+        _decode_white_balance(record["raw_white_balance"])
+        if "raw_white_balance" in record
+        else None,
     )
 
 
@@ -2002,7 +2026,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _ENHANCEMENT_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _RAW_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -2066,7 +2090,7 @@ def load_project(path: Path) -> MosaicProject:
             auto_frame_preview=auto_frame,
             frame_locks=_decode_frame_locks(data.get("frame_locks", []), schema_version),
             photo_settings=(
-                _decode_photo(data["photo"], directory)
+                _decode_photo(data["photo"], directory, schema_version)
                 if schema_version >= _PHOTO_SCHEMA_VERSION else PhotoSettings()
             ),
             alignment=(

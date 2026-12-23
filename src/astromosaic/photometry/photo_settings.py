@@ -7,6 +7,7 @@ from pathlib import Path
 from string import hexdigits
 from typing import Literal
 
+from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.io.icc import MAX_ICC_BYTES, is_matrix_profile, is_srgb_profile
 
 type ProfileMode = Literal[
@@ -99,7 +100,19 @@ class PhotoSettings:
     # R5a terms of the joint tonal solve (Standard brightness on aligned projects).
     vignetting: bool = True
     gradient: bool = True
+    # As-shot values for the camera RAW panels of one camera model; None is daylight.
+    raw_white_balance: RawWhiteBalance | None = None
 
     def __post_init__(self) -> None:
         if self.exposure not in EXPOSURE_LABELS or self.brightness not in BRIGHTNESS_LABELS:
             raise ValueError("Unknown photo exposure or brightness method.")
+
+
+def raw_white_balance_note(settings: PhotoSettings, camera: str | None) -> str:
+    """The white balance that a camera RAW panel of ``camera`` gets, for the user."""
+    balance = settings.raw_white_balance
+    if balance is None:
+        return "Daylight"
+    if balance.camera != camera:
+        return "Daylight (the as-shot values are from another camera)"
+    return f"As shot, from {balance.panel}"

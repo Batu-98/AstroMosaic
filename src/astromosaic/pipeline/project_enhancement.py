@@ -195,12 +195,13 @@ def resolve_enhancements(
     if not project.enhancement.enabled:
         return {}
     cache = cache if cache is not None else default_enhancement_cache()
+    balance = project.photo_settings.raw_white_balance
     found: dict[int, EnhancedRaster] = {}
     missing: list[str] = []
     for index in indices:
         context.check_cancelled()
         panel = project.panels[index]
-        with open_raw(panel, max_tile_bytes) as raw:
+        with open_raw(panel, max_tile_bytes, balance) as raw:
             plan = plan_panel(project, index, raw)
         if plan is None:
             continue
@@ -226,10 +227,11 @@ def missing_enhancements(
     if not project.enhancement.enabled:
         return []
     cache = cache if cache is not None else default_enhancement_cache()
+    balance = project.photo_settings.raw_white_balance
     result = []
     for index, panel in enumerate(project.panels):
         context.check_cancelled()
-        with open_raw(panel, 32 * 1024**2) as raw:
+        with open_raw(panel, 32 * 1024**2, balance) as raw:
             plan = plan_panel(project, index, raw)
         if plan is None:
             continue
@@ -292,6 +294,7 @@ def enhance_project(
         raise ValueError("The enhancement cache is turned off.")
     tools = tools if tools is not None else current_tools(setup, enhancement.settings)
     updated = replace(project, enhancement=replace(enhancement, tools=tools))
+    balance = project.photo_settings.raw_white_balance
     chosen = range(len(project.panels)) if indices is None else indices
     built: list[int] = []
     reused: list[int] = []
@@ -303,7 +306,7 @@ def enhance_project(
         context.check_cancelled()
         panel = updated.panels[index]
         label = f"Panel {index + 1} ({panel.source.path.name})"
-        with open_raw(panel, max_tile_bytes) as raw:
+        with open_raw(panel, max_tile_bytes, balance) as raw:
             plan = plan_panel(updated, index, raw)
             if plan is not None and plan.key is not None:
                 keep.add(plan.key)
@@ -341,7 +344,7 @@ def enhance_project(
         if index in chosen_set or not panel.enhance:
             continue
         context.check_cancelled()
-        with open_raw(panel, max_tile_bytes) as raw:
+        with open_raw(panel, max_tile_bytes, balance) as raw:
             plan = plan_panel(updated, index, raw)
         if plan is not None and plan.key is not None:
             keep.add(plan.key)
@@ -373,11 +376,12 @@ def panel_enhancement_states(
     panels no product applies to.
     """
     cache = cache if cache is not None else default_enhancement_cache()
+    balance = project.photo_settings.raw_white_balance
     states: list[PanelEnhancementState] = []
     requested = project.enhancement.settings.bxt is not None
     for index, panel in enumerate(project.panels):
         context.check_cancelled()
-        with open_raw(panel, 32 * 1024**2) as raw:
+        with open_raw(panel, 32 * 1024**2, balance) as raw:
             plan = plan_panel(project, index, raw)
             descriptor = raw.descriptor
             linear = samples_linear(raw, panel, project)
@@ -456,10 +460,11 @@ def enhancement_summary(project: MosaicProject) -> dict[str, object]:
     summary: dict[str, object] = {"enabled": enhancement.enabled}
     if not enhancement.enabled:
         return summary
+    balance = project.photo_settings.raw_white_balance
     panels: list[int] = []
     products: set[str] = set()
     for index, panel in enumerate(project.panels):
-        with open_raw(panel, 32 * 1024**2) as raw:
+        with open_raw(panel, 32 * 1024**2, balance) as raw:
             plan = plan_panel(project, index, raw)
         if plan is not None:
             panels.append(index + 1)
