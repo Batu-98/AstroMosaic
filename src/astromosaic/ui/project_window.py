@@ -84,7 +84,7 @@ from astromosaic.astrometry.solve import read_solution_diagnostics
 from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.masks import FOREGROUND, SKY, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
-from astromosaic.io import RAW_SUFFIXES, open_panel
+from astromosaic.io import RAW_SUFFIXES
 from astromosaic.photometry.photo_settings import raw_white_balance_note
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
@@ -147,6 +147,7 @@ from astromosaic.ui.mosaic_job import (
     PanelInspectionJob,
     PanelIntakeJob,
     PanelLinksJob,
+    PanelRelinkJob,
     PlateSolveJob,
     PreviewDetailJob,
     PreviewJob,
@@ -2205,6 +2206,8 @@ class ProjectWindow(QMainWindow):
 
     def _add_paths(self, paths: tuple[Path, ...]) -> None:
         """Add panels; camera RAW files are checked in the background first."""
+        if self._refuse_while_running():
+            return
         if any(path.suffix.casefold() in RAW_SUFFIXES for path in paths):
             self._launch_job(PanelIntakeJob(paths, self), "Checking panel files…")
             return
@@ -2282,13 +2285,41 @@ class ProjectWindow(QMainWindow):
                 self._error("Relink failed", error)
 
     def _relink_panel(self, index: int, path: Path) -> None:
+        """Replace a panel's source; a camera RAW file is checked in the background first."""
+        if self._refuse_while_running():
+            return
+        project = self.project.relink_panel(index, path)
         if path.suffix.casefold() in RAW_SUFFIXES:
-            with open_panel(path):
-                pass
-        if not self._commit_project(self.project.relink_panel(index, path), "Relink Panel"):
+            self._launch_job(PanelRelinkJob(index, path, self), "Checking panel file…")
+            return
+        self._commit_relink(project, index, path)
+
+    def _commit_relink(self, project: MosaicProject, index: int, path: Path) -> None:
+        if not self._commit_project(project, "Relink Panel"):
             self._invalidate_panel_inspection()
         self._refresh(index)
         self._report_operation(f"Relinked {path.name}.")
+
+    def _finish_relink(self, job: PanelRelinkJob) -> None:
+        if job.cancellation_requested:
+            self._report_operation("Relink cancelled.")
+            return
+        path = job.paths[0]
+        try:
+            if job.result is None:
+                raise ValueError(job.error or "Unknown error.")
+            project = self.project.relink_panel(job.index, path)
+        except (OSError, ValueError) as error:
+            self._report_operation("Relink failed.", detail=str(error))
+            return
+        self._commit_relink(project, job.index, path)
+
+    def _refuse_while_running(self) -> bool:
+        """A job can start while a file dialog is open; a second one would replace it."""
+        if self._is_running():
+            self._report_operation("Finish or cancel the current operation first.")
+            return True
+        return False
 
     def _session_panel(self, number: int) -> int:
         if not 1 <= number <= len(self.project.panels):
@@ -4234,6 +4265,8 @@ class ProjectWindow(QMainWindow):
             self._finish_preview(job)
         elif isinstance(job, ExportReviewJob):
             self._finish_export_review(job)
+        elif isinstance(job, PanelRelinkJob):
+            self._finish_relink(job)
         elif isinstance(job, PanelIntakeJob):
             if job.result is not None and not job.cancellation_requested:
                 self.navigation.setCurrentRow(_PANELS)

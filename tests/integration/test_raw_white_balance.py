@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from threading import current_thread, main_thread
 from time import monotonic, sleep
 from typing import Any
 
@@ -356,6 +357,41 @@ def test_desktop_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         window.undo_action.trigger()
         idle()
         assert window.project.photo_settings.raw_white_balance is None
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_mosaic_settings_opens_no_raw_file_on_the_ui_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PySide6")
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    _app, window, idle = _make_window(tmp_path, monkeypatch)
+    try:
+        project, _first, _tiff, second = _mixed_project(tmp_path)
+        on_ui_thread: list[bool] = []
+        open_file = raw_io._open
+
+        def record(path: Path) -> Any:
+            on_ui_thread.append(current_thread() is main_thread())
+            return open_file(path)
+
+        monkeypatch.setattr(raw_io, "_open", record)
+        window._set_project(project, None)
+        idle()  # the panel inspection has read both files
+
+        def choose_second(dialog: ProjectSettings) -> int:
+            assert dialog.raw_white_balance is not None
+            dialog.raw_white_balance.setCurrentIndex(2)
+            return 1
+
+        monkeypatch.setattr(ProjectSettings, "exec", choose_second)
+        window._settings()
+        assert on_ui_thread and not any(on_ui_thread)
+        balance = window.project.photo_settings.raw_white_balance
+        assert balance is not None and balance.panel == second.name
     finally:
         window._saved = window.project
         window.close()

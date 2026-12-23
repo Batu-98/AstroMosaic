@@ -209,6 +209,17 @@ class PanelIntakeJob(BackgroundJob[tuple[FileReference, ...]]):
         return tuple(sources)
 
 
+class PanelRelinkJob(PanelIntakeJob):
+    """Check the camera RAW file that replaces the source of one panel."""
+
+    label = "panel relink"
+    progress_label = "Checking panel"
+
+    def __init__(self, index: int, path: Path, parent: QObject) -> None:
+        super().__init__((path,), parent)
+        self.index = index
+
+
 class ExportReviewJob(BackgroundJob[ExportDescription]):
     label = "export review"
 
