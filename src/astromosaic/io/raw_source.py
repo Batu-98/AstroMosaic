@@ -15,6 +15,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -46,6 +47,12 @@ _MAX_PARALLEL = 5
 # Output, one camera channel, one product, and the clipped, comparison and valid masks.
 _TILE_BYTES_PER_PIXEL = 23
 _LAZY = threading.Lock()  # developments on a first read run one at a time
+# Another writer or reader of a damaged entry holds it for a moment only.
+_PUBLISH_TRIES, _PUBLISH_WAIT_SECONDS = 20, 0.05
+
+
+class _EntryInUse(OSError):
+    """A damaged entry cannot be replaced, because a reader still has its pixels mapped."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,24 +157,33 @@ class RawTileSource:
         with _LAZY:
             if self._developed is not None:
                 return self._developed
-            root = self._root
-            if root is None:
-                if self._temporary is None:
-                    self._temporary = tempfile.TemporaryDirectory(
-                        prefix="astromosaic-raw-", ignore_cleanup_errors=True
-                    )
-                root = Path(self._temporary.name)
-            folder = root / self._key
-            opened = _open_entry(folder)
-            for _ in range(2):  # another process may trim the entry before it is mapped
-                if opened is not None:
-                    break
-                _build_entry(self._path, self._key, root)
-                opened = _open_entry(folder)
-            if opened is None:
-                raise ValueError(f"The developed file of {self._path.name} is not readable.")
-            self._developed = opened
-            return opened
+            if self._root is not None:
+                try:
+                    self._developed = self._develop_in(self._root)
+                except _EntryInUse:
+                    pass  # developed below, when the error and its buffers are released
+            if self._developed is None:
+                self._developed = self._develop_in(self._temporary_root())
+            return self._developed
+
+    def _develop_in(self, root: Path) -> tuple[NDArray[np.uint16], RawLevels]:
+        opened = _open_entry(root / self._key)
+        for _ in range(2):  # another process may trim the entry before it is mapped
+            if opened is not None:
+                return opened
+            _build_entry(self._path, self._key, root)
+            opened = _open_entry(root / self._key)
+        if opened is None:
+            raise ValueError(f"The developed file of {self._path.name} is not readable.")
+        return opened
+
+    def _temporary_root(self) -> Path:
+        """This panel's own folder, deleted when the panel is closed."""
+        if self._temporary is None:
+            self._temporary = tempfile.TemporaryDirectory(
+                prefix="astromosaic-raw-", ignore_cleanup_errors=True
+            )
+        return Path(self._temporary.name)
 
 
 @contextmanager
@@ -280,6 +296,8 @@ def develop_files(
             def finish(future: Future[None]) -> None:
                 try:
                     future.result()
+                except _EntryInUse:
+                    pass  # its reader develops it into a temporary folder
                 except ValueError:
                     if not skip_unusable:
                         raise
@@ -315,7 +333,7 @@ def _entry_key(path: Path, stat: os.stat_result) -> str:
 def _build_entry(path: Path, key: str, root: Path) -> None:
     """Develop ``path`` into ``root / key``; the folder appears only when it is complete."""
     final = root / key
-    if _open_entry(final) is not None:
+    if _usable_entry(final):
         return  # another thread or process published it meanwhile
     info = raw_files.read_raw_info(path)
     stored, levels = raw_files.develop(path)
@@ -325,18 +343,18 @@ def _build_entry(path: Path, key: str, root: Path) -> None:
     partial = root / f".{key}.{uuid.uuid4().hex}.part"
     try:
         partial.mkdir(parents=True)
-        np.save(partial / _PIXELS_FILE, stored)
-        (partial / _ENTRY_FILE).write_text(json.dumps(entry, indent=2), "utf-8")
-        for retry in (True, False):
-            try:
-                partial.rename(final)
-                break
-            except OSError:
-                if _open_entry(final) is not None:
-                    break  # another writer published it first
-                if not retry:
-                    raise
-                evict(final)  # damaged or written by another schema
+        # Flushed before the rename: a power loss must not leave a complete-looking entry.
+        with (partial / _PIXELS_FILE).open("wb") as pixels:
+            np.save(pixels, stored)
+            pixels.flush()
+            os.fsync(pixels.fileno())
+        with (partial / _ENTRY_FILE).open("w", encoding="utf-8") as text:
+            json.dump(entry, text, indent=2)
+            text.flush()
+            os.fsync(text.fileno())
+        _publish(partial, final)
+    except _EntryInUse:
+        raise
     except OSError as error:
         raise OSError(
             error.errno or errno.EIO,
@@ -345,6 +363,31 @@ def _build_entry(path: Path, key: str, root: Path) -> None:
         ) from error
     finally:
         shutil.rmtree(partial, ignore_errors=True)
+
+
+def _usable_entry(folder: Path) -> bool:
+    """Whether a usable entry exists; one that cannot be opened is deleted."""
+    for _ in range(_PUBLISH_TRIES):
+        if _open_entry(folder) is not None:
+            return True
+        if not folder.exists() or evict(folder):  # damaged or written by another schema
+            return False
+        time.sleep(_PUBLISH_WAIT_SECONDS)
+    raise _EntryInUse(errno.EEXIST, f"The cache entry {folder.name} is in use.")
+
+
+def _publish(partial: Path, final: Path) -> None:
+    """Rename a complete folder into place, unless another writer published it first."""
+    for _ in range(_PUBLISH_TRIES):
+        try:
+            partial.rename(final)
+            return
+        except OSError:
+            pass  # not kept: its traceback would keep the caller's mapped file open
+        if _usable_entry(final):
+            return
+        time.sleep(_PUBLISH_WAIT_SECONDS)
+    partial.rename(final)
 
 
 def _touch(folder: Path) -> None:
@@ -360,8 +403,9 @@ def _open_entry(folder: Path) -> tuple[NDArray[np.uint16], RawLevels] | None:
     if entry is None:
         return None
     try:
-        # A plain string: see ``decode_cache._memmap_path``.
-        stored = np.load(str(folder / _PIXELS_FILE), mmap_mode="r")
+        # A plain string: see ``decode_cache._memmap_path``. Unlike ``np.load``, this raises
+        # only these two errors for an empty or foreign file.
+        stored = np.lib.format.open_memmap(str(folder / _PIXELS_FILE), mode="r")
     except (OSError, ValueError):
         return None
     if stored.dtype != np.uint16 or stored.shape != (entry.info.height, entry.info.width, 3):

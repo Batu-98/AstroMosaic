@@ -25,6 +25,7 @@ from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.io import PanelSource, clipped_samples, open_panel, raw_source
 from astromosaic.io import raw as raw_io
 from astromosaic.io.decode_cache import CACHE_ENV, DecodeCache
+from astromosaic.io.decode_cache import evict as delete_entry
 from astromosaic.io.raw_source import develop_files
 
 WIDTH, HEIGHT = 384, 256
@@ -361,7 +362,7 @@ def test_selected_content_forwards_clipped_samples(tmp_path: Path) -> None:
         )
 
 
-@pytest.mark.parametrize("damage", ["schema", "pixels", "empty"])
+@pytest.mark.parametrize("damage", ["schema", "pixels", "zero bytes", "zip", "empty"])
 def test_unusable_entry_is_replaced(tmp_path: Path, cache_root: Path, damage: str) -> None:
     path = _panel(tmp_path / "a.dng")
     with open_panel(path) as source:
@@ -372,6 +373,9 @@ def test_unusable_entry_is_replaced(tmp_path: Path, cache_root: Path, damage: st
         entry.write_text(entry.read_text("utf-8").replace('"schema": ', '"schema": 9'), "utf-8")
     elif damage == "pixels":
         (folder / "pixels.npy").write_bytes(b"broken")
+    elif damage in ("zero bytes", "zip"):
+        (folder / "pixels.npy").write_bytes(b"" if damage == "zero bytes" else b"PK\x03\x04")
+        develop_files([path], 1024**3, JobContext())
     else:
         for file in folder.iterdir():
             file.unlink()
@@ -430,3 +434,74 @@ def test_repair_accepts_an_entry_published_meanwhile(
     monkeypatch.setattr(raw_source, "evict", evict_and_publish)
     with open_panel(path) as source:
         np.testing.assert_array_equal(_pixels(source), expected)
+
+
+def _damage_while_busy(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+) -> list[Path]:
+    """Damage the only entry; deleting it fails ``failures`` times, as on Windows while mapped."""
+    (next(cache_root.glob("raw-*")) / "pixels.npy").write_bytes(b"broken")
+    refused: list[Path] = []
+
+    def evict(folder: Path) -> bool:
+        if len(refused) < failures:
+            refused.append(folder)
+            return False
+        return delete_entry(folder)
+
+    monkeypatch.setattr(raw_source, "evict", evict)
+    monkeypatch.setattr(raw_source, "_PUBLISH_WAIT_SECONDS", 0.001)
+    return refused
+
+
+def test_repair_waits_for_a_short_reader(
+    tmp_path: Path, cache_root: Path, monkeypatch: pytest.MonkeyPatch, developed: Counter
+) -> None:
+    path = _panel(tmp_path / "a.dng")
+    with open_panel(path) as source:
+        expected = _pixels(source)
+    refused = _damage_while_busy(cache_root, monkeypatch, 3)
+    with open_panel(path) as source:
+        np.testing.assert_array_equal(_pixels(source), expected)
+    assert len(refused) == 3 and developed() == 2
+    assert len(_entries(cache_root)) == 1
+    assert not list(cache_root.glob(".*"))
+
+
+def test_entry_is_flushed_before_it_is_published(
+    tmp_path: Path, cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps: list[str] = []
+    fsync, publish = os.fsync, raw_source._publish
+
+    def flush(descriptor: int) -> None:
+        steps.append("flush")
+        fsync(descriptor)
+
+    def rename(partial: Path, final: Path) -> None:
+        steps.append("publish")
+        publish(partial, final)
+
+    monkeypatch.setattr(os, "fsync", flush)
+    monkeypatch.setattr(raw_source, "_publish", rename)
+    develop_files([_panel(tmp_path / "a.dng")], 1024**3, JobContext())
+    assert steps == ["flush", "flush", "publish"]
+    assert len(_entries(cache_root)) == 1
+
+
+def test_damaged_entry_in_use_is_developed_into_a_temporary_folder(
+    tmp_path: Path, cache_root: Path, monkeypatch: pytest.MonkeyPatch, developed: Counter
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
+    (tmp_path / "temp").mkdir()
+    path = _panel(tmp_path / "a.dng")
+    with open_panel(path) as source:
+        expected = _pixels(source)
+    _damage_while_busy(cache_root, monkeypatch, 10**6)
+    develop_files([path], 1024**3, JobContext())
+    with open_panel(path) as source:
+        np.testing.assert_array_equal(_pixels(source), expected)
+        assert list((tmp_path / "temp").iterdir())
+    assert developed() == 2  # once for the first entry, once for the temporary folder
+    assert not list((tmp_path / "temp").iterdir())
+    assert not list(cache_root.glob(".*"))
