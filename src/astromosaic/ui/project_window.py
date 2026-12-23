@@ -1936,7 +1936,9 @@ class ProjectWindow(QMainWindow):
         needs_optics = status_val in ("Needs focal length", "Needs pixel size")
         white_balance_note = (
             raw_white_balance_note(self.project.photo_settings, info.camera_model)
-            if info is not None and row.panel.source.path.suffix.casefold() in RAW_SUFFIXES
+            if info is not None
+            and info.descriptor is not None  # the camera of an unreadable file is unknown
+            and row.panel.source.path.suffix.casefold() in RAW_SUFFIXES
             else None
         )
         self.panel_inspector.set_panel(
@@ -2191,16 +2193,16 @@ class ProjectWindow(QMainWindow):
         names, _ = QFileDialog.getOpenFileNames(self, "Add Panels", "", PANEL_FILES)
         if not names:
             return
-        paths = tuple(map(Path, names))
-        if any(path.suffix.casefold() in RAW_SUFFIXES for path in paths):
-            self._launch_job(PanelIntakeJob(paths, self), "Checking panel files…")
-            return
         try:
-            self._add_paths(paths)
+            self._add_paths(tuple(map(Path, names)))
         except (OSError, ValueError) as error:
             self._error("Add failed", error)
 
     def _add_paths(self, paths: tuple[Path, ...]) -> None:
+        """Add panels; camera RAW files are checked in the background first."""
+        if any(path.suffix.casefold() in RAW_SUFFIXES for path in paths):
+            self._launch_job(PanelIntakeJob(paths, self), "Checking panel files…")
+            return
         self._add_sources(tuple(FileReference.capture(path) for path in paths))
 
     def _add_sources(self, sources: tuple[FileReference, ...]) -> None:
