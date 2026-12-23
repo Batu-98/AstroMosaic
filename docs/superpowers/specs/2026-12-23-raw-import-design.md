@@ -79,7 +79,7 @@ RGB      = camera_to_srgb @ value
 - Negative values and values above 65535 after the matrix are kept.
 - **Clipped pixels stay valid.** The plan proposed marking them invalid, but that would cut holes into bright stars. A pixel counts as clipped when any channel reaches 99.9% of `ceiling` before the matrix; the margin covers the rounding of the stored values. The source reports these pixels separately, and star photometry excludes them the way it excludes 65535 in a TIFF today.
 - **Black level.** `b[c]` comes from the file, per channel. The two green levels are averaged; both tested cameras have one level for all channels (600 and 512).
-- **Self-check.** After development, each channel mean of a central block, black level included, is compared with the same block of the mosaic (before rotation), clipped highlights left out. Above 1% difference, and at least 4 raw counts, the panel is refused with a message; the two cameras differ by about 0.1%. This catches a LibRaw that subtracted the black level anyway. It cannot catch a wrong black level in the file itself, which is one reason for the *not tested* note.
+- **Self-check.** After development, each channel mean of a central block, black level included, is compared with the same block of the mosaic (before rotation), clipped highlights left out. The panel is refused with a message when the difference exceeds all of these: 1%, 4 raw counts and 15% of the pixel noise. AHD itself moves the mean by up to about a tenth of the noise, so a fixed limit would refuse very noisy panels; the two cameras differ by about 0.1%. This catches a LibRaw that subtracted the black level anyway. It cannot catch a wrong black level in the file itself, which is one reason for the *not tested* note.
 - **Accepted files:** three-color Bayer or X-Trans mosaics with a known camera matrix. Monochrome, Foveon, four-color and already demosaiced files are refused.
 
 GPS position, capture time and lens name are not used by any current step, so they are not read into the panel metadata, stored or logged.
@@ -142,6 +142,6 @@ Steps 1 and 2 are numerical work for the lead session. Steps 3 and 4 are mostly 
 These were not discussed with the owner and can be changed:
 
 - The list of accepted extensions, and refusing rather than guessing for unusual sensors.
-- The 1% self-check limit and the 1.5% and 30 s acceptance limits.
+- The self-check limits and the 1.5% and 30 s acceptance limits.
 - *As shot* takes the values of one chosen panel. Free temperature and tint sliders are left out.
 - Three points differ from the [plan text](../../core_base_update.md#4-data-handling-and-caches): clipped pixels stay valid instead of being flagged in the validity data; daylight is the default white balance instead of the camera's as-shot value; GPS, capture time and lens name are left out until a step needs them. The plan is updated when this document is approved.

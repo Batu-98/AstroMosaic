@@ -16,7 +16,7 @@
 - The original file is never written. GPS, capture time and lens name are never read, stored or logged.
 - TIFF, FITS and XISF projects do not change: their cache keys, manifests and pixels stay identical.
 - Accepted suffixes, any letter case: `.nef .arw .cr2 .cr3 .dng .raf .orf .rw2 .pef`. Tested cameras: `NIKON D5300`, `ILCE-7R`.
-- Self-check limit: 1% of the mean with the black level included, but at least 4 raw counts. A development reserves 20 bytes per pixel.
+- Self-check limit: the largest of 1% of the mean with the black level included, 4 raw counts and 15% of the pixel noise (measured in Task 2). A development reserves 20 bytes per pixel.
 - Errors shown to the user are `ValueError` or `OSError` and name the file. `rawpy.LibRawError` is neither, so the reader converts it.
 - Work on branch `raw-import`. Tools run from `.venv\Scripts\`. Scoped tests per task, the full suite once in Task 8. Do not push or merge without the owner's OK.
 
@@ -153,7 +153,8 @@ turn     = {0: 0, 3: 2, 5: 1, 6: 3}[flip]            # np.rot90 steps into the d
 skip the check when more than half of the block is clipped
 expected = mean of the unclipped mosaic samples per color (greens together)
 actual   = mean of raw[c] = D * W / (65535 * m[c]) over the same unclipped pixels
-refuse when any |actual - expected| > max(0.01 * expected, 4)
+noise    = 1.4826 / sqrt(2) * median |mosaic[row + 6] - mosaic[row]| per color
+refuse when any |actual - expected| > max(0.01 * expected, 4, 0.15 * noise)
 ```
 
 - [ ] **Step 5:** Run the tests. Expected: PASS. Then compare one NEF and one ARW with their mosaics in a local test marked to skip without `data/`: center and corner means within 1.5% after black subtraction, at most 0.01% zeros, and every mosaic site at the white level flagged as clipped. Expected: about 0.9%, as in the spec.
