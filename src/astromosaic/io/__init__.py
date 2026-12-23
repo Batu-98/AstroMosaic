@@ -1,6 +1,6 @@
 """Read linear panels through a common bounded tile interface."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -11,7 +11,9 @@ from astropy.io.fits import Header
 from numpy.typing import NDArray
 
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
+from astromosaic.core.job import JobContext
 from astromosaic.core.masks import EDGE_REFINE_MARK, FOREGROUND, SKY, ContentReach, SourceMask
+from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.io.fits import open_fits_panel
 
 if TYPE_CHECKING:
@@ -19,6 +21,9 @@ if TYPE_CHECKING:
 
 TIFF_SUFFIXES = {".tif", ".tiff"}
 XISF_SUFFIX = ".xisf"
+RAW_SUFFIXES = frozenset(
+    {".nef", ".arw", ".cr2", ".cr3", ".dng", ".raf", ".orf", ".rw2", ".pef"}
+)
 SkyMask = Path | SourceMask
 
 
@@ -33,6 +38,31 @@ class PanelSource(Protocol):
     def photo_metadata(self) -> "TiffPhotoMetadata | None": ...
     def tile_bytes(self, region: Region) -> int: ...
     def read_tile(self, region: Region, *, halo: int = 0) -> Tile: ...
+
+
+def develop_raw_panels(
+    paths: Sequence[Path],
+    working_bytes: int,
+    context: JobContext,
+    *,
+    skip_unusable: bool = False,
+) -> None:
+    """Develop the camera RAW files among ``paths`` ahead of a job, several at once.
+
+    ``skip_unusable`` is for jobs that report a file they cannot use themselves.
+    """
+    raw = [path for path in paths if path.suffix.lower() in RAW_SUFFIXES]
+    if raw:
+        from astromosaic.io.raw_source import develop_files
+
+        develop_files(raw, working_bytes, context, skip_unusable=skip_unusable)
+
+
+def clipped_samples(source: PanelSource, region: Region) -> NDArray[np.bool_] | None:
+    """The pixels of ``region`` with a channel at the sensor's limit, or ``None`` when the
+    source does not know them (every source but camera RAW)."""
+    read = getattr(source, "clipped_samples", None)
+    return None if read is None else read(region)
 
 
 class LabelRefiner(Protocol):
@@ -155,6 +185,9 @@ class _ContentSelectedSource:
         halo = self._refiner.halo if self._refiner is not None else 0
         return ContentReach(self._mask, self._label, halo)
 
+    def clipped_samples(self, region: Region) -> NDArray[np.bool_] | None:
+        return clipped_samples(self._source, region)
+
     def tile_bytes(self, region: Region) -> int:
         halo = self._refiner.halo if self._refiner is not None else 0
         grown = Region(region.x, region.y, region.width + 2 * halo, region.height + 2 * halo)
@@ -202,11 +235,14 @@ def open_panel(
     foreground_mask: SourceMask | None = None,
     keep_icc: bool = False,
     enhancement: Callable[[PanelSource], PanelSource] | None = None,
+    raw_white_balance: RawWhiteBalance | None = None,
 ) -> Iterator[PanelSource]:
     """Open one panel file, optionally with a sky or ground selection.
 
     ``enhancement`` replaces the raw reader's pixels (stage R9, ``EnhancedRaster.wrap``)
     before any selection, so a sky or ground view reads the enhanced samples.
+    ``raw_white_balance`` applies to camera RAW files of the camera it names; other RAW
+    files use their daylight values.
     """
     if sky_mask is not None and foreground_mask is not None:
         raise ValueError("Choose one content selection per source reader.")
@@ -223,6 +259,15 @@ def open_panel(
         from astromosaic.io.xisf import open_xisf_panel
 
         opened = open_xisf_panel(path, max_tile_bytes=max_tile_bytes, sky_mask=supplied)
+    elif suffix in RAW_SUFFIXES:
+        from astromosaic.io.raw_source import open_raw_panel
+
+        opened = open_raw_panel(
+            path,
+            max_tile_bytes=max_tile_bytes,
+            sky_mask=supplied,
+            white_balance=raw_white_balance,
+        )
     else:
         opened = open_fits_panel(
             path, max_tile_bytes=max_tile_bytes, memmap=False, sky_mask=supplied

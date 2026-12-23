@@ -45,12 +45,24 @@ class CameraExposure:
 
 
 @dataclass(frozen=True, slots=True)
+class RawOrigin:
+    """Where the pixels of a camera RAW panel come from, for cache keys and labels."""
+
+    entry: str  # folder of the developed file in the decode cache
+    settings: str  # development version and the white balance multipliers in use
+    tested: bool  # whether the project tests this camera model
+
+
+@dataclass(frozen=True, slots=True)
 class TiffPhotoMetadata:
+    """Photo data of an RGB panel; ``uint16_rgb`` means samples on the 0-65535 scale."""
+
     embedded_icc: bytes | None
     uint16_rgb: bool
     exif_srgb: bool
     color_conflict: bool
     exposure: CameraExposure
+    raw: RawOrigin | None = None
 
 
 def _positive_rational(value: object, *, allow_zero: bool = False) -> float | None:

@@ -252,8 +252,7 @@ class DecodeCache:
             if _is_key(folder.name) and folder.name not in keep and _read_entry(folder) is None:
                 # Incomplete, or written by another cache schema: never read again. Other
                 # folders, such as the stored tonal solutions, are not entries.
-                shutil.rmtree(folder, ignore_errors=True)
-                if not folder.exists():
+                if evict(folder):
                     continue
             marker = folder / _ENTRY_FILE
             used = marker.stat().st_mtime if marker.exists() else 0.0
@@ -265,8 +264,7 @@ class DecodeCache:
                 break
             if folder.name in keep:
                 continue
-            shutil.rmtree(folder, ignore_errors=True)
-            if not folder.exists():
+            if evict(folder):
                 total -= size
         return total
 
@@ -336,6 +334,21 @@ def default_decode_cache() -> DecodeCache | None:
         except ValueError as error:
             raise ValueError(f"{LIMIT_ENV} must be a number of GiB.") from error
     return DecodeCache(root, limit)
+
+
+def evict(folder: Path) -> bool:
+    """Delete a cache folder, or leave it whole when a reader has it open.
+
+    Windows cannot rename a folder with a memory-mapped file. Deleting it in place would
+    remove its entry file and keep its pixels.
+    """
+    doomed = folder.with_name(f".{folder.name}.{uuid.uuid4().hex}.part")
+    try:
+        folder.rename(doomed)
+    except OSError:
+        return False
+    shutil.rmtree(doomed, ignore_errors=True)
+    return True
 
 
 def _is_key(name: str) -> bool:
