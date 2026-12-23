@@ -85,15 +85,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-069 - Cold Sky + Ground composition preview takes about 9 minutes
 
-- **Status / priority:** Open / P2 (was P1; 53 s after the 2026-12-12 fixes)
-- **Opened / updated:** 2026-12-12 / 2026-12-12
+- **Status / priority:** Open / P2 (about 35 s; was 579 s)
+- **Opened / updated:** 2026-12-12 / 2026-12-23
 - **Affected phase:** SG composition previews after Align; R7 real-data acceptance.
 - **Impact and evidence:** On `pano16-denoise` (`s4_sg.astromosaic`, 5 panels, overview 2048, empty decode cache) the first composition preview took 515 s before the 2026-12-12 decode cache change and 579 s after it; warm runs take 15.8 s and 15.0 s. The sky-only cold preview of the same panels takes 16 s, so the time is in first-run Sky + Ground work (ground sets, plain sky twins, masks or edge refinement), not in the sky cache. Not profiled yet; the 64 s difference between the two runs is not explained.
 - **Profile (2026-12-12, cProfile, 715 s total, empty cache):** 651 s in `_write_levels` for 15 decode cache entries (5 panels x gap-filled sky, plain sky twin, ground); 2,560 strips, about 170 per entry. `_strip_rows` divides the budget by `tile_bytes(width, 1)`, which already includes the 2 x margin halo rows of `GapFilledSource` (edge refiner halo + gap band + smoothing halo), so strips are a few rows tall and each reads hundreds of halo rows again. Inside: `EdgeRefiner.refine` 353 s, TIFF reads 186 s (3.3 M row-by-row `_copy` calls), gap `_fill` 108 s. `_apply_tonal` 46 s: star cutouts read full resolution through `GapFilledSource`, each padded by its margin (the +64 s after `74ec410`). A Neon read-only review (`.claude/agy-team/runs/20261212-180719.log`) found the same causes. Its proposed split into an unmasked pixel pyramid plus label pyramid is not equivalent: 2 x 2 averaging across the horizon mixes ground into sky and loses the gap fill.
 - **Current assumption:** The owner sees this wait after every Align of a Sky + Ground project whose cache entries are new.
 - **Progress (2026-12-12):** Strip sizing from the halo, per-panel refiner fill, tonal cutouts on a `coarse` view, span reads of uncompressed TIFF rows and three parallel panel builds: cold composition 579 s to 53.3 s, warm 14.2 s; sky-only cold 16.3 s to 9.0 s. [Entry](progression.md#2026-12-12---cold-sky--ground-preview-579-s-to-53-s-q-069)
 - **Progress (2026-12-12, later):** Single-pass build of the sky, twin and ground entries: cold composition 57 s to 37.6 s against `16652da`, identical cache entries. [Entry](progression.md#2026-12-12---single-pass-decode-cache-build-of-sky--ground-views-q-069)
-- **Next action / responsibility:** Owner: accept about 38 s cold (15 s warm) or ask for further work (gap fill and averaging cost, warm preview time).
+- **Review (2026-12-23):** Last measured with the Q-073 ridge fix (2026-12-22): about 35 s cold, 6 s warm. The Q-074 correction adds up to 1.3 s per panel to a cold run; the total was not measured again.
+- **Next action / responsibility:** Owner: accept about 35 s cold (6 s warm) or ask for further work (gap fill and averaging cost, warm preview time).
 - **Closure condition:** The stage that dominates is known, and the cold composition preview is fixed or its cost is recorded as accepted by the owner.
 
 ### Q-068 - Split `ProjectWindow` (`project_window.py`, about 4,360 lines)
@@ -196,8 +197,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-009 - Dual FITS and TIFF workflows and camera RAW import
 
-- **Status / priority:** Open / P1
-- **Opened / updated:** 2026-11-15 / 2026-11-23
+- **Status / priority:** Open / P2 (was P1; only camera RAW import is left)
+- **Opened / updated:** 2026-11-15 / 2026-12-23
 - **Affected phase:** Dual FITS and TIFF workflows throughout phases 1-4, Phase 5C band-local channels, and optional camera RAW import after a future scope decision.
 - **Impact and evidence:** The [Phase 3A Windows fixtures](docs/phase-3a.md#windows-evidence) verified mono and RGB TIFF import and export, including samples, channel order, WCS, and coverage. The [Phase 3B desktop workflow](docs/phase-3b.md#verification) reopens a mixed FITS/TIFF project and renders it to TIFF. [Phase 4B](docs/phase-4b.md#windows-baseline-results) independently verified all samples and coverage in full-size mono FITS, RGB TIFF and mixed exports. [Phase 5C](docs/phase-5c.md#local-windows-results) verified band-local units and channel order with mixed mono and RGB membership. Camera RAW is deferred as an import-only feature.
 - **Local preparation evidence** The public Nikon captures reproduce as seven linear RGB UInt16 TIFFs using isolated RawPy tooling. Four Nocturne RGB FITS cubes use Float32 TIFF derivatives under the current monochrome FITS input contract. Every covered sample and binary coverage code matched. [Public preparation and checks](docs/public-test-data.md#local-verification)
@@ -206,7 +207,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Current assumption:** Provide first-class support for both scientific FITS panels and linear TIFF panels across the pipeline. If camera RAW is requested later, use an open-source linear decoder and preserve relevant sensor and color metadata.
 - **Progress** 2026-11-28. Camera RAW import is activated for stage R1 of the nightscape reorientation because the primary owner set is NEF. The plan uses `rawpy` with linear output and EXIF metadata. [R1 scope](docs/core_base_update.md#r1--fast-render-core)
 - **Progress** 2026-11-29. The owner deferred RAW import until the other R1 items are done, because they do not depend on it. NEF sets stay developed outside the application until then.
-- **Next action / responsibility:** Repeat the [packaged Windows exports](docs/phase-3f.md#windows-evidence) on a clean Windows installation. Define and verify channel-specific calibration before enabling RGB photometric refinement. Revisit camera models and decoder compatibility when camera RAW import is requested.
+- **Review (2026-12-23):** The FITS and TIFF part is verified in source and packages. The clean-machine run is tracked in Q-065. Camera RAW import is not implemented (no `rawpy` dependency), and the R1 items it waited for are done.
+- **Next action / responsibility:** Owner: decide whether to schedule RAW import (NEF, ARW). Earlier list: Repeat the [packaged Windows exports](docs/phase-3f.md#windows-evidence) on a clean Windows installation. Define and verify channel-specific calibration before enabling RGB photometric refinement. Revisit camera models and decoder compatibility when camera RAW import is requested.
 - **Closure condition:** Validate FITS and TIFF sample integrity, metadata, memory, and reproducible import-to-mosaic workflows on Windows. If camera RAW is activated, establish separate acceptance criteria for the selected models.
 
 ### Q-010 - Foreground recognition, masks, and composition
@@ -354,7 +356,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-045 - Nightscape reorientation inputs and targets
 
-- **Status / priority** Open / P1
+- **Status / priority** Open / P3 (was P1)
 - **Opened / updated** 2026-11-28
 - **Affected workflow** Stage R0 of the [nightscape reorientation plan](docs/core_base_update.md#r0--reorientation-records) and every later stage gate.
 - **Impact and evidence** The owner chose wide-angle nightscape mosaics as the primary use case, moved scientific mode fully to the background and required multi-anchor placement instead of a single solved panel. The regression set lacks a multi-panel owner nightscape and a fisheye or ultra-wide set. The speed and quality targets are initial proposals that have not been measured on the current build. [Decisions](docs/core_base_update.md#23-owner-decisions-recorded-2026-11-28) · [Targets](docs/core_base_update.md#22-success-measures)
@@ -363,13 +365,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Progress** 2026-11-29. Baseline on the current build: `panaroma1` solves 10 of 23 panels; the 10-panel export needs an 8 GiB output limit and an explicit surface-brightness flag, then takes 492 s. Test1 cannot merge (Panel 2 fails). The public 20 mm and 35 mm sets solve 0 of 7. No fisheye set or M31 control was measured. [Baseline entry](progression.md)
 - **Progress** 2026-11-29. Recorded [ADR-0034](docs/adr/0034-nightscape-product-reorientation.md), architecture plan revision 4.0 and the [regression manifest](docs/regression-set.md) with file hashes. Phase 11 and ADR-0033 are superseded; Phases 8D–8F are frozen; Q-016, Q-035 and Q-044 are re-scoped.
 - **Progress** 2026-11-29. The owner confirmed the Section 2.2 targets and started R1.
+- **Review (2026-12-23)** The regression manifest exists, the owner accepted the targets (2026-11-29) and nightscape releases have shipped since 0.1.0. Two planned items are not in the code: camera RAW import (R1, Q-009) and multiband blending with optimized seams (R5b; panels blend with feathering). Only two sets are missing: a fisheye or ultra-wide set and the M31 FITS control. The owner can close this topic by dropping both.
 - **Next action / responsibility** The owner reviews the baseline mosaic visually and optionally supplies a fisheye or ultra-wide set. The agent locates or recreates the M31 FITS control.
 - **Closure condition** The regression manifest with hashes exists, baseline metrics are recorded for every set and the owner accepts the R1–R7 targets.
 
 ### Q-046 - GPU mosaic viewer scope and the compute sampler
 
-- **Status / priority** Open / P1
-- **Opened / updated** 2026-11-29 / 2026-11-30
+- **Status / priority** Open / P3 (was P1)
+- **Opened / updated** 2026-11-29 / 2026-12-23
 - **Affected workflow** Desktop sky preview; stage R1 (masked-panel GPU item) and the new [R4a GPU mosaic viewer](docs/core_base_update.md#r4a--gpu-mosaic-viewer).
 - **Impact and evidence**
   - The [ADR-0031](docs/adr/0031-gpu-sky-preview-sampling.md) compute shader puts only the four-neighbor weighted sum on the GPU. Mapping, neighbor gathering, blending and toning stay on the CPU.
@@ -380,6 +383,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   - [Viewer design](docs/core_base_update.md#61-gpu-mosaic-viewer)
 - **Current assumption** The PTGui-style viewer (Section 6.1) replaces the sampler in R4a. R4a starts after R1 and runs alongside R2 and R3. Testing covers the owner's NVIDIA RTX 4070, while other GPUs use the CPU fallback whenever a check fails. While the view is settling, the viewer shows a feather blend, then switches to CPU final-blend tiles.
 - **Progress** 2026-11-30. R4a started after R3 (owner decision 5). The offscreen compositor core matches the CPU warp and visual sampling on the RTX 4070 and needs only OpenGL 3.3 ([ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md)). 2026-11-29. The owner chose to retire the compute sampler now. It was removed together with the `PreviewInterpolator` hook, the TIFF point reads and the one-worker preview restriction. The native parity test that compared the two paths was deleted. [ADR-0038](docs/adr/0038-retire-gpu-preview-compute-sampler.md)
+- **Review (2026-12-23)** The viewer is complete and the owner accepted it on 2026-12-02 (beta 39, `t2`); the compute sampler is gone. Only items 2 and 3 below are open. Proposal: support is reported for the tested NVIDIA GPU only, with the CPU fallback elsewhere; the settled view follows the blend that the export uses.
 - **Next action / responsibility** The owner decides (item 1 is settled: R4a follows R3):
   1. ~~Start R4a right after R1, or after R3.~~ After R3.
   2. Which GPU families must be supported.
@@ -388,8 +392,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-047 - R2 link acceptance margin and agreement with plate solves
 
-- **Status / priority** Open / P1
-- **Opened / updated** 2026-11-29
+- **Status / priority** Resolved / P1
+- **Opened / updated** 2026-11-29 / 2026-12-23
 - **Affected workflow** R2 panel graph (`astromosaic align --links-only`) and the R3 anchor consistency check that will use its links.
 - **Impact and evidence**
   - Synthetic controls without true overlap reach 14–21 inliers against acceptance thresholds of 28–32 computed from star density. Refinement gathers chance matches, so the margin is thinner than the expected-chance count alone suggests. True links have 439–653 inliers.
@@ -405,6 +409,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Current assumption** Links are accepted on the density-based count test. The 6′ difference comes from the single-k1 lens model and the solves' SIP terms, and the R3 bundle adjustment resolves it.
 - **Product-first update (2026-11-29)** By [ADR-0034 decision 9](docs/adr/0034-nightscape-product-reorientation.md), a panel with a verified star link to the placed network is placed (*linked*) without its own catalog match. A false link would now place a panel wrongly rather than only mislead a hinted solve, so the link acceptance margin carries more weight. R3 adds loop-closure and bundle-residual checks that flag a collapsed link.
 - **Next action / responsibility** Agent: add a residual-based check (for example a false link's P95 near the final radius) if a real shuffled-pair control produces a false link. Owner: run `astromosaic align <panaroma1 project> --links-only` and share the JSON report. R3: done for orientation (0.12° agreement); the remaining few-pixel differences between individual solves and the frame wait for whole-field catalog matching (Section 5.3 step 5).
+- **Resolution (2026-12-23 review)** The closure condition is met by the 2026-11-29 and later runs: all 23 `panaroma1` panels link, 0 false links in 368 + 64 cross pairs, overlap residual P50/P95 0.34/0.81 px against the 0.5/1.0 px target. In the central third the derived WCS agree with the three SIP-3 Gaia solves within a 0.30-0.43 px median; the TAN-only solves differ by 0.75-3.0 px because they have no distortion terms. A residual-based check is added only if a false link ever appears.
 - **Closure condition** The `panaroma1` adjacent pairs link with no false link in a shuffled-pair control, and the R3 rotations agree with verified solves within the overlap residual target.
 
 ### Q-048 - Extended lens terms fitted from few links
