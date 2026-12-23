@@ -1,4 +1,5 @@
 import os
+from argparse import Namespace
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -115,6 +116,14 @@ def test_adding_an_unusable_raw_file_is_refused(
             assert "drop" not in message.casefold()
             assert window.project is before
             assert window._revision == revision
+
+        window._session_command(Namespace(action="add", paths=[Path("bad.dng")]), tmp_path)
+        idle()
+        assert "bad.dng" in window.status.text()
+        assert window.project is before
+        window._session_command(Namespace(action="add", paths=[Path("good.dng")]), tmp_path)
+        idle()
+        assert [panel.source.path for panel in window.project.panels] == [good]
     finally:
         window._saved = window.project
         window.close()

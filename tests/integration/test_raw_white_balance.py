@@ -17,6 +17,7 @@ from raw_dng import write_dng
 from astromosaic.cli import main as cli_main
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT as JOB
 from astromosaic.core.raw import RawWhiteBalance
+from astromosaic.io import open_panel
 from astromosaic.io import raw as raw_io
 from astromosaic.io.decode_cache import CACHE_ENV
 from astromosaic.photometry.photo_settings import PhotoSettings, raw_white_balance_note
@@ -330,7 +331,7 @@ def test_desktop_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         monkeypatch.setattr(raw_io, "as_shot_white_balance", fail)
         unchanged = ProjectSettings(chosen, window)
         assert unchanged.raw_white_balance is not None
-        assert unchanged.raw_white_balance.currentIndex() == 2
+        assert unchanged.raw_white_balance.currentText() == f"As shot, from {second.name} (current)"
         assert unchanged.settings() == chosen
         unchanged.close()
 
@@ -340,7 +341,7 @@ def test_desktop_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         missing_dialog = ProjectSettings(missing_project, window)
         missing_combo = missing_dialog.raw_white_balance
         assert missing_combo is not None
-        assert missing_combo.currentText() == f"As shot, from {WARM.panel}"
+        assert missing_combo.currentText() == f"As shot, from {WARM.panel} (current)"
         assert missing_dialog.settings() == missing_project
         missing_combo.setCurrentIndex(0)
         assert missing_dialog.settings().photo_settings.raw_white_balance is None
@@ -360,6 +361,34 @@ def test_desktop_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         window.close()
 
 
+def test_desktop_choice_with_repeated_file_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PySide6")
+    from astromosaic.ui.project_settings import ProjectSettings
+
+    _app, window, _idle = _make_window(tmp_path, monkeypatch)
+    try:
+        for folder in ("100", "101"):
+            (tmp_path / folder).mkdir()
+        first = _raw(tmp_path / "100" / "a.dng", as_shot=(1.9, 1.0, 1.5))
+        second = _raw(tmp_path / "101" / "a.dng", as_shot=(2.2, 1.0, 1.3))
+        project = MosaicProject(
+            tuple(ProjectPanel(FileReference.capture(path)) for path in (first, second))
+        )
+        saved = _with(project, raw_io.as_shot_white_balance(second))
+        dialog = ProjectSettings(saved, window)
+        assert dialog.raw_white_balance is not None
+        assert dialog.settings() == saved
+        dialog.raw_white_balance.setCurrentIndex(1)
+        chosen = dialog.settings().photo_settings.raw_white_balance
+        assert chosen == raw_io.as_shot_white_balance(first)
+        dialog.close()
+    finally:
+        window._saved = window.project
+        window.close()
+
+
 def test_inspector_names_the_white_balance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("PySide6")
     from astromosaic.storage.project import PanelInspection
@@ -374,10 +403,13 @@ def test_inspector_names_the_white_balance(tmp_path: Path, monkeypatch: pytest.M
                 panel_row(project.panels[1], None, None, None),
             ]
         )
+        with open_panel(first) as source:
+            descriptor = source.descriptor
         raw_info = PanelInspection(
             "Missing",
             "RAW",
             camera_model=CAMERA,
+            descriptor=descriptor,
             photo_color_hint="Camera RAW",
         )
         tiff_info = PanelInspection(
@@ -397,6 +429,9 @@ def test_inspector_names_the_white_balance(tmp_path: Path, monkeypatch: pytest.M
             window._commit_project(_with(project, balance), "Change white balance")
             window._sync_panel_inspector(0, raw_info, source_ready=True, can_link=True)
             assert window.panel_inspector.color_info.text() == f"Camera RAW\n{expected}"
+        unreadable = PanelInspection("Unavailable", "The file is missing.")
+        window._sync_panel_inspector(0, unreadable, source_ready=False, can_link=False)
+        assert "White balance:" not in window.panel_inspector.color_info.text()
         window._sync_panel_inspector(1, tiff_info, source_ready=True, can_link=True)
         assert "White balance:" not in window.panel_inspector.color_info.text()
         assert first.exists() and tiff.exists()

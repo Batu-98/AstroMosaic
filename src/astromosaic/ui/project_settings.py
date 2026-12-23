@@ -334,23 +334,11 @@ class ProjectSettings(_SettingsDialog):
             combo.addItem("Daylight", None)
             for number, path in raw_panels:
                 combo.addItem(f"As shot, from panel {number} ({path.name})", path)
-            selected = 0
             if saved_balance is not None:
-                match = next(
-                    (
-                        row
-                        for row, (_, path) in enumerate(raw_panels, 1)
-                        if path.name == saved_balance.panel
-                    ),
-                    None,
-                )
-                if match is not None:
-                    selected = match
-                else:
-                    selected = combo.count()
-                    combo.addItem(f"As shot, from {saved_balance.panel}", saved_balance)
-            combo.setCurrentIndex(selected)
-            self._white_balance_index = selected
+                # Its own entry: file names can repeat, so it is not matched to a panel.
+                self._white_balance_index = combo.count()
+                combo.addItem(f"As shot, from {saved_balance.panel} (current)", saved_balance)
+            combo.setCurrentIndex(self._white_balance_index)
             self.raw_white_balance = combo
             photo.addRow("RAW white balance", combo)
         self.buttons()
