@@ -1389,7 +1389,12 @@ class ProjectWindow(QMainWindow):
                         model.select(self.panels.model().index(selected_row, 0), flags)
             if current >= 0:
                 if current not in visible_selected:
-                    self.panels.selectRow(current)
+                    # Not selectRow(): it adds to the selection while Ctrl or Shift is held.
+                    model.setCurrentIndex(
+                        self.panels.model().index(current, 0),
+                        QItemSelectionModel.SelectionFlag.ClearAndSelect
+                        | QItemSelectionModel.SelectionFlag.Rows,
+                    )
                 elif model.currentIndex().row() != current:
                     model.setCurrentIndex(
                         self.panels.model().index(current, 0),

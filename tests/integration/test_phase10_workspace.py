@@ -2,7 +2,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -101,6 +101,39 @@ def test_table_filter_preserves_source_identity_and_pins_the_panel(
     y = window.panels.rowViewportPosition(2) + 4
     assert window.panels.indexAt(QPoint(10, y)) == window.panels.cell(2, "Panel")
     assert window.panels.visualRect(window.panels.cell(2, "Panel")).left() == 0
+
+
+@pytest.mark.parametrize("key", ("ControlModifier", "ShiftModifier"))
+def test_held_modifier_does_not_extend_a_selection_made_by_the_program(
+    workspace: tuple[Any, "ProjectWindow"], tmp_path: Path, key: str
+) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLineEdit
+
+    app, window = workspace
+    paths = tuple(tmp_path / f"panel-{index}.fits" for index in range(3))
+    for path in paths:
+        write_smoke_panel(path)
+    window._set_project(
+        MosaicProject(tuple(ProjectPanel(FileReference.capture(path)) for path in paths)), None
+    )
+    _settle(app, window)
+    keyboard = QLineEdit()
+    try:
+        QTest.keyPress(keyboard, Qt.Key.Key_F5, Qt.KeyboardModifier[key])
+        assert QApplication.keyboardModifiers() == Qt.KeyboardModifier[key]
+        window._select_preview_panel(paths[2])
+        assert [index.row() for index in window.panels.selectionModel().selectedRows()] == [2]
+        assert window.panels.currentIndex().row() == 2
+        window.filename_filter.setText(paths[0].name)
+        assert window._selected_panel == paths[2]
+        assert not window.panels.currentIndex().isValid()
+        window.clear_filters_button.click()
+        assert [index.row() for index in window.panels.selectionModel().selectedRows()] == [2]
+    finally:
+        QTest.keyClick(keyboard, Qt.Key.Key_F5)  # a release event keeps the modifier in Qt
+        assert QApplication.keyboardModifiers() == Qt.KeyboardModifier.NoModifier
 
 
 def test_solve_summary_reports_required_mask_and_reused_wcs(workspace, tmp_path: Path) -> None:
