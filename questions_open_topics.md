@@ -16,14 +16,12 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-076 - A desktop test fails after another test file
 
-- **Status / priority:** Open / P3
+- **Status / priority:** Resolved / P3
 - **Opened / updated:** 2026-12-23 / 2026-12-23
-- **Affected phase:** Source tests of the desktop; possibly the filename filter of the panel table.
+- **Affected phase:** Panel selection in the desktop.
 - **Problem:** `test_actual_size_and_detector_selection_share_the_preview_geometry` in `tests/integration/test_phase10_workspace.py` fails when `test_desktop_project_history.py` runs before it in the same process. Filtering the table by the other panel's name then moves the selection to that panel, where the test expects the hidden panel to stay selected.
 - **Evidence:** Repeated twice with this order; the file passes alone and after `test_ui_redesign.py` or `test_raw_source.py`. It fails the same way with the source of `main` at `72ebb85`, so camera RAW import did not cause it.
-- **Current assumption:** State left by an earlier window (focus or selection) decides the result, so the real desktop could also behave either way. Not investigated.
-- **Next action / responsibility:** Lead: find which state differs, then fix the filter or the test.
-- **Closure condition:** The two files pass in either order.
+- **Resolution (2026-12-23, branch `ui-raw-reads-q076`):** A defect in the application, not only in the test. The filter selected the pinned panel with `selectRow()`, which follows the keyboard: with Ctrl or Shift held, Qt added the row to the selection instead of replacing it, and the next filter change then moved to the panel that stayed selected. The earlier test file left Ctrl held in Qt (`QTest` keeps the modifier of the last key event). The panel is now selected through the selection model, independent of the keyboard. The two files pass in either order, and a new test on synthetic panels covers Ctrl and Shift.
 
 ### Q-075 - R5b multiband against the remaining panel pattern
 
@@ -232,7 +230,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Progress** 2026-11-29. The owner deferred RAW import until the other R1 items are done, because they do not depend on it. NEF sets stay developed outside the application until then.
 - **Review (2026-12-23):** The FITS and TIFF part is verified in source and packages. The clean-machine run is tracked in Q-065. Camera RAW import is not implemented (no `rawpy` dependency), and the R1 items it waited for are done.
 - **Progress (2026-12-23):** Camera RAW import is implemented on branch `raw-import` for the CLI and the desktop, with a project-wide white balance (manifest version 22) and package notices. Both owner sets run from RAW to export. [ADR-0045](docs/adr/0045-camera-raw-import.md) · [User guide](docs/guide.md#camera-raw-panels)
-- **Next action / responsibility:** Published in beta 0.5.0b1 and, with the review fixes, 0.5.0b2 (2026-12-23). Owner: compare the RAW and TIFF exports of both sets by eye. Lead: Relink and OK in Mosaic Settings read a RAW file on the UI thread (0.2-0.5 s measured on a local disk, longer on a slow drive); move both reads to a background job; other camera models stay marked *not tested* until a real file was checked. [Design](docs/superpowers/specs/2026-12-23-raw-import-design.md) · [Implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md). Earlier list: Repeat the [packaged Windows exports](docs/phase-3f.md#windows-evidence) on a clean Windows installation. Define and verify channel-specific calibration before enabling RGB photometric refinement.
+- **Next action / responsibility:** Published in beta 0.5.0b1 and, with the review fixes, 0.5.0b2 (2026-12-23). Owner: compare the RAW and TIFF exports of both sets by eye. Lead: Relink checks a RAW file in the background since 2026-12-23. OK in Mosaic Settings uses the values that the panel inspection already read; it opens the file on the UI thread only when chosen before the inspection has reached that panel; other camera models stay marked *not tested* until a real file was checked. [Design](docs/superpowers/specs/2026-12-23-raw-import-design.md) · [Implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md). Earlier list: Repeat the [packaged Windows exports](docs/phase-3f.md#windows-evidence) on a clean Windows installation. Define and verify channel-specific calibration before enabling RGB photometric refinement.
 - **Closure condition:** Validate FITS and TIFF sample integrity, metadata, memory, and reproducible import-to-mosaic workflows on Windows. If camera RAW is activated, establish separate acceptance criteria for the selected models.
 
 ### Q-010 - Foreground recognition, masks, and composition

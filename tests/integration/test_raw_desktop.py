@@ -1,7 +1,9 @@
 import os
 from argparse import Namespace
 from pathlib import Path
+from threading import current_thread, main_thread
 from time import monotonic, sleep
+from typing import Any
 
 import numpy as np
 import pytest
@@ -161,11 +163,75 @@ def test_relinking_to_an_unusable_raw_file_is_refused(
             lambda *_args, **_kwargs: (str(bad), PANEL_FILES),
         )
         window._relink()
-        assert len(errors) == 1
-        assert errors[0][0] == "Relink failed" and "bad.dng" in errors[0][1]
+        idle()
+        assert not errors
+        assert "Relink failed" in window.status.text() and "bad.dng" in window.status.text()
         assert window.project is before
         assert window._revision == revision
         assert window.project.panels[0].source.path == moved
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_raw_relink_reads_the_file_in_the_background(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QFileDialog
+
+    from astromosaic.io import raw as raw_io
+
+    _app, window, idle = _make_window(tmp_path, monkeypatch)
+    try:
+        source = tmp_path / "moved.dng"
+        other = tmp_path / "other.dng"
+        write_dng(source, np.full((64, 96), 900, np.uint16))
+        write_dng(other, np.full((64, 98), 900, np.uint16))
+        old = tmp_path / "old.dng"
+        reference = FileReference(old, FileReference.capture(source).fingerprint)
+        window._set_project(MosaicProject((ProjectPanel(reference),)), None)
+        idle()
+        window.panels.selectRow(0)
+        threads: list[bool] = []
+        open_file = raw_io._open
+
+        def record(path: Path) -> Any:
+            threads.append(current_thread() is main_thread())
+            return open_file(path)
+
+        monkeypatch.setattr(raw_io, "_open", record)
+        errors: list[str] = []
+        monkeypatch.setattr(window, "_error", lambda title, error: errors.append(str(error)))
+        chosen = [other, source]
+        monkeypatch.setattr(
+            QFileDialog,
+            "getOpenFileName",
+            lambda *_args, **_kwargs: (str(chosen.pop(0)), ""),
+        )
+        window._relink()  # another file: refused at once, without reading it
+        assert len(errors) == 1 and "differs" in errors[0]
+        assert window.job is None and not threads
+
+        window._relink()
+        assert window.job is not None
+        window._relink_panel(0, source)  # a second request waits for the first one
+        assert "Finish or cancel" in window.status.text()
+        checking = window.job
+        window._add_paths((source,))
+        assert window.job is checking and len(window.project.panels) == 1
+        idle()
+        assert window.project.panels[0].source.path == source
+        assert window.undo_action.isEnabled()
+        assert threads and not any(threads)
+
+        window._undo()
+        idle()
+        window._relink_panel(0, source)
+        assert window.job is not None
+        window._cancel()
+        idle()
+        assert window.project.panels[0].source.path == old
     finally:
         window._saved = window.project
         window.close()
