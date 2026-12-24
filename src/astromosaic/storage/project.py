@@ -1137,7 +1137,7 @@ def _layer_sets(
                     fixed_grid=True,
                     refine_edges=True,
                     intent=intent,
-                    **ground.inputs,
+                    **_ground_set_inputs(project, ground),
                 )
             )
         toned = _share_tone(project, sky, ground_set, ground)
@@ -1148,6 +1148,23 @@ def _layer_sets(
         if toned.panels:
             toned = apply_ground_tone(toned, fit_ground_tone(toned, anchors, context))
         yield sky, _exposed(toned, project.ground_offset), ground
+
+
+def _ground_set_inputs(project: MosaicProject, ground: _GroundRender) -> _GroundPanelInputs:
+    """The inputs of the ground set, without a brightness fit that the sky set replaces.
+
+    ``_share_tone`` gives every ground panel a correction of the sky set as soon as one of
+    them also is a sky panel, and measuring stars on the ground takes minutes on large sets.
+    """
+    photo = ground.inputs.get("photo_inputs")
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    if photo is None or alignment is None or frame is None:
+        return ground.inputs
+    if not set(ground.project_indices) & set(alignment.render_cameras(frame)):
+        return ground.inputs
+    settings = replace(photo.settings, brightness="off")
+    return {**ground.inputs, "photo_inputs": replace(photo, settings=settings)}
 
 
 def _capped_gap_band(ground: _GroundRender, sky_masks: Mapping[int, SkyMask]) -> int:

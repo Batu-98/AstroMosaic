@@ -50,3 +50,21 @@ def test_automatic_grid_fits_native_scale_in_a_relative_frame(tmp_path: Path) ->
     locked = replace(auto, frame_locks=frozenset({"scale"}))
     with native(locked, JobContext()) as (sky, _, _):
         assert sky.spec.scale_arcsec == 2.0
+
+
+def test_ground_set_skips_the_brightness_fit_that_the_sky_set_replaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = scene_project(tmp_path, raw=True)
+    seen: list[str] = []
+    prepare = project_module._prepare_mosaic
+
+    def spy(**kwargs: Any) -> Any:
+        seen.append(kwargs["photo_inputs"].settings.brightness)
+        return prepare(**kwargs)
+
+    monkeypatch.setattr(project_module, "_prepare_mosaic", spy)
+    with project_module._layer_sets(project, JobContext(), photo=True) as (_, ground, _):
+        assert all(panel.correction is not None for panel in ground.panels)
+    assert seen == [project.photo_settings.brightness, "off"]
+    assert project.photo_settings.brightness != "off"
