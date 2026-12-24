@@ -9,12 +9,13 @@ gives the ground the sky cells that are as dark as the ground they join, such as
 from pathlib import Path
 
 import numpy as np
+import pytest
 from astropy.io import fits
 from numpy.typing import NDArray
 
 from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
 from astromosaic.io import open_panel
-from astromosaic.pipeline.edge_refine import cell_corrected_mask, shared_refiners
+from astromosaic.pipeline.edge_refine import _without_step, cell_corrected_mask, shared_refiners
 
 WIDTH, HEIGHT = 3840, 1280
 COLUMNS, ROWS = bounded_grid((WIDTH, HEIGHT), MASK_EDGE)
@@ -218,3 +219,88 @@ def test_the_shared_scope_corrects_a_mask_once(tmp_path: Path) -> None:
         with open_panel(path) as raw:
             second = cell_corrected_mask(raw, mask)
     assert second is first
+
+
+def _wall_scene(
+    darkening: float = 0.0, haze: float | None = None
+) -> tuple[NDArray[np.float32], NDArray[np.bool_]]:
+    """Sky over a dark wall in the right half, its left end darker by ``darkening``.
+
+    ``haze`` puts ground of that share of the sky level in the lower left instead of sky.
+    """
+    truth = np.zeros((HEIGHT, WIDTH), dtype=np.bool_)
+    truth[600:, 2400:] = True
+    image = _image(truth, 30.0)
+    x = np.arange(WIDTH, dtype=np.float32)[None, :]
+    shade = 1.0 - darkening * np.clip(1.0 - x / 1500.0, 0.0, 1.0)
+    image = np.where(truth, image, image * shade).astype(np.float32)
+    if haze is not None:
+        rng = np.random.default_rng(5)
+        y = np.arange(HEIGHT, dtype=np.float32)[:, None]
+        level = (80.0 + 30.0 * y / HEIGHT) * haze + rng.normal(0, 3.0, (HEIGHT, WIDTH))
+        hazy = np.zeros_like(truth)
+        hazy[800:, :1200] = True
+        image[hazy] = level.astype(np.float32)[hazy]
+        truth = truth | hazy
+    return image, truth
+
+
+def _mask_of(ground: NDArray[np.bool_]) -> SourceMask:
+    labels = np.where(ground, FOREGROUND, SKY).astype(np.uint8)
+    return SourceMask((WIDTH, HEIGHT), labels.tobytes())
+
+
+def test_a_strip_of_sky_at_the_frame_edge_far_from_real_ground_returns(tmp_path: Path) -> None:
+    image, truth = _wall_scene()
+    ground = _cells(truth) > 0.0
+    strip = np.zeros_like(ground)
+    strip[-5:, 40:60] = True
+    grid = _corrected(_write(tmp_path, image), _mask_of(ground | strip))
+    assert np.all(grid[strip] == SKY)
+    assert np.all(grid[ground] == FOREGROUND)
+
+
+def test_a_deep_block_of_darkening_sky_returns(tmp_path: Path) -> None:
+    image, truth = _wall_scene(darkening=0.3)
+    ground = _cells(truth) > 0.0
+    corner = np.zeros_like(ground)
+    corner[40:, :60] = True  # far deeper than one pass of the correction reaches
+    grid = _corrected(_write(tmp_path, image), _mask_of(ground | corner))
+    assert np.mean(grid[corner] == SKY) > 0.99
+    assert np.all(grid[ground] == FOREGROUND)
+
+
+def test_hazy_ground_close_to_the_sky_level_stays_ground(tmp_path: Path) -> None:
+    image, truth = _wall_scene(haze=0.93)
+    ground = _cells(truth) > 0.0
+    ground[1:] |= ground[:-1].copy()
+    grid = _corrected(_write(tmp_path, image), _mask_of(ground))
+    assert np.mean(grid[_cells(truth) >= 0.99] == FOREGROUND) > 0.99
+
+
+def test_ground_the_user_painted_far_from_the_sky_stays_ground(tmp_path: Path) -> None:
+    image, truth = _wall_scene()
+    ground = _cells(truth) > 0.0
+    corner = np.zeros_like(ground)
+    corner[40:, :60] = True
+    mask = _mask_of(ground | corner)
+    path = _write(tmp_path, image)
+    with shared_refiners(hand_masks=[mask]):
+        grid = _corrected(path, mask)
+    assert np.all(grid[60:, 5:40] == FOREGROUND)
+
+
+@pytest.mark.parametrize(("change", "kept"), [(0.10, True), (0.20, False), (-0.10, False)])
+def test_a_returned_region_may_be_a_little_brighter_but_not_darker(
+    change: float, kept: bool
+) -> None:
+    # Glow brightens toward the ridge (0.10 on panaroma1); hazy ground is darker than the sky.
+    rng = np.random.default_rng(9)
+    grid = np.full((60, 90), SKY, dtype=np.uint8)
+    grid[30:] = FOREGROUND
+    returned = np.zeros(grid.shape, dtype=np.bool_)
+    returned[30:40, 20:70] = True
+    level = np.where(returned, 100.0 * (1.0 + change), 100.0)
+    features = level[..., None] + rng.normal(0, 1.0, (*grid.shape, 5))
+    result = _without_step(features, grid, returned)
+    assert np.array_equal(result, returned if kept else np.zeros_like(returned))

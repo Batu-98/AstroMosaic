@@ -26,6 +26,10 @@ from astromosaic.pipeline.tonal_sky import foreground_cells, star_peaks
 REVIEW_DISAGREEMENT = 0.10  # share of the horizon's confident cells labeled the other way
 MIN_GROUND = 0.002  # smaller ground is noise at the frame edge, not foreground
 _DARK_FRACTION = 0.6  # of the median sky level
+_LOCAL_DARK_FRACTION = 0.8  # of the sky level expected at the cell
+_FIT_CELLS = 200  # sky cells needed to fit the darkening toward the corners
+_FIT_ROUNDS = 8
+_LOWEST_LEVEL = 0.35  # of the median; the corners of a wide lens measured 0.41-0.48
 _MARGIN = 1  # cells; the structure cues stop just short of a crown's rim
 _MIN_CONTRAST = 0.07  # of the sky level; Milky Way texture measured 0.04-0.06, trees above
 
@@ -58,6 +62,34 @@ def _edge(shape: tuple[int, int], *, bottom: bool) -> NDArray[np.bool_]:
     return edge
 
 
+def _sky_level(luma: NDArray[np.float64], sky: NDArray[np.bool_]) -> NDArray[np.float64]:
+    """The sky level expected at each cell: the median, lower where the frame corners darken.
+
+    The fit is quadratic, for glow, plus the fourth power of the distance from the center, for
+    the lens. It drops cells far from it, such as stars, and sooner the darker ones, which
+    may be trees not found yet.
+    """
+    median = float(np.median(luma[sky]))
+    rows, columns = luma.shape
+    y, x = np.mgrid[0:rows, 0:columns] * 2.0 / np.hypot(rows, columns)
+    y, x = y - y.mean(), x - x.mean()
+    design = np.stack([np.ones_like(x), x, y, x * x, x * y, y * y, (x * x + y * y) ** 2], axis=-1)
+    terms, data = design[sky], luma[sky]
+    if median <= 0 or data.size < _FIT_CELLS:
+        return np.full(luma.shape, median)
+    keep = np.ones(data.size, dtype=np.bool_)
+    for _ in range(_FIT_ROUNDS):
+        solution = np.linalg.lstsq(terms[keep], data[keep], rcond=None)[0]
+        residual = data - terms @ solution
+        spread = 1.4826 * float(np.median(np.abs(residual[keep] - np.median(residual[keep]))))
+        spread = max(spread, 1e-6 * median)
+        kept = (residual >= -2.0 * spread) & (residual <= 3.0 * spread)
+        if np.count_nonzero(kept) < _FIT_CELLS:
+            break
+        keep = kept
+    return np.asarray(np.clip(design @ solution, _LOWEST_LEVEL * median, median), dtype=np.float64)
+
+
 def peak_cells(pixels: NDArray[np.floating], valid: NDArray[np.bool_]) -> NDArray[np.bool_]:
     """The thumbnail peaks ``ground_cells`` counts as stars; candidates for glints."""
     return star_peaks(pixels, valid, min_contrast=_MIN_CONTRAST)
@@ -83,6 +115,8 @@ def ground_cells(
     luma = np.where(valid, luma, np.median(luma[valid]))
     if ground.any() and not ground.all():
         dark = luma < _DARK_FRACTION * float(np.median(luma[~ground]))
+        # Vignetting darkens a corner of the sky as much, but not below the level expected there.
+        dark &= luma < _LOCAL_DARK_FRACTION * _sky_level(luma, ~ground)
         ground = _touching(ground | dark, ground)
     ground = binary_dilation(ground, iterations=_MARGIN)
     sky = _touching(~ground, _edge(cue.shape, bottom=False))
