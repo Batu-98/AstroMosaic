@@ -158,7 +158,7 @@ uniform int tonal;
 uniform vec3 tonalGain;
 uniform vec3 tonalOffset;
 uniform vec3 tonalGradient[5];
-uniform vec3 vignetting;
+uniform vec3 vignetting[3];
 uniform vec2 opticalCenter;
 uniform float vignettingRadius;
 // Open-sky weight (photometry.SkyWeight): offsets and gradients fade out over the foreground.
@@ -302,12 +302,12 @@ void main() {{
     if (tonal != 0) {{
         vec2 offset = (source - opticalCenter) / vignettingRadius;
         float r2 = dot(offset, offset);
-        float curve = 1.0 + r2 * (vignetting.x + r2 * (vignetting.y + r2 * vignetting.z));
+        vec3 curve = 1.0 + r2 * (vignetting[0] + r2 * (vignetting[1] + r2 * vignetting[2]));
         vec3 shift = tonalOffset
               + tonalGradient[0] * u + tonalGradient[1] * v
               + tonalGradient[2] * (u * u) + tonalGradient[3] * (u * v)
               + tonalGradient[4] * (v * v);
-        value = tonalGain * value / max(curve, 0.05)
+        value = tonalGain * value / max(curve, vec3(0.05))
               + (hasSky != 0 ? skyAt(source) : 1.0) * shift;
     }}
     float w = weight;
@@ -336,7 +336,8 @@ def _set_tonal_uniforms(
     gl.glUniform3f(location(b"tonalOffset"), *triple(terms.offset))
     for index, term in enumerate(terms.gradient):
         gl.glUniform3f(location(f"tonalGradient[{index}]".encode()), *triple(term))
-    gl.glUniform3f(location(b"vignetting"), *terms.vignetting)
+    for index, term in enumerate(terms.vignetting):
+        gl.glUniform3f(location(f"vignetting[{index}]".encode()), *triple(term))
     gl.glUniform2f(location(b"opticalCenter"), *terms.center)
     gl.glUniform1f(location(b"vignettingRadius"), terms.radius)
     gl.glUniform1f(location(b"skyFactor"), float(terms.sky.factor if terms.sky else 1))

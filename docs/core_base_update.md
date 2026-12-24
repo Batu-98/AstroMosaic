@@ -229,10 +229,10 @@ The 12-panel `panaroma1` set shows the result: the offsets barely change the ove
 
 **Model.** For panel *i* in lens group *L*, channel *c*, and a source pixel at normalized panel coordinates (*u*, *v*) with radius *r* from the principal point, the corrected value is
 
-`I' = g[i,c] · I / V[L](r) + o[i,c] + G[i,c](u, v)`
+`I' = g[i,c] · I / V[L,c](r) + o[i,c] + G[i,c](u, v)`
 
 The terms are:
-- **Vignetting `V[L](r) = 1 + a1·r² + a2·r⁴ + a3·r⁶`.** It is shared by every panel of a lens group. One curve applies to all channels by default; per-channel curves are an option, enabled only when the data constrain them. It is turned off when the panels are already flat-corrected or the user supplies flats.
+- **Vignetting `V[L,c](r) = 1 + a1·r² + a2·r⁴ + a3·r⁶`.** It is shared by every panel of a lens group, with one curve per channel ([ADR-0046](adr/0046-vignetting-per-channel.md)). It is turned off when the panels are already flat-corrected or the user supplies flats.
 - **Per-panel, per-channel gain `g[i,c]`.** This covers exposure and white balance.
 - **Per-panel, per-channel offset `o[i,c]`.** This covers the sky level.
 - **Low-order relative gradient `G[i,c]`.** A plane by default; a second-order surface is used when the overlaps cover enough of the panel.
@@ -246,7 +246,7 @@ The correction is applied in source space before warping. The CPU renderer, the 
 - **Star flux pairs.** Stars matched in the overlap during alignment (R2/R3) give flux ratios that depend only on gain and vignetting, not on offset or gradient. They enter the solve as separate residuals and replace the slow per-pair stellar check. This needs the alignment detections to keep an aperture flux per star.
 
 **Solve.**
-- One robust nonlinear least-squares problem (`scipy.optimize.least_squares` with a soft-L1 or Cauchy loss and a sparse Jacobian) minimizes the differences between corrected values of both panels over all overlap samples and star flux pairs, per channel, with an observation weight for each.
+- One robust nonlinear least-squares problem (`scipy.optimize.least_squares` with a soft-L1 or Cauchy loss and a sparse Jacobian) minimizes the differences between corrected values of both panels over all overlap samples and star flux pairs, per channel, with an observation weight for each. Each sample difference is divided by the local level ([ADR-0046](adr/0046-vignetting-per-channel.md)).
 - Gains are solved as log-gains, so they stay positive and act symmetrically.
 - The size is small. For 40 panels, 3 channels and a second-order gradient there are about 1,000 parameters against roughly 10⁵ samples. The solve must finish in seconds and add little to the export time.
 - Robust loss and iteratively reweighted samples down-weight overlaps with clouds, airplanes, satellite trails or a moving foreground edge. An overlap whose robust residual stays high is reported and can be excluded by the user.
