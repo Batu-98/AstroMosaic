@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-077 - An OpenGL layer view test misses its limit slightly
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-24 / 2026-12-24
+- **Affected phase:** Desktop OpenGL preview of Sky + Ground mosaics (test only so far).
+- **Problem:** `test_viewport_paints_each_layer_view_of_a_layered_scene[composite]` in `tests/numerical/test_gpu_mosaic.py` fails with `ASTROMOSAIC_TEST_OPENGL=1`: 227 of 21,298 screen pixels differ by more than 6 steps; the limit is 1% (212).
+- **Evidence:** The same count on `9d2094a`, before the tonal change of Q-075, so that change is not the cause. The normal suite and CI skip this test. `test_desktop_viewport_composites_the_scene_and_falls_back` also failed once on that commit and passed on the repeat.
+- **Next action / responsibility:** Lead: find where the differing pixels lie before changing the limit.
+- **Closure condition:** The test passes on the owner's computer, with a known cause.
+
 ### Q-076 - A desktop test fails after another test file
 
 - **Status / priority:** Resolved / P3
@@ -31,8 +41,9 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Impact and evidence:** The multiband spike shows no seam gain over Feather. Taking the detail from one panel gives higher star peaks but 1.3-1.7 times the noise in the overlaps. `panaroma1` keeps a dark pattern along the panel borders with every blending method, faintly visible in a strong nightscape stretch. The residual depends on radius and color; clipping at zero in the external RAW development explains about half of the blue part on the one NEF tested, and a vignetting curve per channel alone does not remove the pattern. [Measurement](progression.md#2026-12-23---panel-pattern-measured-against-frame-position-q-075) · [Spike](progression.md#2026-12-23---r5b-multiband-spike-no-seam-gain-over-feather)
 - **Repeated on RAW panels (2026-12-23):** Corner residual relative to the frame center, RAW against TIFF: `panaroma1` red -8% / -8%, green -13% / -13%, blue +7% / +12%; `pano16` red -4% / 0%, green -14% / -19%, blue +7% / +10%. Without the clipping at zero the blue excess is smaller, but the red and green residuals stay. The held-out median differences do not improve (`panaroma1` blue 8.1% against 7.2%), and the tail of the `panaroma1` seam steps is larger (P95 6.2% against 5.0%). [Entry](progression.md#2026-12-23---camera-raw-panels-work-from-the-cli-both-real-sets-run-tasks-2-5)
 - **Cause (2026-12-24):** Two errors in the tonal solve, on RAW and TIFF alike. It compares the panels by their absolute difference, so noisy samples pull the vignetting curve toward no correction. It also uses one curve for all channels, while the samples need a weaker correction in blue than in green. The offsets then absorb the difference and tint whole panels: blue against green at the panel centers moves by 12-25% (median), against 2-3% with a curve per channel and a noise-weighted difference. [Entry](progression.md#2026-12-24---cause-of-the-corner-residual-found-q-075)
+- **Change (2026-12-24, owner approved, branch `q075-tonal-curves`):** The tonal solve divides each difference by the local level and fits a curve per channel ([ADR-0046](docs/adr/0046-vignetting-per-channel.md)). In new exports of both real sets the purple tint at the panorama ends and in the trees is gone, and the RAW and TIFF exports agree better in color. [Entry](progression.md#2026-12-24---tonal-solve-with-a-curve-per-channel-q-075)
 - **Current assumption:** The weaker blue correction acts like a lens property; star colors do not confirm it clearly. The dark columns that stay with a curve per channel are not explained.
-- **Next action / responsibility:** Owner: decide whether the solve changes to a noise-weighted difference with a curve per channel. It changes the sky color of every aligned color mosaic. If yes, lead: ADR, solver, saved terms, CPU and OpenGL rendering, tests, and a check on both real sets. Multiband stays shelved (owner, 2026-12-23).
+- **Next action / responsibility:** Owner: compare the exports and decide on the merge, and say whether the remaining dark columns are acceptable. Multiband stays shelved (owner, 2026-12-23).
 - **Closure condition:** The cause of the pattern is known and it is reduced or accepted, and the plan states what happens to R5b multiband.
 
 ### Q-074 - Sky and rock mislabelled beyond the refinement band

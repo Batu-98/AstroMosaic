@@ -3904,3 +3904,22 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Rejected:** Fitting the ratio of the panels (not stable on noisy samples), the noise-weighted difference with one curve (stronger blue tint), and a constant pedestal per camera channel (center color off by about 10%). Fitting in camera RGB instead of linear sRGB makes little difference.
 - **Not settled:** Star colors on `panaroma1` agree in direction at mid radius (blue against green 1.09 +- 0.03) but not at the corner (1.02 +- 0.06, sky 1.15). `pano16` has only 270 star pairs, and they point the other way. The dark columns remain unexplained.
 - **Next:** Owner: decide on the change of the solve (Q-075).
+
+### 2026-12-24 - Tonal solve with a curve per channel (Q-075)
+
+- **Decided (owner):** Change the solve as recommended. Merge and beta are separate decisions.
+- **Changed (branch `q075-tonal-curves`):** Differences are divided by the local level, each channel has its own vignetting curve and its own sky unit, in the CPU and OpenGL renderers. Curves may fall to 0.15 (before 0.3), because `pano16` green reaches 0.26, and may be 2% uncertain at the corner (before 1%). Stored solutions are solved again (`tonal-v3`); project files are unchanged. [ADR-0046](docs/adr/0046-vignetting-per-channel.md)
+- **Checked (solver):** On the saved samples of all four sets it gives the curves of the trial within 0.004. New tests cover recovery with 3-8% scatter and three different curves (fails with the former difference), the Jacobian, and samples around zero.
+- **Checked (real exports):** `pano16` and `panaroma1`, RAW and TIFF, from the same projects as before, in `output/q075/export`. The purple tint at the ends of `pano16` and in the trees is gone. Between the RAW and TIFF exports, the spread of the blue against green ratio over the frame falls from 0.25 to 0.20 on `pano16` and from 0.56 to 0.45 on `panaroma1`.
+- **Seam steps, P50 / P95 / largest, before and after:**
+
+  | Set | Before | After |
+  | --- | --- | --- |
+  | `pano16` RAW | 1.4 / 2.5 / 2.8% | 2.2 / 3.0 / 3.1% |
+  | `pano16` TIFF | 1.8 / 2.8 / 3.0% | 2.0 / 2.7 / 2.8% |
+  | `panaroma1` RAW | 2.4 / 6.2 / 14.0% | 2.3 / 5.6 / 14.3% |
+  | `panaroma1` TIFF | 2.0 / 5.0 / 19.7% | 1.8 / 4.9 / 15.2% |
+
+- **Checked (source):** All 151 test files in seven parallel parts: 1268 passed, 18 skipped. Ruff clean, mypy unchanged at 24 errors. OpenGL tests on the graphics card: 44 passed, 1 failed; the failure is older than this change ([Q-077](questions_open_topics.md#q-077---an-opengl-layer-view-test-misses-its-limit-slightly)). The CPU and OpenGL comparison with three different curves passes.
+- **Not checked:** A package, the desktop by hand, Sky + Ground sets with this solve beyond the automatic tests, an independent review.
+- **Next:** Owner: compare the exports and decide on the merge.
