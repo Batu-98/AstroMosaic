@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-24
+- **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees; branch `ground-ghosting`, waits for the owner. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078)
 - **Latest beta: 0.5.0b3 (2026-12-24)** adds the tonal solve with a curve per channel (Q-075), the background relink of RAW panels and the Q-076 fix. [Entry](#2026-12-24---beta-050b3-published)
 - **Camera RAW import, beta 0.5.0b2 (2026-12-23)** RAW files work as panels in the CLI and the desktop, with a project-wide white balance (manifest version 22). Merged into `main` (`d797a05`) and published as a pre-release, [0.5.0b1](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b1) (tag `v0.5.0b1` on `fd4328d`); 0.4.0 stays Latest. Two subagents reviewed the RAW code; the fixes are in [0.5.0b2](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b2) (tag `v0.5.0b2` on `76a0344`, merged as `e2eb87a`). Open: the owner's comparison by eye. [Entry](#2026-12-23---camera-raw-in-the-desktop-white-balance-and-beta-050b1-tasks-6-8)
 - **Beta 0.4.1b1 (2026-12-23)** Local build of `ac332c3` with the Q-074 summit fix and BXT sharpening at 0.25 by default, verified in source and package. The R5b multiband spike showed no seam gain over Feather, so the owner shelved it. The remaining panel pattern was measured and partly explained. Next: camera RAW import, whose [design](docs/superpowers/specs/2026-12-23-raw-import-design.md) and [implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md) are approved; work runs on branch `raw-import`. Tasks 1-5 are done: RAW files work from the CLI through alignment to export, on both real sets. See [Q-075](questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern). GitHub Actions is on again. [Entry](#2026-12-23---owner-decisions-actions-and-beta-041b1)
@@ -3953,3 +3954,21 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Consequence:** Seam steps cannot show this kind of error. A later change of the tonal solve needs this ripple measure as well.
 - **Not checked:** `pano16` with this measure; its single row of five panels has no closed ring.
 - **Next:** Owner: look at `panaroma1` in 0.5.0b3. Then close Q-075.
+
+### 2026-12-24 - Ghosted trees on panaroma1 (Q-078)
+
+- **Report:** The owner sees doubled, half-transparent trees on `panaroma1` in 0.5.0b3. The columns of Q-075 are accepted for now, so Q-075 is closed.
+- **Cause:** A *Simple* render of the same window shows the same ghosts. Panels are placed by their stars, and the 23 frames span 18 minutes, in which the sky turns 4.5 degrees. This is Q-055; *Sky + Ground* is the remedy, but it failed on this set.
+- **Fixed (branch `ground-ghosting`):**
+  - The horizon gap fit stopped with "cannot reshape array of size 0" when a tile at the horizon had no sky sample. In 0.5.0b3 this blocks *Sky + Ground* on this set.
+  - Three neighbour pairs did not link, so the ground fell into two groups and panel 6 left a black hole. The ground is now solved close to one measured drift axis ([ADR-0047](docs/adr/0047-ground-drift-axis.md)); panels 1-13 form one group.
+  - The ground set ran a brightness fit with star measurements whose result the sky set replaced. It is skipped now.
+- **Checked:**
+  - The found drift agrees with the file times within 0.2 degrees on all 13 panels, although the solve does not use them.
+  - The whole horizon of `panaroma1` (RAW, 5400 px wide) shows single trees, no hole and no step at the former group borders, looked at by eye.
+  - `pano16-denoise`: ground solution unchanged; the composition is bit-identical with and without the skipped fit.
+  - Preparing the `panaroma1` layers took 32 s with a partly filled cache; the first run before the fix took about 8 minutes while other jobs ran. Not a clean comparison.
+  - Full suite in five parts, four of them at once: 1275 passed, 18 skipped, 1 failed. The failure (`test_command_panel_runs_saved_projects_and_cleans_cancelled_exports`) is a time limit missed under that load; its file passes alone (3 of 3).
+- **Not checked:** The desktop viewer, a package, the TIFF set, an independent review. `pano16-denoise` has no clear axis, so the new solve is tested on one real set only.
+- **What stays:** Small patches of sky in the automatic ground masks above some crowns; panels 16 and 23 have too little ground to link; near trees can stay 10-20 px apart at full resolution.
+- **Next:** Remove the sky patches from the masks, then the owner's approval for the merge and a beta.
