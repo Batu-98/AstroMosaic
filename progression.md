@@ -3948,7 +3948,7 @@ Copy this format into a new entry immediately above this template, preserving ch
 
   Other spacings, which show the real sky, have about 0.7% in green and 0.9% in blue over all rows. The ring of six panels above shows no ripple near the horizon either (0.5% or less).
 - **Cause:** The former curve left green 9-11% too dark at 0.7-0.9 of the corner radius and 20% at the corner. Neighbours in a ring meet at equal radius, so both are equally dark along the seam: their difference there was only 0.3-0.4%, while the ripple was 3%. Only overlaps with unequal radii see the error, and the noise bias weakened exactly those.
-- **Correction to earlier entries:** "The dark columns stay" described a trial with a curve per channel and the former absolute difference. It was repeated for the released solve without a new measurement and is wrong there; the 0.5.0b3 release notes carry it too.
+- **Correction to earlier entries:** "The dark columns stay" described a trial with a curve per channel and the former absolute difference. It was repeated for the released solve without a new measurement and is wrong there. The 0.5.0b3 release notes carried it too; the sentence was corrected on GitHub and in the repository (owner approved), the tag and the files are unchanged.
 - **What stays:** A broad dark band at one side of the horizon. It spans more than two panels and does not repeat with the panel ring, so it is most likely real sky between light domes; this was not checked separately.
 - **Consequence:** Seam steps cannot show this kind of error. A later change of the tonal solve needs this ripple measure as well.
 - **Not checked:** `pano16` with this measure; its single row of five panels has no closed ring.
