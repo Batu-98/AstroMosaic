@@ -57,7 +57,7 @@ def test_ground_set_skips_the_brightness_fit_that_the_sky_set_replaces(
 ) -> None:
     project = scene_project(tmp_path, raw=True)
     seen: list[str] = []
-    prepare = project_module._prepare_mosaic
+    prepare = project_module.__dict__["_prepare_mosaic"]
 
     def spy(**kwargs: Any) -> Any:
         seen.append(kwargs["photo_inputs"].settings.brightness)
