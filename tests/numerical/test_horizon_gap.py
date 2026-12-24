@@ -105,6 +105,15 @@ def test_starless_strip_falls_back_to_the_nearest_row_and_says_so(tmp_path: Path
     assert np.isnan(image[4 : 4 + BAND, 100:]).all()
 
 
+def test_a_tile_without_sky_samples_does_not_stop_the_fit(tmp_path: Path) -> None:
+    # The boundary passes the second 256 px tile, but no pixel above it is valid there.
+    image = _noisy()
+    image[:, 256:] = np.nan
+    with open_panel(_write(tmp_path, image), max_tile_bytes=BUDGET) as raw:
+        model = fit_gap_model(raw, _mask(), BAND, BUDGET, JobContext())
+    assert model is not None and not model.fallback
+
+
 def test_zero_residual_strip_fits_instead_of_falling_back(tmp_path: Path) -> None:
     # A zero-valued (black-clipped) sky has zero residual spread once the stars are clipped.
     image = np.zeros((HEIGHT, WIDTH))
@@ -149,7 +158,7 @@ def test_plain_source_has_no_fill_and_a_distinct_cache_provenance(tmp_path: Path
         region = Region(0, 0, WIDTH, HEIGHT)
         assert not plain.read_tile(region).valid[RIDGE:].any()
         assert source.read_tile(region).valid[RIDGE : RIDGE + BAND].all()
-        assert f"horizon-gap-v3-{BAND}" in source.descriptor.mask_provenance
+        assert f"horizon-gap-v4-{BAND}" in source.descriptor.mask_provenance
         assert not any("horizon-gap" in item for item in plain.descriptor.mask_provenance)
 
 
@@ -446,3 +455,19 @@ def test_group_strips_follow_the_widest_halo() -> None:
     # A budget below the wide view's wish shrinks the strip until both fit.
     budget = 10 * width * (600 + 2 * 300)
     assert _group_strip_rows([narrow, wide], width, height, budget) == 600  # type: ignore[list-item]
+
+
+def test_a_speck_of_sky_inside_the_ground_does_not_color_the_fill(tmp_path: Path) -> None:
+    # A few dark sky pixels between branches, too far from the open sky to share its samples.
+    columns, rows = bounded_grid((WIDTH, HEIGHT), MASK_EDGE)
+    labels = np.full((rows, columns), FOREGROUND, dtype=np.uint8)
+    labels[: RIDGE * rows // HEIGHT] = SKY
+    row, column = (RIDGE + 60) * rows // HEIGHT, 240 * columns // WIDTH
+    labels[row : row + 2, column : column + 2] = SKY
+    image = _noisy()
+    around = np.s_[RIDGE + 50 : RIDGE + 75, 230:255]
+    image[around] = _truth()[around] - 4 * NOISE
+    image, _ = _read(_write(tmp_path, image), SourceMask((WIDTH, HEIGHT), labels.tobytes()))
+    beside = np.s_[RIDGE + 57 : RIDGE + 66, 244:252]
+    assert np.isfinite(image[beside]).all()
+    assert abs((image[beside] - _truth()[beside]).mean()) < 1.5 * NOISE

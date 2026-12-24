@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-078 - Ghosted trees on panaroma1
+
+- **Status / priority:** Open / P1
+- **Opened / updated:** 2026-12-24
+- **Affected workflow:** Mosaics of large sets with ground, in previews and exports. Reported by the owner on `panaroma1` with 0.5.0b3.
+- **Impact and evidence:** The owner's view matches a *Simple* render: panels are placed by their stars, the ground drifts by up to 4.5 degrees over 18 minutes, and the trees double (as in Q-055). *Sky + Ground* is the remedy, but it did not work on this set: the preview stopped with an error in the horizon gap fit, the ground fell into two groups, panel 6 left a hole, and the first preview took minutes. [Entry](progression.md#2026-12-24---ghosted-trees-on-panaroma1-q-078)
+- **Current assumption:** Fixed on branch `ground-ghosting` ([ADR-0047](docs/adr/0047-ground-drift-axis.md)). The sky patches and colored smudges above the crowns are fixed there too. [Entry](progression.md#2026-12-24---sky-patches-above-the-crowns-q-078) What stays: very faint halos at two crowns and two small gray-blue spots beside the lit trees; panel 16 has too little ground to link (panel 23 shows sky only); near trees can stay 10-20 px apart at full resolution.
+- **Next action / responsibility:** Owner: look at the before and after picture and approve the merge and beta 0.5.0b4. Agent: before that beta, open `panaroma1` in *Sky + Ground* in the desktop and in the package.
+- **Closure condition:** The owner sees single trees on `panaroma1` in *Sky + Ground* mode in a packaged beta.
+
 ### Q-077 - An OpenGL layer view test misses its limit slightly
 
 - **Status / priority:** Open / P3
@@ -32,20 +42,6 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Problem:** `test_actual_size_and_detector_selection_share_the_preview_geometry` in `tests/integration/test_phase10_workspace.py` fails when `test_desktop_project_history.py` runs before it in the same process. Filtering the table by the other panel's name then moves the selection to that panel, where the test expects the hidden panel to stay selected.
 - **Evidence:** Repeated twice with this order; the file passes alone and after `test_ui_redesign.py` or `test_raw_source.py`. It fails the same way with the source of `main` at `72ebb85`, so camera RAW import did not cause it.
 - **Resolution (2026-12-23, branch `ui-raw-reads-q076`):** A defect in the application, not only in the test. The filter selected the pinned panel with `selectRow()`, which follows the keyboard: with Ctrl or Shift held, Qt added the row to the selection instead of replacing it, and the next filter change then moved to the panel that stayed selected. The earlier test file left Ctrl held in Qt (`QTest` keeps the modifier of the last key event). The panel is now selected through the selection model, independent of the keyboard. The two files pass in either order, and a new test on synthetic panels covers Ctrl and Shift.
-
-### Q-075 - R5b multiband against the remaining panel pattern
-
-- **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-23 / 2026-12-24
-- **Affected phase:** [R5](docs/core_base_update.md#r5--seams-multiband-blending-and-brightness) (R5a tonal solve, R5b blending).
-- **Impact and evidence:** The multiband spike shows no seam gain over Feather. Taking the detail from one panel gives higher star peaks but 1.3-1.7 times the noise in the overlaps. `panaroma1` keeps a dark pattern along the panel borders with every blending method, faintly visible in a strong nightscape stretch. The residual depends on radius and color; clipping at zero in the external RAW development explains about half of the blue part on the one NEF tested, and a vignetting curve per channel alone does not remove the pattern. [Measurement](progression.md#2026-12-23---panel-pattern-measured-against-frame-position-q-075) · [Spike](progression.md#2026-12-23---r5b-multiband-spike-no-seam-gain-over-feather)
-- **Repeated on RAW panels (2026-12-23):** Corner residual relative to the frame center, RAW against TIFF: `panaroma1` red -8% / -8%, green -13% / -13%, blue +7% / +12%; `pano16` red -4% / 0%, green -14% / -19%, blue +7% / +10%. Without the clipping at zero the blue excess is smaller, but the red and green residuals stay. The held-out median differences do not improve (`panaroma1` blue 8.1% against 7.2%), and the tail of the `panaroma1` seam steps is larger (P95 6.2% against 5.0%). [Entry](progression.md#2026-12-23---camera-raw-panels-work-from-the-cli-both-real-sets-run-tasks-2-5)
-- **Cause (2026-12-24):** Two errors in the tonal solve, on RAW and TIFF alike. It compares the panels by their absolute difference, so noisy samples pull the vignetting curve toward no correction. It also uses one curve for all channels, while the samples need a weaker correction in blue than in green. The offsets then absorb the difference and tint whole panels: blue against green at the panel centers moves by 12-25% (median), against 2-3% with a curve per channel and a noise-weighted difference. [Entry](progression.md#2026-12-24---cause-of-the-corner-residual-found-q-075)
-- **Change (2026-12-24, owner approved, branch `q075-tonal-curves`):** The tonal solve divides each difference by the local level and fits a curve per channel ([ADR-0046](docs/adr/0046-vignetting-per-channel.md)). In new exports of both real sets the purple tint at the panorama ends and in the trees is gone, and the RAW and TIFF exports agree better in color. [Entry](progression.md#2026-12-24---tonal-solve-with-a-curve-per-channel-q-075)
-- **Current assumption:** The weaker blue correction acts like a lens property; star colors do not confirm it clearly.
-- **Dark columns explained (2026-12-24):** They were corners that the former solve left 9-11% too dark. Two neighbours of a panel ring meet at equal radius, so both are equally dark there and their difference does not show it. The released solve (0.5.0b3) removes them: the ripple at the panel spacing near the horizon of `panaroma1` falls from 3% to 0.5% or less in green, below the 0.7% of other spacings. The note that they stay came from an earlier trial with the former difference. [Entry](progression.md#2026-12-24---dark-columns-explained-q-075)
-- **Next action / responsibility:** Owner: confirm on 0.5.0b3 that the columns are gone; then this closes. The 0.5.0b3 release notes were corrected (owner approved, 2026-12-24). Multiband stays shelved (owner, 2026-12-23).
-- **Closure condition:** The cause of the pattern is known and it is reduced or accepted, and the plan states what happens to R5b multiband.
 
 ### Q-074 - Sky and rock mislabelled beyond the refinement band
 
@@ -515,6 +511,21 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Closure condition** `pano16-denoise` exports as a linear sky layer with its assignment, or the owner decides the master set stays photo-only.
 
 ## Resolved Topics
+
+### Q-075 - R5b multiband against the remaining panel pattern
+
+- **Status / priority:** Resolved / P2
+- **Opened / updated:** 2026-12-23 / 2026-12-24
+- **Affected phase:** [R5](docs/core_base_update.md#r5--seams-multiband-blending-and-brightness) (R5a tonal solve, R5b blending).
+- **Impact and evidence:** The multiband spike shows no seam gain over Feather. Taking the detail from one panel gives higher star peaks but 1.3-1.7 times the noise in the overlaps. `panaroma1` keeps a dark pattern along the panel borders with every blending method, faintly visible in a strong nightscape stretch. The residual depends on radius and color; clipping at zero in the external RAW development explains about half of the blue part on the one NEF tested, and a vignetting curve per channel alone does not remove the pattern. [Measurement](progression.md#2026-12-23---panel-pattern-measured-against-frame-position-q-075) · [Spike](progression.md#2026-12-23---r5b-multiband-spike-no-seam-gain-over-feather)
+- **Repeated on RAW panels (2026-12-23):** Corner residual relative to the frame center, RAW against TIFF: `panaroma1` red -8% / -8%, green -13% / -13%, blue +7% / +12%; `pano16` red -4% / 0%, green -14% / -19%, blue +7% / +10%. Without the clipping at zero the blue excess is smaller, but the red and green residuals stay. The held-out median differences do not improve (`panaroma1` blue 8.1% against 7.2%), and the tail of the `panaroma1` seam steps is larger (P95 6.2% against 5.0%). [Entry](progression.md#2026-12-23---camera-raw-panels-work-from-the-cli-both-real-sets-run-tasks-2-5)
+- **Cause (2026-12-24):** Two errors in the tonal solve, on RAW and TIFF alike. It compares the panels by their absolute difference, so noisy samples pull the vignetting curve toward no correction. It also uses one curve for all channels, while the samples need a weaker correction in blue than in green. The offsets then absorb the difference and tint whole panels: blue against green at the panel centers moves by 12-25% (median), against 2-3% with a curve per channel and a noise-weighted difference. [Entry](progression.md#2026-12-24---cause-of-the-corner-residual-found-q-075)
+- **Change (2026-12-24, owner approved, branch `q075-tonal-curves`):** The tonal solve divides each difference by the local level and fits a curve per channel ([ADR-0046](docs/adr/0046-vignetting-per-channel.md)). In new exports of both real sets the purple tint at the panorama ends and in the trees is gone, and the RAW and TIFF exports agree better in color. [Entry](progression.md#2026-12-24---tonal-solve-with-a-curve-per-channel-q-075)
+- **Current assumption:** The weaker blue correction acts like a lens property; star colors do not confirm it clearly.
+- **Dark columns explained (2026-12-24):** They were corners that the former solve left 9-11% too dark. Two neighbours of a panel ring meet at equal radius, so both are equally dark there and their difference does not show it. The released solve (0.5.0b3) removes them: the ripple at the panel spacing near the horizon of `panaroma1` falls from 3% to 0.5% or less in green, below the 0.7% of other spacings. The note that they stay came from an earlier trial with the former difference. [Entry](progression.md#2026-12-24---dark-columns-explained-q-075)
+- **Next action / responsibility:** None. Multiband stays shelved (owner, 2026-12-23).
+- **Closure condition:** The cause of the pattern is known and it is reduced or accepted, and the plan states what happens to R5b multiband.
+- **Resolution:** Closed 2026-12-24. The owner looked at `panaroma1` in 0.5.0b3 and accepted the columns for now. [Cause entry](progression.md#2026-12-24---dark-columns-explained-q-075)
 
 ### Q-055 - Ground ghosting from the sidereal drift between panels
 

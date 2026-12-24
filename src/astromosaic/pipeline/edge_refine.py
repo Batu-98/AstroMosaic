@@ -24,6 +24,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import (
     distance_transform_cdt,
+    find_objects,
     maximum_filter1d,
 )
 from scipy.ndimage import label as ndimage_label
@@ -66,6 +67,11 @@ _SPREAD_FLOOR = 0.02  # of the sky reference level, so a flat sky does not rejec
 _CONTRAST_FLOOR = 0.08
 _LOW_PERCENTILE = 5  # dark detail such as a twig lowers it; stars do not raise it
 _HIGH_PERCENTILE = 95  # lit detail such as a bright crown raises it
+_RETURN_PASSES = 24  # passes of the inward return, each up to SKY_RETURN_CELLS deep
+_RETURN_STEP = 0.06  # largest drop of the sky level across the saved edge of a returned region
+_RETURN_GLOW = 0.15  # ... and largest rise: sky glow brightens toward the ridge, haze does not
+_STEP_REACH = 6  # cells on each side of that edge that are compared
+_STEP_CELLS = 8  # fewer cells than this on one side cannot show a step
 _STAR_CELLS = 6  # a ground patch this small inside the sky may be a bright star
 GROUND_TAKE_CELLS = 6  # sky cells this close to the ground may become ground
 # A sky cell becomes ground when it lies this far from the ground (0) toward the sky (1), at
@@ -320,6 +326,10 @@ def cell_corrected_mask(
     back to the sky when it joins the sky. The test is two-sided, so it holds for ground both
     darker and brighter than the sky.
 
+    One pass cannot return a deeper area of sky, such as a dark corner of the frame, nor a
+    strip at the frame edge with no ground nearby to compare it with. For masks the user did
+    not make, ``_returned_inward`` then goes on from the new edge.
+
     The estimate can also leave a summit or a branch in the sky, higher than the pixel
     refinement reaches, which cuts it off flat. Sky cells within ``GROUND_TAKE_CELLS`` of the
     ground that are as dark as the ground nearby then become ground, see ``_ground_like``. Masks
@@ -338,25 +348,35 @@ def cell_corrected_mask(
         context = scope.context if scope is not None else DEFAULT_JOB_CONTEXT
     grid = mask.grid()
     sky, ground = grid == SKY, grid == FOREGROUND
-    to_sky = distance_transform_cdt(~sky, metric="chessboard")
-    to_ground = distance_transform_cdt(~ground, metric="chessboard")
-    candidates = ground & (to_sky <= SKY_RETURN_CELLS)
-    sky_references = sky & (to_ground > _SKY_REFERENCE_GAP) & (to_ground <= _SKY_REFERENCE_REACH)
-    ground_references = (
-        ground & (to_sky > SKY_RETURN_CELLS) & (to_sky <= SKY_RETURN_CELLS + _SKY_REFERENCE_REACH)
-    )
+    candidates, sky_references, ground_references = _return_cells(grid)
     features = _cell_features(
         source, mask, candidates | sky_references | ground_references, context
     )
     returned = _sky_like(features, candidates, sky_references, ground_references)
     joined, _ = ndimage_label(sky | returned)
     returned &= np.isin(joined, np.unique(joined[sky]))
+    by_hand = scope is not None and mask in scope.hand_masks
+    if not by_hand:
+        deeper, features = _returned_inward(
+            source, mask, np.where(returned, SKY, grid).astype(np.uint8), features, context
+        )
+        returned |= deeper
+        candidates, sky_references, ground_references = _return_cells(
+            np.where(returned, SKY, grid).astype(np.uint8)
+        )
+        ground_references &= ~_false_ground(features, sky_references, ground_references)
     returned |= _star_patches(
         ground & ~returned,
-        _sky_like(np.delete(features, 1, axis=-1), candidates, sky_references, ground_references),
+        _sky_like(
+            np.delete(features, 1, axis=-1),
+            candidates,
+            sky_references,
+            ground_references,
+            alone=not by_hand,
+        ),
     )
     result = np.where(returned, SKY, grid).astype(np.uint8)
-    if scope is not None and mask in scope.hand_masks:
+    if by_hand:
         taken = np.zeros(grid.shape, dtype=np.bool_)
     else:
         taken = _taken_by_ground(source, mask, result, features, context)
@@ -367,6 +387,147 @@ def cell_corrected_mask(
     if scope is not None:
         scope.corrected[key] = (mask, corrected)
     return corrected
+
+
+def _within(cells: NDArray[np.bool_], reach: int) -> NDArray[np.bool_]:
+    """The cells at most ``reach`` cells from one of ``cells``, which must not be empty."""
+    distance = distance_transform_cdt(~cells, metric="chessboard")
+    return np.asarray(distance <= reach, dtype=np.bool_)
+
+
+def _return_cells(
+    grid: NDArray[np.uint8],
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_]]:
+    """Ground cells that may return to the sky, and the sky and ground cells to compare with."""
+    sky, ground = grid == SKY, grid == FOREGROUND
+    to_sky = distance_transform_cdt(~sky, metric="chessboard")
+    to_ground = distance_transform_cdt(~ground, metric="chessboard")
+    return (
+        ground & (to_sky <= SKY_RETURN_CELLS),
+        sky & (to_ground > _SKY_REFERENCE_GAP) & (to_ground <= _SKY_REFERENCE_REACH),
+        ground & (to_sky > SKY_RETURN_CELLS) & (to_sky <= SKY_RETURN_CELLS + _SKY_REFERENCE_REACH),
+    )
+
+
+def _false_ground(
+    features: NDArray[np.float64],
+    sky_references: NDArray[np.bool_],
+    ground_references: NDArray[np.bool_],
+) -> NDArray[np.bool_]:
+    """The ground references that match the sky themselves."""
+    none = np.zeros_like(ground_references)
+    return _sky_like(features, ground_references, sky_references, none, alone=True)
+
+
+def _returned_inward(
+    source: PanelSource,
+    mask: SourceMask,
+    grid: NDArray[np.uint8],
+    features: NDArray[np.float64],
+    context: JobContext,
+) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
+    """Ground cells of ``grid`` that continue the sky inward, and the features with new cells.
+
+    Each pass compares the cells next to the sky with the sky beside them, so the reference
+    follows a gradient such as vignetting. Ground references that look like sky themselves
+    belong to the same wrong area and do not count; where none are left, the cell has to match
+    the sky alone. Ground in haze can match it as well, but it meets the sky with a step of
+    brightness, which wrongly labelled sky does not (``_without_step``).
+    """
+    start = grid
+    changed = np.ones(grid.shape, dtype=np.bool_)  # cells whose references may have changed
+    for _ in range(_RETURN_PASSES):
+        sky, ground = grid == SKY, grid == FOREGROUND
+        if not sky.any() or not ground.any():
+            break
+        candidates, sky_references, ground_references = _return_cells(grid)
+        candidates &= changed
+        if not candidates.any():
+            break
+        ground_references &= _within(candidates, _SKY_REFERENCE_REACH + SKY_RETURN_CELLS)
+        features = _with_missing(
+            source, mask, features, candidates | sky_references | ground_references, context
+        )
+        ground_references &= ~_false_ground(features, sky_references, ground_references)
+        returned = _sky_like(features, candidates, sky_references, ground_references, alone=True)
+        joined, _ = ndimage_label(sky | returned)
+        returned &= np.isin(joined, np.unique(joined[sky]))
+        if not returned.any():
+            break
+        grid = np.where(returned, SKY, grid).astype(np.uint8)
+        changed = _within(returned, SKY_RETURN_CELLS + _SKY_REFERENCE_GAP)
+    return _without_step(features, start, (grid == SKY) & (start != SKY)), features
+
+
+def _without_step(
+    features: NDArray[np.float64], grid: NDArray[np.uint8], returned: NDArray[np.bool_]
+) -> NDArray[np.bool_]:
+    """The connected regions of ``returned`` whose level continues that of the sky of ``grid``.
+
+    The cells on both sides of a region's saved edge are fitted with a plane for the glow, a
+    term in the squared distance from the frame center for vignetting, and a step at the edge.
+    Over many cells the fit finds a step far below the noise of one cell; a step within three of
+    its standard errors does not count.
+    """
+    regions, count = ndimage_label(returned)
+    result = np.zeros_like(returned)
+    if not count:
+        return result
+    sky = grid == SKY
+    to_sky = distance_transform_cdt(~sky, metric="chessboard")
+    measured = np.isfinite(features).all(axis=-1)
+    boxes = find_objects(regions)
+    rows, columns = grid.shape
+    y, x = np.mgrid[0:rows, 0:columns]
+    radius = ((x - (columns - 1) / 2) ** 2 + (y - (rows - 1) / 2) ** 2) / (rows * columns / 4)
+    for region, box in enumerate(boxes, start=1):
+        around = tuple(
+            slice(max(0, part.start - _STEP_REACH), part.stop + _STEP_REACH) for part in box
+        )
+        part = regions[around] == region
+        near = distance_transform_cdt(~part, metric="chessboard") <= _STEP_REACH
+        # Real ground starts up to two cells behind the saved edge, so skip those if possible.
+        inside = part & measured[around] & (to_sky[around] <= _STEP_REACH + 2)
+        behind = inside & (to_sky[around] > 2)
+        inside = behind if np.count_nonzero(behind) >= _STEP_CELLS else inside
+        beside = near & sky[around] & measured[around]
+        if min(np.count_nonzero(inside), np.count_nonzero(beside)) < _STEP_CELLS or not _has_step(
+            features[around][..., 2:], inside, beside, radius[around]
+        ):
+            result[around] |= part
+    return result
+
+
+def _has_step(
+    levels: NDArray[np.float64],
+    inside: NDArray[np.bool_],
+    beside: NDArray[np.bool_],
+    radius: NDArray[np.float64],
+) -> bool:
+    """True when some channel changes by a step between the two groups of cells.
+
+    ``radius`` is the squared distance of each cell from the frame center.
+    """
+    cells = np.argwhere(inside | beside)
+    offset = (cells - cells.mean(axis=0)) / _STEP_REACH
+    design = np.column_stack(
+        [
+            np.ones(len(cells)),
+            offset,
+            radius[cells[:, 0], cells[:, 1]],
+            inside[cells[:, 0], cells[:, 1]].astype(np.float64),
+        ]
+    )
+    values = levels[cells[:, 0], cells[:, 1]]
+    spread = np.sqrt(np.diagonal(np.linalg.pinv(design.T @ design))[-1])
+    for channel in range(values.shape[1]):
+        data = values[:, channel] / max(abs(float(np.median(values[:, channel]))), 1e-12)
+        solution = np.linalg.lstsq(design, data, rcond=None)[0]
+        noise = 1.4826 * float(np.median(np.abs(data - design @ solution)))
+        limit = _RETURN_GLOW if solution[-1] > 0 else _RETURN_STEP
+        if abs(solution[-1]) > max(limit, 3.0 * noise * spread):
+            return True
+    return False
 
 
 def _star_patches(ground: NDArray[np.bool_], dark_like: NDArray[np.bool_]) -> NDArray[np.bool_]:
@@ -412,13 +573,26 @@ def _taken_by_ground(
         & (to_sky > _SKY_REFERENCE_GAP)
         & (to_sky <= _SKY_REFERENCE_GAP + _SKY_REFERENCE_REACH)
     )
-    missing = (candidates | sky_references | ground_references) & np.isnan(features).all(axis=-1)
-    measured = np.where(
-        missing[..., None], _cell_features(source, mask, missing, context), features
+    measured = _with_missing(
+        source, mask, features, candidates | sky_references | ground_references, context
     )
     taken = _ground_like(measured, candidates, sky_references, ground_references)
     joined, _ = ndimage_label(ground | taken)
     return np.asarray(taken & np.isin(joined, np.unique(joined[ground])), dtype=np.bool_)
+
+
+def _with_missing(
+    source: PanelSource,
+    mask: SourceMask,
+    features: NDArray[np.float64],
+    wanted: NDArray[np.bool_],
+    context: JobContext,
+) -> NDArray[np.float64]:
+    """``features`` with the ``wanted`` cells measured that were not measured before."""
+    missing = wanted & np.isnan(features).all(axis=-1)
+    if not missing.any():
+        return features
+    return np.where(missing[..., None], _cell_features(source, mask, missing, context), features)
 
 
 def _cell_edges(span: int, cells: int) -> NDArray[np.int64]:
@@ -492,8 +666,13 @@ def _sky_like(
     candidates: NDArray[np.bool_],
     sky_references: NDArray[np.bool_],
     ground_references: NDArray[np.bool_],
+    *,
+    alone: bool = False,
 ) -> NDArray[np.bool_]:
-    """Candidate cells whose features match their nearest sky references, not the ground."""
+    """Candidate cells whose features match their nearest sky references, not the ground.
+
+    With ``alone`` a cell without enough ground references has to match the sky only.
+    """
     measured = np.isfinite(features).all(axis=-1)
     cells = np.argwhere(candidates & measured)
     result = np.zeros(candidates.shape, dtype=np.bool_)
@@ -501,17 +680,21 @@ def _sky_like(
         return result
     sky = _nearest(features, sky_references & measured, cells)
     ground = _nearest(features, ground_references & measured, cells)
-    if sky is None or ground is None:
+    if sky is None or (ground is None and not alone):
         return result
-    usable = (np.isfinite(sky).all(axis=-1).sum(axis=1) >= _MIN_REFERENCES) & (
-        np.isfinite(ground).all(axis=-1).sum(axis=1) >= _MIN_REFERENCES
-    )
+    if ground is None:
+        ground = np.full_like(sky, np.nan)
+    compared = np.isfinite(ground).all(axis=-1).sum(axis=1) >= _MIN_REFERENCES
+    usable = np.isfinite(sky).all(axis=-1).sum(axis=1) >= _MIN_REFERENCES
+    if not alone:
+        usable &= compared
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN rows are not usable anyway
         center = np.nanmedian(sky, axis=1)
         spread = 1.4826 * np.nanmedian(np.abs(sky - center[:, None]), axis=1)
         ground_center = np.nanmedian(ground, axis=1)
-        floor = np.maximum(
+        ground_center[~compared] = np.nan
+        floor = np.fmax(
             _SPREAD_FLOOR * np.abs(center), _CONTRAST_FLOOR * np.abs(center - ground_center)
         )
         spread = np.maximum(spread, np.maximum(floor, 1e-12))
@@ -521,7 +704,7 @@ def _sky_like(
     like = (
         usable
         & (to_sky.max(axis=1) <= _TOLERANCE)
-        & (np.linalg.norm(to_ground, axis=1) > np.linalg.norm(to_sky, axis=1))
+        & (~compared | (np.linalg.norm(to_ground, axis=1) > np.linalg.norm(to_sky, axis=1)))
     )
     result[cells[like, 0], cells[like, 1]] = True
     return result

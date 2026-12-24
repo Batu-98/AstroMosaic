@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-24
+- **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; branch `ground-ghosting`, waits for the owner. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
 - **Latest beta: 0.5.0b3 (2026-12-24)** adds the tonal solve with a curve per channel (Q-075), the background relink of RAW panels and the Q-076 fix. [Entry](#2026-12-24---beta-050b3-published)
 - **Camera RAW import, beta 0.5.0b2 (2026-12-23)** RAW files work as panels in the CLI and the desktop, with a project-wide white balance (manifest version 22). Merged into `main` (`d797a05`) and published as a pre-release, [0.5.0b1](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b1) (tag `v0.5.0b1` on `fd4328d`); 0.4.0 stays Latest. Two subagents reviewed the RAW code; the fixes are in [0.5.0b2](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b2) (tag `v0.5.0b2` on `76a0344`, merged as `e2eb87a`). Open: the owner's comparison by eye. [Entry](#2026-12-23---camera-raw-in-the-desktop-white-balance-and-beta-050b1-tasks-6-8)
 - **Beta 0.4.1b1 (2026-12-23)** Local build of `ac332c3` with the Q-074 summit fix and BXT sharpening at 0.25 by default, verified in source and package. The R5b multiband spike showed no seam gain over Feather, so the owner shelved it. The remaining panel pattern was measured and partly explained. Next: camera RAW import, whose [design](docs/superpowers/specs/2026-12-23-raw-import-design.md) and [implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md) are approved; work runs on branch `raw-import`. Tasks 1-5 are done: RAW files work from the CLI through alignment to export, on both real sets. See [Q-075](questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern). GitHub Actions is on again. [Entry](#2026-12-23---owner-decisions-actions-and-beta-041b1)
@@ -3953,3 +3954,40 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Consequence:** Seam steps cannot show this kind of error. A later change of the tonal solve needs this ripple measure as well.
 - **Not checked:** `pano16` with this measure; its single row of five panels has no closed ring.
 - **Next:** Owner: look at `panaroma1` in 0.5.0b3. Then close Q-075.
+
+### 2026-12-24 - Ghosted trees on panaroma1 (Q-078)
+
+- **Report:** The owner sees doubled, half-transparent trees on `panaroma1` in 0.5.0b3. The columns of Q-075 are accepted for now, so Q-075 is closed.
+- **Cause:** A *Simple* render of the same window shows the same ghosts. Panels are placed by their stars, and the 23 frames span 18 minutes, in which the sky turns 4.5 degrees. This is Q-055; *Sky + Ground* is the remedy, but it failed on this set.
+- **Fixed (branch `ground-ghosting`):**
+  - The horizon gap fit stopped with "cannot reshape array of size 0" when a tile at the horizon had no sky sample. In 0.5.0b3 this blocks *Sky + Ground* on this set.
+  - Three neighbour pairs did not link, so the ground fell into two groups and panel 6 left a black hole. The ground is now solved close to one measured drift axis ([ADR-0047](docs/adr/0047-ground-drift-axis.md)); panels 1-13 form one group.
+  - The ground set ran a brightness fit with star measurements whose result the sky set replaced. It is skipped now.
+- **Checked:**
+  - The found drift agrees with the file times within 0.2 degrees on all 13 panels, although the solve does not use them.
+  - The whole horizon of `panaroma1` (RAW, 5400 px wide) shows single trees, no hole and no step at the former group borders, looked at by eye.
+  - `pano16-denoise`: ground solution unchanged; the composition is bit-identical with and without the skipped fit.
+  - Preparing the `panaroma1` layers took 32 s with a partly filled cache; the first run before the fix took about 8 minutes while other jobs ran. Not a clean comparison.
+  - Full suite in five parts, four of them at once: 1275 passed, 18 skipped, 1 failed. The failure (`test_command_panel_runs_saved_projects_and_cleans_cancelled_exports`) is a time limit missed under that load; its file passes alone (3 of 3).
+- **Not checked:** The desktop viewer, a package, the TIFF set, an independent review. `pano16-denoise` has no clear axis, so the new solve is tested on one real set only.
+- **What stays:** Small patches of sky in the automatic ground masks above some crowns; panels 16 and 23 have too little ground to link; near trees can stay 10-20 px apart at full resolution.
+- **Next:** Remove the sky patches from the masks, then the owner's approval for the merge and a beta.
+
+### 2026-12-24 - Sky patches above the crowns (Q-078)
+
+- **Changed:** Two kinds of patches near the crowns of `panaroma1` in *Sky + Ground* are gone.
+  - Light and dark patches were sky labelled as ground. The mask estimate took every cell below 0.6 of the median sky level as dark ground, and vignetted corners of this lens lie at 0.41-0.62. A cell now also has to be darker than the sky level fitted at its place.
+  - The render-time correction of automatic masks looked only a few cells deep and needed ground nearby. It now goes on inward from the new edge, and gives a region back to the ground when its level steps at the edge, as haze does. Masks painted by hand are not touched.
+  - Colored smudges came from the horizon gap fill, which took its color from specks of sky between branches. It now needs open sky (a quarter of the smoothing kernel).
+  - The cache mark of refined edges is now `edge-refine-v6`; without it a cache of 0.5.0b3 could have shown the old labels.
+- **Checked:**
+  - Both sets were rendered again after the new mark; the pictures are bit-identical.
+  - `panaroma1`, masks estimated again and ground solved again: whole horizon at 5400 px looked at by eye, the patches seen before are gone. The new estimate only removes ground cells (panels 3, 4, 5 and 8 mainly) and adds none. Panel 23 loses its mask: it shows sky only, and its 289 ground cells were vignetted corners.
+  - `pano16-denoise`: estimated masks and ground solution unchanged. 0.084% of the pixels of the 5400 px view change by more than 2% of the level, at the lone tree and the ridge bushes; no difference seen by eye.
+  - A first version of the estimate cut a bough off the lone tree of `pano16`; smoothing was the cause and is out. A test keeps such a bough.
+  - New tests fail without their rule (corner, gap color, step at haze); the bough test guards a mistake made on the way and passes with the old code.
+  - Full suite in parts, all passed; one part ran out of its time limit and its remaining files were run again on their own. `test_real_composition.py` included (8 min). Ruff clean; mypy 24 errors, none in the changed files.
+  - The mask correction takes about 0.5 s longer per panel on `pano16`.
+- **Not checked:** The desktop viewer, a package, an independent review.
+- **What stays:** Very faint halos at two crowns; two small gray-blue spots of sky between the lit trees and the trees beside them (smaller than before); the tip of one red-lit crown in panel 3 counts as sky; two small areas of sky between branches in panel 12 stay ground. Saved projects keep their masks until these are estimated again; the render-time correction already removes most patches there.
+- **Next:** The owner's look at the picture, then approval for the merge and beta 0.5.0b4.

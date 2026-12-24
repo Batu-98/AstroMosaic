@@ -1,11 +1,12 @@
 """Automatic placement of the ground layer in the sky frame (S3 of the Sky + Ground workflow).
 
 A ground solution rotates each panel's camera rays into the frame of its ground *group*.
-One rotation ``G`` per group takes that frame into the rendered sky frame. Around the
-*Sky + Ground* panel nearest the middle of the panorama, the ground and the sky were
-captured together, so ``G = R_sky(k) · R_ground(k)ᵀ`` puts the ridge exactly where that
-panel saw it. Other *Sky + Ground* panels suggest slightly different values (the sky turns
-between exposures); their spread is the drift that the horizon gap fill has to cover.
+One rotation ``G`` per group takes that frame into the rendered sky frame. In every
+*Sky + Ground* panel the ground and the sky were captured together, so
+``G = R_sky(k) · R_ground(k)ᵀ`` puts the ridge exactly where panel k saw it. The panels
+suggest slightly different values, because the sky turns between exposures. The reference is
+the panel whose value lies closest to all others (the one nearest the middle of the panorama
+on a tie); the largest distance from it is the drift that the horizon gap fill has to cover.
 A group without any *Sky + Ground* panel is centered on the sky view instead.
 """
 
@@ -32,7 +33,7 @@ class GroundLayerPlacement:
     rotations: Mapping[int, tuple[float, float, float]]  # project panel index -> rotation vector
     references: Mapping[int, int]  # group -> reference panel index (absent for fallback groups)
     fallback_groups: frozenset[int]
-    drift_deg: float  # largest angle between the automatic G candidates of one group
+    drift_deg: float  # largest angle of a group's G candidates from the one used
 
 
 def _unit(vector: FloatArray) -> FloatArray:
@@ -112,14 +113,23 @@ def place_ground_layer(
             if roles.get(index) == "sky-ground" and index in sky
         }
         if candidates:
-            reference = max(candidates, key=lambda index: float(sky[index][:, 2] @ middle))
+            angles = {
+                first: [
+                    float(np.degrees(Rotation.from_matrix(matrix @ other.T).magnitude()))
+                    for other in candidates.values()
+                ]
+                for first, matrix in candidates.items()
+            }
+            reference = min(
+                candidates,
+                key=lambda index: (
+                    round(sum(angles[index]), 6),
+                    -float(sky[index][:, 2] @ middle),
+                ),
+            )
             references[group] = reference
             shift = candidates[reference]
-            matrices = list(candidates.values())
-            for i, first in enumerate(matrices):
-                for second in matrices[i + 1 :]:
-                    angle = float(Rotation.from_matrix(first @ second.T).magnitude())
-                    drift = max(drift, float(np.degrees(angle)))
+            drift = max(drift, *angles[reference])
         else:
             fallback.add(group)
             seen = _unit(np.sum([group_matrix[index][:, 2] for index in members], axis=0))

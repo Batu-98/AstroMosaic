@@ -215,3 +215,34 @@ def test_propose_mask_uses_the_horizon_labels() -> None:
     suggestion, labels = horizon_labels(thumb)
     assert suggestion == "mixed"
     assert propose_mask(thumb, _SIZE, JobContext()) == SourceMask(_SIZE, labels.tobytes())
+
+
+def test_a_vignetted_corner_beside_a_tree_stays_sky() -> None:
+    rng = np.random.default_rng(77)
+    height, width = 250, 384
+    y, x = np.mgrid[0:height, 0:width]
+    radius = np.hypot(x - width / 2, y - height / 2) / np.hypot(width, height) * 2
+    sky = 1000 * (1 - 0.72 * radius**2)
+    luma = sky + rng.normal(0, 25, (height, width))
+    stars = rng.random((height, width)) < 0.01
+    luma[stars] += rng.uniform(200, 3000, int(stars.sum()))
+    ground = (y > 200) | ((x > 300) & (y > 60))  # a dark tree that ends below the corner
+    luma[ground] = 150 + rng.normal(0, 8, int(ground.sum()))
+    labels = _labels(_tile(luma))
+    corner = (x > 330) & (y < 40)
+    assert float(np.median(luma[corner])) < 0.6 * float(np.median(luma[~ground]))
+    assert np.mean(labels[corner] == SKY) > 0.99
+    assert np.all(labels[ground] == FOREGROUND)
+
+
+def test_a_dark_bough_on_a_thin_branch_stays_ground() -> None:
+    rng = np.random.default_rng(78)
+    luma = _starry_sky(rng)
+    y, x = np.mgrid[0:250, 0:384]
+    ground = (y > 200) | ((x > 200) & (x < 212) & (y > 90))
+    twig = (y == 120) & (x > 150) & (x <= 200)  # one cell wide
+    bough = (np.abs(y - 120) < 5) & (x > 110) & (x <= 150)
+    tree = ground | twig | bough
+    luma[tree] = 150 + rng.normal(0, 8, int(tree.sum()))
+    labels = _labels(_tile(luma))
+    assert np.all(labels[bough | twig] == FOREGROUND)

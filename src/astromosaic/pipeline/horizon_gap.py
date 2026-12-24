@@ -50,6 +50,10 @@ _STEP = 256
 _SMOOTH_SIGMA = 12.0  # source pixels; the local colour the fill takes from the sky beside it
 _TRUNCATE = 3.0  # the smoothing kernel's extent in sigma
 _SMOOTH_HALO = int(_TRUNCATE * _SMOOTH_SIGMA + 0.5)  # the kernel radius scipy uses: 36 px
+# Share of the smoothing kernel that sky must fill to give the fill its local colour. A straight
+# boundary fills about half of it; a gap between branches a few percent, whose noise and leaf
+# blur would then colour the whole area of fill that lies nearest to it.
+_MIN_SUPPORT = 0.25
 _EDGE_TRIM = 3  # sky pixels beside the ground that hold part of the ridge's blur
 _SEED = 0x5EED
 _MASK64 = np.uint64(0xFFFFFFFFFFFFFFFF)
@@ -146,6 +150,8 @@ def fit_gap_model(
                 & (mask.read_labels(region) == SKY)
             )
             row, column = np.nonzero(inside)
+            if not row.size:
+                continue  # no usable sky above the boundary in this tile
             thin = max(1, row.size // _SAMPLES_PER_TILE)
             row, column = row[::thin], column[::thin]
             collected += row.size
@@ -210,6 +216,16 @@ def _trimmed(sky: NDArray[np.bool_], ground: NDArray[np.bool_]) -> NDArray[np.bo
     return np.asarray(core | (sky & ~near_core), dtype=np.bool_)
 
 
+def _support(sky: NDArray[np.bool_], rows: tuple[int, int], columns: tuple[int, int]) -> FloatArray:
+    """The share of the smoothing kernel that sky fills, for a box of ``sky``."""
+    y0, x0 = max(0, rows[0] - _SMOOTH_HALO), max(0, columns[0] - _SMOOTH_HALO)
+    grown = sky[y0 : rows[1] + _SMOOTH_HALO, x0 : columns[1] + _SMOOTH_HALO].astype(np.float64)
+    share = gaussian_filter(grown, _SMOOTH_SIGMA, mode="constant", truncate=_TRUNCATE)
+    return np.asarray(
+        share[rows[0] - y0 : rows[1] - y0, columns[0] - x0 : columns[1] - x0], dtype=np.float64
+    )
+
+
 class GapFilledSource:
     """A *Sky + Ground* panel's sky pixels, extended ``band_px`` rows below their lower edge."""
 
@@ -232,7 +248,7 @@ class GapFilledSource:
         if refiner is not None:
             provenance += (EDGE_REFINE_MARK,)
         if self._band > 0:
-            provenance += (f"horizon-gap-v3-{self._band}",)
+            provenance += (f"horizon-gap-v4-{self._band}",)
         self.descriptor: PanelDescriptor = replace(
             panel, mask_provenance=panel.mask_provenance + provenance
         )
@@ -380,6 +396,15 @@ class GapFilledSource:
             return None
         near_row = near_y[box][row, column].astype(np.int64) + ey0
         near_column = near_x[box][row, column].astype(np.int64) + ex0
+        if self._model is not None and self._model.coefficients is not None:
+            # Take the colour from the nearest sky with enough samples around it, if any is in
+            # reach; which pixels are filled does not change.
+            supported = ~window & (_support(sky, (ey0, ey1), (ex0, ex1)) >= _MIN_SUPPORT)
+            if supported.any():
+                distance, (near_y, near_x) = distance_transform_edt(~supported, return_indices=True)
+                better = distance[box][row, column] <= band
+                near_row[better] = near_y[box][row, column][better] + ey0
+                near_column[better] = near_x[box][row, column][better] + ex0
         return row.astype(np.int64) + y0, column.astype(np.int64) + x0, near_row, near_column
 
     def _fill(
@@ -419,12 +444,14 @@ class GapFilledSource:
         weight = sky[y0:y1, x0:x1].astype(np.float64)
         total = gaussian_filter(weight, _SMOOTH_SIGMA, mode="constant", truncate=_TRUNCATE)
         at = (near_y - y0, near_x - x0)
+        # Sky with too few samples around it counts less, down to the fitted surface alone.
+        trust = np.minimum(total[at] / _MIN_SUPPORT, 1.0)
         local = np.empty((row.size, residual.shape[2]))
         for channel in range(residual.shape[2]):
             smooth = gaussian_filter(
                 residual[..., channel] * weight, _SMOOTH_SIGMA, mode="constant", truncate=_TRUNCATE
             )
-            local[:, channel] = smooth[at] / np.maximum(total[at], 1e-6)
+            local[:, channel] = trust * smooth[at] / np.maximum(total[at], 1e-6)
         x = (column + reach.x).astype(np.int64)
         y = (row + reach.y).astype(np.int64)
         own = _surface(x.astype(np.float64), y.astype(np.float64), model.size, coefficients)

@@ -22,6 +22,7 @@ from scipy.spatial.transform import Rotation
 from astromosaic.alignment.bundle import adjust_component
 from astromosaic.alignment.features import COVERAGE_CELL, StarList
 from astromosaic.alignment.graph import graph_components
+from astromosaic.alignment.ground_drift import GroundDrift, drift_poses
 from astromosaic.alignment.ground_solution import GroundLinkStat, GroundPlacement, GroundSolution
 from astromosaic.alignment.links import PairLink
 from astromosaic.geometry.camera import LensIntrinsics
@@ -130,6 +131,7 @@ def solve_ground(
     sources_key: str,
     version: str,
     *,
+    drift: GroundDrift | None = None,
     holdout_fraction: float = 0.2,
     seed: int = 0,
 ) -> GroundSolution:
@@ -138,7 +140,8 @@ def solve_ground(
     Accepted links between panels with features are grouped into connected
     components; each component is adjusted on its fit matches with the lens held
     (the adjuster picks the gauge reference panel), and the rotations take each
-    panel's camera rays into its reference panel's camera frame.
+    panel's camera rays into its reference panel's camera frame. A component whose
+    panels all have a sky pose in ``drift`` is solved close to the drift axis instead.
     """
     if not 0.0 < holdout_fraction < 1.0:
         raise ValueError("The held-out fraction must lie between 0 and 1.")
@@ -172,13 +175,20 @@ def solve_ground(
     # Group 0 holds the lowest panel number; groups are numbered by their lowest panel.
     for members in sorted(graph_components(used), key=min):
         try:
-            adjusted = adjust_component(members, fit, stars, lens, lens_terms=(), extended_terms=())
+            if drift is not None and all(panel in drift.sky for panel in members):
+                poses = drift_poses(members, fit, features, drift, lens)
+            else:
+                poses = dict(
+                    adjust_component(
+                        members, fit, stars, lens, lens_terms=(), extended_terms=()
+                    ).poses
+                )
         except (ValueError, np.linalg.LinAlgError) as error:
             # A degenerate component leaves its panels unplaced; the others still solve.
             failed.update({panel: f"ground adjustment failed: {error}" for panel in members})
             continue
         for panel in members:
-            vector = Rotation.from_matrix(adjusted.poses[panel]).as_rotvec()
+            vector = Rotation.from_matrix(poses[panel]).as_rotvec()
             placements[panel] = GroundPlacement(
                 "placed",
                 group,
@@ -189,7 +199,7 @@ def solve_ground(
         for link, mask in zip(used, held, strict=True):
             if link.left not in inside:
                 continue
-            distances = _held_out_distances(link, mask, features, adjusted.poses, lens)
+            distances = _held_out_distances(link, mask, features, poses, lens)
             every.append(distances)
             p50, p95 = _percentiles(distances)
             stats.append(
