@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-24
-- **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees; branch `ground-ghosting`, waits for the owner. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078)
+- **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; branch `ground-ghosting`, waits for the owner. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
 - **Latest beta: 0.5.0b3 (2026-12-24)** adds the tonal solve with a curve per channel (Q-075), the background relink of RAW panels and the Q-076 fix. [Entry](#2026-12-24---beta-050b3-published)
 - **Camera RAW import, beta 0.5.0b2 (2026-12-23)** RAW files work as panels in the CLI and the desktop, with a project-wide white balance (manifest version 22). Merged into `main` (`d797a05`) and published as a pre-release, [0.5.0b1](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b1) (tag `v0.5.0b1` on `fd4328d`); 0.4.0 stays Latest. Two subagents reviewed the RAW code; the fixes are in [0.5.0b2](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b2) (tag `v0.5.0b2` on `76a0344`, merged as `e2eb87a`). Open: the owner's comparison by eye. [Entry](#2026-12-23---camera-raw-in-the-desktop-white-balance-and-beta-050b1-tasks-6-8)
 - **Beta 0.4.1b1 (2026-12-23)** Local build of `ac332c3` with the Q-074 summit fix and BXT sharpening at 0.25 by default, verified in source and package. The R5b multiband spike showed no seam gain over Feather, so the owner shelved it. The remaining panel pattern was measured and partly explained. Next: camera RAW import, whose [design](docs/superpowers/specs/2026-12-23-raw-import-design.md) and [implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md) are approved; work runs on branch `raw-import`. Tasks 1-5 are done: RAW files work from the CLI through alignment to export, on both real sets. See [Q-075](questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern). GitHub Actions is on again. [Entry](#2026-12-23---owner-decisions-actions-and-beta-041b1)
@@ -3972,3 +3972,20 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** The desktop viewer, a package, the TIFF set, an independent review. `pano16-denoise` has no clear axis, so the new solve is tested on one real set only.
 - **What stays:** Small patches of sky in the automatic ground masks above some crowns; panels 16 and 23 have too little ground to link; near trees can stay 10-20 px apart at full resolution.
 - **Next:** Remove the sky patches from the masks, then the owner's approval for the merge and a beta.
+
+### 2026-12-24 - Sky patches above the crowns (Q-078)
+
+- **Changed:** Two kinds of patches near the crowns of `panaroma1` in *Sky + Ground* are gone.
+  - Light and dark patches were sky labelled as ground. The mask estimate took every cell below 0.6 of the median sky level as dark ground, and vignetted corners of this lens lie at 0.41-0.62. A cell now also has to be darker than the sky level fitted at its place.
+  - The render-time correction of automatic masks looked only a few cells deep and needed ground nearby. It now goes on inward from the new edge, and gives a region back to the ground when its level steps at the edge, as haze does. Masks painted by hand are not touched.
+  - Colored smudges came from the horizon gap fill, which took its color from specks of sky between branches. It now needs open sky (a quarter of the smoothing kernel).
+- **Checked:**
+  - `panaroma1`, masks estimated again and ground solved again: whole horizon at 5400 px looked at by eye, the patches seen before are gone. The new estimate only removes ground cells (panels 3, 4, 5 and 8 mainly) and adds none.
+  - `pano16-denoise`: estimated masks and ground solution unchanged. 0.084% of the pixels of the 5400 px view change by more than 2% of the level, at the lone tree and the ridge bushes; no difference seen by eye.
+  - A first version of the estimate cut a bough off the lone tree of `pano16`; smoothing was the cause and is out. A test keeps such a bough.
+  - New tests fail without their rule (corner, gap color, step at haze); the bough test guards a mistake made on the way and passes with the old code.
+  - Full suite in parts, all passed; one part ran out of its time limit and its remaining files were run again on their own. `test_real_composition.py` included (8 min). Ruff clean; mypy 24 errors, none in the changed files.
+  - The mask correction takes about 0.5 s longer per panel on `pano16`.
+- **Not checked:** The desktop viewer, a package, an independent review.
+- **What stays:** Very faint halos at two crowns; a small gray-blue spot between the big tree and the lit crown beside it; the tip of one red-lit crown in panel 3 counts as sky; two small areas of sky between branches in panel 12 stay ground. Saved projects keep their masks until these are estimated again; the render-time correction already removes most patches there.
+- **Next:** The owner's look at the picture, then approval for the merge and beta 0.5.0b4.
