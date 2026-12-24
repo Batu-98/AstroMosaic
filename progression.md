@@ -3877,3 +3877,10 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** Every desktop test file in five parallel parts: 225 passed, 11 skipped, with `test_phase10_workspace.py` and `test_desktop_project_history.py` run in both orders. New tests fail without the fixes, except the one for Mosaic Settings, which guards the present behavior. Ruff clean, mypy unchanged at 24 errors.
 - **Not checked:** The full suite, a package, a slow or network drive, an independent review. The agy quota was used up, so the lead wrote the code.
 - **Next:** Owner: decide on the merge. Lead: the corner residual (Q-075).
+
+### 2026-12-24 - Full suite passed, `ui-raw-reads-q076` merged
+
+- **Decided (owner):** Merge and push when the full suite passes, then start Q-075.
+- **Checked:** All 151 test files in seven parallel parts on `f5142e4`: 1265 passed, 18 skipped. `test_desktop_project_history.py` ran before `test_phase10_workspace.py` in one process, the order that failed before Q-076.
+- **Not checked:** A package with these changes, a slow or network drive, an independent review.
+- **Next:** Lead: check GitHub CI on the merge commit, then the corner residual (Q-075).
