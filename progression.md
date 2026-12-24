@@ -3933,3 +3933,23 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked (package):** CLI check, desktop check on CPU and OpenGL (RTX 4070), version in the CLI and the window title. The packaged CLI exports of `pano16` and `panaroma1` from RAW are bit-identical to the source exports of Q-075; desktop and CLI agree on `pano16`, also after a cache file was emptied on purpose. Archive contents match the packages, and the uploaded files have the recorded checksums.
 - **Not checked:** A clean machine, the background relink by hand in the package, an independent review of the solver change.
 - **Next:** Owner: try 0.5.0b3 on both sets. Lead: the dark columns at panel borders (Q-075), Q-077.
+
+### 2026-12-24 - Dark columns explained (Q-075)
+
+- **Scope:** Measurement only, scripts in `output/q075/col` (not versioned); no application code changed. Each panel of `panaroma1` (RAW and TIFF) was rendered alone on one Mercator grid with its frame position, and the corrections of the former and the released solve were applied to the same pixels. With the released terms this agrees with the renderer (median 0.15%, P95 1.7%).
+- **Measure:** The part of the sky brightness that repeats with the eight panels of a ring and is brightest at their centers. Rows near the horizon, green, RAW / TIFF; the last column is red, green, blue on the TIFFs:
+
+  | Correction | Green | TIFF, RGB |
+  | --- | --- | --- |
+  | Before Q-075 | 2.7 / 3.0% | 2.1, 3.0, 1.1% |
+  | Curve per channel, former difference | - / 1.4% | 2.2, 1.4, 5.9% |
+  | One curve, relative difference | 0.3 / 0.6% | -0.2, 0.6, -0.1% |
+  | Released (0.5.0b3) | -0.5 / -0.3% | -0.2, -0.3, 1.1% |
+
+  Other spacings, which show the real sky, have about 0.7% in green and 0.9% in blue over all rows. The ring of six panels above shows no ripple near the horizon either (0.5% or less).
+- **Cause:** The former curve left green 9-11% too dark at 0.7-0.9 of the corner radius and 20% at the corner. Neighbours in a ring meet at equal radius, so both are equally dark along the seam: their difference there was only 0.3-0.4%, while the ripple was 3%. Only overlaps with unequal radii see the error, and the noise bias weakened exactly those.
+- **Correction to earlier entries:** "The dark columns stay" described a trial with a curve per channel and the former absolute difference. It was repeated for the released solve without a new measurement and is wrong there; the 0.5.0b3 release notes carry it too.
+- **What stays:** A broad dark band at one side of the horizon. It spans more than two panels and does not repeat with the panel ring, so it is most likely real sky between light domes; this was not checked separately.
+- **Consequence:** Seam steps cannot show this kind of error. A later change of the tonal solve needs this ripple measure as well.
+- **Not checked:** `pano16` with this measure; its single row of five panels has no closed ring.
+- **Next:** Owner: look at `panaroma1` in 0.5.0b3. Then close Q-075.
