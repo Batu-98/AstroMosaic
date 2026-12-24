@@ -3979,13 +3979,15 @@ Copy this format into a new entry immediately above this template, preserving ch
   - Light and dark patches were sky labelled as ground. The mask estimate took every cell below 0.6 of the median sky level as dark ground, and vignetted corners of this lens lie at 0.41-0.62. A cell now also has to be darker than the sky level fitted at its place.
   - The render-time correction of automatic masks looked only a few cells deep and needed ground nearby. It now goes on inward from the new edge, and gives a region back to the ground when its level steps at the edge, as haze does. Masks painted by hand are not touched.
   - Colored smudges came from the horizon gap fill, which took its color from specks of sky between branches. It now needs open sky (a quarter of the smoothing kernel).
+  - The cache mark of refined edges is now `edge-refine-v6`; without it a cache of 0.5.0b3 could have shown the old labels.
 - **Checked:**
-  - `panaroma1`, masks estimated again and ground solved again: whole horizon at 5400 px looked at by eye, the patches seen before are gone. The new estimate only removes ground cells (panels 3, 4, 5 and 8 mainly) and adds none.
+  - Both sets were rendered again after the new mark; the pictures are bit-identical.
+  - `panaroma1`, masks estimated again and ground solved again: whole horizon at 5400 px looked at by eye, the patches seen before are gone. The new estimate only removes ground cells (panels 3, 4, 5 and 8 mainly) and adds none. Panel 23 loses its mask: it shows sky only, and its 289 ground cells were vignetted corners.
   - `pano16-denoise`: estimated masks and ground solution unchanged. 0.084% of the pixels of the 5400 px view change by more than 2% of the level, at the lone tree and the ridge bushes; no difference seen by eye.
   - A first version of the estimate cut a bough off the lone tree of `pano16`; smoothing was the cause and is out. A test keeps such a bough.
   - New tests fail without their rule (corner, gap color, step at haze); the bough test guards a mistake made on the way and passes with the old code.
   - Full suite in parts, all passed; one part ran out of its time limit and its remaining files were run again on their own. `test_real_composition.py` included (8 min). Ruff clean; mypy 24 errors, none in the changed files.
   - The mask correction takes about 0.5 s longer per panel on `pano16`.
 - **Not checked:** The desktop viewer, a package, an independent review.
-- **What stays:** Very faint halos at two crowns; a small gray-blue spot between the big tree and the lit crown beside it; the tip of one red-lit crown in panel 3 counts as sky; two small areas of sky between branches in panel 12 stay ground. Saved projects keep their masks until these are estimated again; the render-time correction already removes most patches there.
+- **What stays:** Very faint halos at two crowns; two small gray-blue spots of sky between the lit trees and the trees beside them (smaller than before); the tip of one red-lit crown in panel 3 counts as sky; two small areas of sky between branches in panel 12 stay ground. Saved projects keep their masks until these are estimated again; the render-time correction already removes most patches there.
 - **Next:** The owner's look at the picture, then approval for the merge and beta 0.5.0b4.
