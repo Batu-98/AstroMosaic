@@ -105,6 +105,15 @@ def test_starless_strip_falls_back_to_the_nearest_row_and_says_so(tmp_path: Path
     assert np.isnan(image[4 : 4 + BAND, 100:]).all()
 
 
+def test_a_tile_without_sky_samples_does_not_stop_the_fit(tmp_path: Path) -> None:
+    # The boundary passes the second 256 px tile, but no pixel above it is valid there.
+    image = _noisy()
+    image[:, 256:] = np.nan
+    with open_panel(_write(tmp_path, image), max_tile_bytes=BUDGET) as raw:
+        model = fit_gap_model(raw, _mask(), BAND, BUDGET, JobContext())
+    assert model is not None and not model.fallback
+
+
 def test_zero_residual_strip_fits_instead_of_falling_back(tmp_path: Path) -> None:
     # A zero-valued (black-clipped) sky has zero residual spread once the stars are clipped.
     image = np.zeros((HEIGHT, WIDTH))

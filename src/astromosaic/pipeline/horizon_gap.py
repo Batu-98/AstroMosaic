@@ -146,6 +146,8 @@ def fit_gap_model(
                 & (mask.read_labels(region) == SKY)
             )
             row, column = np.nonzero(inside)
+            if not row.size:
+                continue  # no usable sky above the boundary in this tile
             thin = max(1, row.size // _SAMPLES_PER_TILE)
             row, column = row[::thin], column[::thin]
             collected += row.size
