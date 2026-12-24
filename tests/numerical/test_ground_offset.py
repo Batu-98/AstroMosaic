@@ -117,7 +117,7 @@ def test_scaled_correction_scales_the_corrected_values() -> None:
         gain=(1.1, 0.9, 1.0),
         offset=(0.01, -0.02, 0.0),
         gradient=((0.01, 0.0, 0.0),) * 5,
-        vignetting=(0.1, 0.0, 0.0),
+        vignetting=((0.1, 0.1, 0.1), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
         center=(50.0, 40.0),
         radius=60.0,
     )

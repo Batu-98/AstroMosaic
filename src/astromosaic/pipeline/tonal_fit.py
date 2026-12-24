@@ -30,6 +30,7 @@ from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry, geometr
 from astromosaic.io.decode_cache import CacheLevel
 from astromosaic.photometry import SkyWeight, TonalTerms
 from astromosaic.photometry.tonal import (
+    VIGNETTING_TERMS,
     PairFit,
     TonalProblem,
     TonalSamples,
@@ -294,10 +295,10 @@ def panel_terms(
     terms = solution.gradient.shape[2]
     for index, panel in enumerate(panels):
         group = int(solution.lens_groups[index]) if solution.lens_groups.size else -1
-        vignetting = (
-            _triple(solution.vignetting[group])
-            if group >= 0 and solution.vignetting_constrained[group]
-            else (0.0, 0.0, 0.0)
+        fitted = group >= 0 and bool(solution.vignetting_constrained[group])
+        vignetting = tuple(
+            _triple(solution.vignetting[group, :, t]) if fitted else (0.0, 0.0, 0.0)
+            for t in range(VIGNETTING_TERMS)
         )
         gradient = [
             _triple(solution.gradient[index, :, t]) if t < terms else (0.0, 0.0, 0.0)
@@ -320,7 +321,9 @@ def panel_terms(
 
 
 # Bump when the solver or the samples change, so stored solutions are not reused.
-_STORE_VERSION = "tonal-v2"  # v2: star cutouts use the coarse sky mask
+# v2: star cutouts use the coarse sky mask. v3: a vignetting curve per channel and
+# differences relative to the local level.
+_STORE_VERSION = "tonal-v3"
 _PAIR_FIELDS = ("first", "second", "training", "held_out", "robust_residual", "down_weighted")
 
 
@@ -506,7 +509,8 @@ class TonalReport:
     seams: tuple[TonalSeam, ...]
     gains: tuple[float, ...]  # per panel, the mean over channels
     references: tuple[int, ...]  # one-based panel numbers
-    corner_vignetting_percent: tuple[float | None, ...]  # per lens group; None if unfitted
+    # Per lens group, the mean over the channels; None if unfitted.
+    corner_vignetting_percent: tuple[float | None, ...]
     star_pairs: int
     training_samples: int
     seconds: float
@@ -560,8 +564,8 @@ def _percent(values: FloatArray) -> float:
 def tonal_report(solution: TonalSolution) -> TonalReport:
     """Plain values of a solve: seam steps, gains and vignetting."""
     corners = tuple(
-        round(100 * (1 - (1 + float(np.sum(curve)))), 2) if constrained else None
-        for curve, constrained in zip(
+        round(-100 * float(np.mean(np.sum(curves, axis=1))), 2) if constrained else None
+        for curves, constrained in zip(
             solution.vignetting, solution.vignetting_constrained, strict=True
         )
     )
@@ -597,10 +601,10 @@ def solution_lines(solution: TonalSolution, names: Sequence[str]) -> list[str]:
         lines.append(f"Tonal reference: {names[reference]}")
     for group, constrained in enumerate(solution.vignetting_constrained):
         if constrained:
-            corner = 1 + float(np.sum(solution.vignetting[group]))
-            lines.append(
-                f"Lens group {group + 1} vignetting: {100 * (1 - corner):.1f}% at the corner"
-            )
+            falloff = -100 * np.sum(solution.vignetting[group], axis=1)
+            values = " / ".join(f"{value:.1f}%" for value in falloff)
+            channels = " (R / G / B)" if falloff.size == 3 else ""
+            lines.append(f"Lens group {group + 1} vignetting: {values} at the corner{channels}")
     for pair in solution.pairs:
         before = 100 * float(np.nanmax(pair.before_step))
         after = 100 * float(np.nanmax(pair.after_step))

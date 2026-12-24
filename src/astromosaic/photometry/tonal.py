@@ -5,7 +5,7 @@ The model is the one in the reorientation plan, Section 7.1
 ``i`` in lens group ``L`` and channel ``c``, a source value ``I`` at normalized panel
 coordinates ``(u, v)`` and normalized radius ``r`` from the principal point becomes
 
-    I' = g[i, c] * I / V[L](r) + o[i, c] + G[i, c](u, v)
+    I' = g[i, c] * I / V[L, c](r) + o[i, c] + G[i, c](u, v)
 
 with ``V(r) = 1 + a1 r^2 + a2 r^4 + a3 r^6``. The solve has two stages. Star flux
 ratios fix the gains first: a smooth night sky cannot separate a gain from an offset
@@ -16,7 +16,13 @@ samples (both panels read at the same sky point) with those gains held. Each
 connected overlap component has a reference panel with its prior gain, offset 0 and
 no gradient. Terms the data do not constrain keep their prior and are reported.
 
-Values are solved in units of the median sample level ("sky units"); the returned
+Each difference of two corrected samples is divided by the level of the two before it is
+minimized. The scatter of the samples grows with that level, so a plain difference would
+favor a smaller sky, hence a weaker vignetting correction, the more the noisier the
+samples are (Q-075). Each channel has its own curve: one curve for all leaves a color
+difference that the offsets then spread over whole panels.
+
+Values are solved in units of the median sample level of their channel ("sky units"); the returned
 offsets and gradients are in the input units again. This module has no I/O and no
 knowledge of panels or projections: the pipeline supplies the samples.
 """
@@ -40,8 +46,10 @@ VIGNETTING_TERMS = 3
 # Vignetting needs the two sides of an overlap at different radii. Below this spread of
 # r^2 differences (P95 - P5) the curve is reported as unconstrained without a fit.
 _MIN_RADIAL_LEVERAGE = 0.3
-# Posterior standard deviation limits, in sky units at the panel corner.
-_MAX_VIGNETTING_STD = 0.01
+# Posterior standard deviation limits at the panel corner: of V, and in sky units for the
+# gradient. The five panels of pano16 reach 0.007 with a curve per channel; an uncertain
+# curve still beats none, which leaves the full falloff to the offsets.
+_MAX_VIGNETTING_STD = 0.02
 # At 0.02 panaroma1 keeps its gradients and the held-out seam P95 falls from 10% to 5%.
 # The renderers weight offsets and gradients by the open-sky estimate, so gradients
 # fitted on the sky do not tint the foreground in the panel corners (Q-053).
@@ -50,13 +58,15 @@ _ROBUST_SCALE = 3.0  # soft-L1 transition, in noise standard deviations
 _OUTLIER_FACTOR = 4.0
 _OUTLIER_WEIGHT = 0.01
 _MIN_NOISE = 1e-5
+# Sky units; keeps the level under a difference defined where samples are near zero.
+_LEVEL_FLOOR = 0.05
 _MIN_STAR_SIGMA = 0.003  # log flux; aperture photometry rarely beats this
 _OFFSET_SIGMA = 10.0  # sky units; only keeps an offset defined when samples cannot
 _MAX_ITERATIONS = 100
 # A physical vignetting curve stays within these bounds on the detector; beyond them a
 # steep penalty applies, so a curve cannot absorb gains or the sky level.
 _CURVE_RADII = np.linspace(0.0, 1.0, 11)
-_CURVE_LOW, _CURVE_HIGH, _CURVE_SIGMA = 0.3, 1.05, 0.002
+_CURVE_LOW, _CURVE_HIGH, _CURVE_SIGMA = 0.15, 1.05, 0.002
 _GAUGE_SIGMA = 1e-4  # log gain; holds a component's mean fitted gain
 _MIN_GAIN_STARS = 10  # star pairs a panel needs before its gain is fitted
 _STAR_ITERATIONS = 15
@@ -218,7 +228,7 @@ class TonalSolution:
     offset: FloatArray  # (panels, channels), input units
     gradient: FloatArray  # (panels, channels, terms), input units at the panel edge
     gradient_order: int
-    vignetting: FloatArray  # (groups, 3)
+    vignetting: FloatArray  # (groups, channels, 3)
     vignetting_constrained: BoolArray  # (groups,)
     gradient_constrained: BoolArray  # (panels,)
     component: IntArray  # (panels,), -1 when a panel has no fitted overlap
@@ -226,7 +236,7 @@ class TonalSolution:
     pairs: tuple[PairFit, ...]
     notes: tuple[str, ...]
     scale: float  # the sky unit in input units
-    noise: float  # robust sample noise, sky units
+    noise: float  # robust sample noise, fraction of the local level
     training_samples: int
     star_pairs: int
     seconds: float
@@ -238,11 +248,11 @@ class TonalSolution:
         """Apply the fitted terms of one panel to source values, shape (n, channels)."""
         group = int(self.lens_groups[panel]) if self.lens_groups.size else -1
         curve = (
-            vignetting(self.vignetting[group], radius)
+            np.stack([vignetting(item, radius) for item in self.vignetting[group]], axis=1)
             if group >= 0
-            else np.ones(np.asarray(radius).shape)
+            else np.ones(np.shape(values))
         )
-        result = np.exp(self.log_gain[panel])[None, :] * values / curve[:, None]
+        result = np.exp(self.log_gain[panel])[None, :] * values / curve
         result += self.offset[panel][None, :]
         basis = gradient_basis(uv, self.gradient_order)
         result += basis @ self.gradient[panel].T
@@ -260,10 +270,9 @@ class _Layout:
         start = 2 * n * c
         self.gradient = start + np.arange(n * c * self.terms).reshape(n, c, self.terms)
         start += n * c * self.terms
-        self.vignetting = start + np.arange(groups * VIGNETTING_TERMS).reshape(
-            groups, VIGNETTING_TERMS
-        )
-        self.size = start + groups * VIGNETTING_TERMS
+        count = groups * c * VIGNETTING_TERMS
+        self.vignetting = start + np.arange(count).reshape(groups, c, VIGNETTING_TERMS)
+        self.size = start + count
         self.free = np.zeros(self.size, dtype=np.bool_)
 
     def index(self) -> tuple[IntArray, IntArray]:
@@ -335,25 +344,51 @@ class _Model:
         panels = self.first if side == 0 else self.second
         group = self.groups[panels]
         coefficients = vector[self.layout.vignetting] if self.layout.vignetting.size else None
-        curve = np.ones(panels.size)
+        curve = np.ones((panels.size, self.channels))
         if coefficients is not None:
             has = group >= 0
-            curve[has] = 1 + np.sum(self.powers[side][has] * coefficients[group[has]], axis=1)
+            curve[has] = 1 + np.einsum(
+                "nt,nct->nc", self.powers[side][has], coefficients[group[has]]
+            )
         return panels, np.maximum(curve, 0.05), np.exp(vector[self.layout.log_gain][panels]), group
 
     def corrected(self, vector: FloatArray, side: int) -> FloatArray:
         panels, curve, gain, _ = self._side(vector, side)
-        result = gain * self.values[side] / curve[:, None]
-        result += vector[self.layout.offset][panels]
+        return self._shifted(vector, side, panels, gain * self.values[side] / curve)
+
+    def _shifted(
+        self, vector: FloatArray, side: int, panels: IntArray, scaled: FloatArray
+    ) -> FloatArray:
+        result = scaled + vector[self.layout.offset][panels]
         if self.layout.terms:
             gradient = vector[self.layout.gradient][panels]  # (n, c, t)
             result += np.einsum("nct,nt->nc", gradient, self.basis[side])
         return np.asarray(result, dtype=np.float64)
 
+    def _difference(self, vector: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """The corrected difference and the level it is measured against.
+
+        The level uses the scaled samples without offsets and gradients: their noise
+        follows the recorded light, and a common offset must not lower the residual.
+        """
+        shifted, squares = [], []
+        for side in (0, 1):
+            panels, curve, gain, _ = self._side(vector, side)
+            scaled = gain * self.values[side] / curve
+            shifted.append(self._shifted(vector, side, panels, scaled))
+            squares.append(np.square(scaled))
+        level = np.sqrt((squares[0] + squares[1]) / 2 + _LEVEL_FLOOR**2)
+        return shifted[0] - shifted[1], level
+
+    def relative(self, vector: FloatArray) -> FloatArray:
+        """The corrected difference as a fraction of the local level."""
+        difference, level = self._difference(vector)
+        return np.asarray(difference / level, dtype=np.float64)
+
     def residuals(self, free: FloatArray, base: FloatArray) -> FloatArray:
         vector = self.full(free, base)
         scale = (self.base_weight * self.pair_weight / self.noise)[:, None]
-        data = ((self.corrected(vector, 0) - self.corrected(vector, 1)) * scale).ravel()
+        data = (self.relative(vector) * scale).ravel()
         parts = [data]
         parts.append(self._prior_residuals(vector))
         parts.append(self._curve_penalty(vector)[0])
@@ -369,12 +404,15 @@ class _Model:
         return sigma[self.columns]
 
     def _curve_penalty(self, vector: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Hinge residuals that keep each free vignetting curve physical, and d/da."""
+        """Hinge residuals that keep each free vignetting curve physical, and d/da.
+
+        One row of curves per lens group and channel, in the layout's order.
+        """
         groups = self.layout.vignetting.shape[0]
         if not groups:
             return np.zeros(0), np.zeros((0, 0, VIGNETTING_TERMS))
         powers = _powers(_CURVE_RADII)  # (radii, 3)
-        curves = 1 + vector[self.layout.vignetting] @ powers.T  # (groups, radii)
+        curves = 1 + vector[self.layout.vignetting].reshape(-1, VIGNETTING_TERMS) @ powers.T
         low = np.maximum(_CURVE_LOW - curves, 0.0)
         high = np.maximum(curves - _CURVE_HIGH, 0.0)
         residual = np.concatenate((low, high), axis=1) / _CURVE_SIGMA
@@ -395,13 +433,16 @@ class _Model:
         rows_list, cols_list, vals_list = [], [], []
         sample_rows = np.arange(count)[:, None] * channels + np.arange(channels)[None, :]
         coefficients = vector[layout.vignetting] if layout.vignetting.size else None
+        difference, level = self._difference(vector)
         for side, sign in ((0, 1.0), (1, -1.0)):
             panels, curve, gain, group = self._side(vector, side)
-            scaled = sign * weight[:, None]
-            term = gain * self.values[side] / curve[:, None]  # d/d log-gain
+            scaled = sign * weight[:, None] / level
+            term = gain * self.values[side] / curve  # d/d log-gain
+            # A change of the scaled sample also changes the level it is divided by.
+            follow = scaled - weight[:, None] * difference * term / (2 * level**3)
             entries = [
-                (layout.log_gain[panels], term * scaled),
-                (layout.offset[panels], np.broadcast_to(scaled, term.shape)),
+                (layout.log_gain[panels], term * follow),
+                (layout.offset[panels], scaled),
             ]
             for t in range(layout.terms):
                 entries.append(
@@ -411,9 +452,9 @@ class _Model:
                 has = group >= 0
                 for m in range(VIGNETTING_TERMS):
                     columns = np.full((count, channels), -1, dtype=np.int64)
-                    columns[has] = layout.vignetting[group[has], m][:, None]
-                    derivative = -term / curve[:, None] * self.powers[side][:, m : m + 1]
-                    entries.append((columns, derivative * scaled))
+                    columns[has] = layout.vignetting[group[has], :, m]
+                    derivative = -term / curve * self.powers[side][:, m : m + 1]
+                    entries.append((columns, derivative * follow))
             for columns, values in entries:
                 free_columns = np.where(columns >= 0, self.lookup[np.maximum(columns, 0)], -1)
                 keep = free_columns >= 0
@@ -428,14 +469,15 @@ class _Model:
         offset += prior_count
         penalty, derivative = self._curve_penalty(vector)
         per_group = derivative.shape[1] if derivative.size else 0
-        for lens in range(derivative.shape[0]):
+        curves = layout.vignetting.reshape(-1, VIGNETTING_TERMS)
+        for number in range(derivative.shape[0]):
             for m in range(VIGNETTING_TERMS):
-                column = int(self.lookup[layout.vignetting[lens, m]])
+                column = int(self.lookup[curves[number, m]])
                 if column < 0:
                     continue
-                rows_list.append(offset + lens * per_group + np.arange(per_group))
+                rows_list.append(offset + number * per_group + np.arange(per_group))
                 cols_list.append(np.full(per_group, column))
-                vals_list.append(derivative[lens, :, m])
+                vals_list.append(derivative[number, :, m])
         shape = (offset + penalty.size, self.columns.size)
         return sparse.csr_matrix(
             (np.concatenate(vals_list), (np.concatenate(rows_list), np.concatenate(cols_list))),
@@ -479,6 +521,13 @@ def solve_tonal(
         else 0.0
     )
     scale = float(level) if np.isfinite(level) and level > 0 else 1.0
+
+    # The channels of one sky differ in level; each is solved in its own sky unit.
+    units = np.full(channels, scale)
+    if np.any(training):
+        both = np.concatenate((samples.first_values[training], samples.second_values[training]))
+        medians = np.median(np.abs(both), axis=0)
+        units = np.where(np.isfinite(medians) & (medians > 0), medians, scale)
 
     pair_ids = np.minimum(first, second) * n + np.maximum(first, second)
     unique, counts = np.unique(pair_ids[training], return_counts=True)
@@ -576,7 +625,7 @@ def solve_tonal(
                     f"lie at similar radii in both panels (leverage {leverage:.3f})."
                 )
                 continue
-            layout.free[layout.vignetting[group]] = True
+            layout.free[layout.vignetting[group].ravel()] = True
             vignetting_constrained[group] = True
 
     pair_down = np.zeros(0, dtype=np.int64)
@@ -586,8 +635,8 @@ def solve_tonal(
         normalized = TonalSamples(
             samples.first,
             samples.second,
-            samples.first_values / scale,
-            samples.second_values / scale,
+            samples.first_values / units,
+            samples.second_values / units,
             samples.first_uv,
             samples.second_uv,
             samples.first_radius,
@@ -624,7 +673,7 @@ def solve_tonal(
         keys = np.unique(sample_pairs)
         down: list[int] = []
         for _ in range(_MAX_OUTLIER_ROUNDS if keys.size > 2 else 0):
-            difference = np.abs(model.corrected(vector, 0) - model.corrected(vector, 1)).mean(1)
+            difference = np.abs(model.relative(vector)).mean(1)
             medians = np.array([np.median(difference[sample_pairs == key]) for key in keys])
             kept = ~np.isin(keys, down)
             typical = float(np.median(medians[kept]))
@@ -654,16 +703,18 @@ def solve_tonal(
         covariance = _covariance(model, vector)
         if covariance is not None:
             for group in map(int, np.flatnonzero(vignetting_constrained)):
-                columns = model.lookup[layout.vignetting[group]]
-                block = covariance[np.ix_(columns, columns)]
-                std = float(np.sqrt(max(float(np.ones(3) @ block @ np.ones(3)), 0.0)))
+                std = 0.0  # of the corner value, the least certain channel
+                for c in range(channels):
+                    columns = model.lookup[layout.vignetting[group, c]]
+                    variance = float(covariance[np.ix_(columns, columns)].sum())
+                    std = max(std, float(np.sqrt(max(variance, 0.0))))
                 if std > _MAX_VIGNETTING_STD:
                     notes.append(
                         f"Vignetting of lens group {group + 1} is unconstrained "
                         f"(corner uncertainty {100 * std:.2g}%)."
                     )
                     vignetting_constrained[group] = False
-                    layout.free[layout.vignetting[group]] = False
+                    layout.free[layout.vignetting[group].ravel()] = False
                     vector[layout.vignetting[group]] = 0.0
                     refit = True
             if layout.terms:
@@ -691,8 +742,8 @@ def solve_tonal(
             model = build()
             model.noise, model.pair_weight = noise, weights
             vector = run(model, vector)
-        vector[layout.offset.ravel()] *= scale
-        vector[layout.gradient.ravel()] *= scale
+        vector[layout.offset] *= units
+        vector[layout.gradient] *= units[:, None]
     gradient = vector[layout.gradient] if layout.terms else np.zeros((n, channels, 0))
     solution = TonalSolution(
         log_gain=vector[layout.log_gain].copy(),
@@ -700,7 +751,9 @@ def solve_tonal(
         gradient=np.asarray(gradient, dtype=np.float64).copy(),
         gradient_order=problem.gradient_order,
         vignetting=(
-            vector[layout.vignetting].copy() if group_count else np.zeros((0, VIGNETTING_TERMS))
+            vector[layout.vignetting].copy()
+            if group_count
+            else np.zeros((0, channels, VIGNETTING_TERMS))
         ),
         vignetting_constrained=vignetting_constrained,
         gradient_constrained=gradient_free,
@@ -838,7 +891,7 @@ def _radial_leverage(samples: TonalSamples, rows: IntArray, groups: IntArray, gr
 
 
 def _noise(model: _Model, vector: FloatArray) -> float:
-    difference = (model.corrected(vector, 0) - model.corrected(vector, 1)).ravel()
+    difference = model.relative(vector).ravel()
     mad = np.median(np.abs(difference - np.median(difference)))
     # The difference of two samples carries the noise of both.
     return max(float(1.4826 * mad / np.sqrt(2)), _MIN_NOISE)

@@ -158,7 +158,7 @@ def test_ground_panels_keep_only_the_gain_and_vignetting_of_the_sky_correction()
         gain=(1.2, 1.1, 1.0),
         offset=(0.01, 0.02, 0.03),
         gradient=((0.1, 0.0, 0.0),) * 5,
-        vignetting=(0.3, 0.0, 0.0),
+        vignetting=((0.3, 0.2, 0.1), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
         center=(10.0, 20.0),
         radius=50.0,
     )

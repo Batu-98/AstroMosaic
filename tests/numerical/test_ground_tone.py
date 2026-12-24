@@ -120,11 +120,11 @@ def test_toned_correction_scales_gains_and_preserves_vignetting() -> None:
     assert from_none.tonal.gain == pytest.approx((1.1, 0.9, 1.2))
 
     existing = PanelCorrection(
-        tonal=TonalTerms(gain=(2.0, 2.0, 2.0), vignetting=(0.1, 0.0, 0.0))
+        tonal=TonalTerms(gain=(2.0, 2.0, 2.0), vignetting=((0.1, 0.1, 0.1), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
     )
     scaled = toned_correction(existing, gains)
     assert scaled.tonal is not None
-    assert scaled.tonal.vignetting == (0.1, 0.0, 0.0)
+    assert scaled.tonal.vignetting[0] == (0.1, 0.1, 0.1)
     assert scaled.tonal.gain == pytest.approx((2.2, 1.8, 2.4))
 
     mono = toned_correction(existing, np.array([1.5]))

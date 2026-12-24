@@ -7,6 +7,7 @@ from numpy.typing import NDArray
 
 type Triple = tuple[float, float, float]
 _NO_GRADIENT: tuple[Triple, ...] = ((0.0, 0.0, 0.0),) * 5
+_NO_VIGNETTING: tuple[Triple, ...] = ((0.0, 0.0, 0.0),) * 3
 
 
 def _times(values: Triple, factor: float) -> Triple:
@@ -53,8 +54,9 @@ class SkyWeight:
 class TonalTerms:
     """The R5a joint tonal correction of one panel: ``g * I / V(r) + o + G(u, v)``.
 
-    Gains, offsets and gradient terms are per channel; a mono panel uses the first.
-    The gradient terms are (u, v, u², uv, v²) over normalized source coordinates;
+    Every term is per channel; a mono panel uses the first. The gradient terms are
+    (u, v, u², uv, v²) over normalized source coordinates and the vignetting terms are
+    (r², r⁴, r⁶) of ``V(r) = 1 + a1 r² + a2 r⁴ + a3 r⁶``;
     the radius is the distance from ``center`` divided by ``radius``, both in source
     pixels. The GPU viewer evaluates the same function (`ui/gpu_mosaic.py`).
 
@@ -65,14 +67,16 @@ class TonalTerms:
     gain: Triple = (1.0, 1.0, 1.0)
     offset: Triple = (0.0, 0.0, 0.0)
     gradient: tuple[Triple, ...] = _NO_GRADIENT
-    vignetting: Triple = (0.0, 0.0, 0.0)
+    vignetting: tuple[Triple, ...] = _NO_VIGNETTING
     center: tuple[float, float] = (0.0, 0.0)
     radius: float = 1.0
     sky: SkyWeight | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
-        if len(self.gradient) != 5 or self.radius <= 0:
-            raise ValueError("Tonal terms need five gradient terms and a positive radius.")
+        if len(self.gradient) != 5 or len(self.vignetting) != 3 or self.radius <= 0:
+            raise ValueError(
+                "Tonal terms need five gradient terms, three vignetting terms and a positive radius."
+            )
 
     def apply(
         self,
@@ -89,10 +93,11 @@ class TonalTerms:
         channels = work.shape[1]
         scale = np.empty((work.shape[0], channels))
         scale[:] = np.asarray(self.gain[:channels], dtype=np.float64)
-        if any(self.vignetting):
-            a1, a2, a3 = self.vignetting
+        if any(any(term) for term in self.vignetting):
+            a1, a2, a3 = np.asarray(self.vignetting, dtype=np.float64)[:, :channels]
             r2 = (np.square(x - self.center[0]) + np.square(y - self.center[1])) / self.radius**2
-            scale /= np.maximum(1 + r2 * (a1 + r2 * (a2 + r2 * a3)), _MIN_VIGNETTING)[:, None]
+            r2 = r2[:, None]
+            scale /= np.maximum(1 + r2 * (a1 + r2 * (a2 + r2 * a3)), _MIN_VIGNETTING)
         shift = np.empty_like(scale)
         shift[:] = np.asarray(self.offset[:channels], dtype=np.float64)
         if any(any(term) for term in self.gradient):

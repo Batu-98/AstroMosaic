@@ -24,6 +24,8 @@ from astromosaic.photometry.tonal import (
 _WIDTH, _HEIGHT = 3000, 2000
 _HALF_DIAGONAL = np.hypot(_WIDTH, _HEIGHT) / 2
 _TRUE_VIGNETTING = np.array([-0.30, -0.12, 0.02])  # 40% falloff at the corner
+# Per channel: 45, 60 and 40% falloff at the corner.
+_CHANNEL_CURVES = np.array([[-0.35, -0.12, 0.02], [-0.50, -0.12, 0.02], [-0.30, -0.12, 0.02]])
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,10 @@ def _source_terms(
 
 
 def _observe(
-    panel: _Panel, points: NDArray[np.float64], channels: int
+    panel: _Panel,
+    points: NDArray[np.float64],
+    channels: int,
+    curves: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
     xy = panel.to_source(points)
     inside = (
@@ -67,8 +72,10 @@ def _observe(
     uv, radius = _source_terms(xy)
     sky = _sky(points, channels)
     plane = uv @ panel.gradient.T * 0.04
+    if curves is None:
+        curves = np.tile(_TRUE_VIGNETTING, (channels, 1))
     values = (
-        vignetting(_TRUE_VIGNETTING, radius)[:, None]
+        np.stack([vignetting(curve, radius) for curve in curves], axis=1)
         * (sky - panel.offset * 0.04 - plane)
         / np.exp(panel.log_gain)
     )
@@ -108,7 +115,10 @@ def _samples(
     *,
     per_pair: int = 400,
     noise: float = 2e-5,
+    scatter: tuple[float, ...] = (0.0,),
+    curves: NDArray[np.float64] | None = None,
 ) -> TonalSamples:
+    """``scatter`` is per channel, relative to each sample; ``noise`` is absolute."""
     rows: dict[str, list[NDArray[np.float64]]] = {
         key: [] for key in ("first", "second", "a", "b", "ua", "ub", "ra", "rb", "held")
     }
@@ -118,11 +128,14 @@ def _samples(
             span = np.ptp(centers[[i, j]], axis=0) / 2 + (_WIDTH / 2, _HEIGHT / 2)
             middle = centers[[i, j]].mean(axis=0)
             points = middle + rng.uniform(-1, 1, (20 * per_pair, 2)) * span
-            a, ua, ra, inside_a = _observe(panels[i], points, channels)
-            b, ub, rb, inside_b = _observe(panels[j], points, channels)
+            a, ua, ra, inside_a = _observe(panels[i], points, channels, curves)
+            b, ub, rb, inside_b = _observe(panels[j], points, channels, curves)
             both = np.flatnonzero(inside_a & inside_b)[:per_pair]
             if both.size < 20:
                 continue
+            if any(scatter):
+                a[both] *= 1 + rng.normal(0, scatter, (both.size, channels))
+                b[both] *= 1 + rng.normal(0, scatter, (both.size, channels))
             rows["first"].append(np.full(both.size, i))
             rows["second"].append(np.full(both.size, j))
             rows["a"].append(a[both] + rng.normal(0, noise, (both.size, channels)))
@@ -147,7 +160,14 @@ def _samples(
     )
 
 
-def _stars(rng: np.random.Generator, panels: list[_Panel], channels: int) -> StarPairs:
+def _stars(
+    rng: np.random.Generator,
+    panels: list[_Panel],
+    channels: int,
+    curves: NDArray[np.float64] | None = None,
+) -> StarPairs:
+    if curves is None:
+        curves = np.tile(_TRUE_VIGNETTING, (channels, 1))
     first, second, fa, fb, ra, rb, channel = [], [], [], [], [], [], []
     for i in range(len(panels)):
         for j in range(i + 1, len(panels)):
@@ -165,13 +185,13 @@ def _stars(rng: np.random.Generator, panels: list[_Panel], channels: int) -> Sta
                 second.append(np.full(keep.size, j))
                 fa.append(
                     flux
-                    * vignetting(_TRUE_VIGNETTING, rad_a)
+                    * vignetting(curves[c], rad_a)
                     / np.exp(panels[i].log_gain[c])
                     * np.exp(scatter[0])
                 )
                 fb.append(
                     flux
-                    * vignetting(_TRUE_VIGNETTING, rad_b)
+                    * vignetting(curves[c], rad_b)
                     / np.exp(panels[j].log_gain[c])
                     * np.exp(scatter[1])
                 )
@@ -227,11 +247,87 @@ def test_joint_solve_recovers_gains_vignetting_and_gradients(channels: int) -> N
         assert _gradient_error(solution.gradient[index], panel) < 0.002, index
         assert np.max(np.abs(solution.offset[index] / 0.04 - panel.offset)) < 0.005, index
     radius = np.linspace(0, 1, 101)
-    curve = vignetting(solution.vignetting[0], radius) / vignetting(_TRUE_VIGNETTING, radius) - 1
-    assert np.max(np.abs(curve)) < 0.01
+    for fitted in solution.vignetting[0]:
+        curve = vignetting(fitted, radius) / vignetting(_TRUE_VIGNETTING, radius) - 1
+        assert np.max(np.abs(curve)) < 0.01
     assert solution.vignetting_constrained[0]
     assert all(pair.after_step.max() <= 0.01 for pair in solution.pairs)
     assert max(pair.before_step.max() for pair in solution.pairs) > 0.05
+
+
+def test_scatter_does_not_weaken_the_vignetting_or_tint_the_panels() -> None:
+    """Q-075: noisy samples and channels that darken differently toward the corners."""
+    rng = np.random.default_rng(71)
+    panels = [
+        replace(panel, log_gain=np.full(3, panel.log_gain.mean()), gradient=panel.gradient * 0)
+        for panel in _panels(rng, 3)
+    ]
+    samples = _samples(
+        rng, panels, 3, per_pair=1200, scatter=(0.03, 0.05, 0.08), curves=_CHANNEL_CURVES
+    )
+    stars = _stars(rng, panels, 3, _CHANNEL_CURVES)
+    solution = solve_tonal(
+        _problem(9, 3, achromatic_gain=True, gradient_sigma=0.02),
+        samples,
+        stars.subset(stars.channel == 1),
+    )
+
+    assert solution.vignetting_constrained[0]
+    radius = np.array([0.5, 0.7, 0.9])
+    for fitted, true in zip(solution.vignetting[0], _CHANNEL_CURVES, strict=True):
+        error = vignetting(fitted, radius) - vignetting(true, radius)
+        assert np.max(np.abs(error)) < 0.015, (true, error)
+    for index, panel in enumerate(panels):
+        error = solution.offset[index] / 0.04 - panel.offset
+        assert np.ptp(error) < 0.03, (index, error)
+
+
+def test_jacobian_matches_finite_differences() -> None:
+    from astromosaic.photometry import tonal
+
+    rng = np.random.default_rng(73)
+    panels = _panels(rng, 3, columns=2, rows=1, step=1500)
+    samples = _samples(rng, panels, 3, per_pair=30)
+    problem = _problem(2, 3)
+    layout = tonal._Layout(problem, 1)
+    layout.free[:] = True
+    scaled = replace(
+        samples,
+        first_values=samples.first_values / 0.04,
+        second_values=samples.second_values / 0.04,
+    )
+    model = tonal._Model(
+        problem, layout, np.zeros(2, dtype=np.int64), scaled, np.arange(len(samples)),
+        np.zeros(layout.size),
+    )  # fmt: skip
+    point = rng.normal(0, 0.05, layout.size)
+    analytic = model.jacobian(point, point).toarray()
+    step = 1e-6
+    for column in range(layout.size):
+        shift = np.zeros(layout.size)
+        shift[column] = step
+        numeric = (
+            model.residuals(point + shift, point) - model.residuals(point - shift, point)
+        ) / (2 * step)
+        rows = slice(0, 3 * len(samples))  # the curve penalty has kinks
+        np.testing.assert_allclose(analytic[rows, column], numeric[rows], atol=1e-4)
+
+
+def test_samples_around_zero_still_solve() -> None:
+    """Background-subtracted panels have no level to compare with."""
+    rng = np.random.default_rng(79)
+    panels = _panels(rng, 3)
+    samples = _samples(rng, panels, 3, noise=4e-4)
+    level = samples.first_values.mean(axis=0)
+    samples = replace(
+        samples,
+        first_values=samples.first_values - level,
+        second_values=samples.second_values - level,
+    )
+    solution = solve_tonal(_problem(9, 3), samples, _stars(rng, panels, 3))
+    assert np.all(np.isfinite(solution.offset)) and np.all(np.isfinite(solution.vignetting))
+    curves = [vignetting(curve, np.linspace(0, 1, 11)) for curve in solution.vignetting[0]]
+    assert 0.1 < np.min(curves) and np.max(curves) < 1.1
 
 
 def test_thin_overlaps_leave_vignetting_at_its_prior() -> None:
