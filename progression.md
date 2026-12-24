@@ -4,7 +4,7 @@ Use this file for concise development history and handoff state. Detailed techni
 
 ## Current State
 
-- **Last updated:** 2026-12-23
+- **Last updated:** 2026-12-24
 - **Camera RAW import, beta 0.5.0b2 (2026-12-23)** RAW files work as panels in the CLI and the desktop, with a project-wide white balance (manifest version 22). Merged into `main` (`d797a05`) and published as a pre-release, [0.5.0b1](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b1) (tag `v0.5.0b1` on `fd4328d`); 0.4.0 stays Latest. Two subagents reviewed the RAW code; the fixes are in [0.5.0b2](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b2) (tag `v0.5.0b2` on `76a0344`, merged as `e2eb87a`). Open: the owner's comparison by eye. [Entry](#2026-12-23---camera-raw-in-the-desktop-white-balance-and-beta-050b1-tasks-6-8)
 - **Beta 0.4.1b1 (2026-12-23)** Local build of `ac332c3` with the Q-074 summit fix and BXT sharpening at 0.25 by default, verified in source and package. The R5b multiband spike showed no seam gain over Feather, so the owner shelved it. The remaining panel pattern was measured and partly explained. Next: camera RAW import, whose [design](docs/superpowers/specs/2026-12-23-raw-import-design.md) and [implementation plan](docs/superpowers/plans/2026-12-23-raw-import.md) are approved; work runs on branch `raw-import`. Tasks 1-5 are done: RAW files work from the CLI through alignment to export, on both real sets. See [Q-075](questions_open_topics.md#q-075---r5b-multiband-against-the-remaining-panel-pattern). GitHub Actions is on again. [Entry](#2026-12-23---owner-decisions-actions-and-beta-041b1)
 - **R9 done (2026-12-22)** RC Astro panel enhancement (R9.1–R9.6) passes its `pano16` acceptance, including bit-identical desktop and CLI exports, and is merged into `main`. [Release 0.4.0](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.4.0) is published (tag `v0.4.0` on `b220803`). The owner settled the NXT and BXT defaults and kept NXT off the export on 2026-12-23 ([Q-072](questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items)). The pale rim along the ridge ([Q-073](questions_open_topics.md#q-073---pale-rim-along-the-ridge-at-the-sky-ground-stitch-edge)) is fixed, merged into `main` and in 0.4.0. The flat-cut summit caps ([Q-074](questions_open_topics.md#q-074---sky-and-rock-mislabelled-beyond-the-refinement-band)) are fixed and in 0.4.1b1.
@@ -3884,3 +3884,23 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** All 151 test files in seven parallel parts on `f5142e4`: 1265 passed, 18 skipped. `test_desktop_project_history.py` ran before `test_phase10_workspace.py` in one process, the order that failed before Q-076.
 - **Not checked:** A package with these changes, a slow or network drive, an independent review.
 - **Next:** Lead: check GitHub CI on the merge commit, then the corner residual (Q-075).
+
+### 2026-12-24 - Cause of the corner residual found (Q-075)
+
+- **Scope:** Measurement with scripts in `output/q075` (not versioned) on the saved overlap samples of `pano16` and `panaroma1`, RAW and TIFF. No application code changed.
+- **Cause 1, noise bias:** The solve minimizes the absolute difference of two corrected panels. Noise makes a smaller correction look better. On synthetic samples with a true corner value of 0.40, the fitted value was 0.42, 0.48 and 0.62 at 3, 6 and 9% scatter on the `panaroma1` geometry. Dividing the difference by its expected noise gave 0.39-0.41 there.
+- **Cause 2, one curve for all channels:** With the noise-weighted difference the channels still need different curves. Corner values for red, green and blue on RAW: `panaroma1` 0.40, 0.37, 0.48; `pano16` 0.30, 0.27, 0.34. A synthetic set with one true curve gave no such difference, except where the strong blue gradients of the one-curve fit met the gradient prior; on the real sets blue stays weaker than green also with free gradients.
+- **Independent check, panel centers:** Vignetting is 1 at the center and the gain is gray, so the correction should hardly change the color there. Median change of blue against green:
+
+  | Set | Now | Noise-weighted, one curve | Noise-weighted, curve per channel |
+  | --- | --- | --- | --- |
+  | `panaroma1` RAW | 11.5% | 21.2% | 3.3% |
+  | `panaroma1` TIFF | 17.5% | 56.5% | 2.0% |
+  | `pano16` RAW | 20.0% | 29.2% | 2.3% |
+  | `pano16` TIFF | 24.6% | 38.1% | 3.0% |
+
+- **Seams:** With a curve per channel, the held-out difference between overlaps with the most unequal radii falls from up to 10% to 2.6% or less. The seam steps change little and not only for the better: P95 of `pano16` RAW red 1.9% to 2.4%, `panaroma1` RAW blue 2.8% to 3.1%, `panaroma1` RAW green 2.4% to 1.7%.
+- **Pictures:** `output/q075/pano16-now-vs-new.jpg` and `panaroma1-now-vs-new.jpg`. The purple ends of `pano16` disappear; the horizon of `panaroma1` turns from gray-blue to yellow-green.
+- **Rejected:** Fitting the ratio of the panels (not stable on noisy samples), the noise-weighted difference with one curve (stronger blue tint), and a constant pedestal per camera channel (center color off by about 10%). Fitting in camera RGB instead of linear sRGB makes little difference.
+- **Not settled:** Star colors on `panaroma1` agree in direction at mid radius (blue against green 1.09 +- 0.03) but not at the corner (1.02 +- 0.06, sky 1.15). `pano16` has only 270 star pairs, and they point the other way. The dark columns remain unexplained.
+- **Next:** Owner: decide on the change of the solve (Q-075).
