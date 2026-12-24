@@ -19,6 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from astromosaic.alignment.control_points import pair_points
+from astromosaic.alignment.ground_drift import GroundDrift, bridge_links, measure_drift
 from astromosaic.alignment.ground_links import (
     candidate_pairs,
     manual_ground_link,
@@ -228,11 +229,13 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
 
     features: dict[int, GroundFeatures] = {}
     links: list[PairLink] = []
+    drift: GroundDrift | None = None
     if lens is not None and panels:
         frame = alignment.panels[lens_panel].frame
         assert frame is not None
         roles = {index: project.panels[index].role for index in panels}
-        pairs = _pairs(panels, roles, _sky_rotations(project, panels, frame), lens)
+        rotations = _sky_rotations(project, panels, frame)
+        pairs = _pairs(panels, roles, rotations, lens)
         # Pairs with ground control points are always tried (ADR-0042).
         members = set(panels)
         forced = {
@@ -265,6 +268,12 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
                 links.append(link)
             _progress(context, done, total)
             context.check_cancelled()
+        # The ground of all panels drifts against the stars about one axis; the links found so
+        # far show it, and it links neighbours that share too few features for a free match.
+        drift = measure_drift(links, rotations)
+        if drift is not None:
+            links = bridge_links(features, links, drift, lens)
+            context.check_cancelled()
 
     sources_key = project.ground_sources_key()
     application = version("astromosaic")
@@ -272,7 +281,9 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
         solved = tuple(GroundPlacement("unplaced", reason="no lens group") for _ in range(count))
         solution = GroundSolution(sources_key, solved, (), None, application)
     else:
-        solution = solve_ground(features, links, lens, count, sources_key, application)
+        solution = solve_ground(
+            features, links, lens, count, sources_key, application, drift=drift
+        )
     placements = tuple(
         GroundPlacement("unplaced", reason=reasons[index]) if index in reasons else placement
         for index, placement in enumerate(solution.panels)

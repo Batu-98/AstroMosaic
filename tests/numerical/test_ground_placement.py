@@ -52,13 +52,14 @@ def test_reference_is_the_panel_nearest_the_panorama_middle() -> None:
     assert placement.references == {0: 2}
 
 
-def test_drift_is_the_largest_pairwise_angle_between_candidates() -> None:
+def test_reference_lies_closest_to_all_candidates_and_drift_is_measured_from_it() -> None:
     sky = {i: _yaw(10.0 * i) for i in range(3)}
     shifts = {0: 0.0, 1: 0.5, 2: 0.8}
     ground = {i: (_yaw(shifts[i]) @ np.eye(3)).T @ sky[i] for i in range(3)}
     roles: dict[int, PanelRole] = dict.fromkeys(range(3), "sky-ground")
     placement = place_ground_layer(sky, _solution(ground, 3), roles)
-    assert abs(placement.drift_deg - 0.8) < 1e-6
+    assert placement.references == {0: 1}
+    assert abs(placement.drift_deg - 0.5) < 1e-6
 
 
 def test_group_without_sky_ground_panel_falls_back_to_the_sky_view_centre() -> None:
