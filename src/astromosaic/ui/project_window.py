@@ -1053,6 +1053,11 @@ class ProjectWindow(QMainWindow):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         status_row.addWidget(self.status, 1)
+        self.thumbnail_status = QLabel()
+        self.thumbnail_status.setAccessibleName("Panel list previews")
+        self.thumbnail_status.setProperty("muted", True)
+        self.thumbnail_status.hide()
+        status_row.addWidget(self.thumbnail_status)
         self.solve_info_link = QLabel('<a href="solve-info">Complete Plate Solve Info…</a>')
         self.solve_info_link.setAccessibleName("Complete Plate Solve Info")
         self.solve_info_link.setToolTip(
@@ -1557,8 +1562,15 @@ class ProjectWindow(QMainWindow):
         job = MaskThumbnailJob(self.project, indices, self)
         self._thumbnail_job = job
         job.read.connect(self._mask_thumbnail_read)
+        job.progress.connect(self._show_thumbnail_progress)
+        self._show_thumbnail_progress(0, len(indices))
         job.finished.connect(self._finish_mask_thumbnails)
         job.start()
+
+    @Slot(object, object)
+    def _show_thumbnail_progress(self, done: int, total: int) -> None:
+        self.thumbnail_status.setText(f"Building panel list previews… {done} / {total}")
+        self.thumbnail_status.show()
 
     @Slot(int, object)
     def _mask_thumbnail_read(self, index: int, display: NDArray[np.uint8]) -> None:
@@ -1576,6 +1588,7 @@ class ProjectWindow(QMainWindow):
     def _finish_mask_thumbnails(self) -> None:
         job, self._thumbnail_job = self._thumbnail_job, None
         assert job is not None
+        self.thumbnail_status.hide()
         job.deleteLater()
         if self._close_after_job:
             self._finish_close_if_ready()

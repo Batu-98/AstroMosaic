@@ -617,7 +617,8 @@ class MaskThumbnailJob(_ProjectJob[dict[int, NDArray[np.uint8]]]):
     def perform(self, context: JobContext) -> dict[int, NDArray[np.uint8]]:
         budget = self.project.render.working_bytes
         displays: dict[int, NDArray[np.uint8]] = {}
-        for index in self.indices:
+        for done, index in enumerate(self.indices):
+            self.progress.emit(done, len(self.indices))
             panel = self.project.panels[index]
             try:
                 thumb, _ = _panel_thumbnail(

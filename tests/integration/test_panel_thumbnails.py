@@ -119,6 +119,8 @@ def test_panel_previews_arrive_one_by_one(tmp_path: Path, monkeypatch: pytest.Mo
         )
         assert window.panels.properties.rows[1].preview is None
         assert window._thumbnail_job is not None
+        assert window.thumbnail_status.isVisible()
+        assert window.thumbnail_status.text() == "Building panel list previews… 1 / 2"
         release.set()
         _until(
             app,
@@ -129,6 +131,7 @@ def test_panel_previews_arrive_one_by_one(tmp_path: Path, monkeypatch: pytest.Mo
             ),
         )
         assert [row.preview is not None for row in window.panels.properties.rows] == [True, True]
+        assert window.thumbnail_status.isHidden()
     finally:
         release.set()
         window.close()
