@@ -11,6 +11,7 @@ from tifffile import EXTRASAMPLE, TiffWriter
 
 from astromosaic.io import TIFF_SUFFIXES
 from astromosaic.io.atomic import atomic_binary_file
+from astromosaic.io.output_size import minimum_output_bytes
 from astromosaic.io.raster import RasterMosaicWriter
 from astromosaic.io.tiff import COMPOSITION_VERSION, DESCRIPTION_LIMIT, DESCRIPTION_VERSION
 
@@ -45,7 +46,7 @@ def open_tiff_mosaic(
     profile = files("astromosaic.io").joinpath("sRGB2014.icc").read_bytes() if photo else None
     subimages = 0 if photo else 1 + int(layers)
     stored_samples = channels + int(photo)
-    raster_bytes = width * height * ((2 if photo else 4) * stored_samples + subimages)
+    raster_bytes = minimum_output_bytes("TIFF", width, height, channels, layers=layers, photo=photo)
     minimum_bytes = raster_bytes + len(description) + (len(profile) if profile else 0)
     if minimum_bytes > max_output_bytes:
         raise ValueError("The TIFF mosaic exceeds the configured output byte limit.")

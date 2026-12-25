@@ -19,6 +19,35 @@ def check_solver_paths(
     return gaia, astap
 
 
+def star_catalog_status(configured: Path | None, context: JobContext = DEFAULT_JOB_CONTEXT) -> str:
+    from astromosaic.astrometry.star_catalog import CatalogError, StarCatalog, find_catalog
+
+    context.check_cancelled()
+    directory = find_catalog(configured)
+    if directory is None:
+        missing = (
+            "No wide-field star catalog was found. Choose the folder that holds its manifest.json."
+        )
+        return (
+            f"The chosen folder has no star catalog. {missing}"
+            if configured is not None
+            else missing
+        )
+    prefix = (
+        "The chosen folder has no star catalog; another one is used. "
+        if configured is not None and directory != configured
+        else ""
+    )
+    context.check_cancelled()
+    try:
+        catalog = StarCatalog.open(directory)
+    except CatalogError as error:
+        context.check_cancelled()
+        return f"{prefix}The star catalog in {directory} cannot be used. {error}"
+    context.check_cancelled()
+    return f"{prefix}Version {catalog.version} in {directory}."
+
+
 def _gaia_status(catalog: Path | None, index: Path | None, context: JobContext) -> str:
     if catalog is None:
         return "Choose a local Seiza Gaia DR3 star catalog."

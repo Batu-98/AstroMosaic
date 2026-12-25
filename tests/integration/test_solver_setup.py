@@ -1,14 +1,16 @@
+import json
 import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-from astromosaic.astrometry import astap_probe
+from astromosaic.astrometry import astap_probe, star_catalog
 from astromosaic.astrometry.solve import SolveOptions
-from astromosaic.astrometry.solver_setup import check_solver_paths
+from astromosaic.astrometry.solver_setup import check_solver_paths, star_catalog_status
 from astromosaic.core.job import JobContext
 
 
@@ -131,3 +133,58 @@ def test_reports_wrong_or_unresponsive_astap_program(
 
     monkeypatch.setattr(astap_probe, "_run_astap", run_help)
     assert expected in check_solver_paths(SolveOptions(astap=executable, astap_catalog=tmp_path))[1]
+
+
+def _write_star_catalog(directory: Path, version: str = "test-1") -> Path:
+    vectors = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+    zeros = np.zeros(len(vectors), dtype=np.float64)
+    star_catalog.write_component(
+        directory,
+        vectors,
+        np.array([5.0, 6.0], dtype=np.float64),
+        np.full(len(vectors), np.nan),
+        zeros,
+        zeros,
+        np.zeros(len(vectors), dtype=np.uint8),
+    )
+    files = {name: star_catalog._sha256(directory / name) for name in star_catalog.REQUIRED_FILES}
+    manifest = {
+        "format": star_catalog.CATALOG_FORMAT,
+        "version": version,
+        "epoch": 2017.5,
+        "files": files,
+    }
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return directory
+
+
+def test_star_catalog_status_reports_missing_chosen_fallback_and_damaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(star_catalog.CATALOG_ENV, raising=False)
+    monkeypatch.setattr(star_catalog, "default_catalog_dirs", list)
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert (
+        star_catalog_status(None)
+        == "No wide-field star catalog was found. Choose the folder that holds its manifest.json."
+    )
+    assert (
+        star_catalog_status(empty) == "The chosen folder has no star catalog. "
+        "No wide-field star catalog was found. Choose the folder that holds its manifest.json."
+    )
+
+    chosen = _write_star_catalog(tmp_path / "chosen", version="1.2")
+    assert star_catalog_status(chosen) == f"Version 1.2 in {chosen}."
+
+    monkeypatch.setenv(star_catalog.CATALOG_ENV, str(chosen))
+    assert (
+        star_catalog_status(empty)
+        == f"The chosen folder has no star catalog; another one is used. Version 1.2 in {chosen}."
+    )
+
+    damaged = _write_star_catalog(tmp_path / "damaged", version="1.2")
+    (damaged / "manifest.json").write_text("{not json", encoding="utf-8")
+    status = star_catalog_status(damaged)
+    assert status.startswith(f"The star catalog in {damaged} cannot be used.")

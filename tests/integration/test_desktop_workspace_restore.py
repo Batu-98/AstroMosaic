@@ -150,15 +150,18 @@ def test_recent_projects_and_drop_preserve_the_project_on_rejection(
         path.parent.mkdir(exist_ok=True)
         save_project(path, MosaicProject())
         drop(path)
+        idle()
         assert window.project_path == path
     assert window._recent_projects == (absent, second, first)
     drop(first)
+    idle()
     assert window._recent_projects == (first, absent, second)
     absent.unlink()
     window._new_project()
     assert window.recent_list.isVisible() and window.recent_list.count() == 3
     assert first.parent.name in window.recent_list.item(0).text()
     window._remove_unavailable_recents()
+    idle()
     assert list(window._recent_projects) == [first, second]
 
     error_titles: list[str] = []
@@ -166,6 +169,7 @@ def test_recent_projects_and_drop_preserve_the_project_on_rejection(
     before = window.project
     revision = window._revision
     drop(absent)
+    idle()
     assert (
         error_titles == ["Open failed"]
         and window.project is before
@@ -197,6 +201,7 @@ def test_recent_projects_and_drop_preserve_the_project_on_rejection(
     with monkeypatch.context() as patch:
         patch.setattr(window, "_confirm_discard", lambda: False)
         drop(first)
+        idle()
     assert window.project is edited and window.project_path is None
     window.undo_action.trigger()
     idle()

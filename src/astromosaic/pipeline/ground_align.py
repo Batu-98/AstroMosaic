@@ -294,5 +294,6 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
         solution.links,
         solution.held_out_p95_px,
         solution.application_version,
+        alignment.geometry_key(),
     )
     return GroundAlignResult(solution, _report(solution, perf_counter() - started))

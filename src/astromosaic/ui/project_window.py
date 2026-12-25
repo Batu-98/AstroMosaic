@@ -151,6 +151,8 @@ from astromosaic.ui.mosaic_job import (
     PlateSolveJob,
     PreviewDetailJob,
     PreviewJob,
+    ProjectOpenJob,
+    RecentCheckJob,
     SceneDetailJob,
 )
 from astromosaic.ui.panel_inspector import PanelInspector
@@ -160,6 +162,7 @@ from astromosaic.ui.plate_solve_details import PlateSolveDetails
 from astromosaic.ui.plate_solve_settings import (
     PlateSolveSettings,
     load_plate_solve_settings,
+    load_star_catalog_folder,
     save_plate_solve_settings,
 )
 from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
@@ -214,6 +217,8 @@ _Job = (
     | PanelLinksJob
     | AlignJob
     | EnhanceJob
+    | ProjectOpenJob
+    | RecentCheckJob
 )
 _SIMPLE_LAYERS: tuple[Layer, ...] = ("sky",)
 _SKY_GROUND_LAYERS: tuple[Layer, ...] = ("sky", "composition", "ground")
@@ -1267,7 +1272,9 @@ class ProjectWindow(QMainWindow):
                 labels.append(f"Ground {solution.panels[index].status}")
         return labels
 
-    def _refresh(self, selected: int = -1) -> None:
+    def _refresh(
+        self, selected: int = -1, statuses: dict[FileReference, str] | None = None
+    ) -> None:
         self.viewport.set_guides(self.project.guides)
         self.viewport.set_ground_offset(self.project.ground_offset)
         self.preview_settings.set_project(self.project)
@@ -1307,6 +1314,7 @@ class ProjectWindow(QMainWindow):
                     if self.project.enhancement.enabled
                     else None
                 ),
+                file_statuses=statuses,
             )
             for index, panel in enumerate(self.project.panels)
         ]
@@ -1570,7 +1578,8 @@ class ProjectWindow(QMainWindow):
     def _finish_panel_inspection(self) -> None:
         job, self._inspection_job = self._inspection_job, None
         assert job is not None
-        if self._inspection_revision == self._revision and not job.cancellation_requested:
+        accepted = self._inspection_revision == self._revision and not job.cancellation_requested
+        if accepted:
             self._inspected_panels = job.project.panels
             self._inspections = job.result or (
                 PanelInspection("Unavailable", job.error or "Panel metadata could not be read."),
@@ -1587,7 +1596,7 @@ class ProjectWindow(QMainWindow):
         if self._close_after_job:
             self._finish_close_if_ready()
             return
-        self._refresh(self.panels.currentIndex().row())
+        self._refresh(self.panels.currentIndex().row(), statuses=job.statuses if accepted else None)
         self._advance_workflow()
 
     def _is_running(self) -> bool:
@@ -2023,7 +2032,12 @@ class ProjectWindow(QMainWindow):
         )
         return response == _Button.Discard or (response == _Button.Save and self._save())
 
-    def _set_project(self, project: MosaicProject, path: Path | None) -> None:
+    def _set_project(
+        self,
+        project: MosaicProject,
+        path: Path | None,
+        statuses: dict[FileReference, str] | None = None,
+    ) -> None:
         self._close_inline_editors(return_to_panels=False)
         self._last_export_path = None
         self.open_export_folder_button.hide()
@@ -2052,7 +2066,7 @@ class ProjectWindow(QMainWindow):
         self.progress.setValue(0)
         self._show_job_progress(False)
         self.panels.selectionModel().clear()
-        self._refresh()
+        self._refresh(statuses=statuses)
         self._clear_panel_filters()
         self._advance_workflow()
 
@@ -2072,13 +2086,31 @@ class ProjectWindow(QMainWindow):
         self._open_from_desktop(Path(name))
 
     def _open_from_desktop(self, path: Path) -> None:
-        try:
-            self._open_project(path, confirm_discard=True)
-        except (OSError, ValueError) as error:
-            self._error("Open failed", error)
+        if self._refuse_while_running():
+            return
+        self._launch_job(ProjectOpenJob(path, self), f"Opening {path.name}…")
+
+    def _finish_project_open(self, job: ProjectOpenJob) -> None:
+        if job.cancellation_requested or self._close_after_job:
+            self._report_operation("Opening cancelled.")
+            return
+        if job.result is None:
+            self._error("Open failed", ValueError(job.error or "Unknown error."))
+            return
+        self._show_opened(job.result, job.path, confirm_discard=True, statuses=job.statuses)
 
     def _open_project(self, path: Path, *, confirm_discard: bool = False) -> None:
         project = load_project(path)
+        self._show_opened(project, path, confirm_discard=confirm_discard)
+
+    def _show_opened(
+        self,
+        project: MosaicProject,
+        path: Path,
+        *,
+        confirm_discard: bool,
+        statuses: dict[FileReference, str] | None = None,
+    ) -> None:
         if confirm_discard:
             saved = self._saved
             if not self._confirm_discard():
@@ -2091,7 +2123,7 @@ class ProjectWindow(QMainWindow):
             ):
                 # The discard prompt saved this file after we loaded it.
                 project = self._saved
-        self._set_project(project, path)
+        self._set_project(project, path, statuses=statuses)
         self._remember_recent(path)
         if project.load_notes:
             self._report_operation(f"Opened {path.name}.", detail=" ".join(project.load_notes))
@@ -2147,7 +2179,21 @@ class ProjectWindow(QMainWindow):
 
     @Slot()
     def _remove_unavailable_recents(self) -> None:
-        available = tuple(path for path in self._recent_projects if path.is_file())
+        if self._refuse_while_running() or not self._recent_projects:
+            return
+        self._launch_job(RecentCheckJob(self._recent_projects, self), "Checking recent projects…")
+
+    def _finish_recent_check(self, job: RecentCheckJob) -> None:
+        if job.cancellation_requested or self._close_after_job:
+            self._report_operation("Recent project check cancelled.")
+            return
+        if job.result is None:
+            self._report_operation(
+                "Could not check the recent projects.", detail=job.error or "Unknown error."
+            )
+            return
+        unavailable = set(job.result)
+        available = tuple(path for path in self._recent_projects if path not in unavailable)
         removed = len(self._recent_projects) - len(available)
         self._set_recent(available)
         self._report_operation(f"Removed {removed} unavailable recent project(s).")
@@ -3338,13 +3384,17 @@ class ProjectWindow(QMainWindow):
         if self._is_running() or len(self.project.sky_indices()) < 2:
             return
         solve = load_plate_solve_settings()
+        star_catalog = load_star_catalog_folder()
         options = AlignOptions(
             astap=solve.astap,
             astap_catalog=solve.astap_catalog,
             astap_database=solve.astap_database,
+            star_catalog=star_catalog,
         )
         message = "Aligning sky panels…"
-        if (solve.astap is None or solve.astap_catalog is None) and not catalog_ready():
+        if (solve.astap is None or solve.astap_catalog is None) and not catalog_ready(
+            star_catalog
+        ):
             message = (
                 "Aligning sky panels without ASTAP; set it in Plate Solve Settings to anchor them…"
             )
@@ -4306,7 +4356,11 @@ class ProjectWindow(QMainWindow):
             self._pending_settings_preview = False
             self._start_preview()
             return
-        if self._job_revision != self._revision:
+        if isinstance(job, ProjectOpenJob):
+            self._finish_project_open(job)
+        elif isinstance(job, RecentCheckJob):
+            self._finish_recent_check(job)
+        elif self._job_revision != self._revision:
             if isinstance(job, PlateSolveJob):
                 self._solve_timer.stop()
             self._refresh(self.panels.currentIndex().row())
@@ -4540,7 +4594,7 @@ class ProjectWindow(QMainWindow):
             tuple(panels),
             solver_ready(load_plate_solve_settings()),
             bool(self._auto_solve_paths),
-            catalog_ready=catalog_ready(),
+            catalog_ready=catalog_ready(load_star_catalog_folder()),
         )
 
     def _workflow_state(self) -> WorkflowState:

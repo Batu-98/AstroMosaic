@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
+- **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
 - **Latest beta: 0.5.0b5 (2026-12-25)** adds the *Sky + Ground* fixes for large sets (Q-078) and masks for panels whose ground the desktop missed. 0.5.0b4 was built but not published. [Entry](#2026-12-25---beta-050b5-published)
 - **Beta 0.5.0b3 (2026-12-24)** adds the tonal solve with a curve per channel (Q-075), the background relink of RAW panels and the Q-076 fix. [Entry](#2026-12-24---beta-050b3-published)
@@ -4047,3 +4048,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Before the merge (with Q-077 from `main`):** Full suite in the worktree 1269 passed, 41 skipped, most of them for real data that only the main checkout holds; those files run there after the local merge and before the push.
 - **Not checked:** A package, an independent review.
 - **Next:** The owner approved the merge and push; the action reaches the owner with the next beta.
+
+### 2026-12-25 - Small open items (Q-041, Q-042, Q-057, Q-071)
+
+- **Done (branch `small-items`, asked for by the owner):** Projects open and recent projects are checked in background jobs ([Q-041](questions_open_topics.md#q-041---slow-project-storage-can-block-desktop-input)). The export review disables formats over the output limit ([Q-042](questions_open_topics.md#q-042---export-review-checks-the-output-byte-limit-after-confirmation)). A new sky alignment makes the ground solution stale ([Q-057](questions_open_topics.md#q-057---ground-solution-staleness-does-not-follow-the-sky-solution)). Plate Solve Settings takes a star catalog folder and shows the catalog in use ([Q-071](questions_open_topics.md#q-071---r8-follow-up-items) item 2). [Q-070](questions_open_topics.md#q-070---gaia-dr4-and-bright-star-data-license-for-a-bundled-catalog) was already delivered and is closed. The agy coder wrote the desktop parts, the lead the ground key and the size calculation.
+- **Measured:** The BXT default (0.25, *Correct only* off) on `pano16` passes the per-link criterion on the four links it shares with the plain run; link 1-2 is lost and 2-3 is new ([Q-072](questions_open_topics.md#q-072---r9-rc-astro-enhancement-open-items) item 3). Files: `output/q072-bxt-default/` (not versioned).
+- **Checked (source):** Full suite in the worktree, in five parallel parts: 1288 passed, 41 skipped, most of them for real data that only the main checkout holds. Ruff clean, mypy 24 errors as before. The reviewer found one defect in the opening job (its end handler also ran on progress signals); it is fixed.
+- **Not checked:** A package, a disconnected network drive, the new dialogs by eye, the skipped real-data files.
+- **Next:** The owner approved the local merge into `main` and deferred capture time (Q-071 item 3). Real-data files run in the main checkout after the merge; the push waits for the owner.

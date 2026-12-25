@@ -410,15 +410,15 @@ class MosaicProject:
         return digest.hexdigest()
 
     def current_ground_solution(self) -> GroundSolution | None:
-        """The saved ground solution while its sources, roles and masks are unchanged."""
+        """The saved ground solution while its sources, roles, masks and sky alignment are unchanged."""
         solution = self.ground_solution
-        if (
-            solution is not None
-            and len(solution.panels) == len(self.panels)
-            and solution.sources_key == self.ground_sources_key()
+        if solution is None or len(solution.panels) != len(self.panels):
+            return None
+        if solution.alignment_key is not None and (
+            self.alignment is None or self.alignment.geometry_key() != solution.alignment_key
         ):
-            return solution
-        return None
+            return None
+        return solution if solution.sources_key == self.ground_sources_key() else None
 
     def sky_indices(self) -> tuple[int, ...]:
         return tuple(
@@ -2035,6 +2035,18 @@ def _decode_enhancement(
     ), frozenset(excluded)
 
 
+def _bind_ground_to_alignment(project: MosaicProject) -> MosaicProject:
+    """Record the sky alignment on a ground solution saved before that key existed.
+
+    Both were always saved together, so the alignment in the file is the one it was made with.
+    """
+    ground = project.ground_solution
+    if ground is None or ground.alignment_key is not None or project.alignment is None:
+        return project
+    key = project.alignment.geometry_key()
+    return replace(project, ground_solution=replace(ground, alignment_key=key))
+
+
 def load_project(path: Path) -> MosaicProject:
     with path.open("rb") as stream:
         payload = stream.read(_MAX_MANIFEST_BYTES + 1)
@@ -2126,6 +2138,6 @@ def load_project(path: Path) -> MosaicProject:
             load_notes=load_notes,
         )
         project.validate()
-        return project
+        return _bind_ground_to_alignment(project)
     except (KeyError, ValueError, OverflowError, RecursionError) as error:
         raise ValueError(f"Invalid project manifest: {error}") from error

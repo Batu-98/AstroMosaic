@@ -85,11 +85,16 @@ class GroundSolution:
     links: tuple[GroundLinkStat, ...]
     held_out_p95_px: float | None
     application_version: str
+    # Geometry key of the sky alignment that gave the lens and the candidate pairs. None
+    # when it was not recorded; such a solution is not checked against the alignment.
+    alignment_key: str | None = None
 
     def __post_init__(self) -> None:
-        key = self.sources_key
-        if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
-            raise ValueError("Invalid ground source fingerprint.")
+        for key in (self.sources_key, self.alignment_key):
+            if key is not None and (
+                len(key) != 64 or any(c not in "0123456789abcdef" for c in key)
+            ):
+                raise ValueError("Invalid ground source fingerprint.")
         if not _finite(self.held_out_p95_px):
             raise ValueError("Invalid ground residuals.")
         if not self.application_version:
@@ -106,6 +111,7 @@ class GroundSolution:
             "format": GROUND_SOLUTION_FORMAT,
             "application_version": self.application_version,
             "sources_key": self.sources_key,
+            **({"alignment_key": self.alignment_key} if self.alignment_key is not None else {}),
             "held_out_p95_px": number(self.held_out_p95_px),
             "panels": [
                 {
@@ -147,12 +153,16 @@ class GroundSolution:
         key = data["sources_key"]
         if not isinstance(key, str):
             raise ValueError("Invalid ground source fingerprint.")
+        alignment_key = data.get("alignment_key")
+        if alignment_key is not None and not isinstance(alignment_key, str):
+            raise ValueError("Invalid ground alignment fingerprint.")
         return cls(
             key,
             tuple(_decode_placement(item) for item in data["panels"]),
             tuple(_decode_link(item) for item in data["links"]),
             _optional_number(data["held_out_p95_px"]),
             version,
+            alignment_key,
         )
 
 
