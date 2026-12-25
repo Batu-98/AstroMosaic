@@ -14,6 +14,32 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-080 - Stacking support
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-25 / 2026-12-25
+- **Affected phase:** A possible new stage; scope of the plan.
+- **Impact and evidence:** The owner said on 2026-12-25 that stacking support will probably come to AstroMosaic. This is a direction, not yet a decision. It would change the scope: the architecture plan ([Section 3.1](astro_mosaic_python_first_architecture_en.md#31-first-end-to-end-slice)) leaves out calibration and stacking of single exposures, and the [RAW import design](docs/superpowers/specs/2026-12-23-raw-import-design.md) lists stacking as a non-goal.
+- **Current assumption:** No stacking work starts. Users stack elsewhere and add the result as one panel. The draft of [Q-079](#q-079---align-frames-to-a-finished-panorama) keeps the placement of each frame in a form that a stacker could use.
+- **Next action / responsibility:** Owner decides, in this order:
+  1. What is stacked: several exposures of each mosaic panel, many frames onto one finished panorama, or both.
+  2. Tracked, untracked or both. Untracked frames need separate stacks for the sky and the ground, because the sky moves between exposures.
+  3. Whether darks, flats and bias frames are in scope.
+  4. Whether stacking comes before or after Q-079.
+
+  The lead then writes a design, with the method for rejecting satellites and aircraft as one of its topics.
+- **Closure condition:** An approved design with a stage in the plan, or the owner drops the idea.
+
+### Q-079 - Align frames to a finished panorama
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-25 / 2026-12-25
+- **Affected phase:** Stage [R11](docs/core_base_update.md#r11--finished-panorama-as-a-reference).
+- **Impact and evidence:** AstroMosaic cannot place a frame, such as an H-alpha frame, on a panorama made by another program. Starligner sells this as its main feature. [Review](docs/starligner-review.md) The code also has two limits for such frames: star detection reads only the green channel of RGB files, and PNG, JPG and 8-bit TIFF are not accepted.
+- **Current assumption:** The owner approved the [design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md) on 2026-12-25. It starts by finding the panorama's place on the sky with the star catalog, then placing the frames with the existing Align. This is not tested. A spike on real exports with a known answer comes first. On 2026-12-25 the owner added a goal: H-alpha is blended into the panorama's red channel with an adjustable percentage ([Section 5.5](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#55-h-alpha-blend)).
+- **Next action / responsibility:** Lead: run the spike R11.0. Owner: supply one H-alpha set with its color panorama (for R11.2) and a PTGui panorama of `pano16` or `panaroma1` (for R11.3).
+- **Closure condition:** R11 meets its acceptance in a packaged beta, or the owner drops the idea.
+
 ### Q-078 - Ghosted trees on panaroma1
 
 - **Status / priority:** Open / P1

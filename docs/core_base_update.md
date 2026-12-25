@@ -583,6 +583,16 @@ Goal added by the owner on 2026-12-23 (Q-046). It was planned to follow the R5b 
 - **Acceptance:** On each listed GPU the parity tests pass, `pano16` opens and pans without an error, and the texture use stays within the budget. A GPU that fails uses the CPU preview without a user action. The guide lists the tested GPUs and drivers.
 - **Impact:** Display only; export and saved projects do not change. The testing needs hardware that the owner workstation does not have, so it depends on testers or borrowed machines. Until then only the NVIDIA RTX 4070 is reported as tested, and the CPU fallback covers other cards when a check fails.
 
+### R11 — Finished panorama as a reference
+
+Goal added by the owner on 2026-12-25 ([Q-079](../questions_open_topics.md#q-079---align-frames-to-a-finished-panorama)).
+
+- **Goal:** Place frames, such as H-alpha frames, on a finished panorama by their stars, blend H-alpha into its red channel with an adjustable strength, and write layers of the panorama's size.
+- **Design:** [Frames on a finished panorama](superpowers/specs/2026-12-25-panorama-reference-design.md), approved on 2026-12-25.
+- **Scope:** R11.0 spike on real exports with a known mapping; R11.1 panoramas with a WCS; R11.2 H-alpha blend; R11.3 panoramas from other programs; R11.4 review tools; R11.5 one layered file (optional).
+- **Acceptance:** [Section 7 of the design](superpowers/specs/2026-12-25-panorama-reference-design.md#7-acceptance-and-impact), on real data only. R11.2 needs an H-alpha set with its color panorama and R11.3 a panorama from another program; neither is available yet.
+- **Impact:** A new project manifest version and a new kind of output grid. Existing projects keep their results. An ADR follows the spike.
+
 ## 13. Risks
 
 | Risk | Mitigation |

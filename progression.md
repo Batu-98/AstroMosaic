@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
+- **Finished panorama as a reference, and stacking (2026-12-25)** The owner approved the design for placing frames on a finished panorama and blending H-alpha into it, stage R11; the spike comes first ([Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama)). Stacking is recorded as a direction ([Q-080](questions_open_topics.md#q-080---stacking-support)). No code. [Entry](#2026-12-25---starligner-review-and-panorama-reference-draft-q-079-q-080)
 - **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
 - **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
@@ -4072,3 +4073,18 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** A package, the desktop by eye on a real screen, `panaroma1` with a wrong focal length. When no panel can be verified (clouds), the search may add up to 45 s to each Align and the unlinked panels up to 30 s. An unlinked panel is not sent to ASTAP; plate solve it and run Align again. A missing focal length still has to be entered, and two anchored groups of several panels are not merged; only the larger one is drawn.
 - **Merged (2026-12-25):** The owner approved the merge into `main` and the push. Q-071 is resolved.
 - **Next:** Carry the change in the next Windows beta and check it from the package.
+
+### 2026-12-25 - Starligner review and panorama reference draft (Q-079, Q-080)
+
+- **Changed (documents only, asked for by the owner):** Added the [Starligner review](docs/starligner-review.md) and a [design draft](docs/superpowers/specs/2026-12-25-panorama-reference-design.md) for placing frames on a finished panorama, proposed as stage R11. Opened [Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama) for it and [Q-080](questions_open_topics.md#q-080---stacking-support) for stacking, which the owner expects to come. The plan and the ADRs are unchanged until the owner approves.
+- **Found in the code:** Star detection reads only the green channel of RGB files, so H-alpha in red is not seen. PNG, JPG and 8-bit TIFF are not accepted. The lens model has no cylindrical or equirectangular projection, so a finished panorama needs a new kind of output grid.
+- **Checked:** Links and headings of the new texts, and the code points named in the draft. The Starligner facts come from its website.
+- **Not checked:** Starligner itself was not run. Nothing in the draft has been tried on images; the recommended approach depends on a spike.
+- **Next:** Owner: choose the approach and the order of Q-079 and Q-080, and supply a PTGui panorama and an H-alpha set.
+
+### 2026-12-25 - H-alpha blend added to the panorama reference draft (Q-079)
+
+- **Changed (documents only, asked for by the owner):** The [design draft](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#55-h-alpha-blend) now blends H-alpha into the panorama's red channel with an adjustable strength, as stage R11.2; the later stages moved by one. The [Starligner review](docs/starligner-review.md) names the preview's blend mode and level controls, which it had left out, and says that blending is left to a photo editor.
+- **Checked:** The Starligner guide pages were searched for blending; links and stage numbers of the changed texts.
+- **Not checked:** The blend formula and its level matching have not been tried on images. No local set has H-alpha frames.
+- **Next:** Owner: approve or change the draft, and supply an H-alpha set with its color panorama.
