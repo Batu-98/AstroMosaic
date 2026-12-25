@@ -159,6 +159,7 @@ def test_panel_grid_edits_and_appearance(
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
 
+    from astromosaic.pipeline.mask_preview import PREVIEW_SIZE
     from astromosaic.ui.panel_table import COLUMNS
     from astromosaic.ui.project_window import ProjectWindow
 
@@ -195,6 +196,7 @@ def test_panel_grid_edits_and_appearance(
         window.show()
         window.activateWindow()
         assert window._inspection_job is not None and window._inspection_job.wait(5000)
+        assert window._thumbnail_job is not None and window._thumbnail_job.wait(5000)
         app.processEvents()
         table = window.panels
         window.resize(800, 650)
@@ -205,9 +207,13 @@ def test_panel_grid_edits_and_appearance(
         assert isinstance(more_menu, QMenu)
         assert more_menu.font().pointSizeF() == system_font_size
         assert table.rowHeight(0) >= table.fontMetrics().height() + 8
+        assert table.properties.rows[0].preview is not None
+        assert table.rowHeight(0) >= PREVIEW_SIZE[1] + 4  # the row holds the panel picture
         if system_font_size == 9:
-            assert table.rowHeight(0) < 32
-        assert table.viewport().height() >= table.rowHeight(0)
+            assert table.viewport().height() >= table.rowHeight(0)
+        else:
+            # The wrapped status text takes most of this small window; the row's text still fits.
+            assert table.viewport().height() >= table.fontMetrics().height() + 8
         critical_columns = (
             "Panel",
             "Status",

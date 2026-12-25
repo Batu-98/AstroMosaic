@@ -106,7 +106,7 @@ A collapsible panel on the right of the Preview page, beside the viewport (sketc
 │                                  │ ▾ Ground           │
 │                                  │ [Mosaic Settings…] │
 ├──────────────────────────────────┤ [Export Mosaic…]   │
-│ Layer [Composition▾]  Midtones   │                    │
+│ Layer [Composition▾]             │ ▾ Display          │
 └──────────────────────────────────┴────────────────────┘
 ```
 
@@ -116,7 +116,7 @@ A collapsible panel on the right of the Preview page, beside the viewport (sketc
 - **View angles** (yaw, pitch, roll, field of view) stay where R4c put them; they are not duplicated.
 - **Stays in Mosaic Settings:** Auto Frame and its locks, band and filter settings, the surface-brightness declaration, the mono refinement background, and anything scientific. The moved fields are removed from Mosaic Settings, so there is one place for each setting.
 - Each change is one undoable edit and **rebuilds the preview automatically after a short pause** (debounce, so dragging through values does not start a render per value). A running preview is cancelled and restarted, as ground drags do today.
-- Midtones and the display tone stay in the viewport bar (display only, no rebuild).
+- Midtones and the display tone are in the side panel while it is open (display only, no rebuild). The viewport bar shows them only while the panel is closed. Decided by the owner on 2026-12-25 ([Q-067](../../../questions_open_topics.md#q-067---preview-display-controls-viewport-bar-r6a-64-or-side-panel-ui-redesign)); the first version of this spec kept them in the bar.
 
 ### 6.5 Status column
 

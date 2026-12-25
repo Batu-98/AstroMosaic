@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-079 - Zooming and panning the preview is slow
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-25 / 2026-12-25
+- **Affected workflow:** Desktop preview. Reported by the owner on 2026-12-25: zooming in and out and moving around is very slow. For later, by the owner's choice.
+- **Impact and evidence:** Not measured yet. The R4a criterion is a P95 frame time of 33 ms or less for pan and zoom ([plan](docs/core_base_update.md)), and the source build met it on 2026-12-01 ([ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md)); layered Sky + Ground scenes, overlays and rulers came later.
+- **Current assumption:** None. The renderer may be OpenGL or the CPU fallback; the badge in the preview names it.
+- **Next action / responsibility:** Lead: measure frame times for pan and zoom on `panaroma1` in the native window, for the Sky and Composition layers, with overlays on and off, and find what takes the time before changing anything. Owner: note the text of the renderer badge when it is slow.
+- **Closure condition:** Pan and zoom hold a P95 frame time of 33 ms or less on `panaroma1` in both layers, or the owner accepts a measured limit.
+
 ### Q-078 - Ghosted trees on panaroma1
 
 - **Status / priority:** Open / P1
@@ -21,7 +31,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Affected workflow:** Mosaics of large sets with ground, in previews and exports. Reported by the owner on `panaroma1` with 0.5.0b3.
 - **Impact and evidence:** The owner's view matches a *Simple* render: panels are placed by their stars, the ground drifts by up to 4.5 degrees over 18 minutes, and the trees double (as in Q-055). *Sky + Ground* is the remedy, but it did not work on this set: the preview stopped with an error in the horizon gap fit, the ground fell into two groups, panel 6 left a hole, and the first preview took minutes. [Entry](progression.md#2026-12-24---ghosted-trees-on-panaroma1-q-078)
 - **Current assumption:** Fixed in beta 0.5.0b5 ([ADR-0047](docs/adr/0047-ground-drift-axis.md)). The sky patches and colored smudges above the crowns are fixed there too. [Entry](progression.md#2026-12-24---sky-patches-above-the-crowns-q-078) What stays: very faint halos at two crowns and two small gray-blue spots beside the lit trees; panel 16 has too little ground to link (panel 23 shows sky only); near trees can stay 10-20 px apart at full resolution.
-- **Next action / responsibility:** Owner: add the files of `panaroma1` to a new project in 0.5.0b5, run Align and look at the *Composition* preview. [Entry](progression.md#2026-12-25---beta-050b5-published)
+- **Still visible (owner's screenshot, 2026-12-25):** Some ghosting remains in a preview: pale second crowns above the left group of trees, beside the tall conifer and at the left edge of the tallest tree. The set, the version and the mode of the screenshot are not confirmed; it looks like `panaroma1`.
+- **Next action / responsibility:** Lead: reproduce the view on `panaroma1` in *Sky + Ground* mode, find which panels draw the second crowns (ground placement, mask edge or a panel without enough ground such as 16), then decide on a fix.
 - **Closure condition:** The owner sees single trees on `panaroma1` in *Sky + Ground* mode in a packaged beta.
 
 ### Q-077 - An OpenGL layer view test misses its limit slightly
@@ -123,16 +134,6 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility:** Lead. First define a narrow host protocol (project snapshot, commit with undo label, report, launch job, show page), then move the inline editors into an `InlineEditors` controller behind it, then the workflow chrome (`_workflow_facts`, `_refresh_workflow_chrome`, `_refresh_align_highlight`, `_advance_workflow`, solve info) the same way. Revisit when a desktop change next touches either area.
 - **Closure condition:** Both pieces live in their own modules behind the protocol, `ProjectWindow` delegates to them, and the desktop integration suite passes unchanged.
 
-### Q-067 - Preview display controls: viewport bar (R6a §6.4) or side panel (ui-redesign)
-
-- **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-12 / 2026-12-12
-- **Affected phase:** Desktop UI after the `ui-redesign` merge; R6a guided workflow spec.
-- **Impact and evidence:** R6a spec §6.4 keeps Midtones and the display tone in the viewport bar. `ui-redesign` hides that bar while the preview side panel is open, moves both controls into `PreviewSettingsPanel` and hides the side-panel footer buttons (`src/astromosaic/ui/project_window.py`, `src/astromosaic/ui/preview_settings_panel.py`). Found in [the 2026-12-11 code review](docs/code-review-2026-12-11-from-32ddaa8.md), Spec (c) item 3.
-- **Current assumption:** The `ui-redesign` layout stays as shipped; nothing is lost, the controls are only in a different place.
-- **Next action / responsibility:** Owner decides: keep the redesign layout and update R6a §6.4 (with a short ui-redesign spec or ADR), or restore the controls to the viewport bar.
-- **Closure condition:** The spec and the desktop agree on where Midtones and the display tone live, with a test for that placement.
-
 ### Q-066 - Adaptive interface modes for Nightscape vs. Deep-Sky workflows
 
 - **Status / priority:** Deferred / P2
@@ -145,8 +146,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-065 - Smart App Control blocks the unsigned Windows launchers
 
-- **Status / priority:** Open / P1
-- **Opened / updated:** 2026-12-11 / 2026-12-23
+- **Status / priority:** Deferred / P1
+- **Opened / updated:** 2026-12-11 / 2026-12-25
 - **Affected phase:** Windows distribution of release 0.1.0 and later ([clean-machine procedure](docs/phase-3f.md#clean-machine-procedure)); related to [Q-005](#q-005---application-licensing-and-distribution-model).
 - **Impact and evidence:** The 2026-12-11 recheck of the published `v0.1.0` ZIPs in Windows Sandbox (build 26100.10248, `VerifiedAndReputablePolicyState` = 1) could not start `astromosaic-cli.exe`, `AstroMosaic.exe` or the desktop probe: Code Integrity events 3033 and 3077 under policy `{0283ac0f-fff1-49ae-ada1-8a933130cad6}` with event 3118 "Smart App Control Block Details". The block held with networking on and off and with the GPU passed through or not. Users on a fresh Windows 11 with Smart App Control on cannot run 0.1.0 at all, and Smart App Control has no per-app override. [Recheck result](docs/phase-3f.md#010-published-release-recheck-2026-12-11-blocked-by-smart-app-control)
 - **Current assumption:** Smart App Control allows a file that is signed with a trusted code-signing certificate or has cloud reputation; an unsigned PyInstaller launcher with its unsigned `_internal` DLLs has neither.
@@ -155,7 +156,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   - *SignPath Foundation* (free): its [terms](https://signpath.org/terms) do not allow signing upstream binaries with the project's certificate, so those DLLs would stay unsigned. They also exclude non-open-source components, which the bundled CC BY-NC star catalog may be.
   - *Azure Artifact Signing* (about USD 10 a month): individuals only in the USA and Canada ([Microsoft](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options)).
   - *Certum Open Source Code Signing in the Cloud* ([shop](https://shop.certum.eu/open-source-code-signing-on-simplysign.html), EUR 49 net listed, up to 5000 signatures a month): issued to a person, whose name appears in the certificate. **Recommended**, signing the unsigned files too. Confirm with Certum before buying that this use and the catalog license are accepted. Not tested against Smart App Control. SmartScreen can still warn until reputation builds up.
-- **Next action / responsibility:** Owner: decide on Certum (supersedes the earlier recommendation). Lead: the Smart App Control note is in the user guide (2026-12-11); add it to the release notes. A rerun with Smart App Control off was tried on 2026-12-11 and was not possible: the Windows Security app does not open inside the sandbox, and the scripted change was not run. Rerun the clean-machine check on the first signed build, with vGPU disabled to cover the software OpenGL path.
+- **Decision 2026-12-25 (owner):** No Certum certificate for now; the builds stay unsigned. **Revisit** when the owner wants signed builds or users report blocked launchers.
+- **Next action / responsibility:** Owner: none until the revisit. Lead: the Smart App Control note is in the user guide (2026-12-11); add it to the release notes. A rerun with Smart App Control off was tried on 2026-12-11 and was not possible: the Windows Security app does not open inside the sandbox, and the scripted change was not run. Rerun the clean-machine check on the first signed build, with vGPU disabled to cover the software OpenGL path.
 - **Closure condition:** Signed launchers start in a sandbox with Smart App Control on, or the owner accepts the documented limitation and the check passes with Smart App Control off.
 
 ### Q-059 - S1 roles/masks review findings (code quality)
@@ -494,14 +496,25 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 ### Q-054 - Linear PixInsight TIFFs tagged sRGB
 
 - **Status / priority** Open / P3
-- **Opened / updated** 2026-12-04
+- **Opened / updated** 2026-12-04 / 2026-12-25
 - **Affected workflow** Linear sky exports (`astromosaic project export`) and previews of TIFFs written by PixInsight, such as the master set `pano16-denoise`.
 - **Impact and evidence** PixInsight 1.9.6 wrote the denoised `pano16` TIFFs with an embedded sRGB ICC profile, but their values are linear: the median matches the RawPy development (ratio 0.92) and the correlation with it is 0.93, while sRGB-encoded values would sit far higher. The application reads the tag as sRGB-encoded samples, so the linear export stops with "uses sRGB-encoded samples". The photo path works once `linear-srgb` is assigned to the project.
 - **Current assumption** The photo profile assignment (`linear-srgb`) is the user's statement that the samples are linear, so the linear sky path could accept panels whose assigned profile is linear, while keeping the refusal for files only tagged sRGB.
-- **Next action / responsibility** Owner: confirm that the PixInsight export was linear (no stretch). Agent: then let a linear profile assignment admit such panels to the linear sky path, with a test.
+- **Next action / responsibility** **Confirmed by the owner 2026-12-25:** the PixInsight TIFFs were saved linear. Agent: let a linear profile assignment admit such panels to the linear sky path, with a test.
 - **Closure condition** `pano16-denoise` exports as a linear sky layer with its assignment, or the owner decides the master set stays photo-only.
 
 ## Resolved Topics
+
+### Q-067 - Preview display controls: viewport bar (R6a §6.4) or side panel (ui-redesign)
+
+- **Status / priority:** Resolved / P2
+- **Opened / updated:** 2026-12-12 / 2026-12-25
+- **Affected phase:** Desktop UI after the `ui-redesign` merge; R6a guided workflow spec.
+- **Impact and evidence:** R6a spec §6.4 keeps Midtones and the display tone in the viewport bar. `ui-redesign` hides that bar while the preview side panel is open, moves both controls into `PreviewSettingsPanel` and hides the side-panel footer buttons (`src/astromosaic/ui/project_window.py`, `src/astromosaic/ui/preview_settings_panel.py`). Found in [the 2026-12-11 code review](docs/code-review-2026-12-11-from-32ddaa8.md), Spec (c) item 3.
+- **Current assumption:** The `ui-redesign` layout stays as shipped; nothing is lost, the controls are only in a different place.
+- **Next action / responsibility:** Owner decides: keep the redesign layout and update R6a §6.4 (with a short ui-redesign spec or ADR), or restore the controls to the viewport bar.
+- **Closure condition:** The spec and the desktop agree on where Midtones and the display tone live, with a test for that placement.
+- **Resolution (2026-12-25, branch `preview-window-thumbnails`):** The owner keeps Midtones and the display tone in the side panel. R6a §6.4 says so, and `test_display_controls_live_in_the_side_panel_while_it_is_open` checks both places.
 
 ### Q-071 - R8 follow-up items
 

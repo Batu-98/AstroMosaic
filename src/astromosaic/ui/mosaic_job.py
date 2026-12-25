@@ -603,8 +603,9 @@ def preview_display(thumb: Tile) -> NDArray[np.uint8]:
 
 
 class MaskThumbnailJob(_ProjectJob[dict[int, NDArray[np.uint8]]]):
-    """Read small display images for the mask previews of a reopened project."""
+    """Read small display images for the panel previews of a reopened project."""
 
+    read = Signal(int, object)
     label = "mask thumbnails"
     progress_label = "Reading"
     progress_units = "panels"
@@ -624,7 +625,9 @@ class MaskThumbnailJob(_ProjectJob[dict[int, NDArray[np.uint8]]]):
                 )
             except (OSError, ValueError):
                 continue  # the Link and Mask columns already report unreadable sources
-            displays[index] = preview_display(thumb)
+            display = preview_display(thumb)
+            displays[index] = display
+            self.read.emit(index, display)
         context.check_cancelled()
         return displays
 
