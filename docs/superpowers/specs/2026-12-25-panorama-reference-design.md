@@ -168,7 +168,7 @@ The spike comes first because it decides whether approach A holds. R11.1, R11.2 
 
 ### 6.1 Spike result (2026-12-25)
 
-**Go for approach A**, with the limits below. The code was throwaway and is not versioned (`output/r11-spike/`).
+**Go for approach A**, with the limits below. The code was throwaway; it and its test panoramas were deleted after the measurement.
 
 **Method.** `pano16` (5 panels) and `panaroma1` (23 panels) were anchored and exported in several projections. The solver got only the detected stars, without projection, scale, position or lens. It searched star patterns in patches at many scales, extended the first good patch over the sky with a local map, and fitted eight projections. The true mapping came from the WCS of the export.
 
