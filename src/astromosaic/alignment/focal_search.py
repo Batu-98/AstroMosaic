@@ -305,8 +305,11 @@ def search_group(
         (item for item in group if item.stars is not None),
         key=lambda item: (-len(item.stars or ()), -item.sky_fraction, item.index),
     )[:_PANELS]
+    start = replace(lens, focal_px=start_px)
     rectilinear = lens.projection == "rectilinear"
-    rungs = ladder(replace(lens, focal_px=start_px), REACH) if rectilinear else ()
+    # A field that looks narrow is left to ASTAP; its wider rungs would only cost time.
+    usable = rectilinear and field_deg(start) >= MIN_FIELD_DEG
+    rungs = ladder(start, REACH) if usable else ()
     tried = done = 0
     best = (0, 0.0)
     reason = "No star pattern matched the catalog at any focal length."

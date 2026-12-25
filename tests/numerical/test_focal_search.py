@@ -318,3 +318,18 @@ def test_group_search_names_an_unsupported_lens_and_honours_cancellation(
     few = stars.subset(np.arange(3, dtype=np.intp))
     with pytest.raises(MosaicCancelled):
         find_focal(few, LENS, catalog, [4000.0], context=JobContext(is_cancelled=lambda: True))
+
+
+def test_a_narrow_field_is_not_searched(
+    synthetic_catalog: tuple[Path, StarCatalog, FloatArray, FloatArray],
+) -> None:
+    _, catalog, vectors, magnitudes = synthetic_catalog
+    stars = _synthetic_star_list(PanelCamera(LENS, (0.0, 0.0, 0.0)), vectors, magnitudes, 51)
+    narrow = replace(LENS, focal_px=60_000.0)  # 5.7 degrees; its lower rungs reach 12.6
+    graph = PanelGraph(
+        (PanelFeatures(0, "detected", stars, narrow),), (), (), 0.0, 0.0, 0, {0: narrow}
+    )
+    same, searches = correct_focal_lengths(graph, catalog, DEFAULT_JOB_CONTEXT)
+    assert same is graph
+    assert (searches[0].result.rungs, searches[0].result.tried) == (0, 0)
+    assert "too narrow" in (searches[0].result.reason or "")
