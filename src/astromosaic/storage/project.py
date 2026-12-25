@@ -1140,6 +1140,7 @@ def _layer_sets(
                     # The composition frames like the sky preview, so export matches the view.
                     auto_frame=project.auto_frame_preview,
                     frame_locks=project.frame_locks,
+                    limit_output=required,  # a preview writes no file
                     **sky_inputs,
                 )
             )
@@ -1151,6 +1152,7 @@ def _layer_sets(
                     fixed_grid=True,
                     refine_edges=True,
                     intent=intent,
+                    limit_output=required,
                     **_ground_set_inputs(project, ground),
                 )
             )

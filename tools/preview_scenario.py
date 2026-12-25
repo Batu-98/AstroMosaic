@@ -693,6 +693,9 @@ def _run(args: argparse.Namespace) -> int:
                 if ok:
                     runner.check_eq("gpu.blank_ms", round(blank_ms, 2), 0)
                     runner.check_eq("gpu.preview", runner.preview_finished_count(), 1)
+                    # A failed preview also ends; only a finished one replaces the kept picture.
+                    outdated = window.preview_title.text() == "Outdated"
+                    runner.check_eq("gpu.outdated", int(outdated), 0)
 
         # 6. reopen
         step = runner.begin_step("reopen")

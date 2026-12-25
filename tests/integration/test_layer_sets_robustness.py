@@ -25,6 +25,7 @@ from astromosaic.storage.project import (  # noqa: E402
     _layer_sets,
     _share_tone,
     preview_project_layer,
+    render_project_composition_photo,
     render_project_layer,
 )
 
@@ -97,6 +98,16 @@ def test_srgb_composition_previews_as_display_only(
         render_project_layer(project, "composition", tmp_path / "science.fits", JobContext())
     frame = preview_project_layer(project, "composition", JobContext())
     assert frame.visual_only and frame.tile.valid.any()
+
+
+def test_the_size_limit_of_the_photo_file_does_not_stop_a_preview(tmp_path: Path) -> None:
+    project = scene_project(tmp_path, raw=True)  # RAW layers preview in photo colors
+    project = replace(project, render=replace(project.render, max_output_bytes=1000))
+    for view in ("composite", "ground"):
+        frame = preview_project_layer(project, "composition", JobContext(), view=view)
+        assert frame.tile.valid.any()
+    with pytest.raises(ValueError, match="photo TIFF exceeds"):
+        render_project_composition_photo(project, tmp_path / "photo.tif", JobContext(), tone=None)
 
 
 def test_linear_preview_errors_are_not_retried_as_photo(

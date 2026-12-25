@@ -1736,7 +1736,9 @@ def _prepare_mosaic(
     ground_views: bool = False,
     enhanced: Mapping[int, EnhancedRaster] | None = None,
     raw_white_balance: RawWhiteBalance | None = None,
+    limit_output: bool = True,
 ) -> Iterator[_PreparedMosaic]:
+    """Open and prepare the panels; ``limit_output`` refuses a photo too large for its file."""
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
     sky_masks = sky_masks if sky_masks is not None else {}
@@ -1823,7 +1825,7 @@ def _prepare_mosaic(
                     sky_panels.append((path, panel.geometry, bounds))
             level = level_pose(sky_panels, context) if sky_panels else None
 
-        if photo and (
+        if photo and limit_output and (
             minimum_output_bytes("TIFF", crop.width, crop.height, 3, photo=True)
             > spec.max_output_bytes
         ):
