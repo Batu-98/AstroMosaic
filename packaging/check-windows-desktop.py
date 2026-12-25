@@ -216,6 +216,7 @@ def open_project(window: ProjectWindow, path: Path) -> None:
     _, open_action, _, _ = window._file_actions
     with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
         open_action.trigger()
+    wait_for(window, lambda: window.job is None)  # projects open in a background job
     assert window.status.text() == f"Opened {path.name}.", window.status.text()
     idle(window)
 
