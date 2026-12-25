@@ -4122,4 +4122,5 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Deleted, Git:** 21 local and 11 GitHub branches and all extra worktrees. Only `main` is left.
 - **Checked before deleting:** The branches and the source commits of the builds are in `main`. The release zips had the same SHA-256 as the files on GitHub. The `dist/` program folders held no files added after the build.
 - **No copy left:** The packages of 0.2.0b1, 0.3.0b1, 0.4.0b2 to b5 and 0.4.1b1 were never published. They can be built again from their commits.
-- **Next:** Owner: decide on the old test output in `output/` (about 77 GB of 94 GB belongs to finished work).
+- **Deleted, test output (approved by the owner):** `q075`, `r9-acceptance`, `b041b1`, `raw-import`, `q072-bxt-default`, `r6a_cli3`, `r5b-spike`, `r7-check` and `q074` in `output/`, 77 GB. Older entries and Q-072 to Q-075 may still name files in them. `ghost` (Q-078) and the `r0-baseline` folders stay.
+- **Next:** Clean up in the same way after the next beta.
