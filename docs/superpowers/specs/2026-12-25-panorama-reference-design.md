@@ -1,6 +1,6 @@
 # Align frames to a finished panorama
 
-**Status: approved by the owner on 2026-12-25** as stage [R11](../../core_base_update.md#r11--finished-panorama-as-a-reference). The approach still has to pass the spike in [Section 6](#6-stages). The owner asked for this design after the [Starligner review](../../starligner-review.md). Tracked in [Q-079](../../../questions_open_topics.md#q-079---align-frames-to-a-finished-panorama).
+**Status: approved by the owner on 2026-12-25** as stage [R11](../../core_base_update.md#r11--finished-panorama-as-a-reference). The spike of [Section 6.1](#61-spike-result-2026-12-25) supports the approach; a panorama from another program is still untested. The owner asked for this design after the [Starligner review](../../starligner-review.md). Tracked in [Q-079](../../../questions_open_topics.md#q-079---align-frames-to-a-finished-panorama).
 
 ## 1. Intent
 
@@ -117,7 +117,7 @@ The mapping is composed once, from the panorama pixel to the sky to the frame pi
 
 Offsets are measured in panorama pixels, between held-out frame stars and the panorama's own stars. A small catalog residual is not enough, because it does not prove that the frame lands on the panorama.
 
-Starting values, to be set from real data in the spike: *Aligned* at a median of at most 1 px and a P95 of at most 3 px, with check stars spread over the covered area.
+Starting values: *Aligned* at a median of at most 1 px and a P95 of at most 3 px, with check stars spread over the covered area. The spike measured the panorama only, so frames of R11.1 have to confirm them.
 
 ### 5.4 Output
 
@@ -166,6 +166,43 @@ Only brighter H-alpha is added. Stars are often smaller in H-alpha, and a plain 
 
 The spike comes first because it decides whether approach A holds. R11.1, R11.2 and R11.4 would be useful even if it fails.
 
+### 6.1 Spike result (2026-12-25)
+
+**Go for approach A**, with the limits below. The code was throwaway and is not versioned (`output/r11-spike/`).
+
+**Method.** `pano16` (5 panels) and `panaroma1` (23 panels) were anchored and exported in several projections. The solver got only the detected stars, without projection, scale, position or lens. It searched star patterns in patches at many scales, extended the first good patch over the sky with a local map, and fitted eight projections. The true mapping came from the WCS of the export.
+
+**Recovered mapping against the true one**, projection only, in panorama pixels over the supported sky:
+
+| Panorama | Size | Projection found | Median / P95 | Supported sky |
+| --- | --- | --- | --- | --- |
+| `pano16` Mercator, 41″/px | 21507 × 6617 | Mercator | 0.49 / 0.79 | 99.9% |
+| `pano16` Mercator, 80″/px | 10959 × 3374 | Mercator | 0.22 / 0.34 | 99% |
+| The same with ground, as 8-bit JPEG | 10959 × 3374 | Mercator | 0.26 / 0.40 | 91% |
+| `pano16` equirectangular, 80″/px | 10959 × 2672 | Equirectangular | 0.15 / 0.18 | 83% |
+| `pano16` equal-area zenithal, 80″/px | 5213 × 7234 | Equal-area zenithal | 0.19 / 0.56 | 78% |
+| `panaroma1` equal-area zenithal, 34″/px | 16294 × 16766 | Equal-area zenithal | 0.19 / 0.46 | 98% |
+| `panaroma1` stereographic, 68″/px | 11045 × 11600 | Stereographic | 0.07 / 0.24 | 98% |
+| `panaroma1` equirectangular, 68″/px | 19057 × 4822 | Equirectangular | 0.20 / 0.29 | 58% |
+| `pano16` Panini, 80″/px | 17517 × 9663 | not solved | | |
+| `panaroma1` Mercator, 68″/px | 19057 × 14974 | not solved | | |
+
+The second-best projection missed by 14 to 130 px in the median, so the choice was clear each time. A solution took 15 to 61 s without the star detection, which took 12 to 82 s.
+
+**Displacement.** On stars that the fit did not see, the smooth displacement lowered the median from 0.20-0.62 to 0.14-0.32 px and the P95 from 0.7-1.7 to 0.5-1.0 px. Against the true grid it was worse than the projection alone (P95 0.7-3.0 px), because the real panels lie up to 2 px (P95) from their own grid and the displacement follows them. For placing frames, the panorama's own stars count, so the displacement is useful there.
+
+**Stitching errors.** The real star positions of both full-size exports were shifted by a known smooth error of up to 12 px and a 7 px step at a seam. Both were solved. Held-out stars went from 7.0 / 14.1 px to 0.38 / 1.26 px on `pano16`, and from 7.4 / 12.8 px to 0.26 / 0.98 px on `panaroma1`. The mapping missed the shifted grid by 0.76 / 3.11 and 0.51 / 1.81 px, so `pano16` is just over the 3 px limit.
+
+**Wrong input.** Mirrored star fields of both sets and one random field gave no solution.
+
+**What R11.3 has to add**
+
+- A wide Panini image and a Mercator image that reaches the pole were not solved. On Mercator the patterns were found, but the solution did not spread over a scale that changes 16 times. On Panini no pattern was found. Choosing stars by local noise instead of brightness did not help; the cause is not established.
+- One good first patch is not enough: several of them did not spread. The solver must try the next one, and also undo a horizontal stretch for equirectangular images (needed on `panaroma1`).
+- Outside the supported sky the displacement can fail without bound (up to thousands of pixels). It must stop there.
+
+**Not tested:** a panorama from another program, noise or star reduction, a full 360° image, any other set, and placing a frame on the solved panorama. The search was tuned on the same two sets, so these figures are not an independent test. The panels and the solver use the same star catalog.
+
 ## 7. Acceptance and impact
 
 **Acceptance (real data only)**
@@ -196,7 +233,7 @@ The spike comes first because it decides whether approach A holds. R11.1, R11.2 
 
 | Risk | Answer |
 | --- | --- |
-| An edited panorama has too few or distorted stars: noise reduction, star reduction, saturation | Tested in the spike with an edited panorama. If the panorama cannot be placed, say so and stop. |
+| An edited panorama has too few or distorted stars: noise reduction, star reduction, saturation | The spike solved an 8-bit JPEG with ground, not a panorama with noise or star reduction; R11.3 tests that. If the panorama cannot be placed, say so and stop. |
 | H-alpha frames show few stars | Place the frame through its lens group and the catalog, then check on the shared stars. Too few check stars give *Check* or *Not aligned*. |
 | The automatic H-alpha level does not suit an edited panorama, or its gradient turns empty sky red | A level control, a noise threshold and a live preview. Tested on the real set before the defaults are fixed. |
 | Untracked panels stitched by the ground, so the sky itself is broken at the seams | Reported through the local residuals. Following seams is a later decision. |

@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
-- **Finished panorama as a reference, and stacking (2026-12-25)** The owner approved the design for placing frames on a finished panorama and blending H-alpha into it, stage R11; the spike comes first ([Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama)). Stacking is recorded as a direction ([Q-080](questions_open_topics.md#q-080---stacking-support)). No code. [Entry](#2026-12-25---starligner-review-and-panorama-reference-draft-q-079-q-080)
+- **Finished panorama as a reference, and stacking (2026-12-25)** The owner approved the design for placing frames on a finished panorama and blending H-alpha into it, stage R11. The spike R11.0 supports the approach: eight of ten exports were placed from their stars alone ([entry](#2026-12-25---panorama-spike-r110-q-079)). R11.1 is next ([Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama)). Stacking is recorded as a direction ([Q-080](questions_open_topics.md#q-080---stacking-support)). No code. [Entry](#2026-12-25---starligner-review-and-panorama-reference-draft-q-079-q-080)
 - **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
 - **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
@@ -4088,3 +4088,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** The Starligner guide pages were searched for blending; links and stage numbers of the changed texts.
 - **Not checked:** The blend formula and its level matching have not been tried on images. No local set has H-alpha frames.
 - **Next:** Owner: approve or change the draft, and supply an H-alpha set with its color panorama.
+
+### 2026-12-25 - Panorama spike R11.0 (Q-079)
+
+- **Done (branch `panorama-reference`):** The owner approved the design; it is stage [R11](docs/core_base_update.md#r11--finished-panorama-as-a-reference) of the plan. Throwaway code (`output/r11-spike/`, not versioned) placed finished panoramas on the sky from their stars alone. No application code changed.
+- **Measured on real exports of `pano16` and `panaroma1`:** Eight of ten were solved with the right projection, among them an 8-bit JPEG with ground. The recovered mapping lies within 0.07-0.49 px median and 0.18-0.79 px P95 of the true one; the limits are 1 and 3 px. With a known stitching error of up to 12 px added, both full-size sets were solved; the measured displacement left 0.76 / 3.11 px on `pano16`, just over the P95 limit, and 0.51 / 1.81 px on `panaroma1`. Two mirrored and one random star field gave no solution. [Table and limits](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25)
+- **Not solved:** A wide Panini image of `pano16` and a Mercator image of `panaroma1` that reaches the pole.
+- **Not checked:** A panorama from another program, noise or star reduction, a full 360° image, a third set, placing a frame on the panorama, the H-alpha blend. The search was tuned on the two sets it was measured on.
+- **Decision:** Go for approach A. R11.1 does not need the solver, because its panoramas carry a WCS.
+- **Next:** Owner: approve the start of R11.1; supply a panorama from another program and an H-alpha set. Lead: ADR and plan for R11.1.
