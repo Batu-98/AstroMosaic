@@ -4096,4 +4096,5 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not solved:** A wide Panini image of `pano16` and a Mercator image of `panaroma1` that reaches the pole.
 - **Not checked:** A panorama from another program, noise or star reduction, a third set, placing a frame on the panorama, the H-alpha blend. The search was tuned on the two sets it was measured on.
 - **Decision:** Go for approach A. R11.3 still depends on a panorama from another program. R11.1 does not need the solver, because its panoramas carry a WCS.
+- **Merged (2026-12-25):** The owner approved the merge into `main`. Documents only, so no application tests were run.
 - **Next:** Owner: approve the start of R11.1; supply a panorama from another program and an H-alpha set. Lead: ADR and plan for R11.1.
