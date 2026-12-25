@@ -77,6 +77,20 @@ def needs_estimate(panel: ProjectPanel) -> bool:
     return undetected or needs_auto_mask(panel)
 
 
+def may_hide_ground(panel: ProjectPanel) -> bool:
+    """True for a panel that is Sky only because a quick check of a small thumbnail said so.
+
+    That check looks for one dark horizon and misses ground such as lit trees. In Sky + Ground
+    mode the mask estimate decides, or the missed ground would follow the stars and double.
+    """
+    return (
+        panel.role == "sky"
+        and not panel.role_manual
+        and panel.source_mask is None
+        and panel.sky_mask is None
+    )
+
+
 def estimate_panel_masks(
     project: MosaicProject,
     indices: Iterable[int],
