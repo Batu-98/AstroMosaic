@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
-- **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. Branch `preview-window-thumbnails`, not merged. [Entry](#2026-12-25---preview-window-and-panel-pictures)
+- **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---preview-window-and-panel-pictures)
 - **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
 - **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
@@ -4085,4 +4085,5 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Decisions (owner):** Midtones and the display tone stay in the side panel (Q-067, resolved). No Certum certificate for now (Q-065, deferred). The PixInsight TIFFs are linear (Q-054, next action with the lead). No per-panel *Stale* badge (Q-072, resolved). Remaining ghosting is noted in Q-078, slow pan and zoom on OpenGL in Q-079 for later.
 - **Checked (source):** Full suite in five parallel parts (211 s): 1325 passed, 42 skipped. The native OpenGL tests on their own: 70 passed. Ruff clean, mypy clean on `src`.
 - **Not checked:** A package, a computer without working OpenGL (simulated only).
-- **Next:** Owner: approve the merge and the push.
+- **Merged (2026-12-25):** The owner approved the merge into `main` and the push.
+- **Next:** Carry the change in the next Windows beta. Lead: the linear profile assignment of Q-054.
