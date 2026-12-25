@@ -17,12 +17,12 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 ### Q-082 - Acceleration infrastructure for preview, Align and export
 
 - **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-25 / 2026-12-25
+- **Opened / updated:** 2026-12-25 / 2026-12-26
 - **Affected phase:** Possible new stages; the export decision of 2026-11-29 and [ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md).
 - **Impact and evidence:** The owner wants a larger infrastructure update for the preview, Align and export instead of single fixes, with OpenCL and `wgpu` compared. The [report](docs/acceleration-infrastructure-report.md) holds the measurements, three approaches and the comparison. The benefit of GPU compute for Align and export is not proven.
 - **Owner requirement (2026-12-25):** On a PC that does not support the acceleration, the program keeps working on the CPU without interruption.
 - **Current assumption:** The owner chose approach B on 2026-12-25: saved results and separate processes, then the viewer, then Align, then GPU compute only if it passes a measured gate.
-- **Next action / responsibility:** Owner reviews the [implementation plan of stage 1](docs/superpowers/plans/2026-12-26-saved-steps-and-preview-worker.md); its [design](docs/superpowers/specs/2026-12-25-saved-steps-and-preview-worker-design.md) and the [test plan](docs/acceleration-infrastructure-report.md#test-plan) are approved. Then lead: Task 1. Export on the GPU and the tolerance between PCs are decided at stage 4.
+- **Next action / responsibility:** Tasks 1 to 6 of the [implementation plan of stage 1](docs/superpowers/plans/2026-12-26-saved-steps-and-preview-worker.md) are on the branch `acceleration-stage-1` ([entry](progression.md#2026-12-26---saved-steps-and-kept-picture-tasks-2-to-6-q-081-q-082)). Lead: finish the CPU scenario. Owner: decide whether the ground tone fit, 17.8 s of each rebuild on `panaroma1`, is made independent of the view, which can change ground brightness slightly; without it the 20 s target is not met. Then Tasks 7 to 10. Export on the GPU and the tolerance between PCs are decided at stage 4.
 - **Closure condition:** The stages are in the main plan, or the owner drops the update.
 
 ### Q-081 - Zooming and panning the preview is slow

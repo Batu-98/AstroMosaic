@@ -4,8 +4,8 @@ Use this file for concise development history and handoff state. Detailed techni
 
 ## Current State
 
-- **Last updated:** 2026-12-25
-- **Acceleration infrastructure (2026-12-25)** A report compares three approaches for a faster preview, Align and export, and OpenCL with `wgpu`. The owner chose approach B and approved the test plan and the design of stage 1; its implementation plan is up for review ([Q-082](questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)). [Entry](#2026-12-25---acceleration-infrastructure-report-q-081-q-082)
+- **Last updated:** 2026-12-26
+- **Acceleration stage 1 (2026-12-26)** Tasks 1 to 6 of the plan are on the local branch `acceleration-stage-1`; paused by the owner before the CPU check was finished. The preview keeps its picture and reuses masks, gap fits and edge settings. Turning the sky on `panaroma1` takes 34 s instead of the required 20 s. [Entry](#2026-12-26---saved-steps-and-kept-picture-tasks-2-to-6-q-081-q-082)
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
 - **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b4, b5 and b6. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. In beta 0.5.0b6. [Entry](#2026-12-25---preview-window-and-panel-pictures)
@@ -4183,3 +4183,14 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Found:** After a lost GPU scene the old window did not rebuild the preview: the signal's reason did not fit the slot (`TypeError`), so the step ran into its limit of 300 s.
 - **Not checked:** The CPU and `panaroma1` runs shared the PC with tests, so their times are too long; the counts are exact. An earlier quiet run took 43-46 s for turning the sky. The frame time while panning during a rebuild could not be measured, because the view was blank. The mask step of the two `s4_sg` runs is not valid; the tool was corrected afterwards.
 - **Next:** The same scenario with the new code.
+
+### 2026-12-26 - Saved steps and kept picture, Tasks 2 to 6 (Q-081, Q-082)
+
+- **Added:** Masks, gap fits, edge settings and tonal solutions are saved on disk and reused. The first mask pass works on several panels at once. The window keeps the last picture during a rebuild, with the titles *Updating*, *Updating, previous settings shown* and *Outdated*.
+- **Fixed on the way:** A lost GPU scene now rebuilds the preview. The CPU preview of a RAW *Composition* no longer fails at the size limit of the photo TIFF; on `panaroma1` it always did.
+- **Measured on `panaroma1` (OpenGL):** 15 of 15 checks passed, never blank, no mask or gap fit computed again after turning the sky, a projection change or opening again; one changed mask computes one panel. Pan P95 during a rebuild 12.9 ms. First mask pass 7.9 s (limit 10 s). Peak memory 3.2 GB (3.5 GB before). That run came before the fix of the CPU preview, and its lost-GPU check counted a failed preview as finished, so that check is not proven on `panaroma1`.
+- **Target missed:** A complete preview after turning the sky takes 34 s with panning meanwhile; the job alone takes 25.5 s. The limit is 20 s. `fit_ground_tone` takes 17.8 s of it, because it renders every ground panel in the current view.
+- **Checked:** `s4_sg` with OpenGL 15 of 15. Exports with an empty store, a filled store and without a store equal the old code in every pixel and in the alpha file. All 19 real masks are unchanged. A real drag on the second monitor. Targeted desktop tests and 64 native OpenGL tests passed.
+- **Not checked:** `s4_sg` with `--cpu`: stopped after 12 minutes without a result when the owner paused. The lost GPU scene on `panaroma1` with the corrected check. The full test suite, which runs at the end of the stage.
+- **Known limit:** Without OpenGL the first *Composition* picture of `panaroma1` takes about 257 s; screen tiles on the CPU belong to stage 2.
+- **Next:** Run the CPU scenario on a quiet PC. Owner: decide whether the ground tone fit is made independent of the view before Tasks 7 to 10. Nothing is pushed or merged.
