@@ -5,10 +5,11 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
-- **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b3, b4 and b5. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
-- **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---preview-window-and-panel-pictures)
+- **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
+- **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b4, b5 and b6. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
+- **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. In beta 0.5.0b6. [Entry](#2026-12-25---preview-window-and-panel-pictures)
 - **Finished panorama as a reference, and stacking (2026-12-25)** The owner approved the design for placing frames on a finished panorama and blending H-alpha into it, stage R11. The spike R11.0 supports the approach: eight of ten exports were placed from their stars alone ([entry](#2026-12-25---panorama-spike-r110-q-079)). R11.1 is next ([Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama)). Stacking is recorded as a direction ([Q-080](questions_open_topics.md#q-080---stacking-support)). No code. [Entry](#2026-12-25---starligner-review-and-panorama-reference-draft-q-079-q-080)
-- **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
+- **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. In beta 0.5.0b6. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
 - **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
 - **Latest beta: 0.5.0b5 (2026-12-25)** adds the *Sky + Ground* fixes for large sets (Q-078) and masks for panels whose ground the desktop missed. 0.5.0b4 was built but not published. [Entry](#2026-12-25---beta-050b5-published)
@@ -4124,3 +4125,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **No copy left:** The packages of 0.2.0b1, 0.3.0b1, 0.4.0b2 to b5 and 0.4.1b1 were never published. They can be built again from their commits.
 - **Deleted, test output (approved by the owner):** `q075`, `r9-acceptance`, `b041b1`, `raw-import`, `q072-bxt-default`, `r6a_cli3`, `r5b-spike`, `r7-check` and `q074` in `output/`, 77 GB. Older entries and Q-072 to Q-075 may still name files in them. `ghost` (Q-078) and the `r0-baseline` folders stay.
 - **Next:** Clean up in the same way after the next beta.
+
+### 2026-12-25 - Beta 0.5.0b6 published
+
+- **Done (owner approved):** Pushed `main` and the annotated tag `v0.5.0b6` on `92361dfa7adfb63819b2fa2e5a472836d756d263`, and published the [pre-release](https://github.com/Batu-98/AstroMosaic/releases/tag/v0.5.0b6) with the desktop, CLI and source ZIPs and `SHA256SUMS.txt`. 0.4.0 stays Latest. The owner's desktop shortcut points to the new version. [Release notes](docs/releases/0.5.0b6.md)
+- **Build:** `dist/AstroMosaic-0.5.0b6-windows-x64/AstroMosaic.exe` (SHA-256 `DF427965DB2BEBBF0B9E332B9108AE241C82EC0BD82F8A76E5E3D624E7610C14`) and `dist/astromosaic-cli-0.5.0b6-windows-x64/astromosaic-cli.exe` (`D7C45376AC26272C5E87FDA81CEE82E2FA0E55D82BAC220F7CBDB489C8AB9E4B`), from a clean worktree, each with `BUILD-INFO.json`.
+- **Fixed on the way:** `packaging/check-windows-desktop.py` expected a project to open at once; it now waits for the background job. The first build (`1b2e6ff`) was discarded, so tag, packages and check come from one commit.
+- **Checked (source):** Full suite on the tagged commit in five parallel parts: 1348 passed, 19 skipped. Ruff clean, mypy clean on `src`.
+- **Checked (package):** CLI check; desktop check on CPU and OpenGL (RTX 4070); versions in the CLI and the window title. The real EXE kept its window through the first preview of `pano16` from RAW, where 0.5.0b5 replaced it, and showed the panel pictures and the counter for 23 panels. Align with 36 mm instead of 24 mm found 24.7 mm, equal to the source result. Archive contents match the packages.
+- **Not checked:** In the package: Renew Automatic Masks, unlinked panels, the catalog folder setting. A clean machine; an independent review.
+- **Next:** Owner: try 0.5.0b6. Lead: the linear profile assignment of Q-054; later the slow preview (Q-081) and the remaining ghosting (Q-078).
