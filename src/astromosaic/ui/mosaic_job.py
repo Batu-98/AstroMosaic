@@ -538,6 +538,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
             tonal=preview.tonal,
             outlines=preview.outlines,
             layers=preview.layers,
+            steps=preview.steps,
         )
 
 

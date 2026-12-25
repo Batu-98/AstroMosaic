@@ -26,6 +26,7 @@ from astromosaic.core.job import MosaicCancelled as MosaicCancelled
 from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask
 from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.core.resources import cpu_workers, default_working_bytes
+from astromosaic.core.step_counts import StepCounts, record_step
 from astromosaic.geometry import (
     PanelGeometry,
     SkyProjection,
@@ -280,6 +281,7 @@ class PreviewFrame:
     gpu_scene: GpuScene | None = None
     tonal: TonalReport | None = None
     layers: LayerReport | None = None
+    steps: StepCounts = StepCounts()  # panel steps computed and reused for this preview
 
 
 class _RasterPanel(Protocol):
@@ -642,9 +644,11 @@ def _fit_gap_models(
         mask = sky_masks[index]
         assert isinstance(mask, SourceMask)
         try:
-            return fit_gap_model(raws[index], mask, gap_band_px, share, context)
+            model = fit_gap_model(raws[index], mask, gap_band_px, share, context)
         except ValueError as error:
             raise ValueError(f"Input panel {index + 1}: {error}") from error
+        record_step("gap-model", "computed")
+        return model
 
     def shared(index: int) -> GapModel | None | ValueError:
         try:

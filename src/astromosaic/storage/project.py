@@ -6,7 +6,7 @@ from base64 import b64decode, b64encode
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from functools import partial
+from functools import partial, wraps
 from hashlib import sha256
 from importlib.metadata import version
 from math import isfinite
@@ -67,6 +67,7 @@ from astromosaic.core.masks import (
     bounded_grid,
 )
 from astromosaic.core.raw import RawWhiteBalance
+from astromosaic.core.step_counts import step_counts
 from astromosaic.geometry import read_panel_geometry
 from astromosaic.geometry.camera import PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
@@ -983,6 +984,19 @@ def render_project_photo(
     )
 
 
+def _with_steps[**P](preview: Callable[P, PreviewFrame]) -> Callable[P, PreviewFrame]:
+    """Add the panel steps that ``preview`` computed and reused to its frame."""
+
+    @wraps(preview)
+    def counted(*args: P.args, **kwargs: P.kwargs) -> PreviewFrame:
+        before = step_counts()
+        frame = preview(*args, **kwargs)
+        return replace(frame, steps=step_counts().since(before))
+
+    return counted
+
+
+@_with_steps
 def preview_project(
     project: MosaicProject,
     context: JobContext,
@@ -1283,6 +1297,7 @@ def _project_layer(
         yield plan
 
 
+@_with_steps
 def preview_project_layer(
     project: MosaicProject,
     layer: Layer,

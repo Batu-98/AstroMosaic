@@ -26,6 +26,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from astromosaic.core.job import JobContext
+from astromosaic.core.step_counts import record_step
 from astromosaic.geometry.camera_sky import CameraGeometry, SkyGeometry, geometry_key
 from astromosaic.io.decode_cache import CacheLevel
 from astromosaic.photometry import SkyWeight, TonalTerms
@@ -477,6 +478,7 @@ def fit_tonal(
         stars = measure_star_pairs(panels, samples, context)
         solution = solve_tonal(problem, samples, stars)
         context.check_cancelled()
+        record_step("tonal", "computed")
         with _cache_lock:
             _cached = (key, solution, skies)
         if store is not None:

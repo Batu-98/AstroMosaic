@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from astromosaic.core import Region
+from astromosaic.core.step_counts import StepCounts
 from astromosaic.display import DisplayFrame
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.pipeline.composition import LayerView
@@ -43,6 +44,7 @@ class PreviewResult:
     tonal: TonalReport | None = None
     outlines: tuple[DetectorOutline, ...] = ()
     layers: LayerReport | None = None
+    steps: StepCounts = StepCounts()
 
 
 @dataclass(frozen=True, slots=True, eq=False)

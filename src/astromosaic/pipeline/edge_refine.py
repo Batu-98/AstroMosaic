@@ -40,6 +40,7 @@ from astromosaic.core.masks import (
     bounded_grid,
     grid_cells,
 )
+from astromosaic.core.step_counts import record_step
 from astromosaic.io import PanelSource
 
 EDGE_BAND_CELLS = 2  # cells on each side of the boundary that the refinement may reassign
@@ -308,6 +309,7 @@ def _strip_statistics(source: PanelSource, context: JobContext) -> tuple[float, 
         luma = tile.pixels.mean(axis=-1) if tile.pixels.ndim == 3 else tile.pixels
         samples.append(luma[tile.valid & np.isfinite(luma)].ravel()[::7])
     values = np.concatenate(samples) if samples else np.zeros(0)
+    record_step("edge-strips", "computed")
     variance = float(np.var(values)) if values.size > 1 else 1.0
     return variance, float(np.median(values)) if values.size else 0.0
 
@@ -384,6 +386,7 @@ def cell_corrected_mask(
     corrected = (
         SourceMask(mask.source_size, result.tobytes()) if returned.any() or taken.any() else mask
     )
+    record_step("cell-mask", "computed")
     if scope is not None:
         scope.corrected[key] = (mask, corrected)
     return corrected
