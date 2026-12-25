@@ -13,7 +13,6 @@ same labels.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -714,6 +713,19 @@ def _sorted_quantile(
     return np.asarray(lower + (upper - lower) * (position - low), dtype=np.float64)
 
 
+def _row_median(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The median along axis 1 without the NaN values, NaN where a row has no other.
+
+    Equal to ``np.nanmedian``, which warns once per empty row from Python code: millions of
+    warnings per panel, and no other thread can work meanwhile.
+    """
+    ordered = np.sort(values, axis=1)  # NaN last
+    counts = np.count_nonzero(~np.isnan(ordered), axis=1, keepdims=True)
+    low = np.take_along_axis(ordered, np.maximum(counts - 1, 0) // 2, axis=1)
+    high = np.take_along_axis(ordered, counts // 2, axis=1)
+    return np.asarray((low + high)[:, 0] / 2.0, dtype=np.float64)
+
+
 def _sky_like(
     features: NDArray[np.float64],
     candidates: NDArray[np.bool_],
@@ -741,11 +753,10 @@ def _sky_like(
     usable = np.isfinite(sky).all(axis=-1).sum(axis=1) >= _MIN_REFERENCES
     if not alone:
         usable &= compared
-    with np.errstate(all="ignore"), warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN rows are not usable anyway
-        center = np.nanmedian(sky, axis=1)
-        spread = 1.4826 * np.nanmedian(np.abs(sky - center[:, None]), axis=1)
-        ground_center = np.nanmedian(ground, axis=1)
+    with np.errstate(all="ignore"):  # rows without a reference stay NaN and are not usable
+        center = _row_median(sky)
+        spread = 1.4826 * _row_median(np.abs(sky - center[:, None]))
+        ground_center = _row_median(ground)
         ground_center[~compared] = np.nan
         floor = np.fmax(
             _SPREAD_FLOOR * np.abs(center), _CONTRAST_FLOOR * np.abs(center - ground_center)
@@ -791,8 +802,8 @@ def _ground_like(
     if not len(cells):
         return result
     # The high percentile and the color medians; the low one says little about a dark cell.
-    sky_level = np.nanmedian(sky[..., 1:], axis=1)
-    ground_level = np.nanmedian(ground[..., 1:], axis=1)
+    sky_level = _row_median(sky[..., 1:])
+    ground_level = _row_median(ground[..., 1:])
     contrast = sky_level - ground_level
     decided = (contrast > _LEVEL_CONTRAST * np.abs(sky_level)).all(axis=1)
     offset = features[cells[:, 0], cells[:, 1], 1:] - ground_level
