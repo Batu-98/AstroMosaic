@@ -11,7 +11,7 @@ import pytest
 import tifffile
 from scipy.ndimage import gaussian_filter
 
-from astromosaic.core.masks import SourceMask
+from astromosaic.core.masks import ForegroundSuggestion, SourceMask
 from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
 
 _WIDTH, _HEIGHT = 384, 250
@@ -1011,5 +1011,55 @@ def test_align_finishing_while_closing_starts_no_preview(  # type: ignore[no-unt
         assert window.pages.currentIndex() == 0
     finally:
         window._close_after_job = False
+        window._saved = window.project
+        window.close()
+
+
+@pytest.mark.parametrize("path", ["add", "mode switch"])
+def test_ground_that_the_quick_check_misses_still_gets_a_mask(
+    app: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    from dataclasses import replace
+
+    from astromosaic.ui import mosaic_job
+
+    files = [
+        _write_scene(tmp_path / "found.tiff", ground=True),
+        _write_scene(tmp_path / "missed.tiff", ground=True, seed=22),
+        _write_scene(tmp_path / "sky.tiff", ground=False, seed=23),
+    ]
+    found: tuple[ForegroundSuggestion, ...] = ("mixed", "sky-only", "sky-only")
+    answers = iter(found)
+    monkeypatch.setattr(mosaic_job, "suggest_foreground", lambda thumb: next(answers))
+    window = _window(app, tmp_path)
+    monkeypatch.setattr(window, "_advance_workflow", lambda: None)
+    try:
+        if path == "add":
+            window._add_paths(tuple(files))
+        else:
+            panels = tuple(
+                replace(ProjectPanel(FileReference.capture(file)), foreground_suggestion=answer)
+                for file, answer in zip(files, answers, strict=True)
+            )
+            window._set_project(MosaicProject(panels), None)
+            window.mode_box.setCurrentIndex(window.mode_box.findText("Sky + Ground"))
+        _until(
+            window,
+            lambda: (
+                window.job is None and any(p.source_mask is not None for p in window.project.panels)
+            ),
+        )
+        assert window.project.workflow == "sky-ground"
+        assert [panel.role for panel in window.project.panels] == [
+            "sky-ground",
+            "sky-ground",
+            "sky",
+        ]
+        assert [panel.source_mask is not None for panel in window.project.panels] == [
+            True,
+            True,
+            False,
+        ]
+    finally:
         window._saved = window.project
         window.close()

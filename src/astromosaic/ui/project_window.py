@@ -92,7 +92,7 @@ from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.project_enhancement import PanelEnhancementState
 from astromosaic.pipeline.rulers import Guide
-from astromosaic.pipeline.sky_ground import detect_workflow, needs_estimate
+from astromosaic.pipeline.sky_ground import detect_workflow, may_hide_ground, needs_estimate
 from astromosaic.pipeline.workflow import (
     SolveState,
     WorkflowFacts,
@@ -2605,7 +2605,7 @@ class ProjectWindow(QMainWindow):
         selected = tuple(
             index
             for index in (range(len(panels)) if indices is None else indices)
-            if needs_estimate(panels[index])
+            if needs_estimate(panels[index]) or may_hide_ground(panels[index])
         )
         if not selected:
             return
