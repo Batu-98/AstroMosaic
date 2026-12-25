@@ -312,6 +312,13 @@ class DecodeCache:
             raise
 
 
+def user_cache_folder(name: str) -> Path:
+    """The folder ``name`` of the user's AstroMosaic cache; it may not exist yet."""
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"]) / "AstroMosaic" / "cache" / name
+    return Path.home() / ".cache" / "astromosaic" / name
+
+
 def default_decode_cache() -> DecodeCache | None:
     """Return the per-user decode cache, or ``None`` when it is turned off.
 
@@ -321,12 +328,7 @@ def default_decode_cache() -> DecodeCache | None:
     setting = os.environ.get(CACHE_ENV, "").strip()
     if setting.lower() in {"off", "0", "false", "no"}:
         return None
-    if setting:
-        root = Path(setting)
-    elif os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        root = Path(os.environ["LOCALAPPDATA"]) / "AstroMosaic" / "cache" / "decode"
-    else:
-        root = Path.home() / ".cache" / "astromosaic" / "decode"
+    root = Path(setting) if setting else user_cache_folder("decode")
     limit = DEFAULT_LIMIT_BYTES
     if os.environ.get(LIMIT_ENV):
         try:
