@@ -42,6 +42,7 @@ class PanelFeatures:
     stars: StarList | None = None
     lens: LensIntrinsics | None = None
     seconds: float = 0.0
+    focal_mm: float | None = None  # as given in the project or the file
 
     @property
     def sky_fraction(self) -> float:
@@ -84,6 +85,31 @@ def _same_group(first: LensIntrinsics, second: LensIntrinsics) -> bool:
         second.height,
         second.projection,
     ) and abs(first.focal_px / second.focal_px - 1) < _FOCAL_GROUP_TOLERANCE
+
+
+def lens_groups(
+    features: Sequence[PanelFeatures], names: Mapping[int, str] | None = None
+) -> list[list[PanelFeatures]]:
+    """Detected panels by lens group: named groups, else image size and focal length."""
+    names = names or {}
+    groups: list[list[PanelFeatures]] = []
+    for item in features:
+        if item.stars is None or item.lens is None:
+            continue
+        for group in groups:
+            first = cast(LensIntrinsics, group[0].lens)
+            same_name = names.get(group[0].index) == names.get(item.index)
+            named = item.index in names and (first.width, first.height, first.projection) == (
+                item.lens.width,
+                item.lens.height,
+                item.lens.projection,
+            )
+            if same_name and (named or _same_group(first, item.lens)):
+                group.append(item)
+                break
+        else:
+            groups.append([item])
+    return groups
 
 
 def predicted_overlap(lens: LensIntrinsics, left_to_right: FloatArray) -> float:
@@ -320,7 +346,9 @@ def _panel_features(
             stars = detect_stars(source, max_working_bytes, quiet)
     except ValueError as error:
         return PanelFeatures(index, str(error))
-    return PanelFeatures(index, "detected", stars, lens, perf_counter() - begin)
+    return PanelFeatures(
+        index, "detected", stars, lens, perf_counter() - begin, optics.focal_length_mm
+    )
 
 
 def build_panel_graph(
@@ -391,6 +419,45 @@ def build_panel_graph(
         perf_counter() - detected,
         skipped,
         lenses,
+    )
+
+
+def relink_group(
+    graph: PanelGraph,
+    lenses: Mapping[int, LensIntrinsics],
+    context: JobContext,
+    *,
+    all_pairs: bool = False,
+    control_pairs: Sequence[ControlPair] = (),
+    lens_groups: Mapping[int, str] | None = None,
+) -> PanelGraph:
+    """Link the panels in ``lenses`` again, starting from these lenses.
+
+    ``lenses`` holds every panel of one lens group, so the links of other groups stay.
+    """
+    started = perf_counter()
+    panels = tuple(
+        replace(item, lens=lenses[item.index]) if item.index in lenses else item
+        for item in graph.panels
+    )
+    links, skipped, fitted = link_panels(
+        [item for item in panels if item.index in lenses],
+        context,
+        all_pairs=all_pairs,
+        on_stage=context.on_stage,
+        control_pairs=control_pairs,
+        lens_groups=lens_groups,
+    )
+    kept = [link for link in graph.links if link.left not in lenses and link.right not in lenses]
+    merged = (*kept, *links)
+    return replace(
+        graph,
+        panels=panels,
+        links=merged,
+        components=graph_components(merged),
+        match_seconds=graph.match_seconds + perf_counter() - started,
+        skipped_pairs=graph.skipped_pairs + skipped,
+        lenses={**graph.lenses, **fitted},
     )
 
 

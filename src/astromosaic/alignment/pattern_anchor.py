@@ -60,7 +60,7 @@ class PatternResult:
 
 
 @dataclass(frozen=True, slots=True)
-class _Panel:
+class PanelStars:
     vectors: FloatArray  # frame vectors of the usable stars, brightest first
     x: FloatArray
     y: FloatArray
@@ -69,7 +69,7 @@ class _Panel:
     focal_px: float
 
 
-def _panel(camera: PanelCamera, stars: StarList) -> _Panel:
+def panel_stars(camera: PanelCamera, stars: StarList) -> PanelStars:
     lens = camera.intrinsics
     order = np.argsort(-stars.flux, kind="stable")
     x, y = stars.x[order], stars.y[order]
@@ -85,11 +85,11 @@ def _panel(camera: PanelCamera, stars: StarList) -> _Panel:
         rows = np.clip((y // COVERAGE_CELL).astype(int), 0, coverage.shape[0] - 1)
         cols = np.clip((x // COVERAGE_CELL).astype(int), 0, coverage.shape[1] - 1)
         zone &= distance[rows, cols] >= np.radians(HORIZON_DEG) * lens.focal_px
-    return _Panel(vectors, x, y, radius, zone, lens.focal_px)
+    return PanelStars(vectors, x, y, radius, zone, lens.focal_px)
 
 
-def _score(
-    panel: _Panel,
+def score_pose(
+    panel: PanelStars,
     rotation: FloatArray,
     catalog: StarCatalog,
     epoch: float | None,
@@ -139,25 +139,27 @@ def _score(
 
 
 def _refine(
-    panel: _Panel,
+    panel: PanelStars,
     rotation: FloatArray,
     catalog: StarCatalog,
     epoch: float | None,
     given: int,
 ) -> tuple[FloatArray, int, float, IndexArray, IndexArray]:
-    matches, odds, stars, partners = _score(panel, rotation, catalog, epoch, given=given)
+    matches, odds, stars, partners = score_pose(panel, rotation, catalog, epoch, given=given)
     for scale in (1.0, 0.5):
         if len(stars) < 3:
             break
         rotation = fit_rotation(panel.vectors[stars], catalog.vectors(partners, epoch)).matrix
-        matches, odds, stars, partners = _score(panel, rotation, catalog, epoch, scale, given=given)
+        matches, odds, stars, partners = score_pose(
+            panel, rotation, catalog, epoch, scale, given=given
+        )
     return rotation, matches, odds, stars, partners
 
 
 def _candidate(
     index: int,
     camera: PanelCamera,
-    panel: _Panel,
+    panel: PanelStars,
     rotation: FloatArray,
     catalog: StarCatalog,
     epoch: float | None,
@@ -197,7 +199,7 @@ def pattern_anchor(
     """
     started = perf_counter()
     context.check_cancelled()
-    panel = _panel(camera, stars)
+    panel = panel_stars(camera, stars)
     if np.count_nonzero(panel.zone) < MIN_MATCHES:
         return PatternResult(None, reason="Too few stars in the usable sky area.")
     if rotation is not None:
@@ -256,7 +258,7 @@ def pattern_anchor(
                     continue  # a rotation already scored
                 seen.append(fit.matrix)
                 tried += 1
-                matches, odds, _, _ = _score(panel, fit.matrix, catalog, epoch, given=4)
+                matches, odds, _, _ = score_pose(panel, fit.matrix, catalog, epoch, given=4)
                 best = max(best, (matches, odds), key=lambda item: item[1])
                 if matches >= MIN_MATCHES and odds >= ACCEPT_LOG_ODDS:
                     refined, matches, odds, stars_hit, partners = _refine(

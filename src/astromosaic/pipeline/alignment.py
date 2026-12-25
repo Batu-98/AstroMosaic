@@ -6,7 +6,7 @@ The CLI ``align`` command and the desktop Align action share this flow
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -25,7 +25,9 @@ from astromosaic.pipeline.project_enhancement import resolve_enhancements
 from astromosaic.storage.project import MosaicProject
 
 if TYPE_CHECKING:
+    from astromosaic.alignment.focal_search import GroupFocal
     from astromosaic.astrometry.star_catalog import StarCatalog
+    from astromosaic.geometry import PanelGeometry
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,7 @@ class AlignResult:
     graph: PanelGraph
     solution: AlignmentSolution | None  # None when only the panel graph was built
     report: dict[str, object]
+    focal_searches: tuple[GroupFocal, ...] = ()
 
     def summary(self) -> str:
         if self.solution is None:
@@ -61,6 +64,13 @@ class AlignResult:
             text += f"; {anchored} anchored on the sky"
         elif placed:
             text += "; not anchored on the sky (relative frame, no sky WCS)"
+        for item in self.focal_searches:
+            if item.changed and item.found_mm is not None:
+                text += (
+                    f". The focal length {item.given_mm:g} mm does not fit the stars; "
+                    f"{item.found_mm:.1f} mm was used for panel(s) "
+                    + ", ".join(str(index + 1) for index in item.panels)
+                )
         return text + "."
 
 
@@ -81,6 +91,95 @@ def _open_star_catalog(options: AlignOptions) -> tuple[StarCatalog | None, dict[
     return catalog, {"status": "found", "path": str(directory), "version": catalog.version}
 
 
+def _check_focal_lengths(
+    project: MosaicProject,
+    graph: PanelGraph,
+    options: AlignOptions,
+    catalog: StarCatalog,
+    context: JobContext,
+) -> tuple[PanelGraph, list[GroupFocal]]:
+    """Find the focal length of lens groups that were given a wrong one (Q-071)."""
+    from astromosaic.alignment.focal_search import correct_focal_lengths
+
+    return correct_focal_lengths(
+        graph,
+        catalog,
+        context,
+        all_pairs=options.all_pairs,
+        control_pairs=project.control_pairs,
+        names=_lens_group_names(project),
+    )
+
+
+def _independent_sidecars(
+    project: MosaicProject, indices: Iterable[int], budget: int, context: JobContext
+) -> dict[int, PanelGeometry]:
+    """Saved plate solves of the panels, without those derived from an earlier alignment."""
+    from astromosaic.astrometry.solve import load_solution
+    from astromosaic.storage.project import open_project_sky_panel
+
+    sidecars = {}
+    for index in indices:
+        panel = project.panels[index]
+        if panel.wcs_sidecar is None:
+            continue
+        try:
+            with open_project_sky_panel(panel, budget, context) as source:
+                geometry, detail = load_solution(panel.wcs_sidecar.path, source)
+        except (OSError, ValueError):
+            continue  # a stale or unreadable sidecar is not an anchor
+        if detail.startswith("camera-model"):
+            continue  # derived from an earlier alignment, so not an independent anchor
+        sidecars[index] = geometry
+    return sidecars
+
+
+def _place_unplaced(
+    project: MosaicProject,
+    graph: PanelGraph,
+    solution: AlignmentSolution,
+    options: AlignOptions,
+    catalog: StarCatalog | None,
+    searches: Sequence[GroupFocal],
+    budget: int,
+    context: JobContext,
+) -> tuple[AlignmentSolution, dict[str, object]]:
+    """Place panels without links by their own plate solve or star pattern (Q-071)."""
+    from astromosaic.alignment.place_panels import place_unplaced_panels, placement_report
+
+    # The panels of an unanchored frame may have to solve one by one as well.
+    loose = [
+        item.index
+        for item in graph.panels
+        if item.stars is not None
+        and solution.panels[item.index].status in ("unplaced", "unanchored")
+    ]
+    lenses = {
+        index: item.result.lens
+        for item in searches
+        if item.result.lens is not None
+        for index in item.panels
+    }
+    solution, run = place_unplaced_panels(
+        solution,
+        graph,
+        sidecars=_independent_sidecars(project, loose, budget, context),
+        catalog=catalog if options.pattern_anchors else None,
+        lenses=lenses,
+        names=_lens_group_names(project),
+        context=context,
+    )
+    return solution, placement_report(run)
+
+
+def _lens_group_names(project: MosaicProject) -> dict[int, str]:
+    return {
+        index: panel.lens_group
+        for index, panel in enumerate(project.panels)
+        if panel.lens_group is not None
+    }
+
+
 def _anchor_alignment(
     project: MosaicProject,
     solution: AlignmentSolution,
@@ -99,21 +198,10 @@ def _anchor_alignment(
         anchor_solution,
         collect_anchors,
     )
-    from astromosaic.astrometry.solve import load_solution
     from astromosaic.storage.project import open_project_sky_panel
 
-    sidecars = {}
-    for index, panel in enumerate(project.panels):
-        if panel.wcs_sidecar is None or solution.camera(index) is None:
-            continue
-        try:
-            with open_project_sky_panel(panel, budget, context) as source:
-                geometry, detail = load_solution(panel.wcs_sidecar.path, source)
-        except (OSError, ValueError):
-            continue  # a stale or unreadable sidecar is not an anchor
-        if detail.startswith("camera-model"):
-            continue  # derived from an earlier alignment, so not an independent anchor
-        sidecars[index] = geometry
+    placed = [i for i in range(len(project.panels)) if solution.camera(i) is not None]
+    sidecars = _independent_sidecars(project, placed, budget, context)
     astap = None
     if options.astap is not None and options.astap_catalog is not None:
         astap = AstapCrops(
@@ -208,10 +296,18 @@ def align_project(
         enhanced=enhanced,
     )
     context.check_cancelled()
-    report = graph_report(graph)
     if links_only:
-        return AlignResult(graph, None, report)
+        return AlignResult(graph, None, graph_report(graph))
+    catalog: StarCatalog | None = None
+    catalog_status: dict[str, object] = {"status": "off"}
+    searches: list[GroupFocal] = []
+    if options.anchors:
+        catalog, catalog_status = _open_star_catalog(options)
+        if catalog is not None and options.pattern_anchors:
+            graph, searches = _check_focal_lengths(project, graph, options, catalog, context)
+    report = graph_report(graph)
     from astromosaic.alignment.bundle import adjust_components, adjustment_report
+    from astromosaic.alignment.focal_search import focal_report
     from astromosaic.alignment.solution import solution_from_adjustment
 
     if context.on_stage is not None:
@@ -225,13 +321,17 @@ def align_project(
         len(project.panels), adjusted, project.alignment_sources_key(), version("astromosaic")
     )
     if options.anchors:
-        catalog, report["star_catalog"] = _open_star_catalog(options)
+        report["star_catalog"] = catalog_status
+        report["focal_search"] = focal_report(searches)
         solution, report["anchoring"] = _anchor_alignment(
             project, solution, stars, options, catalog, budget, context, enhanced=enhanced
+        )
+        solution, report["unlinked_panels"] = _place_unplaced(
+            project, graph, solution, options, catalog, searches, budget, context
         )
         if options.catalog_match:
             solution, report["catalog"] = _catalog_alignment(
                 solution, graph.links, stars, options, catalog, context
             )
     context.check_cancelled()
-    return AlignResult(graph, solution, report)
+    return AlignResult(graph, solution, report, tuple(searches))
