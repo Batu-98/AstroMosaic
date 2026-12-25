@@ -1,6 +1,7 @@
 """Ground alignment entry point on synthetic panels of one viewpoint with known rotations."""
 
 import copy
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from numpy.typing import NDArray
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.spatial.transform import Rotation
 
+from astromosaic.alignment.anchors import AnchorCheck
 from astromosaic.alignment.ground_links import candidate_pairs, match_ground_pair
 from astromosaic.alignment.ground_solution import GroundPlacement, GroundSolution
 from astromosaic.alignment.links import PairLink
@@ -21,7 +23,13 @@ from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.pipeline import ground_align
 from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
 from astromosaic.pipeline.ground_stitch_features import GroundFeatures, detect_ground_features
-from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
+from astromosaic.storage.project import (
+    FileReference,
+    MosaicProject,
+    ProjectPanel,
+    load_project,
+    save_project,
+)
 
 pytest.importorskip("cv2")
 
@@ -419,3 +427,69 @@ def test_cancellation_inside_the_pair_loop_propagates(
     assert calls == [1]
     assert project.ground_solution is prior and project == before
     assert _files(tmp_path) == files
+
+
+def _with_ground(project: MosaicProject) -> MosaicProject:
+    return replace(project, ground_solution=align_ground(project, BUDGET, JobContext()).solution)
+
+
+def _with_frame(project: MosaicProject, **changes: object) -> MosaicProject:
+    solution = project.alignment
+    assert solution is not None
+    frame = replace(solution.frames[0], **changes)  # type: ignore[arg-type]
+    return replace(project, alignment=replace(solution, frames=(frame,)))
+
+
+def test_another_sky_alignment_makes_the_ground_solution_stale(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    project = _with_ground(project)
+    alignment = project.alignment
+    assert alignment is not None and project.current_ground_solution() is not None
+
+    lens = replace(LENS, focal_px=LENS.focal_px * 1.001)
+    assert _with_frame(project, lens=lens).current_ground_solution() is None
+    linked = tuple(
+        panel if panel.frame is None else replace(panel, status="linked")
+        for panel in alignment.panels
+    )
+    frame = replace(
+        alignment.frames[0],
+        status="anchored",
+        sky_rotation=(0.1, 0.0, 0.0),
+        anchors=(AnchorCheck(0, "astap-crop", True, 0.5),),
+    )
+    anchored = replace(alignment, frames=(frame,), panels=linked)
+    assert replace(project, alignment=anchored).current_ground_solution() is None
+    turned = replace(alignment.panels[2], rotation_vector=(0.0, 0.2, 0.0))
+    panels = (*alignment.panels[:2], turned, alignment.panels[3])
+    moved = replace(project, alignment=replace(alignment, panels=panels))
+    assert moved.current_ground_solution() is None
+    assert replace(project, alignment=None).current_ground_solution() is None
+    # Residuals and the application version describe the fit; they do not change the geometry.
+    assert _with_frame(project, p50_px=0.2, p95_px=0.5).current_ground_solution() is not None
+    newer = replace(project, alignment=replace(alignment, application_version="9.9.9"))
+    assert newer.current_ground_solution() is not None
+
+
+def test_saved_ground_solution_stays_bound_to_its_sky_alignment(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    project = _with_ground(project)
+    path = tmp_path / "bound.astromosaic"
+    save_project(path, project)
+    loaded = load_project(path)
+    assert loaded.ground_solution == project.ground_solution
+    assert loaded.current_ground_solution() is not None
+
+    # A project saved before the key existed keeps its ground solution and is bound on load.
+    data = json.loads(path.read_bytes())
+    del data["ground_solution"]["alignment_key"]
+    path.write_bytes(json.dumps(data).encode())
+    legacy = load_project(path)
+    assert legacy.current_ground_solution() == project.ground_solution
+    lens = replace(LENS, focal_px=LENS.focal_px * 1.001)
+    assert _with_frame(legacy, lens=lens).current_ground_solution() is None
+
+    data["ground_solution"]["alignment_key"] = "bad"
+    path.write_bytes(json.dumps(data).encode())
+    with pytest.raises(ValueError):
+        load_project(path)

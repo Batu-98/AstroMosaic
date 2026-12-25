@@ -12,8 +12,10 @@ are *unplaced*. Large match lists are not stored here.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -226,6 +228,25 @@ class AlignmentSolution:
             self.sources_key, tuple(frames), tuple(panels), self.application_version
         )
 
+    def geometry_key(self) -> str:
+        """Fingerprint of the lenses and rotations; results derived from them bind to it."""
+        geometry = [
+            [
+                [
+                    [lens.width, lens.height, lens.projection],
+                    [float(v) for v in (lens.focal_px, lens.k1, lens.k2, lens.k3)],
+                    [float(lens.cx), float(lens.cy)],
+                    _floats(frame.sky_rotation),
+                ]
+                for frame in self.frames
+                for lens in (frame.lens,)
+            ],
+            [[panel.frame, _floats(panel.rotation_vector)] for panel in self.panels],
+        ]
+        digest = sha256(b"astromosaic-alignment-geometry-v1\n")
+        digest.update(json.dumps(geometry).encode())
+        return digest.hexdigest()
+
     def camera(self, index: int) -> PanelCamera | None:
         """The panel's camera in its frame, or None when it is unplaced."""
         placement = self.panels[index]
@@ -355,6 +376,10 @@ class AlignmentSolution:
         if not isinstance(key, str):
             raise ValueError("Invalid alignment source fingerprint.")
         return cls(key, frames, panels, version)
+
+
+def _floats(vector: tuple[float, float, float] | None) -> list[float] | None:
+    return None if vector is None else [float(value) for value in vector]
 
 
 def _object(value: object) -> dict[str, Any]:
