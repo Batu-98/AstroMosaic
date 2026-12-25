@@ -26,13 +26,14 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-077 - An OpenGL layer view test misses its limit slightly
 
-- **Status / priority:** Open / P3
-- **Opened / updated:** 2026-12-24 / 2026-12-24
+- **Status / priority:** Resolved / P3
+- **Opened / updated:** 2026-12-24 / 2026-12-25
 - **Affected phase:** Desktop OpenGL preview of Sky + Ground mosaics (test only so far).
 - **Problem:** `test_viewport_paints_each_layer_view_of_a_layered_scene[composite]` in `tests/numerical/test_gpu_mosaic.py` fails with `ASTROMOSAIC_TEST_OPENGL=1`: 227 of 21,298 screen pixels differ by more than 6 steps; the limit is 1% (212).
 - **Evidence:** The same count on `9d2094a`, before the tonal change of Q-075, so that change is not the cause. The normal suite and CI skip this test. `test_desktop_viewport_composites_the_scene_and_falls_back` also failed once on that commit and passed on the repeat.
 - **Next action / responsibility:** Lead: find where the differing pixels lie before changing the limit.
 - **Closure condition:** The test passes on the owner's computer, with a known cause.
+- **Resolution (2026-12-25, branch `q077-layer-view-test`):** The limit of the test was the defect; the GPU blend is correct. All differing pixels lie within two raster pixels of the ridge, a full black-to-white step in this scene. Two causes add up. The GPU scene starts at the 2x cache level, while a CPU preview this close to full size reads the original, so the ridge can lie one raster pixel apart; when the CPU reads the 2x level too, both agree within 0.0001 of a 10-unit step on the same grid. The screen also samples between CPU pixel centers. The count was 90 before `74ec410` (2026-12-12, no full-size cache level), 200 after it and 227 since the merges of 2026-12-22. Each screen pixel must now lie within the CPU values of its 3 x 3 neighborhood. [Entry](progression.md#2026-12-25---opengl-layer-view-test-fixed-q-077)
 
 ### Q-076 - A desktop test fails after another test file
 

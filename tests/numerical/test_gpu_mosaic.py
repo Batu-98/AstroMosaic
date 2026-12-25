@@ -14,7 +14,7 @@ import pytest
 from mosaic_reference import CENTER, SCALE_ARCSEC
 from numpy.typing import NDArray
 from photo_reference import write_photo_panels
-from scipy.ndimage import binary_dilation, binary_erosion
+from scipy.ndimage import binary_dilation, binary_erosion, maximum_filter, minimum_filter
 from warp_reference import (
     _geometry,
     _output,
@@ -881,7 +881,7 @@ def test_star_centroids_agree_within_0_05_px_in_tan_zea_and_car(
 def _screen_agreement(
     viewport: SkyViewport, view: OpenGLPreview, frame: DisplayFrame
 ) -> tuple[int, int]:
-    """Interior frame pixels compared with the screen, and how many differ by more than 6."""
+    """Interior frame pixels checked, and how many lie outside the 3x3 CPU RGB range plus 6."""
     from astromosaic.display import stretch_rgba
 
     for _ in range(5):
@@ -889,6 +889,9 @@ def _screen_agreement(
     image = view.grabFramebuffer()
     rect = viewport.image_rect()
     expected = stretch_rgba(frame, viewport.midtones.value() / 100, preserve_tone=True)
+    rgb = expected[..., :3].astype(int)
+    low = minimum_filter(rgb, size=(3, 3, 1)) - 6
+    high = maximum_filter(rgb, size=(3, 3, 1)) + 6
     ratio = image.width() / view.width()
     width, height = frame.size
     inside = binary_erosion(frame.rgba[..., 3] > 0, iterations=3)
@@ -901,7 +904,7 @@ def _screen_agreement(
         color = image.pixelColor(int(x), int(y))
         actual = np.array((color.red(), color.green(), color.blue()))
         checked += 1
-        off += int(np.abs(actual - expected[row, col, :3].astype(int)).max() > 6)
+        off += int(np.any((actual < low[row, col]) | (actual > high[row, col])))
     return checked, off
 
 
@@ -936,9 +939,10 @@ def test_viewport_paints_each_layer_view_of_a_layered_scene(
         gl = viewport.gpu_view
         assert gl is not None
         checked, off = _screen_agreement(viewport, gl, frame)
-        # The screen samples between frame pixel centers, so a few pixels at a panel edge or
-        # at the ridge (a 10 to 20 step, stretched) differ; the layer itself must agree.
-        assert checked > 300 and off <= 0.01 * checked, (checked, off)
+        # The ridge is a full black-to-white step, and the GPU level and the screen sampling may
+        # each move it by a fraction of a raster pixel, so a pixel must stay within the CPU
+        # values around it.
+        assert checked > 300 and off <= 5, (checked, off)
         assert gl.scene_active
     finally:
         viewport.close()
