@@ -6,6 +6,7 @@ Use this file for concise development history and handoff state. Detailed techni
 
 - **Last updated:** 2026-12-25
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---preview-window-and-panel-pictures)
+- **Finished panorama as a reference, and stacking (2026-12-25)** The owner approved the design for placing frames on a finished panorama and blending H-alpha into it, stage R11. The spike R11.0 supports the approach: eight of ten exports were placed from their stars alone ([entry](#2026-12-25---panorama-spike-r110-q-079)). R11.1 is next ([Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama)). Stacking is recorded as a direction ([Q-080](questions_open_topics.md#q-080---stacking-support)). No code. [Entry](#2026-12-25---starligner-review-and-panorama-reference-draft-q-079-q-080)
 - **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
 - **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
@@ -4087,3 +4088,28 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** A package, a computer without working OpenGL (simulated only).
 - **Merged (2026-12-25):** The owner approved the merge into `main` and the push.
 - **Next:** Carry the change in the next Windows beta. Lead: the linear profile assignment of Q-054.
+
+### 2026-12-25 - Starligner review and panorama reference draft (Q-079, Q-080)
+
+- **Changed (documents only, asked for by the owner):** Added the [Starligner review](docs/starligner-review.md) and a [design draft](docs/superpowers/specs/2026-12-25-panorama-reference-design.md) for placing frames on a finished panorama, proposed as stage R11. Opened [Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama) for it and [Q-080](questions_open_topics.md#q-080---stacking-support) for stacking, which the owner expects to come. The plan and the ADRs are unchanged until the owner approves.
+- **Found in the code:** Star detection reads only the green channel of RGB files, so H-alpha in red is not seen. PNG, JPG and 8-bit TIFF are not accepted. The lens model has no cylindrical or equirectangular projection, so a finished panorama needs a new kind of output grid.
+- **Checked:** Links and headings of the new texts, and the code points named in the draft. The Starligner facts come from its website.
+- **Not checked:** Starligner itself was not run. Nothing in the draft has been tried on images; the recommended approach depends on a spike.
+- **Next:** Owner: choose the approach and the order of Q-079 and Q-080, and supply a PTGui panorama and an H-alpha set.
+
+### 2026-12-25 - H-alpha blend added to the panorama reference draft (Q-079)
+
+- **Changed (documents only, asked for by the owner):** The [design draft](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#55-h-alpha-blend) now blends H-alpha into the panorama's red channel with an adjustable strength, as stage R11.2; the later stages moved by one. The [Starligner review](docs/starligner-review.md) names the preview's blend mode and level controls, which it had left out, and says that blending is left to a photo editor.
+- **Checked:** The Starligner guide pages were searched for blending; links and stage numbers of the changed texts.
+- **Not checked:** The blend formula and its level matching have not been tried on images. No local set has H-alpha frames.
+- **Next:** Owner: approve or change the draft, and supply an H-alpha set with its color panorama.
+
+### 2026-12-25 - Panorama spike R11.0 (Q-079)
+
+- **Done (branch `panorama-reference`):** The owner approved the design; it is stage [R11](docs/core_base_update.md#r11--finished-panorama-as-a-reference) of the plan. Throwaway code (deleted after the measurement, with its test panoramas) placed finished panoramas on the sky from their stars alone. No application code changed.
+- **Measured on real exports of `pano16` and `panaroma1`:** Eight of ten were solved with the right projection, among them an 8-bit JPEG with ground and a 360° wide equirectangular image. The fitted projection lies within 0.13-0.48 px median and 0.20-0.89 px P95 of the true mapping; the limits are 1 and 3 px. A measured displacement on top fits unseen stars better (P95 0.4-1.0 px) but overshoots where stars are sparse, so the full-size `pano16` misses the true grid by 3.06 px P95 with it. With a known stitching error of up to 12 px added, both full-size sets were solved, at 0.75 / 2.55 and 0.49 / 1.80 px. Two mirrored and two random star fields gave no solution. [Table and limits](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25)
+- **Not solved:** A wide Panini image of `pano16` and a Mercator image of `panaroma1` that reaches the pole.
+- **Not checked:** A panorama from another program, noise or star reduction, a third set, placing a frame on the panorama, the H-alpha blend. The search was tuned on the two sets it was measured on.
+- **Decision:** Go for approach A. R11.3 still depends on a panorama from another program. R11.1 does not need the solver, because its panoramas carry a WCS.
+- **Merged (2026-12-25):** The owner approved the merge into `main`. Documents only, so no application tests were run.
+- **Next:** Owner: approve the start of R11.1; supply a panorama from another program and an H-alpha set. Lead: ADR and plan for R11.1.
