@@ -4022,3 +4022,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked (package):** CLI check, desktop check on CPU and OpenGL (RTX 4070), version in the CLI and the window title. The real EXE was driven through its Command Panel with panels 1, 2 and 8 of `panaroma1`: all three became *Sky + Ground*; the 0.5.0b4 EXE left 1 and 8 as *Sky*. The *Sky + Ground* export of `sg3-small` is bit-identical to the source export; desktop and CLI agree on `pano16` from RAW, and it is unchanged since 0.5.0b3. Archive contents match the packages, and the uploaded files have the recorded checksums.
 - **Not checked:** A clean machine, Align of all 23 panels in the packaged desktop, an independent review.
 - **Next:** Owner: try 0.5.0b5 on `panaroma1` in a new project. Possible follow-ups: one action that renews all automatic masks of a saved project; a hint when a *Sky + Ground* project has no masks; the mode of a new project when the quick check finds no ground.
+
+### 2026-12-25 - GPU test crash investigated (Q-050)
+
+- **Changed:** Records only; no application or test code.
+- **Found:** The trace of 2026-11-30 shows automatic garbage collection on the main thread inside Qt's event handling. The collected garbage holds no valid OpenGL object, which rules out the earlier assumption. Since `52cfcb2` (2026-12-09) the desktop and the tests do not collect there any more. That is the likely remedy, not a proven one.
+- **Checked:** About 200 native runs of the old commit `352ec1f` (plain, forced and random collection, debug allocator) and about 70 of `ee317ed`: no crash. The last 32 plain runs of `ee317ed` all passed. Earlier parallel runs on both commits sometimes failed the keyboard focus check in `test_sky_viewport.py`; several test windows were open at once, so another window probably took the focus.
+- **Not checked:** Why the old code no longer crashes; the packaged application.
+- **Next:** [Q-077](questions_open_topics.md#q-077---an-opengl-layer-view-test-misses-its-limit-slightly), the open OpenGL layer view test.

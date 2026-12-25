@@ -471,13 +471,15 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-050 - Native GPU settings test crashes during garbage collection
 
-- **Status / priority** Open / P2
-- **Opened / updated** 2026-11-30
+- **Status / priority** Resolved / P2 (cause not proven)
+- **Opened / updated** 2026-11-30 / 2026-12-25
 - **Affected workflow** The native desktop tests (`ASTROMOSAIC_TEST_OPENGL=1`), in particular `test_gpu_preference_switches_preview_and_falls_back`, and possibly closing preview windows in the desktop.
 - **Impact and evidence** The process stops with a Windows access violation in `wait_idle`. At that point the main thread is collecting garbage, while an inspection job reads panel file status on a worker thread. The crash happened in 2 of 15 runs of `test_sky_viewport.py` and `test_gpu_settings.py` at commit `352ec1f` without the R4a paging change, and in 1 of 20 runs with it. Another native run once failed the keyboard focus check in `test_sky_viewport.py`.
 - **Current assumption** A Qt OpenGL or widget wrapper is freed by the cyclic collector after its context or parent was destroyed. The R4a compositor destroys its textures explicitly, so it is not the first suspect.
 - **Next action / responsibility** Agent: run the test with `faulthandler` and Qt debug output, and find which object the collector frees, then release it explicitly with its context current.
 - **Closure condition** 30 consecutive native runs pass without a crash.
+- **Investigation (2026-12-25)** The recorded trace shows automatic collection on the main thread inside `processEvents()`, with no Python event handler below it, while the third test opened its project. The garbage was therefore left by windows of earlier tests. The earlier assumption is not supported: that garbage holds no valid OpenGL object or widget, only `QImage`, `QPointF`, `QSettings` and `QFont`. The crash did not come back in about 200 runs of the old commit `352ec1f` with the same package versions, including forced collection at that moment, random collection points and Python's debug allocator. The object that crashed is unknown.
+- **Resolution (2026-12-25)** The closure condition is met: 32 consecutive native runs on `ee317ed` passed. Commit `52cfcb2` (2026-12-09) is the likely remedy, because the desktop and the tests no longer collect automatically inside Qt's event handling, only from a timer on the GUI thread or between tests. This is not proven, because the old code no longer crashes here either. Reopen with the full trace if an access violation under `Garbage-collecting` appears again. [Entry](progression.md#2026-12-25---gpu-test-crash-investigated-q-050)
 
 ### Q-057 - Ground solution staleness does not follow the sky solution
 
