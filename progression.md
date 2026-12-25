@@ -4172,3 +4172,14 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** The design is corrected where the code answered a point differently; the plan lists these decisions.
 - **Checked:** The plan against every section of the design, and an advisor review. No tests were run, because no product code was written.
 - **Next:** Owner approves the plan. Task 1 then parks the unfinished edits on `q-081-preview-speed`, starts `acceleration-stage-1` from `main` and measures the baseline.
+
+### 2026-12-26 - Preview scenario and baseline of acceleration stage 1 (Q-081, Q-082)
+
+- **Decided (owner):** Work on the plan starts on the branch `acceleration-stage-1`.
+- **Added:** `tools/preview_scenario.py` opens a copy of a project in the real window, turns the sky, changes the projection and one mask, drops the GPU scene, and opens the project again. It counts computed steps and blank time and never saves the project.
+- **Baseline `s4_sg` (old code with counters, OpenGL):** 72 s, 1 passed, 12 failed. Turning the sky took 13.8 s, 11.0 s of it blank, and computed all five masks, gap fits and edge settings again. So did the projection change and opening the project again.
+- **Baseline `s4_sg` (CPU):** 894 s, 0 passed, 13 failed. Every preview computed each mask twice. Turning the sky took 230 s, 114 s of it blank.
+- **Baseline `panaroma1` (OpenGL):** Turning the sky took 54 s, 47 s of it blank; the projection change 56 s and 47 s; one changed mask 84 s and 75 s; opening again 72 s and 66 s. Peak memory 3.5 GB. Opening: 12 s until the preview started, the first picture after 73 s, complete after 82 s.
+- **Found:** After a lost GPU scene the old window did not rebuild the preview: the signal's reason did not fit the slot (`TypeError`), so the step ran into its limit of 300 s.
+- **Not checked:** The CPU and `panaroma1` runs shared the PC with tests, so their times are too long; the counts are exact. An earlier quiet run took 43-46 s for turning the sky. The frame time while panning during a rebuild could not be measured, because the view was blank. The mask step of the two `s4_sg` runs is not valid; the tool was corrected afterwards.
+- **Next:** The same scenario with the new code.
