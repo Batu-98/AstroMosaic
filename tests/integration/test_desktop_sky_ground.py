@@ -1063,3 +1063,135 @@ def test_ground_that_the_quick_check_misses_still_gets_a_mask(
     finally:
         window._saved = window.project
         window.close()
+
+
+def _renew_mask_project(tmp_path: Path) -> MosaicProject:
+    from dataclasses import replace
+
+    from astromosaic.core.masks import MASK_EDGE, SKY, bounded_grid
+
+    width, height = bounded_grid((_WIDTH, _HEIGHT), MASK_EDGE)
+    all_sky = SourceMask((_WIDTH, _HEIGHT), bytes([SKY]) * (width * height))
+    outdated = replace(
+        ProjectPanel(FileReference.capture(_write_scene(tmp_path / "auto.tiff", ground=True))),
+        source_mask=all_sky,
+        mask_state="auto",
+    )
+    edited = replace(
+        ProjectPanel(
+            FileReference.capture(_write_scene(tmp_path / "edited.tiff", ground=True, seed=22))
+        ),
+        source_mask=all_sky,
+        mask_state=None,
+    )
+    manual_sky = ProjectPanel(
+        FileReference.capture(_write_scene(tmp_path / "sky.tiff", ground=True, seed=23))
+    ).with_role("sky")
+    missed = replace(
+        ProjectPanel(
+            FileReference.capture(_write_scene(tmp_path / "missed.tiff", ground=True, seed=24))
+        ),
+        foreground_suggestion="sky-only",
+    )
+    return MosaicProject((outdated, edited, manual_sky, missed), workflow="sky-ground")
+
+
+def test_renew_automatic_masks_updates_only_automatic_and_missed_panels(
+    app: Any, tmp_path: Path
+) -> None:
+    from astromosaic.core.masks import FOREGROUND
+
+    project = _renew_mask_project(tmp_path)
+    before = project.panels
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(project, None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        assert window.renew_masks_action.isEnabled()
+        window.renew_masks_action.trigger()
+        _until(window, lambda: window.job is None and "changed" in window.status.text())
+        after = window.project.panels
+        assert after[0].source_mask is not None
+        assert after[0].source_mask != before[0].source_mask
+        assert FOREGROUND in after[0].source_mask.labels
+        assert after[1] == before[1]
+        assert after[2] == before[2]
+        assert after[3].source_mask is not None
+        assert after[3].role == "sky-ground"
+        status = window.status.text()
+        assert "2 changed" in status
+        assert "Run Align" in status
+        assert "2 panel(s)" in status
+        assert window.undo_action.text() == "&Undo Renew Automatic Masks"
+        window.undo_action.trigger()
+        assert window.project.panels == before
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_renew_automatic_masks_twice_reports_none_changed_without_history_step(
+    app: Any, tmp_path: Path
+) -> None:
+    project = _renew_mask_project(tmp_path)
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(project, None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        window.renew_masks_action.trigger()
+        _until(window, lambda: window.job is None and "changed" in window.status.text())
+        steps = window._history.steps
+        window.renew_masks_action.trigger()
+        _until(window, lambda: window.job is None and "none changed" in window.status.text())
+        assert "none changed" in window.status.text()
+        assert window._history.steps == steps
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_renew_automatic_masks_disabled_when_nothing_to_renew(app: Any, tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from astromosaic.core.masks import MASK_EDGE, SKY, bounded_grid
+
+    width, height = bounded_grid((_WIDTH, _HEIGHT), MASK_EDGE)
+    all_sky = SourceMask((_WIDTH, _HEIGHT), bytes([SKY]) * (width * height))
+    edited = replace(
+        ProjectPanel(FileReference.capture(_write_scene(tmp_path / "edited.tiff", ground=True))),
+        source_mask=all_sky,
+        mask_state=None,
+    )
+    manual_sky = ProjectPanel(
+        FileReference.capture(_write_scene(tmp_path / "sky.tiff", ground=True, seed=22))
+    ).with_role("sky")
+    window = _window(app, tmp_path)
+    try:
+        assert not window.renew_masks_action.isEnabled()
+        window._set_project(MosaicProject((edited,), workflow="simple"), None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        assert not window.renew_masks_action.isEnabled()
+        window._set_project(MosaicProject((edited, manual_sky), workflow="sky-ground"), None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        assert not window.renew_masks_action.isEnabled()
+    finally:
+        window._saved = window.project
+        window.close()
+
+
+def test_renew_reports_an_unreadable_panel_and_keeps_its_mask(app: Any, tmp_path: Path) -> None:
+    project = _renew_mask_project(tmp_path)
+    window = _window(app, tmp_path)
+    try:
+        window._set_project(project, None)
+        _until(window, lambda: window.job is None and window._inspection_job is None)
+        project.panels[0].source.path.unlink()
+        window.renew_masks_action.trigger()
+        _until(window, lambda: window.job is None and "failed" in window.status.text())
+        assert "Sky masks failed for 1 panel(s)." in window.status.text()
+        assert "Renewed 1 automatic mask(s); 1 changed." in window.status.text()
+        assert window.project.panels[0].source_mask == project.panels[0].source_mask
+        assert window.project.panels[3].source_mask is not None
+    finally:
+        window._saved = window.project
+        window.close()

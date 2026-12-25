@@ -617,16 +617,27 @@ class AutoMaskJob(_ProjectJob[MosaicProject]):
     progress_label = "Estimated masks for"
     progress_units = "panels"
 
-    def __init__(self, project: MosaicProject, indices: tuple[int, ...], parent: QObject) -> None:
+    def __init__(
+        self,
+        project: MosaicProject,
+        indices: tuple[int, ...],
+        parent: QObject,
+        *,
+        renew: bool = False,
+    ) -> None:
         super().__init__(project, parent)
         self.indices = indices
+        self.renew = renew
         self.problems: tuple[str, ...] = ()
+        # Problems also hold hints about masks that were made; these panels got no estimate.
+        self.failed: tuple[int, ...] = ()
         self.displays: dict[int, NDArray[np.uint8]] = {}
 
     def perform(self, context: JobContext) -> MosaicProject:
         estimates, self.problems = estimate_panel_masks(
             self.project, self.indices, context, self._keep_display
         )
+        self.failed = tuple(index for index in self.indices if index not in estimates)
         return apply_mask_estimates(self.project, estimates)
 
     def _keep_display(self, index: int, thumb: Tile) -> None:
