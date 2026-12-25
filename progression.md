@@ -4030,3 +4030,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** About 200 native runs of the old commit `352ec1f` (plain, forced and random collection, debug allocator) and about 70 of `ee317ed`: no crash. The last 32 plain runs of `ee317ed` all passed. Earlier parallel runs on both commits sometimes failed the keyboard focus check in `test_sky_viewport.py`; several test windows were open at once, so another window probably took the focus.
 - **Not checked:** Why the old code no longer crashes; the packaged application.
 - **Next:** [Q-077](questions_open_topics.md#q-077---an-opengl-layer-view-test-misses-its-limit-slightly), the open OpenGL layer view test.
+
+### 2026-12-25 - Renew Automatic Masks in the desktop
+
+- **Done (owner approved the feature):** Branch `renew-masks`. **Panel → Renew Automatic Masks** estimates the automatic masks of all panels again in *Sky + Ground* mode, as one undoable edit, and also covers panels that an earlier version wrongly left as *Sky*. Masks the user edited or attached and panels set to *Sky* by hand stay. The summary names the changed panels and asks for *Align*. The agy coder wrote the wiring; the lead reviewed it and changed the summary. [Guide](docs/guide.md)
+- **Fixed with it:** The desktop reported "Sky masks failed" when a mask was made but carried a hint to check it. Only panels without an estimate count as failed now; the hint stays in the status line.
+- **Checked (source):** Four new tests; the 32 test files of the window and the *Sky + Ground* pipeline 294 passed, 9 skipped, before a last wording change, after which the new tests ran again. Ruff clean, mypy 24 errors as before. An old `panaroma1` project (masks and ground of 0.5.0b3 time) in the window: 8 masks changed in 90 s and all 23 panels equal the masks of a new project; the ground turned stale; Align placed panels 1-13 and opened the *Composition* preview.
+- **Not checked:** The full suite, CI, a package, an independent review.
+- **Next:** With the owner's approval: merge and push; the action reaches the owner with the next beta.
