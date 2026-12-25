@@ -591,7 +591,7 @@ Goal added by the owner on 2026-12-25 ([Q-079](../questions_open_topics.md#q-079
 - **Design:** [Frames on a finished panorama](superpowers/specs/2026-12-25-panorama-reference-design.md), approved on 2026-12-25.
 - **Scope:** R11.0 spike on real exports with a known mapping; R11.1 panoramas with a WCS; R11.2 H-alpha blend; R11.3 panoramas from other programs; R11.4 review tools; R11.5 one layered file (optional).
 - **Acceptance:** [Section 7 of the design](superpowers/specs/2026-12-25-panorama-reference-design.md#7-acceptance-and-impact), on real data only. R11.2 needs an H-alpha set with its color panorama and R11.3 a panorama from another program; neither is available yet.
-- **Spike R11.0 (2026-12-25):** Go. Eight of ten exports were placed from their stars alone, within 0.5 px median and 0.8 px P95 of the true mapping. A wide Panini and a pole-reaching Mercator image were not solved, and no panorama from another program was available. [Result](superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25)
+- **Spike R11.0 (2026-12-25):** Go. Eight of ten exports were placed from their stars alone, with the fitted projection within 0.5 px median and 0.9 px P95 of the true mapping. A wide Panini and a pole-reaching Mercator image were not solved, and no panorama from another program was available. [Result](superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25)
 - **Impact:** A new project manifest version and a new kind of output grid. Existing projects keep their results. An ADR comes with R11.1.
 
 ## 13. Risks

@@ -172,36 +172,44 @@ The spike comes first because it decides whether approach A holds. R11.1, R11.2 
 
 **Method.** `pano16` (5 panels) and `panaroma1` (23 panels) were anchored and exported in several projections. The solver got only the detected stars, without projection, scale, position or lens. It searched star patterns in patches at many scales, extended the first good patch over the sky with a local map, and fitted eight projections. The true mapping came from the WCS of the export.
 
-**Recovered mapping against the true one**, projection only, in panorama pixels over the supported sky:
+**Recovered mapping against the true one**, projection only, in panorama pixels over the supported sky. All figures come from one run of the final code.
 
 | Panorama | Size | Projection found | Median / P95 | Supported sky |
 | --- | --- | --- | --- | --- |
-| `pano16` Mercator, 41″/px | 21507 × 6617 | Mercator | 0.49 / 0.79 | 99.9% |
+| `pano16` Mercator, 41″/px | 21507 × 6617 | Mercator | 0.48 / 0.89 | 100% |
 | `pano16` Mercator, 80″/px | 10959 × 3374 | Mercator | 0.22 / 0.34 | 99% |
 | The same with ground, as 8-bit JPEG | 10959 × 3374 | Mercator | 0.26 / 0.40 | 91% |
-| `pano16` equirectangular, 80″/px | 10959 × 2672 | Equirectangular | 0.15 / 0.18 | 83% |
-| `pano16` equal-area zenithal, 80″/px | 5213 × 7234 | Equal-area zenithal | 0.19 / 0.56 | 78% |
-| `panaroma1` equal-area zenithal, 34″/px | 16294 × 16766 | Equal-area zenithal | 0.19 / 0.46 | 98% |
-| `panaroma1` stereographic, 68″/px | 11045 × 11600 | Stereographic | 0.07 / 0.24 | 98% |
-| `panaroma1` equirectangular, 68″/px | 19057 × 4822 | Equirectangular | 0.20 / 0.29 | 58% |
+| `pano16` equirectangular, 80″/px | 10959 × 2672 | Equirectangular | 0.13 / 0.20 | 82% |
+| `pano16` equal-area zenithal, 80″/px | 5213 × 7234 | Equal-area zenithal | 0.20 / 0.64 | 76% |
+| `panaroma1` equal-area zenithal, 34″/px | 16294 × 16766 | Equal-area zenithal | 0.18 / 0.41 | 98% |
+| `panaroma1` stereographic, 68″/px | 11045 × 11600 | Stereographic | 0.16 / 0.37 | 82% |
+| `panaroma1` equirectangular, 68″/px, 360° wide | 19057 × 4822 | Equirectangular | 0.20 / 0.29 | 58% |
 | `pano16` Panini, 80″/px | 17517 × 9663 | not solved | | |
-| `panaroma1` Mercator, 68″/px | 19057 × 14974 | not solved | | |
+| `panaroma1` Mercator, 68″/px, 360° wide | 19057 × 14974 | not solved | | |
 
-The second-best projection missed by 14 to 130 px in the median, so the choice was clear each time. A solution took 15 to 61 s without the star detection, which took 12 to 82 s.
+The second-best projection missed by 14 to 161 px in the median, so the choice was clear each time. A solution took 9 to 33 s, plus 12 to 82 s for the star detection. The search depends on timing: an earlier run found other first patches, with the same projections and errors of the same size, but the supported sky of the stereographic image was 98% instead of 82%.
 
-**Displacement.** On stars that the fit did not see, the smooth displacement lowered the median from 0.20-0.62 to 0.14-0.32 px and the P95 from 0.7-1.7 to 0.5-1.0 px. Against the true grid it was worse than the projection alone (P95 0.7-3.0 px), because the real panels lie up to 2 px (P95) from their own grid and the displacement follows them. For placing frames, the panorama's own stars count, so the displacement is useful there.
+**Displacement.** On stars that the fit did not see, the smooth displacement lowered the median from 0.20-0.61 to 0.13-0.32 px and the P95 from 0.7-2.0 to 0.4-1.0 px. Against the true grid it was worse than the projection alone: P95 0.7-3.1 px, and on the full-size `pano16` 3.06 px, over the 3 px limit. Two effects add up. The real panels lie up to 2 px (P95) from their own grid, and the displacement follows them, as it should. It also overshoots where stars are sparse:
 
-**Stitching errors.** The real star positions of both full-size exports were shifted by a known smooth error of up to 12 px and a 7 px step at a seam. Both were solved. Held-out stars went from 7.0 / 14.1 px to 0.38 / 1.26 px on `pano16`, and from 7.4 / 12.8 px to 0.26 / 0.98 px on `panaroma1`. The mapping missed the shifted grid by 0.76 / 3.11 and 0.51 / 1.81 px, so `pano16` is just over the 3 px limit.
+| Ten matched stars within | P95 against the true grid |
+| --- | --- |
+| 0.04 rad (2.3°) | 0.4-1.7 px |
+| 0.06-0.12 rad (3.4-6.9°) | 1.1-8.3 px |
 
-**Wrong input.** Mirrored star fields of both sets and one random field gave no solution.
+The spike counted sky as supported up to 0.12 rad, which is too generous for the displacement.
+
+**Stitching errors.** The real star positions of both full-size exports were shifted by a known smooth error of up to 12 px and a 7 px step at a seam. Both were solved. Held-out stars went from 6.9 / 14.1 px to 0.39 / 1.14 px on `pano16`, and from 7.4 / 12.7 px to 0.26 / 0.96 px on `panaroma1`. The mapping missed the shifted grid by 0.75 / 2.55 and 0.49 / 1.80 px. An earlier run gave 3.11 px P95 on `pano16`, so this case sits at the limit.
+
+**Wrong input.** One mirrored and one random star field of each set gave no solution, in 1,500 to 2,100 patch searches each.
 
 **What R11.3 has to add**
 
 - A wide Panini image and a Mercator image that reaches the pole were not solved. On Mercator the patterns were found, but the solution did not spread over a scale that changes 16 times. On Panini no pattern was found. Choosing stars by local noise instead of brightness did not help; the cause is not established.
 - One good first patch is not enough: several of them did not spread. The solver must try the next one, and also undo a horizontal stretch for equirectangular images (needed on `panaroma1`).
-- Outside the supported sky the displacement can fail without bound (up to thousands of pixels). It must stop there.
+- Use the displacement only close to matched stars, and fade it to the projection beyond about 2.3°. In sparse areas it missed by up to 12 px.
+- Join the left and right edge of a 360° image. The spike solved one such image but treated its edges as unrelated.
 
-**Not tested:** a panorama from another program, noise or star reduction, a full 360° image, any other set, and placing a frame on the solved panorama. The search was tuned on the same two sets, so these figures are not an independent test. The panels and the solver use the same star catalog.
+**Not tested:** a panorama from another program, noise or star reduction, any other set, and placing a frame on the solved panorama. The search was tuned on the same two sets, so these figures are not an independent test. The panels and the solver use the same star catalog.
 
 ## 7. Acceptance and impact
 
