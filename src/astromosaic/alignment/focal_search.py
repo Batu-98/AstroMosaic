@@ -55,6 +55,8 @@ BUDGET_SECONDS = 45.0  # all searches of one alignment
 _PANELS = 3  # panels tried per lens group; one may be cloudy or mostly ground
 _CHANGED = 0.05  # links absorb a smaller error on their own
 _K1_BOUND = 0.4
+_OUT_OF_TIME = "The focal length search ran out of time."
+_RECTILINEAR_ONLY = "The focal length search supports rectilinear lenses only."
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,10 +181,14 @@ def find_focal(
     def ended(rungs: int, reason: str) -> FocalResult:
         return FocalResult(None, None, *best, tried, rungs, perf_counter() - started, reason)
 
+    context.check_cancelled()
     if lens.projection != "rectilinear":
-        return ended(0, "The focal length search supports rectilinear lenses only.")
+        return ended(0, _RECTILINEAR_ONLY)
     centre = np.array(lens.principal_point)
     for rung, focal in enumerate(focals):
+        context.check_cancelled()
+        if perf_counter() - started >= budget_seconds:
+            return ended(rung, _OUT_OF_TIME)
         base = replace(lens, focal_px=focal)
         panel = stars_at(PanelCamera(base, (0.0, 0.0, 0.0)), stars)
         if np.count_nonzero(panel.zone) < MIN_MATCHES:
@@ -222,7 +228,7 @@ def find_focal(
                     continue
                 context.check_cancelled()
                 if perf_counter() - started > budget_seconds:
-                    return ended(rung, "The focal length search ran out of time.")
+                    return ended(rung, _OUT_OF_TIME)
                 members = quads.stars[q]
                 rays = np.column_stack((pixels[members], np.full(4, f)))
                 rays /= np.linalg.norm(rays, axis=1)[:, None]
@@ -299,17 +305,20 @@ def search_group(
         (item for item in group if item.stars is not None),
         key=lambda item: (-len(item.stars or ()), -item.sky_fraction, item.index),
     )[:_PANELS]
-    rungs = ladder(replace(lens, focal_px=start_px), REACH)
+    rectilinear = lens.projection == "rectilinear"
+    rungs = ladder(replace(lens, focal_px=start_px), REACH) if rectilinear else ()
     tried = done = 0
     best = (0, 0.0)
     reason = "No star pattern matched the catalog at any focal length."
     if not rungs:
-        reason = "The field is too narrow for the star patterns."
+        reason = (
+            "The field is too narrow for the star patterns." if rectilinear else _RECTILINEAR_ONLY
+        )
     for number, focal in enumerate(rungs):
         for item in panels:
             remaining = budget_seconds - (perf_counter() - started)
             if remaining <= 0:
-                reason = "The focal length search ran out of time."
+                reason = _OUT_OF_TIME
                 break
             assert item.stars is not None
             result = find_focal(

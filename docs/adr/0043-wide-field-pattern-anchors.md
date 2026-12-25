@@ -20,3 +20,11 @@ Anchors come from WCS sidecars or ASTAP solves of a central crop ([plan, Section
 - Gaia data are under CC BY-NC 3.0 IGO, not the GPL. The catalog is a separate data component with its own license and credit ("ESA, Gaia DPAC"), installed with the Windows package in `catalog/`. The bright-star supplement comes from the Hipparcos new reduction table of the same ESA archive.
 - A new manifest version records `wide-pattern` anchors and the catalog version.
 - A wrong pattern match is the main new risk; the log-odds gate, the frame majority check and a synthetic false-positive test guard it.
+
+## Addition 2026-12-25: wrong focal lengths and unlinked panels ([Q-071](../../questions_open_topics.md#q-071---r8-follow-up-items) items 4 and 6)
+
+- **Focal length.** Before anchoring, Align verifies the focal length of every lens group on the catalog (`focal_search.py`). It walks a ladder of focal lengths (ratio 1.12, up to a factor of 2.2 either way) from the value the links used; every catalog hit gives its own focal length from the arc of its quad, and the pose, focal length and k1 are refined together. The log-odds threshold is the same as for anchors. When the result differs by more than 5 % from the lens the links used, the group is linked again with it. The project keeps the value it was given.
+- **Why not trust the links.** Links fit the focal length within a factor of 1.22 and agreed on a wrong value on a real set with twice the true focal length.
+- **Unlinked panels.** A panel that solves on its own (saved plate solve or star pattern) joins the anchored frame of its lens group (`place_panels.py`), because only the largest frame is drawn. Without any frame, or when the frame of the group cannot be anchored, panels that solve one by one form the frame. The bundle adjustment accepts panels held by catalog stars alone.
+- **Lens terms.** With fewer than 400 link matches, the catalog residuals decide whether k2 and the principal point are fitted, and the link residual must not grow.
+- **Limits.** Rectilinear lenses and fields of 8° and wider. A missing focal length still has to be entered. Anchored frames of several panels are not merged with each other.

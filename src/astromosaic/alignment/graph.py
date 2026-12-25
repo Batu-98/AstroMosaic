@@ -448,7 +448,8 @@ def relink_group(
         control_pairs=control_pairs,
         lens_groups=lens_groups,
     )
-    merged = (*(link for link in graph.links if link.left not in lenses), *links)
+    kept = [link for link in graph.links if link.left not in lenses and link.right not in lenses]
+    merged = (*kept, *links)
     return replace(
         graph,
         panels=panels,

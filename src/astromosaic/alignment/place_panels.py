@@ -196,7 +196,7 @@ def place_unplaced_panels(
             items = [item for item in group if item in loose or item.index in inside]
             if len(items) < 2:
                 continue
-            lens = known.get(first, graph.lenses[first])
+            lens = known[first] if first in known else graph.lenses[first]
             found = solve(items, lens)
             panels = {item.panel for item in found}
             if len(found) < 2 or not inside <= panels:

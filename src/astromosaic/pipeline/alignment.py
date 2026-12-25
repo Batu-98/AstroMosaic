@@ -147,10 +147,12 @@ def _place_unplaced(
     """Place panels without links by their own plate solve or star pattern (Q-071)."""
     from astromosaic.alignment.place_panels import place_unplaced_panels, placement_report
 
-    unplaced = [
+    # The panels of an unanchored frame may have to solve one by one as well.
+    loose = [
         item.index
         for item in graph.panels
-        if item.stars is not None and solution.camera(item.index) is None
+        if item.stars is not None
+        and solution.panels[item.index].status in ("unplaced", "unanchored")
     ]
     lenses = {
         index: item.result.lens
@@ -161,7 +163,7 @@ def _place_unplaced(
     solution, run = place_unplaced_panels(
         solution,
         graph,
-        sidecars=_independent_sidecars(project, unplaced, budget, context),
+        sidecars=_independent_sidecars(project, loose, budget, context),
         catalog=catalog if options.pattern_anchors else None,
         lenses=lenses,
         names=_lens_group_names(project),
