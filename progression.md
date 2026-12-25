@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
-- **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Branch `q071-focal-search`, not merged. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
+- **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
 - **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
 - **Latest beta: 0.5.0b5 (2026-12-25)** adds the *Sky + Ground* fixes for large sets (Q-078) and masks for panels whose ground the desktop missed. 0.5.0b4 was built but not published. [Entry](#2026-12-25---beta-050b5-published)
@@ -4070,4 +4070,5 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked, merged `main` (`79c6d48`):** The real-data tests: 196 passed, 13 skipped.
 - **Checked (source):** Full suite on the final code in five parallel parts (197 s): 1317 passed, 41 skipped, the native OpenGL files among them. The two real-data align tests of the main checkout, run against this branch before the narrow-field change below: 2 passed. A field below 8° is not searched, so telephoto projects lose no time. Ruff clean, mypy clean on `src`. The agy coder wrote the first tests; the reviewer's findings (saved solves of unanchored frames, links across groups, cancellation, a weak test, missing tests) are fixed.
 - **Not checked:** A package, the desktop by eye on a real screen, `panaroma1` with a wrong focal length. When no panel can be verified (clouds), the search may add up to 45 s to each Align and the unlinked panels up to 30 s. An unlinked panel is not sent to ASTAP; plate solve it and run Align again. A missing focal length still has to be entered, and two anchored groups of several panels are not merged; only the larger one is drawn.
-- **Next:** Owner: approve the merge into `main` and the push.
+- **Merged (2026-12-25):** The owner approved the merge into `main` and the push. Q-071 is resolved.
+- **Next:** Carry the change in the next Windows beta and check it from the package.
