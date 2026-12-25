@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
+- **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b3, b4 and b5. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---preview-window-and-panel-pictures)
 - **Finished panorama as a reference, and stacking (2026-12-25)** The owner approved the design for placing frames on a finished panorama and blending H-alpha into it, stage R11. The spike R11.0 supports the approach: eight of ten exports were placed from their stars alone ([entry](#2026-12-25---panorama-spike-r110-q-079)). R11.1 is next ([Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama)). Stacking is recorded as a direction ([Q-080](questions_open_topics.md#q-080---stacking-support)). No code. [Entry](#2026-12-25---starligner-review-and-panorama-reference-draft-q-079-q-080)
 - **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
@@ -4113,3 +4114,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Decision:** Go for approach A. R11.3 still depends on a panorama from another program. R11.1 does not need the solver, because its panoramas carry a WCS.
 - **Merged (2026-12-25):** The owner approved the merge into `main`. Documents only, so no application tests were run.
 - **Next:** Owner: approve the start of R11.1; supply a panorama from another program and an H-alpha set. Lead: ADR and plan for R11.1.
+
+### 2026-12-25 - Old builds and branches removed
+
+- **Decision (owner):** Keeping the three newest versions is enough, and unneeded folders are cleaned up when a task is finished. The rule is in [AGENTS.md](AGENTS.md) and in the `windows-beta-handoff` skill.
+- **Deleted, builds:** All 15 `desktop-*` build folders in `.tooling/`; versions 0.4.0, 0.4.1b1, 0.5.0b1 and 0.5.0b2 in `dist/`; the release files of 0.1.0, 0.2.0, 0.4.0, 0.5.0b1 and 0.5.0b2. About 23 GB in total. Paths to these folders in older entries no longer exist.
+- **Deleted, Git:** 21 local and 11 GitHub branches and all extra worktrees. Only `main` is left.
+- **Checked before deleting:** The branches and the source commits of the builds are in `main`. The release zips had the same SHA-256 as the files on GitHub. The `dist/` program folders held no files added after the build.
+- **No copy left:** The packages of 0.2.0b1, 0.3.0b1, 0.4.0b2 to b5 and 0.4.1b1 were never published. They can be built again from their commits.
+- **Next:** Owner: decide on the old test output in `output/` (about 77 GB of 94 GB belongs to finished work).

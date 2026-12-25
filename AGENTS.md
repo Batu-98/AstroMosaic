@@ -64,6 +64,7 @@ These rules apply to the whole AstroMosaic project. Keep development focused, un
 
 - Keep source images, catalogs, caches, generated output, environments, and secrets out of version control.
 - Use open-source software dependencies for supported workflows. Check compatibility and notices before copying third-party code or distributing dependencies, catalogs, and fixtures.
+- Clean up when a task is finished: remove its worktree, its merged branch, its build folder in `.tooling/` and its test output in `output/`. Keep anything an open topic or a regression baseline still needs. Look at the contents first, and ask the owner before deleting files that another task made.
 - Do not upload user images implicitly, overwrite unrelated work, or include private data in logs.
 
 ## 10. Version Control and Releases
@@ -79,6 +80,6 @@ These rules apply to the whole AstroMosaic project. Keep development focused, un
 ### Local Windows Build Handoff
 
 - When the owner expects to run a changed workflow from a Windows executable, build and verify the updated package as part of the task. A Git commit or merge updates the source checkout. Report source and packaged verification separately.
-- Build from a clean checkout of the verified commit using `poetry.lock`. Advance the beta version in `pyproject.toml` when handing off a new beta with changed application code or dependencies. Keep each beta in its own versioned folder with its matching `_internal` runtime, and preserve earlier builds. [Windows build procedure](docs/windows-release.md#build-portable-windows-packages)
+- Build from a clean checkout of the verified commit using `poetry.lock`. Advance the beta version in `pyproject.toml` when handing off a new beta with changed application code or dependencies. Keep each beta in its own versioned folder with its matching `_internal` runtime. Keep the three newest versions in `dist/` and delete older ones after the new build is verified. Published versions stay on GitHub. [Windows build procedure](docs/windows-release.md#build-portable-windows-packages)
 - Record the version, full source commit, build time with UTC offset, and launcher SHA-256 in `BUILD-INFO.json` beside the executable. Before recommending an EXE, check its recorded commit against the requested revision or fix and verify the launcher checksum.
 - Check the window title or CLI `--version` and exercise the changed workflow using the packaged runtime. Give the owner the verified executable path and the version they should see. If the current work has only source verification, state that scope in the handoff.
