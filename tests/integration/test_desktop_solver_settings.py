@@ -18,7 +18,7 @@ def test_desktop_saves_solver_paths_and_reopens_them(
     pytest.importorskip("PySide6")
     from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
+    from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QWidget
 
     from astromosaic.ui import plate_solve_settings
     from astromosaic.ui.plate_solve_settings import PlateSolveSettings
@@ -41,17 +41,25 @@ def test_desktop_saves_solver_paths_and_reopens_them(
     index = tmp_path / "matched index.idx"
     executable = tmp_path / "astap_cli.exe"
     catalog_folder = tmp_path / "star database"
+    wide_catalog_folder = tmp_path / "wide catalog"
     choices = {
         "Star catalog": catalog,
         "Blind index (optional)": index,
         "CLI executable": executable,
     }
+    folders = {
+        "Catalog folder": catalog_folder,
+        "Catalog folder (optional)": wide_catalog_folder,
+    }
 
     def choose_file(parent: object, title: str, start: str, filters: str) -> tuple[str, str]:
         return str(choices[title]), ""
 
+    def choose_folder(parent: object, title: str, start: str) -> str:
+        return str(folders[title])
+
     monkeypatch.setattr(QFileDialog, "getOpenFileName", choose_file)
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(catalog_folder))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", choose_folder)
     expected = SolveOptions(
         gaia_catalog=catalog,
         gaia_index=index,
@@ -73,7 +81,13 @@ def test_desktop_saves_solver_paths_and_reopens_them(
             context.check_cancelled()
         return "Catalog and blind index open.", "ASTAP CLI responds."
 
+    def check_star_catalog(configured: Path | None, context: JobContext) -> str:
+        assert get_ident() != main_thread and configured == wide_catalog_folder
+        context.check_cancelled()
+        return f"Version 1.0 in {wide_catalog_folder}."
+
     monkeypatch.setattr(plate_solve_settings, "check_solver_paths", check_paths)
+    monkeypatch.setattr(plate_solve_settings, "star_catalog_status", check_star_catalog)
     window = ProjectWindow(use_gpu=False)
     secondary = next((screen for screen in app.screens() if screen != app.primaryScreen()), None)
     if secondary is not None:
@@ -101,7 +115,9 @@ def test_desktop_saves_solver_paths_and_reopens_them(
                 button.accessibleName(): button for button in dialog.findChildren(QPushButton)
             }
             for before, after in (
-                (dialog.astap_database, dialog.gaia_catalog),
+                (dialog.astap_database, dialog.star_catalog),
+                (dialog.star_catalog, browse["Browse for catalog folder (optional)"]),
+                (browse["Browse for catalog folder (optional)"], dialog.gaia_catalog),
                 (dialog.gaia_catalog, browse["Browse for star catalog"]),
                 (browse["Browse for blind index (optional)"], dialog.total_seconds),
             ):
@@ -110,7 +126,8 @@ def test_desktop_saves_solver_paths_and_reopens_them(
                 assert app.focusWidget() is after
                 QTest.keyClick(after, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
                 assert app.focusWidget() is before
-            for label in (*choices, "Catalog folder"):
+            assert dialog.star_catalog.accessibleName() == "Wide-field star catalog folder"
+            for label in (*choices, *folders):
                 browse[f"Browse for {label.lower()}"].click()
             assert dialog.astap_database.currentText() == "Automatic"
             dialog.astap_database.setCurrentText("D50")
@@ -123,8 +140,11 @@ def test_desktop_saves_solver_paths_and_reopens_them(
             assert not dialog.save_button.isEnabled()
             release.set()
             until(dialog.save_button.isEnabled)
-            assert "Catalog and blind index open." in dialog.message.text()
-            assert "ASTAP CLI responds." in dialog.message.text()
+            assert dialog.message.text() == (
+                "ASTAP\nASTAP CLI responds.\n\n"
+                f"Wide-field star catalog\nVersion 1.0 in {wide_catalog_folder}.\n\n"
+                "Gaia DR3\nCatalog and blind index open."
+            )
             dialog.save_button.click()
             return dialog.result()
         finally:
@@ -144,9 +164,11 @@ def test_desktop_saves_solver_paths_and_reopens_them(
             "Saved local plate solve settings.",
         ]
         assert plate_solve_settings.load_plate_solve_settings() == expected
+        assert plate_solve_settings.load_star_catalog_folder() == wide_catalog_folder
         assert window.project == window._saved
 
         reopened = PlateSolveSettings(window)
+        assert reopened.star_catalog.text() == str(wide_catalog_folder)
         assert reopened.gaia_index.text() == str(index)
         assert reopened.astap_database.currentText() == "D50"
         release.clear()
@@ -164,6 +186,7 @@ def test_desktop_saves_solver_paths_and_reopens_them(
                 assert reopened._job.wait(5000)
             reopened.deleteLater()
         assert plate_solve_settings.load_plate_solve_settings() == expected
+        assert plate_solve_settings.load_star_catalog_folder() == wide_catalog_folder
     finally:
         window.close()
         window.deleteLater()
@@ -176,10 +199,12 @@ from PySide6.QtCore import QSettings
 from astromosaic.ui import plate_solve_settings
 plate_solve_settings._settings = lambda: QSettings(sys.argv[1], QSettings.Format.IniFormat)
 options = plate_solve_settings.load_plate_solve_settings()
+star_folder = plate_solve_settings.load_star_catalog_folder()
 print(json.dumps([
     str(options.gaia_catalog), str(options.gaia_index), str(options.astap),
     str(options.astap_catalog), options.astap_database,
     options.timeout_seconds, options.total_seconds, options.job_seconds, options.strict_edges,
+    str(star_folder),
 ]))
 """
     restarted = subprocess.run(
@@ -199,4 +224,14 @@ print(json.dumps([
         90.0,
         230.0,
         True,
+        str(wide_catalog_folder),
     ]
+    parent = QWidget()
+    cleared = PlateSolveSettings(parent)
+    try:
+        cleared.star_catalog.clear()
+        cleared.save_button.click()
+    finally:
+        parent.deleteLater()
+    assert plate_solve_settings.load_star_catalog_folder() is None
+    assert plate_solve_settings.load_plate_solve_settings() == expected

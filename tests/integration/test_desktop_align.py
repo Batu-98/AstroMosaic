@@ -10,6 +10,7 @@ from time import monotonic, sleep
 import pytest
 
 from astromosaic.alignment.solution import AlignmentSolution, PanelPlacement, SolvedFrame
+from astromosaic.astrometry import star_catalog
 from astromosaic.astrometry.star_catalog import CATALOG_ENV
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.pipeline.smoke import write_smoke_panel
@@ -67,6 +68,10 @@ def test_align_action_saves_the_solution_and_shows_each_panel_status(
         plate_solve_settings.load_plate_solve_settings(), astap=astap, astap_catalog=tmp_path
     )
     monkeypatch.setattr(project_window, "load_plate_solve_settings", lambda: settings)
+    star_folder = tmp_path / "wide-catalog"
+    monkeypatch.setattr(project_window, "load_star_catalog_folder", lambda: star_folder)
+    monkeypatch.delenv(CATALOG_ENV, raising=False)
+    monkeypatch.setattr(star_catalog, "default_catalog_dirs", list)
     preview_calls: list[int] = []
     monkeypatch.setattr(ProjectWindow, "_start_preview", lambda self: preview_calls.append(1))
     preferences = QSettings(str(tmp_path / "workspace.ini"), QSettings.Format.IniFormat)
@@ -103,6 +108,7 @@ def test_align_action_saves_the_solution_and_shows_each_panel_status(
         assert preview_calls == [1]
         assert len(calls) == 1
         assert calls[0].astap == astap and calls[0].astap_catalog == tmp_path
+        assert calls[0].star_catalog == star_folder
         assert window.project.current_alignment() == _solution(project)
         assert statuses() == ["Unanchored", "Unanchored", "Unplaced"]
         assert "Placed 2 of 3 panel(s) in 1 frame(s)" in window.status.text()
@@ -139,7 +145,9 @@ def test_align_status_without_astap_omits_warning_when_catalog_ready(
     catalog = tmp_path / "catalog"
     catalog.mkdir()
     (catalog / "manifest.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv(CATALOG_ENV, str(catalog))
+    monkeypatch.delenv(CATALOG_ENV, raising=False)
+    monkeypatch.setattr(star_catalog, "default_catalog_dirs", list)
+    monkeypatch.setattr(project_window, "load_star_catalog_folder", lambda: catalog)
 
     sources = []
     for name in ("a.fits", "b.fits"):

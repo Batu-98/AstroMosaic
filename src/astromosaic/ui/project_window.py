@@ -162,6 +162,7 @@ from astromosaic.ui.plate_solve_details import PlateSolveDetails
 from astromosaic.ui.plate_solve_settings import (
     PlateSolveSettings,
     load_plate_solve_settings,
+    load_star_catalog_folder,
     save_plate_solve_settings,
 )
 from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
@@ -3383,13 +3384,17 @@ class ProjectWindow(QMainWindow):
         if self._is_running() or len(self.project.sky_indices()) < 2:
             return
         solve = load_plate_solve_settings()
+        star_catalog = load_star_catalog_folder()
         options = AlignOptions(
             astap=solve.astap,
             astap_catalog=solve.astap_catalog,
             astap_database=solve.astap_database,
+            star_catalog=star_catalog,
         )
         message = "Aligning sky panels…"
-        if (solve.astap is None or solve.astap_catalog is None) and not catalog_ready():
+        if (solve.astap is None or solve.astap_catalog is None) and not catalog_ready(
+            star_catalog
+        ):
             message = (
                 "Aligning sky panels without ASTAP; set it in Plate Solve Settings to anchor them…"
             )
@@ -4589,7 +4594,7 @@ class ProjectWindow(QMainWindow):
             tuple(panels),
             solver_ready(load_plate_solve_settings()),
             bool(self._auto_solve_paths),
-            catalog_ready=catalog_ready(),
+            catalog_ready=catalog_ready(load_star_catalog_folder()),
         )
 
     def _workflow_state(self) -> WorkflowState:

@@ -20,12 +20,13 @@ from astromosaic.astrometry.astap_probe import ASTAP_DATABASE_CHOICES
 from astromosaic.astrometry.hints import positive_number
 from astromosaic.astrometry.solve import SolveOptions
 from astromosaic.astrometry.solve_budget import DEFAULT_PANEL_SECONDS
-from astromosaic.astrometry.solver_setup import check_solver_paths
+from astromosaic.astrometry.solver_setup import check_solver_paths, star_catalog_status
 from astromosaic.core.job import JobContext
 from astromosaic.ui.mosaic_job import BackgroundJob
 from astromosaic.ui.widgets import add_path_row
 
 _SETTINGS_KEY = "plate_solve"
+_STAR_CATALOG_KEY = "star_catalog_folder"
 _CHECK_HINT = "Check Paths to verify the selected local solvers."
 
 
@@ -82,13 +83,32 @@ def save_plate_solve_settings(options: SolveOptions) -> None:
         raise OSError("Could not save the local plate solve settings. Check settings access.")
 
 
-class _SolverPathCheck(BackgroundJob[tuple[str, str]]):
-    def __init__(self, options: SolveOptions, parent: QDialog) -> None:
+def load_star_catalog_folder() -> Path | None:
+    """Load the optional wide-field star catalog folder."""
+    return _path(_settings().value(_STAR_CATALOG_KEY, ""))
+
+
+def save_star_catalog_folder(path: Path | None) -> None:
+    """Save the optional wide-field star catalog folder."""
+    settings = _settings()
+    settings.setValue(_STAR_CATALOG_KEY, str(path or ""))
+    settings.sync()
+    if settings.status() != QSettings.Status.NoError:
+        raise OSError("Could not save the local plate solve settings. Check settings access.")
+
+
+class _SolverPathCheck(BackgroundJob[tuple[str, str, str]]):
+    def __init__(
+        self, options: SolveOptions, star_catalog: Path | None, parent: QDialog
+    ) -> None:
         super().__init__(parent)
         self.options = options
+        self.star_catalog = star_catalog
 
-    def perform(self, context: JobContext) -> tuple[str, str]:
-        return check_solver_paths(self.options, context)
+    def perform(self, context: JobContext) -> tuple[str, str, str]:
+        gaia, astap = check_solver_paths(self.options, context)
+        catalog = star_catalog_status(self.star_catalog, context)
+        return gaia, astap, catalog
 
 
 class PlateSolveSettings(QDialog):
@@ -102,6 +122,7 @@ class PlateSolveSettings(QDialog):
         self._dismiss_pending = False
 
         options = load_plate_solve_settings()
+        star_catalog = load_star_catalog_folder()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
@@ -140,6 +161,21 @@ class PlateSolveSettings(QDialog):
         )
         self.astap_database.setCurrentIndex(ASTAP_DATABASE_CHOICES.index(options.astap_database))
         astap_form.addRow("Database", self.astap_database)
+
+        catalog_group = QGroupBox("Wide-Field Star Catalog")
+        fields.addWidget(catalog_group)
+        catalog_form = QFormLayout(catalog_group)
+        catalog_form.setVerticalSpacing(8)
+        catalog_form.setHorizontalSpacing(10)
+        self.star_catalog = add_path_row(
+            self, catalog_form, "Catalog folder (optional)", star_catalog
+        )
+        self.star_catalog.setAccessibleName("Wide-field star catalog folder")
+        self.star_catalog.setPlaceholderText("Automatic (built-in catalog)")
+        self.star_catalog.setToolTip(
+            "Folder of the star catalog that places panels 8° and wider on the sky. "
+            "Leave empty for the built-in one."
+        )
 
         gaia = QGroupBox("Gaia DR3 (Optional)")
         fields.addWidget(gaia)
@@ -185,7 +221,13 @@ class PlateSolveSettings(QDialog):
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
-        for field in (self.gaia_catalog, self.gaia_index, self.astap, self.astap_catalog):
+        for field in (
+            self.gaia_catalog,
+            self.gaia_index,
+            self.astap,
+            self.astap_catalog,
+            self.star_catalog,
+        ):
             field.textChanged.connect(self._clear_check)
         self.astap_database.currentIndexChanged.connect(self._clear_check)
 
@@ -235,7 +277,7 @@ class PlateSolveSettings(QDialog):
     def _start_check(self) -> None:
         if self._job is not None:
             return
-        self._job = _SolverPathCheck(self._options(), self)
+        self._job = _SolverPathCheck(self._options(), _path(self.star_catalog.text()), self)
         self._job.finished.connect(self._finish_check)
         self._fields.setEnabled(False)
         self.save_button.setEnabled(False)
@@ -261,8 +303,10 @@ class PlateSolveSettings(QDialog):
             self.message.setText(job.error or "The path check did not complete.")
             self.operation_summary.emit("Local solver path check failed.")
         else:
-            gaia, astap = job.result
-            self.message.setText(f"ASTAP\n{astap}\n\nGaia DR3\n{gaia}")
+            gaia, astap, catalog = job.result
+            self.message.setText(
+                f"ASTAP\n{astap}\n\nWide-field star catalog\n{catalog}\n\nGaia DR3\n{gaia}"
+            )
             self.operation_summary.emit("Local solver path check completed.")
 
     def accept(self) -> None:
@@ -270,6 +314,7 @@ class PlateSolveSettings(QDialog):
             return
         try:
             save_plate_solve_settings(self._options())
+            save_star_catalog_folder(_path(self.star_catalog.text()))
         except OSError as error:
             self.message.setText(str(error))
             self.operation_summary.emit("Could not save local plate solve settings.")
