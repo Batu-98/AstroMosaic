@@ -4,6 +4,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from functools import partial
 from importlib.metadata import version
@@ -11,7 +12,7 @@ from math import ceil, isfinite, isqrt
 from pathlib import Path
 from threading import Event, Lock
 from time import perf_counter
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypeIs
 
 import numpy as np
 from astropy import units as u
@@ -102,7 +103,7 @@ from astromosaic.pipeline.refinement import (
     refine_panels,
     validate_refinement_inputs,
 )
-from astromosaic.pipeline.step_store import default_step_store
+from astromosaic.pipeline.step_store import Inputs, default_step_store
 from astromosaic.pipeline.tonal_fit import (
     DEFAULT_LEVEL,
     TonalPanel,
@@ -593,75 +594,64 @@ class _WorkingBudget:
 _GAP_FIT_WORKERS = 4  # horizon gap models fitted at once; each gets a share of the budget
 
 
-def _gap_fit_indices(
+def _has_both(mask: object) -> TypeIs[SourceMask]:
+    return isinstance(mask, SourceMask) and SKY in mask.labels and FOREGROUND in mask.labels
+
+
+def _gap_masks(
     count: int, sky_masks: Mapping[int, SkyMask], gap_band_px: int
-) -> list[int]:
+) -> dict[int, SourceMask]:
     """The panels whose sky layer gets a horizon gap fill: a sky mask with sky and ground."""
     if gap_band_px <= 0:
-        return []
-    return [
-        index
-        for index in range(count)
-        if isinstance(mask := sky_masks.get(index), SourceMask)
-        and SKY in mask.labels
-        and FOREGROUND in mask.labels
-    ]
+        return {}
+    return {index: mask for index in range(count) if _has_both(mask := sky_masks.get(index))}
+
+
+def _edge_masks(
+    count: int, sky_masks: Mapping[int, SkyMask], ground_masks: Mapping[int, SourceMask]
+) -> dict[int, SourceMask]:
+    """The panels whose boundary is refined: the sky mask, else the ground mask, with both."""
+    found = {}
+    for index in range(count):
+        sky_mask = sky_masks.get(index)
+        content = sky_mask if isinstance(sky_mask, SourceMask) else ground_masks.get(index)
+        if _has_both(content):
+            found[index] = content
+    return found
 
 
 def _fit_gap_models(
-    paths: Sequence[Path],
-    sky_masks: Mapping[int, SkyMask],
+    raws: Mapping[int, PanelSource],
+    masks: Mapping[int, SourceMask],
+    pixels: Mapping[int, Inputs],
     gap_band_px: int,
     working_bytes: int,
-    keep_icc: bool,
-    inputs: ExitStack,
     context: JobContext,
-    enhanced: Mapping[int, EnhancedRaster],
-    raw_white_balance: RawWhiteBalance | None,
-) -> dict[int, tuple[PanelSource, GapModel | None]]:
-    """Open the gap-filled panels and fit their gap models, several panels at a time.
+) -> dict[int, GapModel | None]:
+    """The gap models of the panels in ``masks``, several panels at a time.
 
     Each fit reads only its own file; the working budget is shared out between the fits
     that run together. A fit whose samples exceed its share is fitted again afterwards with
     the whole budget, so neither the models nor a budget failure depend on the workers.
     """
-    indices = _gap_fit_indices(len(paths), sky_masks, gap_band_px)
+    indices = list(masks)
     if not indices:
         return {}
-    raws: dict[int, PanelSource] = {}
-    for index in indices:
-        context.check_cancelled()
-        raster = enhanced.get(index)
-        try:
-            raws[index] = inputs.enter_context(
-                open_panel(
-                    paths[index],
-                    max_tile_bytes=working_bytes,
-                    keep_icc=keep_icc,
-                    enhancement=raster.wrap if raster is not None else None,
-                    raw_white_balance=raw_white_balance,
-                )
-            )
-        except ValueError as error:
-            raise ValueError(f"Input panel {index + 1}: {error}") from error
     workers = max(1, min(_GAP_FIT_WORKERS, len(indices)))
     budget = working_bytes // workers
     store = default_step_store()
 
     def fit(index: int, share: int) -> GapModel | None:
-        mask = sky_masks[index]
-        assert isinstance(mask, SourceMask)
+        mask = masks[index]
+        depends = (pixels[index], mask_inputs(mask), int(gap_band_px))
 
         def compute() -> GapModel | None:
             model = fit_gap_model(raws[index], mask, gap_band_px, share, context)
             record_step("gap-model", "computed")
             return model
 
-        pixels = pixels_inputs(
-            paths[index], raws[index], enhanced.get(index), raw_white_balance, keep_icc
-        )
         try:
-            return store.get(GAP_MODEL, (pixels, mask_inputs(mask), int(gap_band_px)), compute)
+            return store.get(GAP_MODEL, depends, compute)
         except ValueError as error:
             raise ValueError(f"Input panel {index + 1}: {error}") from error
 
@@ -680,7 +670,50 @@ def _fit_gap_models(
             fit(index, working_bytes) if isinstance(model, ValueError) else model
             for index, model in zip(indices, tried, strict=True)
         ]
-    return {index: (raws[index], model) for index, model in zip(indices, models, strict=True)}
+    return dict(zip(indices, models, strict=True))
+
+
+def _refine_panels(
+    raws: Mapping[int, PanelSource],
+    masks: Mapping[int, SourceMask],
+    pixels: Mapping[int, Inputs],
+    working_bytes: int,
+    context: JobContext,
+) -> dict[int, tuple[SourceMask, EdgeRefiner | None]]:
+    """The corrected mask and the edge settings of the panels in ``masks``, several at a time.
+
+    Cells that plainly carry the wrong label are changed first; the edge settings then belong
+    to the corrected boundary. A panel's result depends only on that panel.
+    """
+    if not masks:
+        return {}
+
+    def refine(index: int) -> tuple[SourceMask, EdgeRefiner | None]:
+        source = raws[index]
+        corrected = cell_corrected_mask(source, masks[index], context, pixels=pixels[index])
+        return corrected, EdgeRefiner.for_panel(source, corrected, context, pixels=pixels[index])
+
+    # A correction reads one row of mask cells at a time and sorts copies of it.
+    row_bytes = max(
+        raws[index].tile_bytes(
+            Region(0, 0, mask.source_size[0], ceil(mask.source_size[1] / mask.size[1]))
+        )
+        for index, mask in masks.items()
+    )
+    workers = max(1, min(cpu_workers(), len(masks), working_bytes // (16 * row_bytes)))
+    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-edge-mask") as pool:
+        # Each thread sees the caller's ``shared_refiners`` scope through a copied context.
+        waiting = {index: pool.submit(copy_context().run, refine, index) for index in masks}
+        refined = {}
+        for index, future in waiting.items():
+            try:
+                refined[index] = future.result()
+            except BaseException as error:
+                pool.shutdown(wait=False, cancel_futures=True)
+                if isinstance(error, ValueError):
+                    raise ValueError(f"Input panel {index + 1}: {error}") from error
+                raise
+    return refined
 
 
 _SKIP_UNREACHED_PANELS = True  # tests switch it off to compare against reading every panel
@@ -1493,17 +1526,34 @@ def _open_sky_mosaic(
             context,
         )
     with ExitStack() as inputs:
+        # A Sky + Ground panel reads through its mask: refined edges for both layers, and for
+        # the sky layer the gap fill below its boundary.
+        gap_masks = _gap_masks(len(paths), sky_masks, gap_band_px)
+        edge_masks = _edge_masks(len(paths), sky_masks, ground_masks) if refine_edges else {}
+        raws: dict[int, PanelSource] = {}
+        pixels: dict[int, Inputs] = {}
+        for index in sorted({*gap_masks, *edge_masks}):
+            context.check_cancelled()
+            raster = enhanced.get(index)
+            try:
+                raws[index] = inputs.enter_context(
+                    open_panel(
+                        paths[index],
+                        max_tile_bytes=spec.working_bytes,
+                        keep_icc=visual_allowed,
+                        enhancement=raster.wrap if raster is not None else None,
+                        raw_white_balance=raw_white_balance,
+                    )
+                )
+            except ValueError as error:
+                raise ValueError(f"Input panel {index + 1}: {error}") from error
+            pixels[index] = pixels_inputs(
+                paths[index], raws[index], raster, raw_white_balance, visual_allowed
+            )
         fitted = _fit_gap_models(
-            paths,
-            sky_masks,
-            gap_band_px,
-            spec.working_bytes,
-            visual_allowed,
-            inputs,
-            context,
-            enhanced,
-            raw_white_balance,
+            raws, gap_masks, pixels, gap_band_px, spec.working_bytes, context
         )
+        refined = _refine_panels(raws, edge_masks, pixels, spec.working_bytes, context)
         panels = []
         for index, (path, weight) in enumerate(zip(paths, weights, strict=True)):
             context.check_cancelled()
@@ -1511,45 +1561,13 @@ def _open_sky_mosaic(
             rms_arcsec = None
             try:
                 sky_mask = sky_masks.get(index)
-                ground_mask = ground_masks.get(index)
-                content = sky_mask if isinstance(sky_mask, SourceMask) else ground_mask
-                both_labels = (
-                    content is not None and SKY in content.labels and FOREGROUND in content.labels
-                )
-                gap = gap_band_px > 0 and isinstance(sky_mask, SourceMask) and both_labels
                 source: PanelSource
-                if gap or (refine_edges and both_labels):
-                    # A Sky + Ground panel reads through its mask: refined edges for both
-                    # layers, and for the sky layer the gap fill below its boundary.
-                    assert content is not None
-                    raster = enhanced.get(index)
-                    raw, model = fitted.get(index) or (
-                        inputs.enter_context(
-                            open_panel(
-                                path,
-                                max_tile_bytes=spec.working_bytes,
-                                keep_icc=visual_allowed,
-                                enhancement=raster.wrap if raster is not None else None,
-                                raw_white_balance=raw_white_balance,
-                            )
-                        ),
-                        None,
-                    )
-                    refiner = None
-                    if refine_edges:
-                        # Cells that plainly carry the wrong label are changed first;
-                        # the refiner then sharpens the corrected boundary.
-                        pixels = pixels_inputs(
-                            path, raw, raster, raw_white_balance, visual_allowed
-                        )
-                        content = cell_corrected_mask(raw, content, pixels=pixels)
-                        if isinstance(sky_mask, SourceMask):
-                            sky_mask = content
-                        refiner = EdgeRefiner.for_panel(raw, content, pixels=pixels)
-                    if gap:
-                        assert isinstance(sky_mask, SourceMask)
+                if index in raws:
+                    raw = raws[index]
+                    content, refiner = refined.get(index) or (gap_masks[index], None)
+                    if index in gap_masks:
                         source = GapFilledSource(
-                            raw, sky_mask, model, gap_band_px, spec.working_bytes, refiner
+                            raw, content, fitted[index], gap_band_px, spec.working_bytes, refiner
                         )
                     else:
                         label = SKY if isinstance(sky_mask, SourceMask) else FOREGROUND

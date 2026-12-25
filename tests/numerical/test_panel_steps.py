@@ -3,8 +3,13 @@
 import os
 import pkgutil
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from itertools import count
 from pathlib import Path
+from threading import Barrier, Lock
+from threading import enumerate as enumerate_threads
+from typing import Any
 
 import numpy as np
 import pytest
@@ -14,11 +19,13 @@ from composition_scene import scene_project
 from numpy.typing import NDArray
 
 from astromosaic.alignment.ground_offset import GroundOffset
-from astromosaic.core.job import DEFAULT_JOB_CONTEXT
+from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext, MosaicCancelled
 from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
 from astromosaic.core.raw import RawWhiteBalance
+from astromosaic.core.resources import WORKERS_ENV
 from astromosaic.core.step_counts import StepCounts, step_counts
-from astromosaic.io import open_panel
+from astromosaic.io import PanelSource, open_panel
+from astromosaic.pipeline import mosaic
 from astromosaic.pipeline.edge_refine import (
     EDGE_STRIPS,
     EdgeRefiner,
@@ -293,3 +300,119 @@ def test_gap_width_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     # The tonal samples read the filled panels, so their solution follows the width too.
     assert _computed(_preview(project).steps) == {"gap-model": 3, "tonal": 1}
+
+
+# The first pass corrects several panels at once.
+
+
+@contextmanager
+def _panels(folder: Path, panels: int = 4) -> Iterator[tuple[dict[int, PanelSource]]]:
+    """Open panels, each with a summit in its sky so that every correction changes cells."""
+    folder.mkdir(exist_ok=True)
+    with ExitStack() as stack:
+        raws = {}
+        for index in range(panels):
+            image = _image(index)
+            image[RIDGE - 24 : RIDGE, 100 + 40 * index : 260 + 40 * index] = 30.0
+            fits.writeto(folder / f"{index}.fits", image, overwrite=True)
+            raws[index] = stack.enter_context(open_panel(folder / f"{index}.fits"))
+        yield (raws,)
+
+
+def _refined(
+    raws: dict[int, PanelSource],
+    context: JobContext = DEFAULT_JOB_CONTEXT,
+    working_bytes: int = 256 * 1024**2,
+) -> dict[int, tuple[SourceMask, EdgeRefiner | None]]:
+    masks = {index: _mask() for index in raws}
+    pixels: dict[int, Inputs] = {
+        index: pixels_inputs(Path(f"{index}.fits"), raw, None, None, False)
+        for index, raw in raws.items()
+    }
+    return mosaic._refine_panels(raws, masks, pixels, working_bytes, context)
+
+
+def test_parallel_masks_equal_sequential_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(STORE_ENV, "off")
+    with _panels(tmp_path / "p") as (raws,):
+        monkeypatch.setenv(WORKERS_ENV, "1")
+        before = step_counts()
+        alone = _refined(raws)
+        assert step_counts().since(before).of("cell-mask", "computed") == 4
+        monkeypatch.setenv(WORKERS_ENV, "4")
+        assert _refined(raws) == alone
+    assert list(alone) == [0, 1, 2, 3]
+    assert len({corrected.labels for corrected, _ in alone.values()}) == 4
+    assert all(corrected != _mask() for corrected, _ in alone.values())
+
+
+def test_masks_of_several_panels_run_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(WORKERS_ENV, "2")
+    meeting = Barrier(2, timeout=20)
+
+    def together(*args: Any, **kwargs: Any) -> SourceMask:
+        meeting.wait()  # breaks unless two corrections run at the same time
+        return cell_corrected_mask(*args, **kwargs)
+
+    monkeypatch.setattr(mosaic, "cell_corrected_mask", together)
+    with _panels(tmp_path / "p") as (raws,):
+        assert len(_refined(raws)) == 4
+
+
+def test_a_small_budget_uses_one_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(WORKERS_ENV, "4")
+    running, most = 0, 0
+    lock = Lock()
+
+    def counted(*args: Any, **kwargs: Any) -> SourceMask:
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        try:
+            return cell_corrected_mask(*args, **kwargs)
+        finally:
+            with lock:
+                running -= 1
+
+    monkeypatch.setattr(mosaic, "cell_corrected_mask", counted)
+    with _panels(tmp_path / "p") as (raws,):
+        assert len(_refined(raws, working_bytes=1024)) == 4
+    assert most == 1
+
+
+def test_both_layers_share_one_correction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(STORE_ENV, "off")
+    steps = _preview(scene_project(tmp_path)).steps
+    assert steps.of("cell-mask", "computed") == 3
+    assert steps.of("edge-strips", "computed") == 3
+
+
+def test_an_error_names_the_panel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(WORKERS_ENV, "4")
+
+    def refused(source: PanelSource, *args: Any, **kwargs: Any) -> SourceMask:
+        if source in (raws[1], raws[3]):
+            raise ValueError("The tile exceeds the byte budget.")
+        return cell_corrected_mask(source, *args, **kwargs)
+
+    monkeypatch.setattr(mosaic, "cell_corrected_mask", refused)
+    with (
+        _panels(tmp_path / "p") as (raws,),
+        pytest.raises(ValueError, match=r"^Input panel 2: The tile exceeds"),
+    ):
+        _refined(raws)
+
+
+def test_cancelling_stops_every_thread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(WORKERS_ENV, "4")
+    checks = count()
+    context = JobContext(is_cancelled=lambda: next(checks) > 10)
+    with _panels(tmp_path / "p") as (raws,), pytest.raises(MosaicCancelled):
+        _refined(raws, context)
+    assert not [thread for thread in enumerate_threads() if "edge-mask" in thread.name]
+    assert not (tmp_path / "steps").exists() or not list((tmp_path / "steps").glob(".*"))
