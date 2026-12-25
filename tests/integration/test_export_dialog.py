@@ -1,10 +1,12 @@
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
 
 import pytest
 
+from astromosaic.core.job import DEFAULT_JOB_CONTEXT
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.pipeline.smoke import write_smoke_panel
 from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
@@ -295,6 +297,110 @@ def test_export_button_disabled_without_path(
         assert not export_button.isEnabled()
         dialog.destination_edit.setText(str(tmp_path / "next.tiff"))
         assert export_button.isEnabled()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+    app.processEvents()
+
+
+def test_export_request_marks_oversized_formats(tmp_path: Path) -> None:
+    from astromosaic.ui.export_review import ExportRequest
+
+    source = tmp_path / "panel.fits"
+    write_smoke_panel(source)
+    spec = RenderSpec((359.999, 20.0), (16, 12), 7.2)
+    panel = ProjectPanel(FileReference.capture(source))
+
+    default_desc = ExportRequest(MosaicProject((panel,), spec), "sky", None).review(
+        DEFAULT_JOB_CONTEXT
+    )
+    assert default_desc.oversized == ()
+
+    tiny_spec = replace(spec, max_output_bytes=1)
+    tiny_desc = ExportRequest(MosaicProject((panel,), tiny_spec), "sky", None).review(
+        DEFAULT_JOB_CONTEXT
+    )
+    assert [fmt for fmt, _ in tiny_desc.oversized] == list(tiny_desc.formats)
+
+    exact_spec = replace(spec, max_output_bytes=16 * 12 * 5)
+    exact_desc = ExportRequest(MosaicProject((panel,), exact_spec), "sky", None).review(
+        DEFAULT_JOB_CONTEXT
+    )
+    assert exact_desc.oversized == ()
+
+
+def test_oversized_format_is_disabled_and_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    from astromosaic.ui.export_review import FITS, TIFF, ExportDescription, ExportReview
+
+    reason = (
+        "This TIFF export needs at least 10 KiB; "
+        "the project's output limit is 1 KiB. Use a crop or a coarser scale."
+    )
+    description = ExportDescription(
+        (("Intent", "Linear mosaic"),),
+        (TIFF, FITS),
+        False,
+        False,
+        layer="sky",
+        oversized=((TIFF, reason),),
+    )
+    dialog = ExportReview(description, None, destination=tmp_path / "Orion-sky.tiff")
+    try:
+        dialog.show()
+        buttons = dialog.findChild(QDialogButtonBox)
+        assert buttons is not None
+        export_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        assert not dialog._format_buttons[0].isEnabled()
+        assert dialog._format_buttons[0].toolTip() == reason
+        assert dialog.output == FITS
+        assert dialog.destination_edit.text() == str(tmp_path / "Orion-sky.fits")
+        assert export_button.isEnabled()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+    app.processEvents()
+
+
+def test_all_formats_oversized_disables_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    from astromosaic.ui.export_review import FITS, TIFF, ExportDescription, ExportReview
+
+    tiff_reason = (
+        "This TIFF export needs at least 10 KiB; "
+        "the project's output limit is 1 KiB. Use a crop or a coarser scale."
+    )
+    fits_reason = (
+        "This FITS export needs at least 10 KiB; "
+        "the project's output limit is 1 KiB. Use a crop or a coarser scale."
+    )
+    description = ExportDescription(
+        (("Intent", "Linear mosaic"),),
+        (TIFF, FITS),
+        False,
+        False,
+        layer="sky",
+        oversized=((TIFF, tiff_reason), (FITS, fits_reason)),
+    )
+    dialog = ExportReview(description, None)
+    try:
+        dialog.show()
+        buttons = dialog.findChild(QDialogButtonBox)
+        assert buttons is not None
+        export_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        dialog.destination_edit.setText(str(tmp_path / "out.tiff"))
+        assert not export_button.isEnabled()
+        assert dialog.error_label.text() == tiff_reason
+        dialog.accept()
+        assert dialog.result() == 0
     finally:
         dialog.close()
         dialog.deleteLater()

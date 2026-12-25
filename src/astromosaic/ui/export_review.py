@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from astromosaic.core.job import JobContext
 from astromosaic.display import DEFAULT_MIDTONES, DisplayFrame, stretch_rgba
+from astromosaic.io.output_size import OutputFormatName, minimum_output_bytes
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import Layer, MosaicProject, inspect_project_export
@@ -38,17 +39,21 @@ def alpha_path(destination: Path) -> Path:
     return destination.with_name(f"{destination.stem}-alpha.tif")
 
 
-def _format_size(num_bytes: int) -> str:
+def _size_text(num_bytes: int) -> str:
     if num_bytes < 1024**2:
-        return f"~{max(1, num_bytes // 1024):,} KiB"
+        return f"{max(1, num_bytes // 1024):,} KiB"
     if num_bytes < 1024**3:
-        return f"~{num_bytes / 1024**2:.1f} MiB"
-    return f"~{num_bytes / 1024**3:.2f} GiB"
+        return f"{num_bytes / 1024**2:.1f} MiB"
+    return f"{num_bytes / 1024**3:.2f} GiB"
+
+
+def _format_size(num_bytes: int) -> str:
+    return f"~{_size_text(num_bytes)}"
 
 
 @dataclass(frozen=True, slots=True)
 class OutputFormat:
-    name: str
+    name: OutputFormatName
     suffixes: tuple[str, ...]
 
     @property
@@ -83,9 +88,34 @@ class ExportRequest:
         )
         grid = self.photo_grid or self.project.render
         photo = self.photo_grid is not None
-        bytes_per_sample = 2 if photo else 4
-        total_channels = (layout.channels + 1) if photo else layout.channels
-        estimated_bytes = layout.width * layout.height * total_channels * bytes_per_sample
+        layers = self.layer == "composition" and not photo
+        formats = (TIFF,) if photo else (TIFF, FITS, XISF) if layout.channels == 1 else (TIFF, XISF)
+        minimums = [
+            (
+                output,
+                minimum_output_bytes(
+                    output.name,
+                    layout.width,
+                    layout.height,
+                    layout.channels,
+                    layers=layers,
+                    photo=photo,
+                ),
+            )
+            for output in formats
+        ]
+        limit = grid.max_output_bytes
+        oversized = tuple(
+            (
+                output,
+                f"This {output.name} export needs at least {_size_text(needed)}; "
+                f"the project's output limit is {_size_text(limit)}. "
+                "Use a crop or a coarser scale.",
+            )
+            for output, needed in minimums
+            if needed > limit
+        )
+        estimated_bytes = minimums[0][1]
         fields = [
             ("Intent", "sRGB photo" if photo else "Linear mosaic"),
             ("Layer", self.layer.capitalize()),
@@ -129,7 +159,6 @@ class ExportRequest:
                     ("Tone", "Preserve Tone" if self.tone is None else "Use Preview Tone"),
                 )
             )
-        formats = (TIFF,) if photo else (TIFF, FITS, XISF) if layout.channels == 1 else (TIFF, XISF)
         alpha = self.layer == "composition" and self.project.workflow == "sky-ground"
         return ExportDescription(
             tuple(fields),
@@ -138,6 +167,7 @@ class ExportRequest:
             self.layer == "composition",
             alpha=alpha,
             layer=self.layer,
+            oversized=oversized,
         )
 
 
@@ -149,6 +179,10 @@ class ExportDescription:
     layers: bool
     alpha: bool = False  # the ground blend weight can be written beside the composition
     layer: Layer = "sky"
+    oversized: tuple[tuple[OutputFormat, str], ...] = ()
+
+    def problem(self, output: OutputFormat) -> str | None:
+        return next((reason for fmt, reason in self.oversized if fmt == output), None)
 
     def coverage(self, output: OutputFormat) -> str:
         if self.photo:
@@ -268,7 +302,12 @@ class ExportReview(QDialog):
             btn.setText(output.name)
             btn.setCheckable(True)
             btn.setProperty("segmented", True)
-            btn.setToolTip(f"Export as {output.name} ({', '.join(output.suffixes)}).")
+            reason = description.problem(output)
+            if reason is not None:
+                btn.setEnabled(False)
+                btn.setToolTip(reason)
+            else:
+                btn.setToolTip(f"Export as {output.name} ({', '.join(output.suffixes)}).")
             btn.clicked.connect(lambda _c=False, i=idx: self.formats.setCurrentIndex(i))
             self._format_group.addButton(btn)
             self._format_buttons.append(btn)
@@ -326,11 +365,21 @@ class ExportReview(QDialog):
 
         self.formats.currentIndexChanged.connect(self._format_changed)
         self.destination_edit.textChanged.connect(self._destination_changed)
+        initial_index = next(
+            (
+                i
+                for i, output in enumerate(description.formats)
+                if description.problem(output) is None
+            ),
+            0,
+        )
+        self.formats.setCurrentIndex(initial_index)
         default_path = destination if destination is not None else self._default_destination(parent)
         self.destination_edit.setText(str(default_path))
+        self._swap_known_suffix()
         self._sync_format_buttons()
         self._update_coverage()
-        self._destination_changed()
+        self._update_export_state()
 
     def _sync_format_buttons(self) -> None:
         current = self.formats.currentIndex()
@@ -353,6 +402,10 @@ class ExportReview(QDialog):
         return self.output.destination(Path(text))
 
     def accept(self) -> None:
+        problem = self._description.problem(self.output)
+        if problem is not None:
+            self._show_error(problem)
+            return
         try:
             path = self.destination()
         except ValueError as error:
@@ -394,10 +447,7 @@ class ExportReview(QDialog):
         if name:
             self.destination_edit.setText(name)
 
-    def _format_changed(self) -> None:
-        self._sync_format_buttons()
-        self._update_coverage()
-        self._clear_error()
+    def _swap_known_suffix(self) -> None:
         text = self.destination_edit.text().strip()
         if not text:
             return
@@ -406,15 +456,33 @@ class ExportReview(QDialog):
         if suffix and suffix not in self.output.suffixes and suffix in _ALL_FORMAT_SUFFIXES:
             self.destination_edit.setText(str(path.with_suffix(self.output.suffixes[0])))
 
+    def _format_changed(self) -> None:
+        self._sync_format_buttons()
+        self._update_coverage()
+        self._swap_known_suffix()
+        self._update_export_state()
+
     def _destination_changed(self) -> None:
-        self._export_button.setEnabled(bool(self.destination_edit.text().strip()))
-        self._clear_error()
+        self._update_export_state()
+
+    def _update_export_state(self) -> None:
+        problem = self._description.problem(self.output)
+        has_path = bool(self.destination_edit.text().strip())
+        self._export_button.setEnabled(has_path and problem is None)
+        if problem is not None:
+            self._show_error(problem)
+        else:
+            self._clear_error()
 
     def _show_error(self, message: str) -> None:
         self.error_label.setText(message)
         self.error_label.show()
 
     def _clear_error(self) -> None:
+        problem = self._description.problem(self.output)
+        if problem is not None:
+            self._show_error(problem)
+            return
         if self.error_label.isVisible() or self.error_label.text():
             self.error_label.clear()
             self.error_label.hide()
