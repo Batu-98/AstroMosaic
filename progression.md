@@ -4030,3 +4030,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** About 200 native runs of the old commit `352ec1f` (plain, forced and random collection, debug allocator) and about 70 of `ee317ed`: no crash. The last 32 plain runs of `ee317ed` all passed. Earlier parallel runs on both commits sometimes failed the keyboard focus check in `test_sky_viewport.py`; several test windows were open at once, so another window probably took the focus.
 - **Not checked:** Why the old code no longer crashes; the packaged application.
 - **Next:** [Q-077](questions_open_topics.md#q-077---an-opengl-layer-view-test-misses-its-limit-slightly), the open OpenGL layer view test.
+
+### 2026-12-25 - OpenGL layer view test fixed (Q-077)
+
+- **Changed (branch `q077-layer-view-test`):** `test_viewport_paints_each_layer_view_of_a_layered_scene` compares each screen pixel with the range of the CPU values around it (3 x 3) instead of allowing 1% of all pixels to differ. Test only; the application is unchanged.
+- **Found:** The GPU blend matches the CPU when both read the same cache level. The scene of a close view starts at the 2x level, so its ridge can lie one raster pixel from the CPU preview; this follows from the smaller decode cache of `74ec410`.
+- **Checked:** The correct drawing has no pixel outside the range. The test fails, as it should, for four drawings broken on purpose: no blend (43 pixels), one row shifted (90), a blend three times too wide (636), sky instead of the composite (845). With the old limit of 212, the missing blend counted 214, less than the correct drawing with 227. Native OpenGL test files on the RTX 4070: 86 passed. Ruff clean; the reviewer approved.
+- **Not checked:** The full suite, because only this native test changed; other graphics cards.
+- **Next:** Owner: approve the merge.
