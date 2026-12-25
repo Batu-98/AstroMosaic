@@ -116,7 +116,7 @@ def _predicted_center(
     return float(ra[0] % 360), float(dec[0])
 
 
-def _field_deg(camera: PanelCamera) -> float:
+def field_deg(camera: PanelCamera) -> float:
     lens = camera.intrinsics
     return degrees(2 * atan(max(lens.width, lens.height) / 2 / lens.focal_px))
 
@@ -150,7 +150,7 @@ def _pattern_candidates(
             if index not in solved
             and index in stars
             and (camera := solution.camera(index)) is not None
-            and _field_deg(camera) >= PATTERN_MIN_FIELD_DEG
+            and field_deg(camera) >= PATTERN_MIN_FIELD_DEG
         ),
         key=lambda index: (-len(stars[index].x), index),
     )

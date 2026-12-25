@@ -251,9 +251,27 @@ def _reference(panels: Sequence[int], links: Sequence[PairLink]) -> int:
     return max(panels, key=lambda panel: (degree[panel], support[panel], -panel))
 
 
+def unheld_panels(panels: Sequence[int], links: Sequence[PairLink], matched: set[int]) -> set[int]:
+    """Panels that no chain of accepted links joins to a panel in ``matched``."""
+    held = set(panels) & matched
+    grown = True
+    while grown:
+        grown = False
+        for link in links:
+            if link.accepted and (link.left in held) != (link.right in held):
+                other = link.right if link.left in held else link.left
+                if other in panels:
+                    held.add(other)
+                    grown = True
+    return set(panels) - held
+
+
 def _gather(
     links: Sequence[PairLink], slot: Mapping[int, int], stars: Mapping[int, StarList]
 ) -> _Matches:
+    if not links:  # a frame held by catalog stars alone
+        none, zero = np.zeros(0, dtype=np.intp), np.zeros(0, dtype=np.float64)
+        return _Matches(none, none, none, zero, zero, zero, zero)
     parts: list[tuple[IndexArray, ...]] = []
     for number, link in enumerate(links):
         assert link.left_indices is not None and link.right_indices is not None
@@ -539,12 +557,18 @@ def adjust_component(
     used = [
         link for link in links if link.accepted and link.left in inside and link.right in inside
     ]
-    if not used:
+    held = initial is not None and catalog is not None
+    if not used and not held:
         raise ValueError("A component needs at least one accepted link.")
     slot = {panel: n for n, panel in enumerate(members)}
     reference = _reference(members, used)
     tree_poses, tree = spanning_tree_poses(used)
-    if set(tree_poses) != inside:
+    if held:
+        # Catalog stars hold a panel that no link reaches; one of each linked island is enough.
+        assert catalog is not None
+        if unheld_panels(members, used, {int(panel) for panel in catalog.panel}):
+            raise ValueError("A panel has neither a link nor catalog matches to hold it.")
+    elif set(tree_poses) != inside:
         raise ValueError("The links do not connect every panel of the component.")
     if initial is None:
         anchor = tree_poses[reference].T
@@ -575,10 +599,23 @@ def adjust_component(
     x0 = problem.pack(start, lens)
     tree_norms = np.linalg.norm(problem.vectors(x0, all_matches), axis=1)
     fit = _solve(problem, all_matches, x0, all_catalog)
+
+    # With too few links the catalog stars show whether more lens terms help.
+    by_catalog = all_matches.left.size < EXTENDED_LENS_MATCHES
+
+    def spread(result: _Fit) -> float:
+        norms, keep = (
+            (result.catalog_norms, result.catalog_keep)
+            if by_catalog
+            else (result.norms, result.keep)
+        )
+        return _percentiles(norms[keep])[1]
+
     base_p95 = _percentiles(fit.norms[fit.keep])[1]
     tested = False
     extra = [term for term in extended_terms if term not in problem.terms]
-    if problem.terms and extra and all_matches.left.size >= EXTENDED_LENS_MATCHES:
+    evidence = all_catalog.slot.size if by_catalog else all_matches.left.size
+    if problem.terms and extra and evidence >= EXTENDED_LENS_MATCHES:
         # Decentering and k2 are kept only when they clearly lower the residuals.
         tested = True
         wider = _Problem(lens, len(members), gauge, (*problem.terms, *extra), catalog_weight)
@@ -589,7 +626,9 @@ def adjust_component(
             all_catalog,
         )
         evaluations = fit.evaluations + trial.evaluations
-        if _percentiles(trial.norms[trial.keep])[1] <= _EXTENDED_GAIN * base_p95:
+        if spread(trial) <= _EXTENDED_GAIN * spread(fit) and not (
+            by_catalog and _percentiles(trial.norms[trial.keep])[1] > base_p95
+        ):
             problem, fit = wider, trial
         fit = replace(fit, evaluations=evaluations)
     params, keep, norms = fit.params, fit.keep, fit.norms

@@ -172,6 +172,72 @@ class AlignmentSolution:
             self.sources_key, tuple(frames), tuple(panels), self.application_version
         )
 
+    def with_sky_panels(
+        self, frame: int, poses: Mapping[int, np.ndarray], checks: Sequence[AnchorCheck]
+    ) -> AlignmentSolution:
+        """The solution with unplaced panels added to an anchored frame.
+
+        ``poses`` take each panel's camera rays into the frame; ``checks`` are the
+        accepted solves of the panels themselves, which no star link supports.
+        """
+        if self.frames[frame].status != "anchored":
+            raise ValueError("Only an anchored frame can take panels placed on the sky.")
+        if any(self.panels[index].status != "unplaced" for index in poses):
+            raise ValueError("Only unplaced panels can be added to a frame.")
+        frames = list(self.frames)
+        kept = tuple(check for check in frames[frame].anchors if check.panel not in poses)
+        frames[frame] = replace(frames[frame], anchors=(*kept, *checks))
+        panels = list(self.panels)
+        for index, pose in poses.items():
+            panels[index] = PanelPlacement("anchored", frame, _rotation_vector(pose))
+        return AlignmentSolution(
+            self.sources_key, tuple(frames), tuple(panels), self.application_version
+        )
+
+    def with_sky_frame(
+        self,
+        lens: LensIntrinsics,
+        rotations: Mapping[int, np.ndarray],
+        checks: Sequence[AnchorCheck],
+        frame_number: int | None = None,
+    ) -> AlignmentSolution:
+        """The solution with an anchored frame of panels solved one by one.
+
+        ``rotations`` take each panel's camera rays to the sky. The first panel is the
+        reference. The frame is new, or replaces the unanchored frame ``frame_number``,
+        whose panels must all be in ``rotations``; the other panels must be unplaced.
+        """
+        reference = min(rotations)
+        sky = np.asarray(rotations[reference])
+        number = len(self.frames) if frame_number is None else frame_number
+        if frame_number is not None and (
+            self.frames[frame_number].status != "unanchored"
+            or not set(self.frame_panels(frame_number)) <= set(rotations)
+        ):
+            raise ValueError("Only an unanchored frame can be replaced, with all its panels.")
+        frame = SolvedFrame(
+            reference,
+            "anchored",
+            lens,
+            (),
+            0,
+            0,
+            None,
+            None,
+            _rotation_vector(sky),
+            tuple(checks),
+        )
+        panels = list(self.panels)
+        for index, rotation in rotations.items():
+            if panels[index].frame not in (None, frame_number):
+                raise ValueError("A panel of another frame cannot join this frame.")
+            panels[index] = PanelPlacement("anchored", number, _rotation_vector(sky.T @ rotation))
+        frames = list(self.frames)
+        frames[number : number + 1] = [frame]
+        return AlignmentSolution(
+            self.sources_key, tuple(frames), tuple(panels), self.application_version
+        )
+
     def with_catalog_adjustment(
         self, frame: int, component: AdjustedComponent, verified: Sequence[int]
     ) -> AlignmentSolution:
@@ -376,6 +442,11 @@ class AlignmentSolution:
         if not isinstance(key, str):
             raise ValueError("Invalid alignment source fingerprint.")
         return cls(key, frames, panels, version)
+
+
+def _rotation_vector(matrix: np.ndarray) -> tuple[float, float, float]:
+    values = Rotation.from_matrix(matrix).as_rotvec()
+    return float(values[0]), float(values[1]), float(values[2])
 
 
 def _floats(vector: tuple[float, float, float] | None) -> list[float] | None:

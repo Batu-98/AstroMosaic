@@ -12,7 +12,7 @@ residuals together, and a second pass matches again from the adjusted poses.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil, pi
 from pathlib import Path
 
@@ -21,7 +21,12 @@ from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
-from astromosaic.alignment.bundle import AdjustedComponent, CatalogMatches, adjust_component
+from astromosaic.alignment.bundle import (
+    AdjustedComponent,
+    CatalogMatches,
+    adjust_component,
+    unheld_panels,
+)
 from astromosaic.alignment.features import COVERAGE_CELL, StarList
 from astromosaic.alignment.links import PairLink
 from astromosaic.alignment.solution import AlignmentSolution, SolvedFrame
@@ -327,8 +332,11 @@ def catalog_adjust_frame(
             break
         if on_stage is not None:
             on_stage(f"Adjusting frame {frame + 1} with catalog stars (pass {number + 1})")
+        # A panel without links or verified catalog matches keeps its own sky position.
+        loose = unheld_panels(panels, links, {item.panel for item in results if item.accepted})
+        fixed = {index: sky @ poses[index] for index in loose}
         component = adjust_component(
-            panels,
+            [index for index in panels if index not in loose],
             links,
             stars,
             lens,
@@ -337,6 +345,16 @@ def catalog_adjust_frame(
             catalog=catalog_matches(results, stars),
         )
         assert component.sky_rotation is not None
+        if fixed:
+            to_frame = component.sky_rotation.T
+            component = replace(
+                component,
+                panels=panels,
+                poses={
+                    **component.poses,
+                    **{index: to_frame @ pose for index, pose in fixed.items()},
+                },
+            )
         poses = dict(component.poses)
         lens = component.lens
         sky = component.sky_rotation

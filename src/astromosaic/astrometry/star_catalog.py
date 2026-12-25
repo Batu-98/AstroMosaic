@@ -48,6 +48,7 @@ STAR_DTYPE = np.dtype(
 QUAD_DTYPE = np.dtype([("stars", "<i4", (4,)), ("code", "<f4", (4,)), ("arc", "<f4")])
 MISSING_COLOR = -128
 _BAND_DEG = 1.0
+_WIDE_CONE = radians(6.0)  # wider cones search the stars in brightness order
 _BANDS = 180
 
 
@@ -150,6 +151,10 @@ class StarCatalog:
     quads: tuple[Quads, ...]  # one per QUAD_BANDS entry
     manifest: dict[str, object]
     _trees: dict[int, cKDTree] = field(default_factory=dict, init=False, repr=False, compare=False)
+    # Star indices, vectors and vector lengths from the brightest star, filled on first use.
+    _bright_first: list[tuple[NDArray[np.intp], FloatArray, FloatArray]] = field(
+        default_factory=list, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def open(cls, directory: Path, *, verify: bool = True) -> StarCatalog:
@@ -235,6 +240,8 @@ class StarCatalog:
         self, center: FloatArray, radius: float, brightest: int | None = None
     ) -> NDArray[np.intp]:
         """Indices of the stars within ``radius`` radians of unit vector ``center``, brightest first."""
+        if brightest is not None and radius >= _WIDE_CONE:
+            return self._wide_cone(center, radius, brightest)
         ra = degrees(np.arctan2(center[1], center[0])) % 360.0
         dec = degrees(np.arcsin(np.clip(center[2], -1.0, 1.0)))
         chunks = [
@@ -252,6 +259,31 @@ class StarCatalog:
         if brightest is not None:
             order = order[:brightest]
         return indices[order].astype(np.intp)
+
+    def _wide_cone(self, center: FloatArray, radius: float, brightest: int) -> NDArray[np.intp]:
+        """``cone`` for wide fields: walk the whole catalog from its brightest star.
+
+        A wide cone spans thousands of cells, but its brightest stars lie near the start of
+        a list sorted by brightness.
+        """
+        if not self._bright_first:
+            order = np.argsort(self.stars["mag"], kind="stable").astype(np.intp)
+            records = self.stars[order]
+            vectors = np.stack([records["x"], records["y"], records["z"]], axis=1)
+            vectors = vectors.astype(np.float64)
+            self._bright_first.append((order, vectors, np.linalg.norm(vectors, axis=1)))
+        order, vectors, norms = self._bright_first[0]
+        limit = cos(radius)
+        found: list[NDArray[np.intp]] = []
+        count = start = 0
+        size = 32 * max(brightest, 128)
+        while start < len(order) and count < brightest:
+            stop = min(start + size, len(order))
+            inside = np.flatnonzero(vectors[start:stop] @ center >= limit * norms[start:stop])
+            found.append(order[start + inside])
+            count += len(inside)
+            start, size = stop, 2 * size
+        return np.concatenate(found)[:brightest] if found else np.empty(0, dtype=np.intp)
 
 
 def catalog_query(
