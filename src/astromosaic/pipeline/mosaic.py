@@ -63,6 +63,7 @@ from astromosaic.io.decode_cache import (
     default_decode_cache,
 )
 from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
+from astromosaic.io.output_size import OutputFormatName, minimum_output_bytes
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
@@ -1385,7 +1386,7 @@ class _PreparedMosaic:
         )
 
 
-def _output_format(path: Path) -> str:
+def _output_format(path: Path) -> OutputFormatName:
     suffix = path.suffix.lower()
     if suffix in TIFF_SUFFIXES:
         return "TIFF"
@@ -1458,7 +1459,7 @@ def _open_sky_mosaic(
         photo_inputs, panel_count=len(paths), intent=intent, max_working_bytes=spec.working_bytes
     )
     visual_allowed = photo_preparation.visual_allowed
-    format_name = None
+    format_name: OutputFormatName | None = None
     if destination is not None:
         if photo and destination.suffix.lower() not in TIFF_SUFFIXES:
             raise ValueError("Photo mosaic output requires a .tif or .tiff destination.")
@@ -1602,10 +1603,13 @@ def _open_sky_mosaic(
         if any(panel.source.descriptor.channel_layout != layout for panel in panels):
             raise ValueError("Supply either all mono or all RGB panels.")
         channels = 3 if layout == "rgb" else 1
-        if destination is not None and not photo:
+        if format_name is not None and not photo:
             if channels == 3 and format_name == "FITS":
                 raise ValueError("RGB mosaics require TIFF or XISF output.")
-            if crop.width * crop.height * (4 * channels + 1) > spec.max_output_bytes:
+            if (
+                minimum_output_bytes(format_name, crop.width, crop.height, channels)
+                > spec.max_output_bytes
+            ):
                 raise ValueError(
                     f"The {format_name} mosaic exceeds the configured output byte limit."
                 )
@@ -1780,7 +1784,10 @@ def _prepare_mosaic(
                     sky_panels.append((path, panel.geometry, bounds))
             level = level_pose(sky_panels, context) if sky_panels else None
 
-        if photo and crop.width * crop.height * 8 > spec.max_output_bytes:
+        if photo and (
+            minimum_output_bytes("TIFF", crop.width, crop.height, 3, photo=True)
+            > spec.max_output_bytes
+        ):
             raise ValueError("The photo TIFF exceeds the configured output byte limit.")
         # On aligned projects the joint tonal solve replaces the photo brightness fit; the
         # photo fit keeps color and exposure, which become the tonal gain priors.
