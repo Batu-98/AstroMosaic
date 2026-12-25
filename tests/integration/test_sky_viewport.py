@@ -665,3 +665,73 @@ def test_dark_photo_opens_in_preview_tone_until_the_user_picks_one(
         viewport.close()
         viewport.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.skipif(
+    os.environ.get("ASTROMOSAIC_TEST_OPENGL") != "1",
+    reason="Set ASTROMOSAIC_TEST_OPENGL=1 on a native desktop with OpenGL 3.3.",
+)
+def test_opengl_first_frame_keeps_the_shown_window() -> None:
+    pytest.importorskip("PySide6")
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMainWindow
+
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    app = cast(QApplication | None, QApplication.instance()) or QApplication([])
+    if QApplication.platformName() in {"minimal", "offscreen"}:
+        pytest.skip("An earlier test started Qt without OpenGL.")
+    app.setQuitOnLastWindowClosed(False)
+    window = QMainWindow()
+    viewport = SkyViewport(use_gpu=True)
+    window.setCentralWidget(viewport)
+    secondary = next((s for s in app.screens() if s != app.primaryScreen()), None)
+    if secondary is not None:
+        window.move(secondary.availableGeometry().center())
+    window.show()
+    try:
+        QTest.qWait(200)
+        before = int(window.winId())
+        rgba = np.ones((2, 3, 4), dtype=np.float32)
+        rgba.setflags(write=False)
+        viewport.set_frame(DisplayFrame((3, 2), rgba, True))
+        QTest.qWait(200)
+        assert viewport.backend == "OpenGL"
+        # Qt recreates the window, which closes and reopens it, for a late first OpenGL widget.
+        assert int(window.winId()) == before
+    finally:
+        viewport.release_opengl()
+        window.close()
+        window.deleteLater()
+
+
+def test_viewport_stays_with_the_cpu_when_no_opengl_context_can_be_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("PySide6")
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.ui import sky_viewport
+
+    app = cast(QApplication | None, QApplication.instance()) or QApplication([])
+
+    class NoContext:
+        def create(self) -> bool:
+            return False
+
+    monkeypatch.setattr(sky_viewport, "QOpenGLContext", NoContext)
+    monkeypatch.setattr(QApplication, "platformName", staticmethod(lambda: "windows"))
+    viewport = sky_viewport.SkyViewport(use_gpu=True)
+    try:
+        rgba = np.ones((2, 3, 4), dtype=np.float32)
+        rgba.setflags(write=False)
+        viewport.set_frame(DisplayFrame((3, 2), rgba, True))
+        app.processEvents()
+        assert viewport.gpu_view is None
+        assert not viewport.gpu_scene_enabled
+        assert viewport.backend == "CPU"
+        assert "OpenGL context" in viewport._backend.toolTip()
+    finally:
+        viewport.deleteLater()
