@@ -1189,7 +1189,7 @@ def test_renew_reports_an_unreadable_panel_and_keeps_its_mask(app: Any, tmp_path
         window.renew_masks_action.trigger()
         _until(window, lambda: window.job is None and "failed" in window.status.text())
         assert "Sky masks failed for 1 panel(s)." in window.status.text()
-        assert "Renewed 1 automatic mask(s); 1 changed." in window.status.text()
+        assert "Renewed the automatic masks of 1 panel(s); 1 changed." in window.status.text()
         assert window.project.panels[0].source_mask == project.panels[0].source_mask
         assert window.project.panels[3].source_mask is not None
     finally:

@@ -2676,11 +2676,11 @@ class ProjectWindow(QMainWindow):
         )
         if changed:
             parts.append(
-                f"Renewed {done} automatic mask(s); {changed} changed."
+                f"Renewed the automatic masks of {done} panel(s); {changed} changed."
                 " Run Align to place the ground again."
             )
         elif done:
-            parts.append(f"Renewed {done} automatic mask(s); none changed.")
+            parts.append(f"Renewed the automatic masks of {done} panel(s); none changed.")
         kept = len(result.panels) - len(job.indices)
         if kept:
             parts.append(
