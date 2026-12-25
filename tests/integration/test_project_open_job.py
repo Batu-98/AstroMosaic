@@ -114,6 +114,8 @@ def test_cancel_open_keeps_current_project(tmp_path: Path, monkeypatch: pytest.M
         before_recents = window._recent_projects
         _slow_load(monkeypatch)
         window._open_from_desktop(other_path)
+        # Nothing can be saved while a file loads, so the loaded content stays current.
+        assert not any(action.isEnabled() for action in window._file_actions)
         window._cancel()
         _until(app, lambda: window.job is None and window._inspection_job is None)
         assert window.project is before_project
