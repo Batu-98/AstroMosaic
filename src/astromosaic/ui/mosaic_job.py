@@ -63,6 +63,7 @@ from astromosaic.storage.project import (
     PanelSolveOutcome,
     ProjectPanel,
     inspect_project_panel,
+    load_project,
     panels_needing_wcs,
     preview_project,
     preview_project_layer,
@@ -130,11 +131,67 @@ class _ProjectJob[Result](BackgroundJob[Result]):
         self.project = project
 
 
+def file_statuses(project: MosaicProject, context: JobContext) -> dict[FileReference, str]:
+    statuses: dict[FileReference, str] = {}
+    for panel in project.panels:
+        for _role, ref in panel.references():
+            context.check_cancelled()
+            statuses[ref] = ref.status()
+    return statuses
+
+
 class PanelInspectionJob(_ProjectJob[tuple[PanelInspection, ...]]):
     """Read and validate lightweight panel metadata off the UI thread."""
 
+    def __init__(self, project: MosaicProject, parent: QObject) -> None:
+        super().__init__(project, parent)
+        self.statuses: dict[FileReference, str] = {}
+
     def perform(self, context: JobContext) -> tuple[PanelInspection, ...]:
-        return tuple(inspect_project_panel(panel, context) for panel in self.project.panels)
+        inspections = tuple(inspect_project_panel(panel, context) for panel in self.project.panels)
+        self.statuses = file_statuses(self.project, context)
+        return inspections
+
+
+class ProjectOpenJob(BackgroundJob[MosaicProject]):
+    """Load a project file and check its panel references off the UI thread."""
+
+    label = "project open"
+
+    def __init__(self, path: Path, parent: QObject) -> None:
+        super().__init__(parent)
+        self.path = path
+        self.statuses: dict[FileReference, str] = {}
+
+    def perform(self, context: JobContext) -> MosaicProject:
+        context.check_cancelled()
+        project = load_project(self.path)
+        self.statuses = file_statuses(project, context)
+        context.check_cancelled()
+        return project
+
+
+class RecentCheckJob(BackgroundJob[tuple[Path, ...]]):
+    """Find recent project paths that are no longer files."""
+
+    label = "recent projects check"
+    progress_label = "Checking projects"
+    progress_units = "projects"
+
+    def __init__(self, paths: tuple[Path, ...], parent: QObject) -> None:
+        super().__init__(parent)
+        self.paths = paths
+
+    def perform(self, context: JobContext) -> tuple[Path, ...]:
+        missing = []
+        for count, path in enumerate(self.paths, start=1):
+            context.check_cancelled()
+            if not path.is_file():
+                missing.append(path)
+            if context.on_progress is not None:
+                context.on_progress(count, len(self.paths))
+        context.check_cancelled()
+        return tuple(missing)
 
 
 class EnhancementStatusJob(_ProjectJob[tuple[PanelEnhancementState, ...]]):

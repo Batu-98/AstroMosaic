@@ -166,10 +166,12 @@ def test_panel_history_save_relink_and_session_lifetime(
             QFileDialog, "getOpenFileName", lambda *args: (str(tmp_path / "missing.astromosaic"), "")
         )
         window._file_actions[1].trigger()
+        wait_idle()
         assert open_errors == ["Open failed"] and len(discard_prompts) == 2
         assert window.project is removed and window.project_path == duplicate
         monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(duplicate), ""))
         window._file_actions[1].trigger()
+        wait_idle()
         assert len(discard_prompts) == 3 and window.project is removed
 
         window.undo_action.trigger()

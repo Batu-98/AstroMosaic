@@ -1,5 +1,6 @@
 """Project panel properties and edits for the desktop table."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -40,7 +41,12 @@ from PySide6.QtWidgets import (
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.pipeline.mask_preview import PREVIEW_SIZE
 from astromosaic.pipeline.workflow import STATUS_TEXT
-from astromosaic.storage.project import PanelInspection, PanelSolveOutcome, ProjectPanel
+from astromosaic.storage.project import (
+    FileReference,
+    PanelInspection,
+    PanelSolveOutcome,
+    ProjectPanel,
+)
 from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
 from astromosaic.ui.role_colors import MASK_LABELS, REVIEW_COLOR, ROLE_COLORS, ROLE_LABELS
@@ -199,9 +205,17 @@ def panel_row(
     ground: str | None = None,
     status: str | None = None,
     enhancement: str | None = None,
+    file_statuses: Mapping[FileReference, str] | None = None,
 ) -> PanelRow:
     references = panel.references()
-    statuses = {role: ref.status() for role, ref in references}
+    statuses = {
+        role: (
+            file_statuses[ref]
+            if file_statuses is not None and ref in file_statuses
+            else ref.status()
+        )
+        for role, ref in references
+    }
     attention = [f"{role} {value.lower()}" for role, value in statuses.items() if value != "Ready"]
     detail = [f"{role}: {ref.path}" for role, ref in references]
     wcs = info.wcs_status if info else "Checking…"

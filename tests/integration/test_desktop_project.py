@@ -698,6 +698,7 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
         original = source.read_bytes()
         moved = source.rename(tmp_path / "Taşınan panel.fits")
         open_project.trigger()
+        until(lambda: window.job is None)
         assert "missing" in window.panels.cell(0, "Link").data()
         assert window.panels.cell(0, "WCS").data() == "Unavailable"
         open_target = moved
@@ -1018,6 +1019,7 @@ def test_desktop_sky_mask_proposal_manual_edits_and_reopen(
         new.trigger()
         assert window.panels.properties.rowCount() == 0
         open_project.trigger()
+        until(lambda: window.job is None)
         assert window.panels.properties.rowCount() == 2
         assert window.project.panels[0].source_mask == first_mask
         assert window.project.panels[1].source_mask == second_mask
