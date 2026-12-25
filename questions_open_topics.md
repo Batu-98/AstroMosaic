@@ -14,7 +14,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
-### Q-079 - Zooming and panning the preview is slow
+### Q-081 - Zooming and panning the preview is slow
 
 - **Status / priority:** Open / P2
 - **Opened / updated:** 2026-12-25 / 2026-12-25
