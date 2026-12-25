@@ -17,8 +17,10 @@ absolute position. Preview, export and any tiling therefore see the same pixels.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 from astropy.io.fits import Header
@@ -42,6 +44,7 @@ from astromosaic.io import (
     clipped_samples,
     select_content,
 )
+from astromosaic.pipeline.step_store import Step
 
 MIN_SAMPLES = 400  # star-free samples needed to fit the 5-term surface (80 per term)
 _STRIP_MIN = 64  # source rows above the boundary that the fit reads
@@ -69,6 +72,30 @@ class GapModel:
     sigma: FloatArray  # noise per channel
     fallback: bool
     size: tuple[int, int]  # source width, height
+
+
+def _encode_model(model: GapModel | None) -> dict[str, NDArray[Any]]:
+    if model is None:
+        return {}
+    fitted = {} if model.coefficients is None else {"coefficients": model.coefficients}
+    return {
+        "sigma": model.sigma,
+        "fallback": np.array(model.fallback),
+        "size": np.array(model.size, dtype=np.int64),
+        **fitted,
+    }
+
+
+def _decode_model(data: Mapping[str, NDArray[Any]]) -> GapModel | None:
+    if "sigma" not in data:
+        return None
+    width, height = (int(value) for value in data["size"])
+    coefficients = data["coefficients"] if "coefficients" in data else None
+    return GapModel(coefficients, data["sigma"], bool(data["fallback"]), (width, height))
+
+
+# Raise the version whenever ``fit_gap_model`` or one of its constants changes.
+GAP_MODEL: Step[GapModel | None] = Step("gap-model", 1, _encode_model, _decode_model)
 
 
 def _boundaries(mask: SourceMask) -> NDArray[np.int64]:

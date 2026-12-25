@@ -85,7 +85,13 @@ from astromosaic.pipeline.gpu_scene import (
     GpuScene,
     PanelWarp,
 )
-from astromosaic.pipeline.horizon_gap import GapFilledSource, GapModel, fit_gap_model
+from astromosaic.pipeline.horizon_gap import (
+    GAP_MODEL,
+    GapFilledSource,
+    GapModel,
+    fit_gap_model,
+)
+from astromosaic.pipeline.panel_steps import mask_inputs, pixels_inputs
 from astromosaic.pipeline.photo_color import PhotoTileSource, raw_settings
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport
 from astromosaic.pipeline.photo_preparation import PhotoInputs as PhotoInputs
@@ -96,6 +102,7 @@ from astromosaic.pipeline.refinement import (
     refine_panels,
     validate_refinement_inputs,
 )
+from astromosaic.pipeline.step_store import default_step_store
 from astromosaic.pipeline.tonal_fit import (
     DEFAULT_LEVEL,
     TonalPanel,
@@ -639,16 +646,24 @@ def _fit_gap_models(
             raise ValueError(f"Input panel {index + 1}: {error}") from error
     workers = max(1, min(_GAP_FIT_WORKERS, len(indices)))
     budget = working_bytes // workers
+    store = default_step_store()
 
     def fit(index: int, share: int) -> GapModel | None:
         mask = sky_masks[index]
         assert isinstance(mask, SourceMask)
-        try:
+
+        def compute() -> GapModel | None:
             model = fit_gap_model(raws[index], mask, gap_band_px, share, context)
+            record_step("gap-model", "computed")
+            return model
+
+        pixels = pixels_inputs(
+            paths[index], raws[index], enhanced.get(index), raw_white_balance, keep_icc
+        )
+        try:
+            return store.get(GAP_MODEL, (pixels, mask_inputs(mask), int(gap_band_px)), compute)
         except ValueError as error:
             raise ValueError(f"Input panel {index + 1}: {error}") from error
-        record_step("gap-model", "computed")
-        return model
 
     def shared(index: int) -> GapModel | None | ValueError:
         try:
@@ -1007,8 +1022,7 @@ def _apply_tonal(
                 find_sky=source.sky_mask_fingerprint is None,
             )
         )
-    # Solutions are kept beside the decode cache, which already holds the panels' levels.
-    terms, solution = fit_tonal(tonal_panels, settings, context, store=cache.root / "tonal")
+    terms, solution = fit_tonal(tonal_panels, settings, context, store=default_step_store())
     result = []
     for panel, term in zip(panels, terms, strict=True):
         if term is not None:
@@ -1525,10 +1539,13 @@ def _open_sky_mosaic(
                     if refine_edges:
                         # Cells that plainly carry the wrong label are changed first;
                         # the refiner then sharpens the corrected boundary.
-                        content = cell_corrected_mask(raw, content)
+                        pixels = pixels_inputs(
+                            path, raw, raster, raw_white_balance, visual_allowed
+                        )
+                        content = cell_corrected_mask(raw, content, pixels=pixels)
                         if isinstance(sky_mask, SourceMask):
                             sky_mask = content
-                        refiner = EdgeRefiner.for_panel(raw, content)
+                        refiner = EdgeRefiner.for_panel(raw, content, pixels=pixels)
                     if gap:
                         assert isinstance(sky_mask, SourceMask)
                         source = GapFilledSource(

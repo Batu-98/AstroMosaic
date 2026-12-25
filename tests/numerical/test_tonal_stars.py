@@ -15,6 +15,7 @@ from astromosaic.core.job import DEFAULT_JOB_CONTEXT
 from astromosaic.geometry import PanelGeometry, sky_output_wcs
 from astromosaic.io.decode_cache import CacheLevel
 from astromosaic.photometry.tonal import vignetting
+from astromosaic.pipeline.step_store import StepStore
 from astromosaic.pipeline.tonal_fit import (
     TonalPanel,
     TonalSettings,
@@ -174,15 +175,17 @@ def test_stored_solutions_are_reused_until_the_panels_change(
     for index, (geometry, gain) in enumerate(zip(geometries, (1.0, 1.2), strict=True)):
         full, reduced = _levels(_render(geometry, stars, np.full(3, gain), rng))
         panels.append(TonalPanel(str(index), reduced, geometry, *_SIZE, 0, full=full))
-    store = tmp_path / "tonal"
+    folder = tmp_path / "steps"
     monkeypatch.setattr(tonal_fit, "_cached", None)  # the same keys as another test
-    _, solved = fit_tonal(panels, TonalSettings(), DEFAULT_JOB_CONTEXT, store=store)
-    assert len(list(store.glob("*.npz"))) == 1
+    first = StepStore(folder)
+    _, solved = fit_tonal(panels, TonalSettings(), DEFAULT_JOB_CONTEXT, store=first)
+    assert len(list(folder.glob("*.npz"))) == 1
 
     # A new process has no memory cache; the stored solution replaces the solve.
     monkeypatch.setattr(tonal_fit, "_cached", None)
     monkeypatch.setattr(tonal_fit, "solve_tonal", None)  # fails if the solve runs
-    terms, loaded = fit_tonal(panels, TonalSettings(), DEFAULT_JOB_CONTEXT, store=store)
+    second = StepStore(folder)
+    terms, loaded = fit_tonal(panels, TonalSettings(), DEFAULT_JOB_CONTEXT, store=second)
     np.testing.assert_array_equal(loaded.log_gain, solved.log_gain)
     np.testing.assert_array_equal(loaded.gradient, solved.gradient)
     assert loaded.pairs[0].after_step.tolist() == solved.pairs[0].after_step.tolist()
@@ -193,11 +196,12 @@ def test_stored_solutions_are_reused_until_the_panels_change(
     monkeypatch.setattr(tonal_fit, "_cached", None)
     changed = [panels[0], replace(panels[1], key="changed")]
     with pytest.raises(TypeError):
-        fit_tonal(changed, TonalSettings(), DEFAULT_JOB_CONTEXT, store=store)
+        fit_tonal(changed, TonalSettings(), DEFAULT_JOB_CONTEXT, store=StepStore(folder))
     # An unreadable file counts as missing.
-    path = next(store.glob("*.npz"))
-    path.write_bytes(b"broken")
-    assert tonal_fit.load_solution(path) is None
+    monkeypatch.setattr(tonal_fit, "_cached", None)
+    next(folder.glob("*.npz")).write_bytes(b"broken")
+    with pytest.raises(TypeError):
+        fit_tonal(panels, TonalSettings(), DEFAULT_JOB_CONTEXT, store=StepStore(folder))
 
 
 def test_the_report_flags_seams_with_few_held_out_samples() -> None:
