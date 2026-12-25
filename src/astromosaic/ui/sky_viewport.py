@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QImage,
     QKeyEvent,
     QMouseEvent,
+    QOpenGLContext,
     QPainter,
     QPainterPath,
     QPaintEvent,
@@ -395,6 +396,8 @@ class SkyViewport(QWidget):
         self.view_changed.connect(self._update_rulers)
         self.view_changed.connect(self._position_floating_bar)
         self.set_frame(None)
+        if self._use_gpu:
+            self._create_opengl()
 
     def add_overlay_toggle(self, label: str, checkbox: QCheckBox) -> QAction:
         """Bind a checkbox into the unified Overlays popover menu."""
@@ -1176,20 +1179,28 @@ class SkyViewport(QWidget):
         self._backend_reason = ""
         self._select_canvas()
 
+    def _create_opengl(self) -> None:
+        """Add the OpenGL page, or stay with the CPU preview when no context can be made.
+
+        Qt recreates a shown window when its first OpenGL widget arrives, so the page is made
+        before the window opens. Without a working context Qt could not paint that window.
+        """
+        if not QOpenGLContext().create():
+            self._use_gpu = False
+            self._backend_reason = "Qt could not create an OpenGL context."
+            return
+        gl = self._gl = OpenGLPreview(self.image_rect, self._paint_gl_overlay)
+        gl.set_layer_view(self._layer_view)
+        gl.set_vram_share(self._vram_share)
+        gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
+        gl.scene_lost.connect(self.layered_scene_lost.emit, Qt.ConnectionType.QueuedConnection)
+        gl.resources_changed.connect(self._update_readout, Qt.ConnectionType.QueuedConnection)
+        self._configure_canvas(gl)
+
     def _select_canvas(self) -> None:
         frame = self._frame
         if frame is not None and self._use_gpu and self._gl is None:
-            gl = self._gl = OpenGLPreview(self.image_rect, self._paint_gl_overlay)
-            gl.set_layer_view(self._layer_view)
-            gl.set_vram_share(self._vram_share)
-            gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
-            gl.scene_lost.connect(
-                self.layered_scene_lost.emit, Qt.ConnectionType.QueuedConnection
-            )
-            gl.resources_changed.connect(
-                self._update_readout, Qt.ConnectionType.QueuedConnection
-            )
-            self._configure_canvas(gl)
+            self._create_opengl()
         if frame is None:
             if self._gl is not None:
                 self._gl.set_display(None, self.midtones.value() / 100)

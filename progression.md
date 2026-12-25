@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
+- **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---preview-window-and-panel-pictures)
 - **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. Merged into `main`; not in a beta yet. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
 - **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
@@ -4072,3 +4073,17 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** A package, the desktop by eye on a real screen, `panaroma1` with a wrong focal length. When no panel can be verified (clouds), the search may add up to 45 s to each Align and the unlinked panels up to 30 s. An unlinked panel is not sent to ASTAP; plate solve it and run Align again. A missing focal length still has to be entered, and two anchored groups of several panels are not merged; only the larger one is drawn.
 - **Merged (2026-12-25):** The owner approved the merge into `main` and the push. Q-071 is resolved.
 - **Next:** Carry the change in the next Windows beta and check it from the package.
+
+### 2026-12-25 - Preview window and panel pictures
+
+- **Reported (owner):** The program closes and opens again when Build Preview finishes, and the panel list shows no pictures after a project is opened.
+- **Cause, window:** Qt (since 6.4) recreates a shown window when its first OpenGL widget is added, and the preview made that widget with the first frame. On the native platform `main` hides the window and gives it a new window ID; no crash is involved.
+- **Cause, pictures:** Only panels with a saved mask were read, and the pictures appeared only when all were read: on `panaroma1` 14 of 23 panels, all at once after 8.7 s.
+- **Done (branch `preview-window-thumbnails`):** The viewport makes the OpenGL page before the window opens. It first checks that a context can be made and otherwise stays with the CPU preview; without that check a computer without OpenGL would show a white window. Every panel is read, and each picture appears as soon as it is ready, without refreshing the rest of the window. The status bar counts them (*Building panel list previews… 5 / 23*, asked for by the owner). The panel table asks for a new size when its rows grow. Added panels are still read once, by the foreground check.
+- **Checked:** On a real project in the native window the window ID stays the same through the first preview. `panaroma1`: first picture after 0.8 s, all 23 after 17 s (files in the disk cache). The agy coder wrote the first version of the pictures; the reviewer found the table size defect.
+- **Known limit:** With 14 pt text in the smallest window the wrapped status text leaves 3 px less than one picture row.
+- **Decisions (owner):** Midtones and the display tone stay in the side panel (Q-067, resolved). No Certum certificate for now (Q-065, deferred). The PixInsight TIFFs are linear (Q-054, next action with the lead). No per-panel *Stale* badge (Q-072, resolved). Remaining ghosting is noted in Q-078, slow pan and zoom on OpenGL in Q-081 for later.
+- **Checked (source):** Full suite in five parallel parts (211 s): 1325 passed, 42 skipped. The native OpenGL tests on their own: 70 passed. Ruff clean, mypy clean on `src`.
+- **Not checked:** A package, a computer without working OpenGL (simulated only).
+- **Merged (2026-12-25):** The owner approved the merge into `main` and the push.
+- **Next:** Carry the change in the next Windows beta. Lead: the linear profile assignment of Q-054.

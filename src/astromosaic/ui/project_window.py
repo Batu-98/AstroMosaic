@@ -1053,6 +1053,11 @@ class ProjectWindow(QMainWindow):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         status_row.addWidget(self.status, 1)
+        self.thumbnail_status = QLabel()
+        self.thumbnail_status.setAccessibleName("Panel list previews")
+        self.thumbnail_status.setProperty("muted", True)
+        self.thumbnail_status.hide()
+        status_row.addWidget(self.thumbnail_status)
         self.solve_info_link = QLabel('<a href="solve-info">Complete Plate Solve Info…</a>')
         self.solve_info_link.setAccessibleName("Complete Plate Solve Info")
         self.solve_info_link.setToolTip(
@@ -1542,36 +1547,53 @@ class ProjectWindow(QMainWindow):
         self._refresh(self.panels.currentIndex().row())
 
     def _start_mask_thumbnails(self) -> None:
-        """Read display images for saved masks that have no thumbnail yet."""
+        """Read display images for panels that have no thumbnail yet."""
         if self._thumbnail_job is not None or self._close_after_job:
             return
         keys = [(p.source.path, p.source.fingerprint) for p in self.project.panels]
         indices = tuple(
             index
-            for index, (panel, key) in enumerate(zip(self.project.panels, keys, strict=True))
-            if panel.source_mask is not None
-            and key not in self._mask_displays
-            and key not in self._thumbnails_tried
+            for index, key in enumerate(keys)
+            if key not in self._mask_displays and key not in self._thumbnails_tried
         )
         if not indices:
             return
         self._thumbnails_tried.update(keys[index] for index in indices)
         job = MaskThumbnailJob(self.project, indices, self)
         self._thumbnail_job = job
+        job.read.connect(self._mask_thumbnail_read)
+        job.progress.connect(self._show_thumbnail_progress)
+        self._show_thumbnail_progress(0, len(indices))
         job.finished.connect(self._finish_mask_thumbnails)
         job.start()
+
+    @Slot(object, object)
+    def _show_thumbnail_progress(self, done: int, total: int) -> None:
+        self.thumbnail_status.setText(f"Building panel list previews… {done} / {total}")
+        self.thumbnail_status.show()
+
+    @Slot(int, object)
+    def _mask_thumbnail_read(self, index: int, display: NDArray[np.uint8]) -> None:
+        job = self._thumbnail_job
+        if job is None or job.cancellation_requested or self._close_after_job:
+            return
+        self._keep_mask_displays(job.project, {index: display})
+        # Only the Mask cell changes: a full refresh would disturb edits made meanwhile.
+        source = job.project.panels[index].source
+        for row, item in enumerate(self.panels.properties.rows):
+            if item.panel.source == source:
+                self.panels.properties.set_preview(row, self._mask_preview(item.panel))
 
     @Slot()
     def _finish_mask_thumbnails(self) -> None:
         job, self._thumbnail_job = self._thumbnail_job, None
         assert job is not None
-        if job.result is not None and not job.cancellation_requested:
-            self._keep_mask_displays(job.project, job.result)
+        self.thumbnail_status.hide()
         job.deleteLater()
         if self._close_after_job:
             self._finish_close_if_ready()
             return
-        self._refresh(self.panels.currentIndex().row())
+        self._start_mask_thumbnails()  # the project may have changed meanwhile
         self._advance_workflow()
 
     @Slot()
@@ -2279,6 +2301,11 @@ class ProjectWindow(QMainWindow):
         added = self._commit_project(
             replace(self.project, panels=self.project.panels + tuple(additions)), "Add Panels"
         )
+        if added:
+            # The foreground check started below reads the pictures of the new panels.
+            self._thumbnails_tried.update(
+                (panel.source.path, panel.source.fingerprint) for panel in additions
+            )
         self._refresh(start)
         if added:
             self._auto_solve_paths = {panel.source.path for panel in additions}
@@ -4545,6 +4572,12 @@ class ProjectWindow(QMainWindow):
 
     def _finish_foreground_check(self, job: ForegroundJob) -> None:
         self._keep_mask_displays(job.project, job.displays)
+        # Pictures a cancelled check did not reach are read in the background instead.
+        sources = [job.project.panels[index].source for index in job.indices]
+        self._thumbnails_tried.difference_update(
+            {(source.path, source.fingerprint) for source in sources} - self._mask_displays.keys()
+        )
+        self._start_mask_thumbnails()
         if job.result is None or job.cancellation_requested:
             self._mask_job_status(job)
             return

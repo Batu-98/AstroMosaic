@@ -337,6 +337,12 @@ class PanelTableModel(QAbstractTableModel):
                     self.rows[i] = row
                     self.dataChanged.emit(self.index(i, 0), self.index(i, len(COLUMNS) - 1))
 
+    def set_preview(self, row: int, preview: tuple[bytes, int, int] | None) -> None:
+        """Show one panel's picture without touching the other cells."""
+        self.rows[row] = replace(self.rows[row], preview=preview)
+        cell = self.index(row, COLUMNS.index("Mask"))
+        self.dataChanged.emit(cell, cell)
+
     def rowCount(self, parent: _Index = _ROOT) -> int:
         return 0 if parent.isValid() else len(self.rows)
 
@@ -589,6 +595,7 @@ class PanelTable(QTableView):
             height = max(height, PREVIEW_SIZE[1] + 4)
         if self.verticalHeader().defaultSectionSize() != height:
             self.verticalHeader().setDefaultSectionSize(height)
+            self.updateGeometry()
 
     def _resize_for_font(self) -> None:
         font = self.font()

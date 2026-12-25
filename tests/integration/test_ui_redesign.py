@@ -374,3 +374,29 @@ def test_preview_settings_mirror_viewport_display_controls(
         panel.deleteLater()
         viewport.deleteLater()
         app.processEvents()
+
+
+def test_display_controls_live_in_the_side_panel_while_it_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtCore import QSettings
+
+    from astromosaic.ui.project_window import ProjectWindow
+
+    settings = QSettings(str(tmp_path / "controls.ini"), QSettings.Format.IniFormat)
+    window = ProjectWindow(use_gpu=False, preferences=settings)
+    try:
+        bar, panel = window.viewport._display_bar, window.preview_settings
+        window.preview_settings_action.setChecked(True)
+        assert bar.isHidden() and not panel.isHidden()
+        assert panel.isAncestorOf(panel.stretch_slider)
+        assert panel.isAncestorOf(panel.display_tone)
+        window.preview_settings_action.setChecked(False)
+        assert not bar.isHidden() and panel.isHidden()
+        assert bar.isAncestorOf(window.viewport.midtones)
+        assert bar.isAncestorOf(window.viewport.tone_box)
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()
