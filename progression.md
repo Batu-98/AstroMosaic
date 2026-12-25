@@ -4134,4 +4134,5 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked (source):** Full suite on the tagged commit in five parallel parts: 1348 passed, 19 skipped. Ruff clean, mypy clean on `src`.
 - **Checked (package):** CLI check; desktop check on CPU and OpenGL (RTX 4070); versions in the CLI and the window title. The real EXE kept its window through the first preview of `pano16` from RAW, where 0.5.0b5 replaced it, and showed the panel pictures and the counter for 23 panels. Align with 36 mm instead of 24 mm found 24.7 mm, equal to the source result. Archive contents match the packages.
 - **Not checked:** In the package: Renew Automatic Masks, unlinked panels, the catalog folder setting. A clean machine; an independent review.
+- **Cleaned up:** 0.5.0b3 in `dist/`, the build worktree, and 19 Poetry environments of deleted build folders (about 11 GB; 18 of them older, approved by the owner). The skill now removes the build environment too.
 - **Next:** Owner: try 0.5.0b6. Lead: the linear profile assignment of Q-054; later the slow preview (Q-081) and the remaining ghosting (Q-078).
