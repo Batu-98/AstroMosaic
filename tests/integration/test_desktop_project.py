@@ -305,7 +305,11 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
 
     def wait_for_live_preview() -> None:
         deadline = monotonic() + 12
-        while window.viewport.frame is None or window.job is not None:
+        while (
+            window.viewport.frame is None
+            or window.viewport.held is not None
+            or window.job is not None
+        ):
             assert monotonic() < deadline, window.status.text()
             app.processEvents()
             sleep(0.005)
@@ -365,13 +369,13 @@ def test_photo_desktop_session_and_cli_share_the_fitted_grid_and_tone(
         assert window.project.render == project.render and window.project.auto_frame_preview
 
         window._update_panel(0, replace(window.project.panels[0], weight=1.25))
-        assert window.viewport.frame is None
+        assert window.viewport.held == "old"
         wait_for_live_preview()
         assert window.start_button.text() == "Export Photo Mosaic…"
 
         window.panels.selectRow(2)
         window.remove_action.trigger()
-        assert len(window.project.panels) == 2 and window.viewport.frame is None
+        assert len(window.project.panels) == 2 and window.viewport.held == "old"
         wait_for_live_preview()
         assert window.band_box.currentData() == "RGB"
         assert window.start_button.text() == "Export Photo Mosaic…"

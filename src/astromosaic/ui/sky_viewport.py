@@ -636,11 +636,16 @@ class SkyViewport(QWidget):
         self._position_floating_bar()
         self._show_ground(offset)
 
+    def shows_scene(self) -> bool:
+        """Whether the GPU draws the displayed frame from its panels."""
+        frame = self._frame
+        return self.gpu_scene_enabled and frame is not None and frame.gpu_scene is not None
+
     def shows_layered_scene(self) -> bool:
         """Whether the displayed frame carries a GPU scene with a ground layer."""
         frame = self._frame
         return (
-            self.gpu_scene_enabled
+            self.shows_scene()
             and frame is not None
             and frame.gpu_scene is not None
             and 1 in frame.gpu_scene.layers
@@ -720,6 +725,11 @@ class SkyViewport(QWidget):
         self._update_rulers()
         if self._ground_drag is None:
             self._show_ground(self._ground_offset)
+
+    @property
+    def level(self) -> SkyPose | None:
+        """The panorama's level pose, for the horizon line."""
+        return self._level
 
     @property
     def guides(self) -> tuple[Guide, ...]:
