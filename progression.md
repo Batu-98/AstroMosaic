@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-25
+- **Acceleration infrastructure (2026-12-25)** A report compares three approaches for a faster preview, Align and export, and OpenCL with `wgpu`. The owner chose approach B and approved the test plan and the design of stage 1; its implementation plan is up for review ([Q-082](questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)). [Entry](#2026-12-25---acceleration-infrastructure-report-q-081-q-082)
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
 - **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b4, b5 and b6. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. In beta 0.5.0b6. [Entry](#2026-12-25---preview-window-and-panel-pictures)
@@ -4136,3 +4137,38 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** In the package: Renew Automatic Masks, unlinked panels, the catalog folder setting. A clean machine; an independent review.
 - **Cleaned up:** 0.5.0b3 in `dist/`, the build worktree, and 19 Poetry environments of deleted build folders (about 11 GB; 18 of them older, approved by the owner). The skill now removes the build environment too.
 - **Next:** Owner: try 0.5.0b6. Lead: the linear profile assignment of Q-054; later the slow preview (Q-081) and the remaining ghosting (Q-078).
+
+### 2026-12-25 - Acceleration infrastructure report (Q-081, Q-082)
+
+- **Measured:** The slow preview of Q-081 on `panaroma1` with OpenGL. The longest wait is the full rebuild after turning the sky (43–46 s in CAR, blank for 33–35 s). Frame times rise because panel positions are recalculated on the CPU for every frame and because Python jobs compete with the window.
+- **Changed direction (owner):** No single fixes; a larger infrastructure update for the preview, Align and export. The program must keep working on the CPU without interruption where the acceleration is not supported.
+- **Added:** [Acceleration infrastructure report](docs/acceleration-infrastructure-report.md) with the evidence, three approaches, OpenCL against `wgpu`, stages and open decisions. It recommends approach B; nothing is approved.
+- **Parked:** Branch `q-081-preview-speed` with `e2aed39` (masks and gap fits kept in memory) and uncommitted viewer and window edits.
+- **Checked:** `e2aed39`: 72 targeted tests passed. Report: links and quoted numbers.
+- **Not checked:** The uncommitted edits, any speed gain, and the current time split of Align and export; the owner asked for no new measurements now.
+- **Next:** Owner chooses approach A, B or C (Q-082). Then the design of stage 1.
+
+### 2026-12-25 - Approach B chosen, test plan drafted (Q-082)
+
+- **Decided (owner):** Approach B: saved results and separate processes, viewer, Align, then GPU compute only behind a measured gate. The tests must be reliable and short.
+- **Added:** A [test plan](docs/acceleration-infrastructure-report.md#test-plan) with three levels. Quick tests count repeated work instead of measuring time, a fixed window scenario uses the five real panels of `pano16-denoise` (`s4_sg`), and `panaroma1` is used once per stage. Stage 2 now includes screen tiles on the CPU for PCs without a supported GPU.
+- **Not checked:** The time goals of the test plan. No tests were written or run.
+- **Next:** Owner reviews the test plan. Then the design of stage 1.
+
+### 2026-12-25 - Design of acceleration stage 1 drafted (Q-082)
+
+- **Decided (owner):** The short test plan is accepted.
+- **Added:** The [design of stage 1](docs/superpowers/specs/2026-12-25-saved-steps-and-preview-worker-design.md): view-independent results saved on disk, the first mask pass in parallel, the picture kept during a rebuild, and preview work in one separate process with a fallback to the window's process.
+- **Found while reading the code:** Native detail and exports repeat the mask correction too. When the decode cache exceeds its limit, `trim` deletes the stored tonal solutions before any image entry; the design moves them out of that folder.
+- **Changed:** The target for a complete preview after turning the sky is 20 s instead of the 10 s first proposed, because the remaining steps take about 18 to 21 s.
+- **Checked:** An advisor review of the draft; its corrections are in the document. A project, a camera and the output geometry can be sent to another process.
+- **Not checked:** Any speed or memory figure of the design. No product code was written.
+- **Next:** Owner approves or changes the design. Then the implementation plan.
+
+### 2026-12-26 - Implementation plan of acceleration stage 1 (Q-082)
+
+- **Decided (owner):** The design of stage 1 is approved.
+- **Added:** The [implementation plan](docs/superpowers/plans/2026-12-26-saved-steps-and-preview-worker.md): ten tasks from the failing scenario to a beta, with a pause point after Task 6.
+- **Changed:** The design is corrected where the code answered a point differently; the plan lists these decisions.
+- **Checked:** The plan against every section of the design, and an advisor review. No tests were run, because no product code was written.
+- **Next:** Owner approves the plan. Task 1 then parks the unfinished edits on `q-081-preview-speed`, starts `acceleration-stage-1` from `main` and measures the baseline.
