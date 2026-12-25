@@ -418,6 +418,9 @@ class ProjectWindow(QMainWindow):
         panel_menu = self.menuBar().addMenu("&Panel")
         self.check_foreground = panel_menu.addAction("Check Foreground", self._check_foreground)
         self.propose_mask = panel_menu.addAction("Auto Sky Mask…", self._propose_mask)
+        self.renew_masks_action = panel_menu.addAction(
+            "Renew Automatic Masks", self._renew_auto_masks
+        )
         settings_menu = self.menuBar().addMenu("&Settings")
         self.gpu_settings_action = settings_menu.addAction("GPU Acceleration…", self._gpu_settings)
         self.rc_astro_settings_action = settings_menu.addAction(
@@ -1891,6 +1894,12 @@ class ProjectWindow(QMainWindow):
             and len(self.project.sky_indices()) >= 2
         )
         self.propose_mask.setEnabled(source_ready)
+        self.renew_masks_action.setEnabled(
+            not self._is_running()
+            and self._preview_state.crop is None
+            and self.project.workflow == "sky-ground"
+            and bool(self._auto_mask_indices())
+        )
         self._context_panel_settings.setEnabled(editable)
         self.revalidate_solve_action.setEnabled(
             source_ready and index in self.project.sky_indices()
@@ -2600,13 +2609,16 @@ class ProjectWindow(QMainWindow):
         if index.isValid() and COLUMNS[index.column()] == "Mask":
             self._edit_mask()
 
-    def _launch_auto_masks(self, indices: tuple[int, ...] | None = None) -> None:
+    def _auto_mask_indices(self, indices: tuple[int, ...] | None = None) -> tuple[int, ...]:
         panels = self.project.panels
-        selected = tuple(
+        return tuple(
             index
             for index in (range(len(panels)) if indices is None else indices)
             if needs_estimate(panels[index]) or may_hide_ground(panels[index])
         )
+
+    def _launch_auto_masks(self, indices: tuple[int, ...] | None = None) -> None:
+        selected = self._auto_mask_indices(indices)
         if not selected:
             return
         if self._is_running():
@@ -2616,6 +2628,17 @@ class ProjectWindow(QMainWindow):
             return
         self._pending_auto_masks = None
         self._launch_job(AutoMaskJob(self.project, selected, self), "Estimating sky masks…")
+
+    def _renew_auto_masks(self) -> None:
+        if self._is_running() or self.project.workflow != "sky-ground":
+            return
+        indices = self._auto_mask_indices()
+        if not indices:
+            return
+        self._launch_job(
+            AutoMaskJob(self.project, indices, self, renew=True),
+            "Renewing automatic sky masks…",
+        )
 
     def _run_pending_auto_masks(self) -> None:
         pending, self._pending_auto_masks = self._pending_auto_masks, None
@@ -2628,16 +2651,42 @@ class ProjectWindow(QMainWindow):
         if job.result is None or job.cancellation_requested:
             self._mask_job_status(job)
             return
-        self._commit_project(job.result, "Auto Sky Masks")
+        label = "Renew Automatic Masks" if job.renew else "Auto Sky Masks"
+        self._commit_project(job.result, label)
         self._refresh(self.panels.currentIndex().row())
         self.progress.setValue(100)
+        message = self._auto_mask_summary(job, job.result)
         if job.problems:
-            self._report_operation(
-                f"Sky masks failed for {len(job.problems)} panel(s).", detail=job.problems[0]
-            )
+            self._report_operation(message, detail=job.problems[0])
         else:
-            self._report_operation(f"Estimated sky masks for {len(job.indices)} panel(s).")
+            self._report_operation(message)
         self._advance_workflow()
+
+    @staticmethod
+    def _auto_mask_summary(job: AutoMaskJob, result: MosaicProject) -> str:
+        done = len(job.indices) - len(job.failed)
+        parts = [f"Sky masks failed for {len(job.failed)} panel(s)."] if job.failed else []
+        if not job.renew:
+            if done:
+                parts.append(f"Estimated sky masks for {done} panel(s).")
+            return " ".join(parts)
+        changed = sum(
+            before.source_mask != after.source_mask
+            for before, after in zip(job.project.panels, result.panels, strict=True)
+        )
+        if changed:
+            parts.append(
+                f"Renewed the automatic masks of {done} panel(s); {changed} changed."
+                " Run Align to place the ground again."
+            )
+        elif done:
+            parts.append(f"Renewed the automatic masks of {done} panel(s); none changed.")
+        kept = len(result.panels) - len(job.indices)
+        if kept:
+            parts.append(
+                f"{kept} panel(s) with an edited or attached mask or set to Sky by hand were kept."
+            )
+        return " ".join(parts)
 
     def _check_foreground(self) -> None:
         index = self.panels.currentIndex().row()

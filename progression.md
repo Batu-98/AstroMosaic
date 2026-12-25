@@ -4038,3 +4038,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** The correct drawing has no pixel outside the range. The test fails, as it should, for four drawings broken on purpose: no blend (43 pixels), one row shifted (90), a blend three times too wide (636), sky instead of the composite (845). With the old limit of 212, the missing blend counted 214, less than the correct drawing with 227. Native OpenGL test files on the RTX 4070: 86 passed. Ruff clean; the reviewer approved.
 - **Not checked:** The full suite, because only this native test changed; other graphics cards.
 - **Next:** Owner: approve the merge.
+
+### 2026-12-25 - Renew Automatic Masks in the desktop
+
+- **Done (owner approved the feature):** Branch `renew-masks`. **Panel → Renew Automatic Masks** estimates the automatic masks of all panels again in *Sky + Ground* mode, as one undoable edit, and also covers panels that an earlier version wrongly left as *Sky*. Masks the user edited or attached and panels set to *Sky* by hand stay. The summary names the changed panels and asks for *Align*. The agy coder wrote the wiring; the lead reviewed it and changed the summary. [Guide](docs/guide.md)
+- **Fixed with it:** The desktop reported "Sky masks failed" when a mask was made but carried a hint to check it. Only panels without an estimate count as failed now; the hint stays in the status line.
+- **Checked (source):** Four new tests; the 32 test files of the window and the *Sky + Ground* pipeline 294 passed, 9 skipped, before a last wording change, after which the new tests ran again. Ruff clean, mypy 24 errors as before. An old `panaroma1` project (masks and ground of 0.5.0b3 time) in the window: 8 masks changed in 90 s and all 23 panels equal the masks of a new project; the ground turned stale; Align placed panels 1-13 and opened the *Composition* preview.
+- **Before the merge (with Q-077 from `main`):** Full suite in the worktree 1269 passed, 41 skipped, most of them for real data that only the main checkout holds; those files run there after the local merge and before the push.
+- **Not checked:** A package, an independent review.
+- **Next:** The owner approved the merge and push; the action reaches the owner with the next beta.
