@@ -38,6 +38,7 @@ from PySide6.QtGui import (
     QKeyEvent,
     QKeySequence,
     QScreen,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -165,6 +166,7 @@ from astromosaic.ui.plate_solve_settings import (
     load_star_catalog_folder,
     save_plate_solve_settings,
 )
+from astromosaic.ui.preview_client import PreviewClient
 from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 from astromosaic.ui.preview_state import PreviewSelection, PreviewState
 from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectSettings
@@ -347,6 +349,9 @@ class ProjectWindow(QMainWindow):
         self._view_waiting = False  # a new picture waits for the end of a drag
         self._detail_job: PreviewDetailJob | None = None
         self._scene_detail_job: SceneDetailJob | None = None
+        self._preview_client = PreviewClient()
+        self._worker_loss_shown = False
+        self._shown = False
         self._live_ready = False
         self._live_pending = False
         self._preview_timer = QTimer(self)
@@ -1110,6 +1115,12 @@ class ProjectWindow(QMainWindow):
         self._activity_timer.setInterval(150)
         self._activity_timer.timeout.connect(self._update_activity_indicator)
         self._activity_timer.start()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if not self._shown:
+            self._shown = True
+            QTimer.singleShot(0, self._preview_client.start)
 
     def show_workspace(self, screen: QScreen | None = None) -> None:
         self._workspace_restored = True
@@ -3835,7 +3846,9 @@ class ProjectWindow(QMainWindow):
             adaptive_edge=edge,
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
+            client=self._preview_client,
         )
+        job.worker_lost.connect(self._report_lost_worker)
         self._launch_job(job, "Updating the preview for this window size…")
 
     def _request_scene_detail(self) -> None:
@@ -3845,7 +3858,8 @@ class ProjectWindow(QMainWindow):
         request = self.viewport.scene_detail_request()
         if request is None:
             return
-        job = self._scene_detail_job = SceneDetailJob(*request, self)
+        job = self._scene_detail_job = SceneDetailJob(*request, self, client=self._preview_client)
+        job.worker_lost.connect(self._report_lost_worker)
         job.finished.connect(self._finish_scene_detail)
         job.start()
 
@@ -3860,7 +3874,11 @@ class ProjectWindow(QMainWindow):
         job.deleteLater()
         if self._close_after_job:
             self._finish_close_if_ready()
-        elif job.error is None and self.pages.currentIndex() == _PREVIEW:
+        elif (
+            job.error is None
+            and self.pages.currentIndex() == _PREVIEW
+            and not isinstance(self.job, PreviewJob)
+        ):
             self._request_scene_detail()  # the view may have moved meanwhile
 
     @Slot()
@@ -3891,7 +3909,10 @@ class ProjectWindow(QMainWindow):
         padded = window.with_halo(*overview.frame.output_size, 48)
         if padded.width * padded.height <= MAX_DETAIL_PIXELS:
             window = padded
-        job = self._detail_job = PreviewDetailJob(overview, self, window)
+        job = self._detail_job = PreviewDetailJob(
+            overview, self, window, client=self._preview_client
+        )
+        job.worker_lost.connect(self._report_lost_worker)
         self._detail_revision = self._revision
         job.finished.connect(self._finish_detail)
         job.start()
@@ -4032,7 +4053,9 @@ class ProjectWindow(QMainWindow):
             adaptive_edge=edge,
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
+            client=self._preview_client,
         )
+        job.worker_lost.connect(self._report_lost_worker)
         job.proxy_ready.connect(self._show_proxy)
         self._launch_job(job, f"Preparing {layer} preview…")
 
@@ -4053,7 +4076,9 @@ class ProjectWindow(QMainWindow):
             adaptive_edge=self.viewport.overview_edge(),
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
+            client=self._preview_client,
         )
+        job.worker_lost.connect(self._report_lost_worker)
         job.proxy_ready.connect(self._show_proxy)
         self._launch_job(job, "Preparing the full sky grid for crop editing…")
 
@@ -4193,6 +4218,8 @@ class ProjectWindow(QMainWindow):
         self._report_operation(message)
         if isinstance(job, PlateSolveJob):
             self._refresh(self.panels.currentIndex().row())
+        if isinstance(job, PreviewJob) and self._scene_detail_job is not None:
+            self._scene_detail_job.cancel()
         if self._detail_job is None:
             job.start()
         else:
@@ -5015,6 +5042,13 @@ class ProjectWindow(QMainWindow):
         else:
             self.command_panel.cancel()
 
+    @Slot()
+    def _report_lost_worker(self) -> None:
+        if self._worker_loss_shown or self._close_after_job:
+            return
+        self._worker_loss_shown = True
+        self._report_operation("The preview process stopped. Previews run in the window.")
+
     def _report_operation(self, summary: str, *, detail: str = "") -> None:
         if not self._is_running():
             self._show_job_progress(False)
@@ -5068,6 +5102,7 @@ class ProjectWindow(QMainWindow):
             self._settings_preview_timer.stop()
             self._adaptive_timer.stop()
             self._detail_timer.stop()
+            self._preview_client.begin_close()
             self._cancel()
             if self._inspection_job is not None:
                 self._inspection_job.cancel()
@@ -5094,8 +5129,10 @@ class ProjectWindow(QMainWindow):
             self._save_workspace()
             self.viewport.release_opengl()
             self._set_project(MosaicProject(auto_frame_preview=True), None)
+            self._preview_client.close()
             event.accept()
         else:
+            self._preview_client.cancel_close()
             event.ignore()
             self._start_panel_inspection()
             self._start_enhancement_status()

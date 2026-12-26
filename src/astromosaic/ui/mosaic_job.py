@@ -45,9 +45,12 @@ from astromosaic.pipeline.mosaic import (
     SkyCalibrationRequirement,
 )
 from astromosaic.pipeline.preview_request import (
+    Answer,
     DetailRequest,
     GridsRequest,
     LayerRequest,
+    Picture,
+    Request,
     run_request,
 )
 from astromosaic.pipeline.project_enhancement import (
@@ -78,12 +81,14 @@ from astromosaic.storage.project import (
     solve_project_panels,
 )
 from astromosaic.ui.export_review import ExportDescription, ExportRequest
+from astromosaic.ui.preview_client import PreviewClient, WorkerUnavailable
 from astromosaic.ui.preview_state import PreviewOverview, PreviewRequest, PreviewResult
 
 
 class BackgroundJob[Result](QThread):
     progress = Signal(object, object)
     stage_changed = Signal(str)
+    worker_lost = Signal()
     label = "job"
     progress_label = "Processing"
     progress_units = "pixels"
@@ -124,6 +129,20 @@ class BackgroundJob[Result](QThread):
         except Exception as error:
             logging.getLogger(__name__).error("Unexpected job error (%s).", type(error).__name__)
             self.error = f"Unexpected job error ({type(error).__name__})."
+
+    def _answer(
+        self,
+        client: PreviewClient | None,
+        request: Request,
+        context: JobContext,
+        on_picture: Picture | None = None,
+    ) -> Answer:
+        if client is not None and client.available:
+            try:
+                return client.run(request, context, on_picture)
+            except WorkerUnavailable:
+                self.worker_lost.emit()
+        return run_request(request, context, on_picture)
 
     def perform(self, context: JobContext) -> Result:
         raise NotImplementedError
@@ -489,12 +508,14 @@ class PreviewJob(_ProjectJob[PreviewResult]):
         adaptive_edge: int | None = None,
         resolution_scale: int = 100,
         gpu_scene: bool = False,
+        client: PreviewClient | None = None,
     ) -> None:
         super().__init__(request.selection.project, parent)
         self.request = request
         self.adaptive_edge = adaptive_edge
         self.resolution_scale = resolution_scale
         self.gpu_scene = gpu_scene
+        self.client = client
 
     def _publish_proxy(self, preview: PreviewFrame) -> None:
         self.proxy_ready.emit(normalize_preview(preview), preview.visual_only)
@@ -515,7 +536,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
             gpu_scene=self.gpu_scene,
             proxies=adaptive is None or selection.layer != "sky",
         )
-        preview = run_request(request, context, self._publish_proxy)
+        preview = self._answer(self.client, request, context, self._publish_proxy)
         assert isinstance(preview, PreviewFrame)
         frame = normalize_preview(preview)
         context.check_cancelled()
@@ -536,10 +557,18 @@ class PreviewJob(_ProjectJob[PreviewResult]):
 
 
 class PreviewDetailJob(_ProjectJob[DisplayFrame]):
-    def __init__(self, overview: PreviewOverview, parent: QObject, window: Region) -> None:
+    def __init__(
+        self,
+        overview: PreviewOverview,
+        parent: QObject,
+        window: Region,
+        *,
+        client: PreviewClient | None = None,
+    ) -> None:
         super().__init__(overview.selection.project, parent)
         self.overview = overview
         self.window = window
+        self.client = client
 
     def perform(self, context: JobContext) -> DisplayFrame:
         selection = self.overview.selection
@@ -553,7 +582,7 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
             grid=self.overview.grid,
             window=self.window,
         )
-        frame = run_request(request, context)
+        frame = self._answer(self.client, request, context)
         assert isinstance(frame, PreviewFrame)
         display = normalize_preview(frame, levels=levels)
         context.check_cancelled()
@@ -565,15 +594,24 @@ class SceneDetailJob(BackgroundJob[GpuDetail]):
 
     label = "GPU detail grids"
 
-    def __init__(self, scene: GpuScene, window: Region, step: int, parent: QObject) -> None:
+    def __init__(
+        self,
+        scene: GpuScene,
+        window: Region,
+        step: int,
+        parent: QObject,
+        *,
+        client: PreviewClient | None = None,
+    ) -> None:
         super().__init__(parent)
         self.scene = scene
         self.window = window
         self.step = step
+        self.client = client
 
     def perform(self, context: JobContext) -> GpuDetail:
         request = GridsRequest(self.scene.scene_id, self.window, self.step, self.scene)
-        detail = run_request(request, context)
+        detail = self._answer(self.client, request, context)
         assert isinstance(detail, GpuDetail)
         return detail
 

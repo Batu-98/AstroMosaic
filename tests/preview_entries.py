@@ -146,3 +146,11 @@ def slow_detail(connection: Any) -> None:
 
 def cannot_start(connection: Any) -> None:
     raise SystemExit(5)
+
+
+def calibration_error(connection: Any) -> None:
+    def work(request: Request, context: JobContext, on_picture: Any = None) -> object:
+        raise SkyCalibrationError("filter", "Expected a common FILTER.")
+
+    _replace_work(work)
+    preview_worker.run_worker(connection)

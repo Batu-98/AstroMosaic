@@ -13,6 +13,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from time import perf_counter, sleep
 from typing import Any
@@ -62,6 +63,7 @@ class _StepData:
     last_preview_end_s: float | None = None
     set_panels_calls: int = 0
     counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    picture: str = ""  # digest of the shown frame, to compare two runs
     jobs: list[dict[str, object]] = field(default_factory=list)
     pan_p95_ms: float | str | None = None
 
@@ -127,6 +129,10 @@ def _step_origin_count(steps: Any, step: str, origin: str) -> int:
     if steps is None:
         return 0
     return int(steps.of(step, origin))
+
+
+def _picture_digest(frame: Any) -> str:
+    return "" if frame is None else sha256(frame.rgba.tobytes()).hexdigest()
 
 
 def _summarize_counts(records: list[_JobRecord]) -> dict[str, dict[str, int]]:
@@ -311,6 +317,8 @@ def _run(args: argparse.Namespace) -> int:
             self.measures: dict[str, object] = {}
             self.first_frame_shown = False
             self.peak_rss_bytes = 0
+            self.peak_step = ""
+            self._step_name = ""
             self._last_mem_sample = 0.0
             self._set_panels_calls = 0
             self._step_jobs: list[_JobRecord] = []
@@ -358,6 +366,7 @@ def _run(args: argparse.Namespace) -> int:
             window._launch_job = _wrapped_launch
 
         def begin_step(self, name: str) -> _StepData:
+            self._step_name = name
             self._step_jobs = []
             self._step_start_s = perf_counter()
             self._step_base_frame = self.window.viewport.frame
@@ -373,6 +382,7 @@ def _run(args: argparse.Namespace) -> int:
             step.last_preview_end_s = self._step_last_preview_end_s
             step.set_panels_calls = self._set_panels_calls
             step.counts = _summarize_counts(self._step_jobs)
+            step.picture = _picture_digest(self.window.viewport.frame)
             if args.acceptance:
                 self.measures[f"{step.name}.first_picture_s"] = (
                     round(step.first_picture_s, 4) if step.first_picture_s is not None else "none"
@@ -409,6 +419,7 @@ def _run(args: argparse.Namespace) -> int:
                     total += _working_set_bytes(child.pid)
             if total > self.peak_rss_bytes:
                 self.peak_rss_bytes = total
+                self.peak_step = self._step_name
 
         def wait(
             self,
@@ -758,6 +769,7 @@ def _run(args: argparse.Namespace) -> int:
     total_seconds = round(perf_counter() - runner.started_at, 2)
     if args.acceptance:
         runner.measures["peak_working_set_bytes"] = runner.peak_rss_bytes
+        runner.measures["peak_step"] = runner.peak_step
         for key, value in runner.measures.items():
             print(f"MEASURE {key} {value}")
 
@@ -778,6 +790,7 @@ def _run(args: argparse.Namespace) -> int:
                     "seconds": round(s.seconds, 4),
                     "blank_ms": round(s.blank_ms, 2),
                     "counts": s.counts,
+                    "picture": s.picture,
                     **(
                         {
                             "first_picture_s": s.first_picture_s,
