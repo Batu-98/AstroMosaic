@@ -18,7 +18,7 @@ from astropy.io import fits
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.io.decode_cache import CachedPanelSource
-from astromosaic.photometry.photo import encode_srgb
+from astromosaic.photometry.photo import PhotoTone, encode_photo_tile
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.mosaic import (
@@ -37,7 +37,10 @@ TILE = 2048  # output pixels on a side
 MIN_PIXELS = 50_000_000  # smaller exports stay on the CPU
 PROBE = 192  # output pixels on a side of an area that both renderers draw
 _PROBE_PLACES = ((0.5, 0.5), (0.25, 0.4), (0.75, 0.4), (0.25, 0.65), (0.75, 0.65))
-_PROBE_P99 = 1 / 255  # one 8-bit display code between 99 % of the pixels
+# Limits in 8-bit codes of the file, after the stretch. The CPU rounds sample positions, so
+# noise differs pixel by pixel; a channel that is brighter or darker on average is a fault.
+_PROBE_P99 = 4.0
+_PROBE_BIAS = 0.5
 _PROBE_COVERAGE = 0.002  # share of an area whose coverage may differ
 _SCENE_EDGE = 1024  # raster edge of the position grids; the viewer's own check bounds them
 
@@ -140,7 +143,7 @@ class SceneTiles:
 
 def checked_tiles(
     raster: _RasterPlan, sky: _PreparedMosaic, ground: _PreparedMosaic,
-    renderer: SceneRenderer, view: LayerView, context: JobContext,
+    renderer: SceneRenderer, view: LayerView, tone: PhotoTone | None, context: JobContext,
 ) -> SceneTiles | None:
     """The renderer's tiles of ``raster``, or None when the CPU should draw all of it.
 
@@ -148,7 +151,7 @@ def checked_tiles(
     """
     try:
         scene = export_scene(sky, ground, context)
-        return None if scene is None else _agreeing(raster, scene, renderer, view, context)
+        return None if scene is None else _agreeing(raster, scene, renderer, view, tone, context)
     except MosaicCancelled:
         raise
     except Exception as error:  # a driver or a file reader may raise anything
@@ -158,7 +161,7 @@ def checked_tiles(
 
 def _agreeing(
     raster: _RasterPlan, scene: GpuScene, renderer: SceneRenderer, view: LayerView,
-    context: JobContext,
+    tone: PhotoTone | None, context: JobContext,
 ) -> SceneTiles:
     """The renderer's tiles after a check of a few areas; raises when they differ."""
     width, height = raster.size
@@ -179,7 +182,7 @@ def _agreeing(
             drawn = _checked(next(stream), probe, raster.channels)
             expected = _on_cpu(raster, probe, quiet)
             covered += int(np.count_nonzero(expected.valid))
-            if (difference := _difference(expected, drawn)) is not None:
+            if (difference := _difference(expected, drawn, tone)) is not None:
                 raise ValueError(f"Its picture differs from the CPU's: {difference}.")
         if not covered:
             raise ValueError("No checked area holds a picture.")
@@ -248,7 +251,8 @@ def _on_cpu(raster: _RasterPlan, region: Region, context: JobContext) -> Tile:
     return Tile(region, pixels, valid)
 
 
-def _difference(expected: Tile, drawn: Tile) -> str | None:
+def _difference(expected: Tile, drawn: Tile, tone: PhotoTone | None) -> str | None:
+    """What sets two drawings of an area apart in the file, or None when they agree."""
     other = float(np.mean(expected.valid != drawn.valid))
     if other > _PROBE_COVERAGE:
         return f"{other:.2%} of an area is covered in one of them only"
@@ -257,9 +261,13 @@ def _difference(expected: Tile, drawn: Tile) -> str | None:
         return None
     codes = []
     for tile in (expected, drawn):
-        samples = tile.pixels[both].astype(np.float32)
-        encode_srgb(samples)
-        codes.append(samples)
-    apart = np.abs(codes[0] - codes[1])
-    worst = float(np.percentile(apart if apart.ndim == 1 else apart.max(axis=-1), 99))
-    return f"{worst * 255:.1f} of 255 display codes" if worst > _PROBE_P99 else None
+        shown = Tile(tile.region, tile.pixels.copy(), tile.valid)
+        encode_photo_tile(shown, tone)
+        codes.append(shown.pixels[both].reshape(np.count_nonzero(both), -1) / 257)
+    apart = codes[1] - codes[0]
+    worst = float(np.percentile(np.abs(apart).max(axis=-1), 99))
+    bias = float(np.abs(apart.mean(axis=0, dtype=np.float64)).max())
+    _LOG.debug("An export check differs by %.2f codes (P99), %.3f on average.", worst, bias)
+    if worst > _PROBE_P99 or bias > _PROBE_BIAS:
+        return f"{worst:.1f} of 255 display codes, {bias:.2f} on average"
+    return None

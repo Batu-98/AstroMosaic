@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
+from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline import scene_render
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.gpu_scene import GpuScene
@@ -53,10 +54,11 @@ class _Picture:
 
 
 def _export(
-    project: MosaicProject, path: Path, renderer: _Picture | None, context: JobContext | None = None
+    project: MosaicProject, path: Path, renderer: _Picture | None,
+    context: JobContext | None = None, tone: PhotoTone | None = None,
 ) -> tuple[MosaicResult, NDArray[np.uint16]]:
     result = render_project_composition_photo(
-        project, path, context or JobContext(), tone=None, renderer=renderer
+        project, path, context or JobContext(), tone=tone, renderer=renderer
     )
     return result, tifffile.imread(path)
 
@@ -116,6 +118,20 @@ def test_a_renderer_with_other_pixels_is_not_used(
     np.testing.assert_array_equal(pixels, tifffile.imread(tmp_path / "cpu.tif"))
     assert result.backend == "cpu" and picture.closed
     assert all(region.width <= scene_render.PROBE for region in picture.shown)
+
+
+def test_the_check_sees_the_picture_as_the_file_will_show_it(
+    scene: tuple[MosaicProject, _Picture], tmp_path: Path
+) -> None:
+    """A slightly brighter picture passes as it is, and is visible after a stretch."""
+    project, picture = scene
+    picture.gain = 1.005
+    assert _export(project, tmp_path / "plain.tif", picture)[0].backend == "gpu"
+    bright = float(np.median(picture.linear[picture.valid]))
+    tone = PhotoTone(0.25, (0.9 * bright, 1.1 * bright))
+    assert _export(project, tmp_path / "toned.tif", picture, tone=tone)[0].backend == "cpu"
+    picture.gain = 1.0
+    assert _export(project, tmp_path / "equal.tif", picture, tone=tone)[0].backend == "gpu"
 
 
 def test_a_small_export_stays_on_the_cpu(

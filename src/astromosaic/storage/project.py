@@ -1484,10 +1484,11 @@ def render_project_composition_photo(
         raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
         # A photo TIFF holds the picture only; the contribution raster is not written.
         raster = replace(raster, seam_width=None)
+        photo = _resolve_photo(raster, PhotoExport(tone), context)
         supply = None
         if renderer is not None:
             view: LayerView = "ground" if layer == "ground" else "composite"
-            supply = checked_tiles(raster, sky, ground_set, renderer, view, context)
+            supply = checked_tiles(raster, sky, ground_set, renderer, view, photo.tone, context)
         if supply is not None:
             raster = replace(raster, header=supply.header)
         try:
@@ -1498,10 +1499,9 @@ def render_project_composition_photo(
                     destination,
                     alpha_destination,
                     context,
-                    photo=PhotoExport(tone),
+                    photo=photo,
                     supply=supply,
                 )
-            photo = _resolve_photo(raster, PhotoExport(tone), context)
             return _write_raster(raster, destination, context, photo=photo, supply=supply)
         finally:
             if supply is not None:

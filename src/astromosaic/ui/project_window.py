@@ -3144,9 +3144,10 @@ class ProjectWindow(QMainWindow):
         exports.setChecked(self._gpu_export_preference())
         exports.setEnabled(self._allow_gpu_preview)
         exports.setToolTip(
-            "For exports from 50 megapixels. Most pixels stay within a fraction of one 8-bit "
-            "step of a CPU export; single pixels at the edge between sky and ground can differ "
-            "more. The CPU takes over when the GPU fails or its picture does not match."
+            "For exports from 50 megapixels. Color and brightness match a CPU export on average; "
+            "the noise differs slightly from pixel to pixel, and single pixels at the edge "
+            "between sky and ground can differ strongly. The CPU takes over when the GPU fails "
+            "or its picture does not match."
         )
         layout.addWidget(exports)
         help_text = QLabel(

@@ -1546,6 +1546,13 @@ class GpuMosaicCompositor:
             fbo.release()
             del fbo
 
+    def context_is_lost(self) -> bool:
+        """True after a driver reset, when a readback may hold zeros without any error.
+
+        Qt asks the driver in every ``makeCurrent`` of a context with reset notification.
+        """
+        return self.surface is not None and not self._context.makeCurrent(self.surface)
+
     @property
     def layered(self) -> bool:
         """Whether the panels hold a ground layer (a Sky + Ground scene)."""
@@ -1807,6 +1814,7 @@ def offscreen_surface() -> QOffscreenSurface:
     surface_format.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
     surface_format.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
     surface_format.setVersion(3, 3)
+    surface_format.setOption(QSurfaceFormat.FormatOption.ResetNotification)
     surface = QOffscreenSurface()
     surface.setFormat(surface_format)
     surface.create()

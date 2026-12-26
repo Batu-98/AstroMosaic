@@ -150,6 +150,8 @@ def _draw(
                 picture = compositor.render(
                     size, origin, step, view=view, alpha_sigma=scene.alpha_sigma
                 )
+                if compositor.context_is_lost():
+                    raise GpuMosaicUnavailable("The graphics driver was reset.")
                 if not compositor.complete or any(f != 1 for f in compositor.drawn_factors):
                     raise GpuMosaicUnavailable("A panel has no native pixels in video memory.")
                 inner = Region(
