@@ -113,7 +113,15 @@ def test_a_failed_or_cancelled_step_stores_nothing(tmp_path: Path, error: Except
     assert compute.calls == 1
 
 
-@pytest.mark.parametrize("damage", ["broken", "short", "empty", "changed"])
+def _with_zip_byte(data: bytes, offset: int, value: int) -> bytes:
+    """``data`` with one byte of the first entry in the zip directory replaced."""
+    at = data.index(b"PK\x01\x02") + offset
+    return data[:at] + bytes([value]) + data[at + 1 :]
+
+
+@pytest.mark.parametrize(
+    "damage", ["broken", "short", "empty", "changed", "encrypted", "method"]
+)
 def test_a_damaged_file_is_computed_again(tmp_path: Path, damage: str) -> None:
     StepStore(tmp_path).get(ARRAY, ("a",), _Compute())
     (path,) = _files(tmp_path)
@@ -121,7 +129,14 @@ def test_a_damaged_file_is_computed_again(tmp_path: Path, damage: str) -> None:
     changed = data.replace(VALUE.tobytes(), bytes(VALUE.nbytes))
     assert changed != data
     path.write_bytes(
-        {"broken": b"broken", "short": data[:-40], "empty": b"", "changed": changed}[damage]
+        {
+            "broken": b"broken",
+            "short": data[:-40],
+            "empty": b"",
+            "changed": changed,
+            "encrypted": _with_zip_byte(data, 8, 1),
+            "method": _with_zip_byte(data, 10, 99),
+        }[damage]
     )
     compute = _Compute()
 

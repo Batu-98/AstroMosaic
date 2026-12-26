@@ -35,6 +35,7 @@ from astromosaic.core.masks import FOREGROUND, PanelRole
 from astromosaic.core.step_counts import record_step
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import open_panel
+from astromosaic.io.raw_source import development_bytes
 from astromosaic.pipeline import ground_stitch_features
 from astromosaic.pipeline.ground_stitch_features import (
     GROUND_POINTS,
@@ -140,7 +141,7 @@ def _prepare(project: MosaicProject, index: int, budget: int) -> _Prepared:
             edge,
             str(ground_stitch_features.require_backend().__version__),
         )
-    return _Prepared(inputs, needed)
+    return _Prepared(inputs, needed + development_bytes(panel.source.path))
 
 
 def detect_panel_points(
@@ -151,6 +152,8 @@ def detect_panel_points(
     assert mask is not None
     try:
         with open_panel(panel.source.path, max_tile_bytes=budget) as source:
+            if source.descriptor.fingerprint != panel.source.fingerprint:
+                raise ValueError(f"Source file changed: {panel.source.path.name}")
             return detect_ground_points(source, mask, budget, context)
     except (OSError, ValueError) as error:
         return str(error)
@@ -195,7 +198,8 @@ def _detect_all(
             points = next(detected)
             if isinstance(points, GroundPoints):
                 record_step(GROUND_POINTS.name, "computed")
-                store.save(GROUND_POINTS, ready.inputs, points)
+                if project.panels[index].files_ready():
+                    store.save(GROUND_POINTS, ready.inputs, points)
             yield points
 
 

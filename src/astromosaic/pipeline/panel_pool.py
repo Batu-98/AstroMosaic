@@ -12,6 +12,7 @@ arguments, so that neither the number of workers nor their speed changes a resul
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import signal
@@ -21,7 +22,6 @@ from concurrent.futures import Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from multiprocessing import get_context, parent_process
-from multiprocessing.synchronize import Event
 from threading import Thread
 from typing import Any, Concatenate
 
@@ -29,8 +29,11 @@ from astromosaic.core.job import JobContext
 from astromosaic.core.resources import cpu_workers, lower_process_priority
 
 _POLL_SECONDS = 0.05
+_MOST_WORKERS = 61  # the limit of ProcessPoolExecutor on Windows
 _log = logging.getLogger(__name__)
-_closing: Event | None = None  # in a worker: set when the job is cancelled or over
+# In a worker: true when the job is cancelled or over. Shared memory without a lock, because
+# a worker that ends while it holds a lock would block the caller for good.
+_closing: ctypes.c_bool | None = None
 
 
 class Waiting[T]:
@@ -128,23 +131,28 @@ def panel_pool(context: JobContext, workers: int | None = None) -> Iterator[Pane
     No process starts before the first work, and none is left at the end: work whose result
     was not asked for is given up.
     """
-    count = cpu_workers() if workers is None else workers
+    count = min(cpu_workers() if workers is None else workers, _MOST_WORKERS)
     if count < 2:
         yield PanelPool(context)
         return
     spawn = get_context("spawn")
-    closing = spawn.Event()
-    executor = ProcessPoolExecutor(
-        count, mp_context=spawn, initializer=_begin_worker, initargs=(closing,)
-    )
+    try:
+        closing = spawn.RawValue(ctypes.c_bool, False)
+        executor = ProcessPoolExecutor(
+            count, mp_context=spawn, initializer=_begin_worker, initargs=(closing,)
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        _log.warning("Panel work runs without processes (%s).", type(error).__name__)
+        yield PanelPool(context)
+        return
     try:
         yield PanelPool(context, count, executor)
     finally:
-        closing.set()
+        closing.value = True
         executor.shutdown(wait=True, cancel_futures=True)
 
 
-def _begin_worker(closing: Event) -> None:
+def _begin_worker(closing: ctypes.c_bool) -> None:
     global _closing
     _closing = closing
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the job's own process ends this one
@@ -159,7 +167,11 @@ def _end_with_parent() -> None:
         os._exit(1)
 
 
+def _is_over() -> bool:
+    return _closing is not None and _closing.value
+
+
 def _work[T](function: Callable[..., T], arguments: tuple[Any, ...]) -> T:
-    context = JobContext(None if _closing is None else _closing.is_set)
+    context = JobContext(_is_over)
     context.check_cancelled()  # queued work of a job that is over
     return function(context, *arguments)

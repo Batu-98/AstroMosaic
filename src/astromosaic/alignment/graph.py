@@ -9,6 +9,7 @@ from time import perf_counter
 from typing import cast
 
 import numpy as np
+import sep
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
@@ -28,6 +29,7 @@ from astromosaic.core.masks import SourceMask
 from astromosaic.core.step_counts import record_step
 from astromosaic.geometry.camera import LensIntrinsics, LensProjection
 from astromosaic.io import develop_raw_panels
+from astromosaic.io.raw_source import development_bytes
 from astromosaic.pipeline.enhancement import EnhancedRaster
 from astromosaic.pipeline.panel_pool import PanelPool, Waiting, panel_pool
 from astromosaic.pipeline.panel_steps import mask_inputs, pixels_inputs
@@ -410,7 +412,10 @@ def _prepare_panel(
                 _sky_inputs(panel),
                 step,
                 DEFAULT_STAR_LIMIT,
+                str(sep.__version__),
             )
+            if enhancement is None:  # otherwise the pixels come from the enhanced file
+                tile_bytes += development_bytes(panel.source.path)
     except ValueError as error:
         return _Prepared(PanelFeatures(index, str(error)))
     features = PanelFeatures(index, "detected", lens=lens, focal_mm=optics.focal_length_mm)
@@ -487,7 +492,8 @@ def _detect_all(
                 yield PanelFeatures(features.index, stars)
                 continue
             record_step(STAR_LIST.name, "computed")
-            store.save(STAR_LIST, item.inputs, stars)
+            if project.panels[features.index].files_ready():
+                store.save(STAR_LIST, item.inputs, stars)
             yield replace(features, stars=stars, seconds=seconds)
 
 

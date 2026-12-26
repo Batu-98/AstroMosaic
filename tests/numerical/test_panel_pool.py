@@ -7,13 +7,14 @@ import time
 from collections.abc import Iterator
 from multiprocessing import active_children, parent_process
 from pathlib import Path
-from threading import Event, Timer
+from threading import Event, Thread, Timer
 
 import numpy as np
 import pytest
 
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext, MosaicCancelled
 from astromosaic.core.resources import WORKERS_ENV
+from astromosaic.pipeline import panel_pool as panel_pool_module
 from astromosaic.pipeline.panel_pool import PanelPool, panel_pool
 
 
@@ -171,3 +172,41 @@ def test_an_enhanced_panel_is_sent_by_its_files(tmp_path: Path) -> None:
     np.testing.assert_array_equal(opened.pixels, pixels)
     np.testing.assert_array_equal(opened.valid, valid)
     assert isinstance(opened.pixels, np.memmap)
+
+
+def _dies_with_the_lock(context: JobContext) -> None:
+    """End as a killed process would while it asks whether the job is over."""
+    lock = getattr(getattr(panel_pool_module._closing, "_cond", None), "_lock", None)
+    if lock is not None:
+        lock.acquire()
+    os._exit(7)
+
+
+def test_a_process_lost_at_any_moment_does_not_block_the_end() -> None:
+    def job() -> None:
+        with panel_pool(DEFAULT_JOB_CONTEXT, 2) as pool:
+            pool.start(_dies_with_the_lock)
+            while pool._executor is not None and not pool._executor._broken:
+                time.sleep(0.01)
+
+    thread = Thread(target=job, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive()
+
+
+def test_more_workers_than_windows_allows() -> None:
+    with panel_pool(DEFAULT_JOB_CONTEXT, 100) as pool:
+        assert 1 < pool.workers <= 61
+        assert pool.start(_where, 1).result()[0] == 1
+
+
+def test_a_pool_that_cannot_be_made_leaves_the_work_to_this_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fails(*args: object, **kwargs: object) -> None:
+        raise OSError("no more handles")
+
+    monkeypatch.setattr(panel_pool_module, "ProcessPoolExecutor", fails)
+    with panel_pool(DEFAULT_JOB_CONTEXT, 2) as pool:
+        assert list(pool.map(_where, [(1,), (2,)])) == [(1, os.getpid()), (2, os.getpid())]

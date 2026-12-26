@@ -6,11 +6,13 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import fields, replace
 from functools import partial
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
 import pytest
 from astropy.io import fits
+from raw_dng import write_dng
 from scipy.spatial.transform import Rotation
 from test_ground_align import _project as ground_project
 
@@ -24,6 +26,9 @@ from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bound
 from astromosaic.core.resources import WORKERS_ENV
 from astromosaic.core.step_counts import StepCounts, step_counts
 from astromosaic.geometry.camera import LensIntrinsics
+from astromosaic.io.decode_cache import CACHE_ENV
+from astromosaic.io.raw import DEVELOPMENT_BYTES_PER_PIXEL
+from astromosaic.io.raw_source import develop_files, development_bytes
 from astromosaic.pipeline import ground_align, panel_pool
 from astromosaic.pipeline.alignment import AlignOptions, align_project
 from astromosaic.pipeline.ground_align import align_ground
@@ -288,3 +293,95 @@ def test_the_whole_align_is_equal(strip: MosaicProject, monkeypatch: pytest.Monk
         monkeypatch.setenv(WORKERS_ENV, workers)
         solutions.append(align_project(strip, OPTIONS, BUDGET, JobContext()).solution)
     assert solutions[0] is not None and solutions[0] == solutions[1]
+
+
+def test_a_ground_file_changed_before_its_detection_is_reported_and_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(WORKERS_ENV, "1")
+    project = ground_project(tmp_path)[0]
+    path = project.panels[2].source.path
+    original, stat = path.read_bytes(), path.stat()
+    prepare = ground_align._prepare
+
+    def replaced(*args: Any) -> Any:
+        ready = prepare(*args)
+        if args[1] == 2:
+            path.write_bytes(original[: len(original) // 2 * 2])
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+        return ready
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ground_align, "_prepare", replaced)
+        changed = align_ground(project, BUDGET, JobContext()).solution
+    assert "Source file changed" in str(changed.panels[2].reason)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    result, counts = _counted(lambda: align_ground(project, BUDGET, JobContext()))
+    assert result.solution.panels[2].status == "placed"
+    assert counts.of("ground-features", "computed") == 1
+
+
+@pytest.mark.parametrize("kind", ["sky", "ground"])
+def test_a_file_changed_during_its_detection_is_not_kept(
+    strip: MosaicProject, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setenv(WORKERS_ENV, "1")
+    if kind == "sky":
+        path = tmp_path / "own.fits"
+        path.write_bytes(strip.panels[0].source.path.read_bytes())
+        panel = replace(strip.panels[0], source=FileReference.capture(path))
+        project = replace(strip, panels=(panel,))
+        module: ModuleType = graph_module
+        name, step = "detect_stars", "star-list"
+        run: Callable[[], Any] = partial(build_panel_graph, project, BUDGET, JobContext())
+    else:
+        project = ground_project(tmp_path)[0]
+        path = project.panels[1].source.path
+        module = ground_align
+        name, step = "detect_ground_points", "ground-features"
+        run = partial(align_ground, project, BUDGET, JobContext())
+    stat, detect = path.stat(), getattr(module, name)
+    calls: list[int] = []
+
+    def touched(*args: Any, **kwargs: Any) -> Any:
+        result = detect(*args, **kwargs)
+        if not calls:
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+        calls.append(1)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, name, touched)
+        run()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert _counted(run)[1].of(step, "computed") == 1
+
+
+def test_stars_of_another_library_version_are_not_reused(
+    strip: MosaicProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = replace(strip, panels=strip.panels[:1])
+    build_panel_graph(project, BUDGET, JobContext())
+    monkeypatch.setattr("sep.__version__", "0.0")
+    _, counts = _counted(partial(build_panel_graph, project, BUDGET, JobContext()))
+    assert counts.of("star-list", "computed") == 1
+
+
+def test_undeveloped_raw_files_count_against_the_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a cache every process would develop a RAW file of its own."""
+    monkeypatch.setenv(CACHE_ENV, "off")
+    path = tmp_path / "a.dng"
+    write_dng(path, np.full((64, 96), 900, np.uint16))
+    needed = 64 * 96 * DEVELOPMENT_BYTES_PER_PIXEL
+    assert development_bytes(path) == needed
+    panel = ProjectPanel(FileReference.capture(path))
+    prepared = graph_module._prepare_panel(0, panel, BUDGET, JobContext(), "rectilinear")
+    assert prepared.inputs and prepared.tile_bytes > needed
+
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    assert development_bytes(path) == needed
+    develop_files([path], BUDGET, JobContext())
+    assert development_bytes(path) == 0
+    assert development_bytes(tmp_path / "a.fits") == 0

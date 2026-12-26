@@ -38,7 +38,17 @@ _MEMORY_RESULTS = 256
 _WRITES_PER_TRIM = 32
 _STALE_PART_SECONDS = 24 * 3600
 _OFF = {"off", "0", "false", "no"}
-_UNREADABLE = (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile, zlib.error)
+# A damaged zip directory can also ask for a password or an unknown method (RuntimeError).
+_UNREADABLE = (
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    EOFError,
+    RuntimeError,
+    BadZipFile,
+    zlib.error,
+)
 _log = logging.getLogger(__name__)
 
 

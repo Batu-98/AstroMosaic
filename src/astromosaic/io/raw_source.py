@@ -318,6 +318,20 @@ def develop_files(
             raise
 
 
+def development_bytes(path: Path) -> int:
+    """The memory that reading ``path`` takes to develop it; 0 with an entry or another format."""
+    from astromosaic.io import RAW_SUFFIXES
+
+    if path.suffix.lower() not in RAW_SUFFIXES:
+        return 0
+    path = path.resolve()
+    cache = default_decode_cache()
+    if cache is not None and _open_entry(cache.entry(_entry_key(path, path.stat()))) is not None:
+        return 0
+    info = raw_files.read_raw_info(path)
+    return raw_files.DEVELOPMENT_BYTES_PER_PIXEL * info.width * info.height
+
+
 def _entry_key(path: Path, stat: os.stat_result) -> str:
     identity = dict(
         schema=_SCHEMA,

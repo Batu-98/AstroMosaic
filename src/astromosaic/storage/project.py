@@ -301,6 +301,11 @@ class ProjectPanel:
             )
         return None
 
+    def files_ready(self) -> bool:
+        """Whether the image and its attached mask are still the files the project names."""
+        files = (self.source, self.sky_mask)
+        return all(file is None or file.status() == "Ready" for file in files)
+
     def references(self) -> tuple[tuple[str, FileReference], ...]:
         references = [("Source", self.source)]
         if self.wcs_sidecar is not None:
