@@ -63,3 +63,17 @@ def cpu_workers() -> int:
             raise ValueError(f"{WORKERS_ENV} must be a positive integer.")
         return count
     return min(MAX_DEFAULT_WORKERS, os.process_cpu_count() or 1)
+
+
+def lower_process_priority() -> None:
+    """Let other programs and windows run first; a failure changes nothing."""
+    try:
+        if sys.platform == "win32":
+            kernel = ctypes.WinDLL("kernel32")
+            kernel.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+            kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x4000)  # below normal
+        else:
+            os.nice(5)
+    except (AttributeError, OSError):
+        pass

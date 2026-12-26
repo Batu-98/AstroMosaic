@@ -37,6 +37,14 @@ def _session_step_store(tmp_path_factory: pytest.TempPathFactory) -> Iterator[No
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_preview_process() -> Iterator[None]:
+    """Windows of tests prepare previews themselves; the tests of the process turn it on."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ASTROMOSAIC_PREVIEW_WORKER", "off")
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _main_thread_garbage_collection() -> Iterator[None]:
     """Collect cycles on the test thread only, as the desktop does.
 

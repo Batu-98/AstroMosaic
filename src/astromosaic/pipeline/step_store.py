@@ -21,7 +21,6 @@ from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from typing import Any, cast
-from uuid import uuid4
 from zipfile import BadZipFile
 
 import numpy as np
@@ -29,6 +28,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core.step_counts import record_step
 from astromosaic.io.decode_cache import CACHE_ENV, user_cache_folder
+from astromosaic.io.partials import partial_path
 
 type Inputs = tuple[str | int | float | bool | bytes | None | Inputs, ...]
 
@@ -120,7 +120,7 @@ class StepStore:
         if self.root is None:
             return
         self._remember(key, Found(value))
-        partial = self.root / f".{key}.{os.getpid()}-{uuid4().hex}.npz"
+        partial = partial_path(self.root, key, ".npz")
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             try:

@@ -18,7 +18,6 @@ import os
 import shutil
 import time
 import traceback
-import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -32,6 +31,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
+from astromosaic.io.partials import partial_path
 
 if TYPE_CHECKING:
     from astromosaic.io import PanelSource
@@ -285,7 +285,7 @@ class DecodeCache:
             todo.append((source, key))
         if not todo:
             return
-        partials = [self.root / f".{key}.{uuid.uuid4().hex}.part" for _, key in todo]
+        partials = [partial_path(self.root, key) for _, key in todo]
         try:
             for partial in partials:
                 partial.mkdir()
@@ -344,7 +344,7 @@ def evict(folder: Path) -> bool:
     Windows cannot rename a folder with a memory-mapped file. Deleting it in place would
     remove its entry file and keep its pixels.
     """
-    doomed = folder.with_name(f".{folder.name}.{uuid.uuid4().hex}.part")
+    doomed = partial_path(folder.parent, folder.name)
     try:
         folder.rename(doomed)
     except OSError:
