@@ -209,7 +209,8 @@ def test_losing_the_layered_scene_after_a_view_switch_rebuilds_the_cpu_frame(  #
         # The GPU falls back: the CPU frame still shows the composite, not the ground view.
         scene["on"] = False
         window.viewport.layered_scene_lost.emit()
-        assert window.viewport.frame is None
+        assert window.viewport.frame is frame and window.viewport.held == "old"
+        assert started
         assert window.layer_view_bar.report_label.text() == ""
     finally:
         window._saved = window.project

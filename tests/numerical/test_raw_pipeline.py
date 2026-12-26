@@ -394,9 +394,7 @@ def test_ground_tone_key_follows_the_white_balance(tmp_path: Path) -> None:
             panel = SimpleNamespace(
                 name="a", source=source, geometry=GRID.output_geometry(), correction=None
             )
-            prepared = SimpleNamespace(
-                spec=GRID, size=(WIDTH, HEIGHT), channels=3, level=None, panels=[panel]
-            )
+            prepared = SimpleNamespace(channels=3, preview=True, visual_only=True, panels=[panel])
             return ground_tone._key(prepared, (True,))  # type: ignore[arg-type]
 
     assert key(None) == key(None) != key(WARM)

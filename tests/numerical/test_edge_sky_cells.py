@@ -6,6 +6,7 @@ sky with nearby sky and ground cells and gives back the ones that look like sky.
 gives the ground the sky cells that are as dark as the ground they join, such as a summit.
 """
 
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,12 @@ from numpy.typing import NDArray
 
 from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bounded_grid
 from astromosaic.io import open_panel
-from astromosaic.pipeline.edge_refine import _without_step, cell_corrected_mask, shared_refiners
+from astromosaic.pipeline.edge_refine import (
+    _row_median,
+    _without_step,
+    cell_corrected_mask,
+    shared_refiners,
+)
 
 WIDTH, HEIGHT = 3840, 1280
 COLUMNS, ROWS = bounded_grid((WIDTH, HEIGHT), MASK_EDGE)
@@ -304,3 +310,18 @@ def test_a_returned_region_may_be_a_little_brighter_but_not_darker(
     features = level[..., None] + rng.normal(0, 1.0, (*grid.shape, 5))
     result = _without_step(features, grid, returned)
     assert np.array_equal(result, returned if kept else np.zeros_like(returned))
+
+
+def test_the_row_median_equals_numpys_and_stays_quiet_on_empty_rows() -> None:
+    random = np.random.default_rng(5)
+    values = random.normal(size=(400, 12, 5)) * 10.0 ** random.integers(-6, 6, (400, 1, 5))
+    values[np.arange(12) >= random.integers(0, 13, (400, 1))] = np.nan  # as _nearest fills them
+    values[::7, 3] = np.nan  # and anywhere else
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        expected = np.nanmedian(values, axis=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = _row_median(values)
+    assert np.isnan(found).any() and np.isfinite(found).any()
+    np.testing.assert_array_equal(found, expected)

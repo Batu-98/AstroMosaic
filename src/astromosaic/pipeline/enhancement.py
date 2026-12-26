@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 import tifffile
@@ -351,6 +351,18 @@ class EnhancedRaster:
     def wrap(self, source: PanelSource) -> PanelSource:
         """``source`` with its pixels served from this entry; for ``open_panel``."""
         return EnhancedPanelSource(source, self)
+
+    def __reduce__(self) -> tuple[Callable[..., EnhancedRaster], tuple[Any, ...]]:
+        """Another process opens the entry's files itself instead of receiving its pixels."""
+        pixels, valid = self.pixels, self.valid
+        if isinstance(pixels, np.memmap) and isinstance(valid, np.memmap):
+            if pixels.filename is not None and valid.filename is not None:
+                return _open_raster, (self.record, str(pixels.filename), str(valid.filename))
+        return EnhancedRaster, (self.record, np.asarray(pixels), np.asarray(valid))
+
+
+def _open_raster(record: EnhancementRecord, pixels: str, valid: str) -> EnhancedRaster:
+    return EnhancedRaster(record, np.load(pixels, mmap_mode="r"), np.load(valid, mmap_mode="r"))
 
 
 class EnhancementCache:

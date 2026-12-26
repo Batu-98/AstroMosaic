@@ -4,7 +4,9 @@ Use this file for concise development history and handoff state. Detailed techni
 
 ## Current State
 
-- **Last updated:** 2026-12-25
+- **Last updated:** 2026-12-26
+- **Acceleration stages 2 to 4 (2026-12-26)** Done on the local branch `acceleration-stage-2`, which contains stage 1. Not merged and not pushed. Local beta 0.5.0b8 is built from it. [Beta entry](#2026-12-26---local-beta-050b8) Align of `panaroma1` with the star catalog takes 70 s instead of 200 s, a second one 50 s. Without a GPU the *Composition* overview takes 14 s instead of about 257 s. Pan and zoom hold 33 ms in both projections and layers. Stage 4 is closed without GPU compute, if the owner agrees. [Entry](#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
+- **Acceleration stage 1 (2026-12-26)** All tasks are done on the local branch `acceleration-stage-1`, not merged and not pushed. Local beta 0.5.0b7 was built from it. [Beta entry](#2026-12-26---local-beta-050b7) Turning the sky on `panaroma1` takes 8.6 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
 - **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b4, b5 and b6. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. In beta 0.5.0b6. [Entry](#2026-12-25---preview-window-and-panel-pictures)
@@ -4136,3 +4138,136 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** In the package: Renew Automatic Masks, unlinked panels, the catalog folder setting. A clean machine; an independent review.
 - **Cleaned up:** 0.5.0b3 in `dist/`, the build worktree, and 19 Poetry environments of deleted build folders (about 11 GB; 18 of them older, approved by the owner). The skill now removes the build environment too.
 - **Next:** Owner: try 0.5.0b6. Lead: the linear profile assignment of Q-054; later the slow preview (Q-081) and the remaining ghosting (Q-078).
+
+### 2026-12-25 - Acceleration infrastructure report (Q-081, Q-082)
+
+- **Measured:** The slow preview of Q-081 on `panaroma1` with OpenGL. The longest wait is the full rebuild after turning the sky (43–46 s in CAR, blank for 33–35 s). Frame times rise because panel positions are recalculated on the CPU for every frame and because Python jobs compete with the window.
+- **Changed direction (owner):** No single fixes; a larger infrastructure update for the preview, Align and export. The program must keep working on the CPU without interruption where the acceleration is not supported.
+- **Added:** [Acceleration infrastructure report](docs/acceleration-infrastructure-report.md) with the evidence, three approaches, OpenCL against `wgpu`, stages and open decisions. It recommends approach B; nothing is approved.
+- **Parked:** Branch `q-081-preview-speed` with `e2aed39` (masks and gap fits kept in memory) and uncommitted viewer and window edits.
+- **Checked:** `e2aed39`: 72 targeted tests passed. Report: links and quoted numbers.
+- **Not checked:** The uncommitted edits, any speed gain, and the current time split of Align and export; the owner asked for no new measurements now.
+- **Next:** Owner chooses approach A, B or C (Q-082). Then the design of stage 1.
+
+### 2026-12-25 - Approach B chosen, test plan drafted (Q-082)
+
+- **Decided (owner):** Approach B: saved results and separate processes, viewer, Align, then GPU compute only behind a measured gate. The tests must be reliable and short.
+- **Added:** A [test plan](docs/acceleration-infrastructure-report.md#test-plan) with three levels. Quick tests count repeated work instead of measuring time, a fixed window scenario uses the five real panels of `pano16-denoise` (`s4_sg`), and `panaroma1` is used once per stage. Stage 2 now includes screen tiles on the CPU for PCs without a supported GPU.
+- **Not checked:** The time goals of the test plan. No tests were written or run.
+- **Next:** Owner reviews the test plan. Then the design of stage 1.
+
+### 2026-12-25 - Design of acceleration stage 1 drafted (Q-082)
+
+- **Decided (owner):** The short test plan is accepted.
+- **Added:** The [design of stage 1](docs/superpowers/specs/2026-12-25-saved-steps-and-preview-worker-design.md): view-independent results saved on disk, the first mask pass in parallel, the picture kept during a rebuild, and preview work in one separate process with a fallback to the window's process.
+- **Found while reading the code:** Native detail and exports repeat the mask correction too. When the decode cache exceeds its limit, `trim` deletes the stored tonal solutions before any image entry; the design moves them out of that folder.
+- **Changed:** The target for a complete preview after turning the sky is 20 s instead of the 10 s first proposed, because the remaining steps take about 18 to 21 s.
+- **Checked:** An advisor review of the draft; its corrections are in the document. A project, a camera and the output geometry can be sent to another process.
+- **Not checked:** Any speed or memory figure of the design. No product code was written.
+- **Next:** Owner approves or changes the design. Then the implementation plan.
+
+### 2026-12-26 - Implementation plan of acceleration stage 1 (Q-082)
+
+- **Decided (owner):** The design of stage 1 is approved.
+- **Added:** The [implementation plan](docs/superpowers/plans/2026-12-26-saved-steps-and-preview-worker.md): ten tasks from the failing scenario to a beta, with a pause point after Task 6.
+- **Changed:** The design is corrected where the code answered a point differently; the plan lists these decisions.
+- **Checked:** The plan against every section of the design, and an advisor review. No tests were run, because no product code was written.
+- **Next:** Owner approves the plan. Task 1 then parks the unfinished edits on `q-081-preview-speed`, starts `acceleration-stage-1` from `main` and measures the baseline.
+
+### 2026-12-26 - Preview scenario and baseline of acceleration stage 1 (Q-081, Q-082)
+
+- **Decided (owner):** Work on the plan starts on the branch `acceleration-stage-1`.
+- **Added:** `tools/preview_scenario.py` opens a copy of a project in the real window, turns the sky, changes the projection and one mask, drops the GPU scene, and opens the project again. It counts computed steps and blank time and never saves the project.
+- **Baseline `s4_sg` (old code with counters, OpenGL):** 72 s, 1 passed, 12 failed. Turning the sky took 13.8 s, 11.0 s of it blank, and computed all five masks, gap fits and edge settings again. So did the projection change and opening the project again.
+- **Baseline `s4_sg` (CPU):** 894 s, 0 passed, 13 failed. Every preview computed each mask twice. Turning the sky took 230 s, 114 s of it blank.
+- **Baseline `panaroma1` (OpenGL):** Turning the sky took 54 s, 47 s of it blank; the projection change 56 s and 47 s; one changed mask 84 s and 75 s; opening again 72 s and 66 s. Peak memory 3.5 GB. Opening: 12 s until the preview started, the first picture after 73 s, complete after 82 s.
+- **Found:** After a lost GPU scene the old window did not rebuild the preview: the signal's reason did not fit the slot (`TypeError`), so the step ran into its limit of 300 s.
+- **Not checked:** The CPU and `panaroma1` runs shared the PC with tests, so their times are too long; the counts are exact. An earlier quiet run took 43-46 s for turning the sky. The frame time while panning during a rebuild could not be measured, because the view was blank. The mask step of the two `s4_sg` runs is not valid; the tool was corrected afterwards.
+- **Next:** The same scenario with the new code.
+
+### 2026-12-26 - Saved steps and kept picture, Tasks 2 to 6 (Q-081, Q-082)
+
+- **Added:** Masks, gap fits, edge settings and tonal solutions are saved on disk and reused. The first mask pass works on several panels at once. The window keeps the last picture during a rebuild, with the titles *Updating*, *Updating, previous settings shown* and *Outdated*.
+- **Fixed on the way:** A lost GPU scene now rebuilds the preview. The CPU preview of a RAW *Composition* no longer fails at the size limit of the photo TIFF; on `panaroma1` it always did.
+- **Measured on `panaroma1` (OpenGL):** 15 of 15 checks passed, never blank, no mask or gap fit computed again after turning the sky, a projection change or opening again; one changed mask computes one panel. Pan P95 during a rebuild 12.9 ms. First mask pass 7.9 s (limit 10 s). Peak memory 3.2 GB (3.5 GB before). That run came before the fix of the CPU preview, and its lost-GPU check counted a failed preview as finished, so that check is not proven on `panaroma1`.
+- **Target missed:** A complete preview after turning the sky takes 34 s with panning meanwhile; the job alone takes 25.5 s. The limit is 20 s. `fit_ground_tone` takes 17.8 s of it, because it renders every ground panel in the current view.
+- **Checked:** `s4_sg` with OpenGL 15 of 15. Exports with an empty store, a filled store and without a store equal the old code in every pixel and in the alpha file. All 19 real masks are unchanged. A real drag on the second monitor. Targeted desktop tests and 64 native OpenGL tests passed.
+- **Not checked:** `s4_sg` with `--cpu`: stopped after 12 minutes without a result when the owner paused. The lost GPU scene on `panaroma1` with the corrected check. The full test suite, which runs at the end of the stage.
+- **Known limit:** Without OpenGL the first *Composition* picture of `panaroma1` takes about 257 s; screen tiles on the CPU belong to stage 2.
+- **Next:** Run the CPU scenario on a quiet PC. Then make the ground tone fit independent of the view, as the owner decided on 2026-12-26 ([Q-082](questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)), before Tasks 7 to 10. Nothing is pushed or merged.
+
+### 2026-12-26 - Ground tone, preview process and acceptance of stage 1 (Q-081, Q-082)
+
+- **Decided (owner):** Where the user looks must not change the data.
+- **Changed:** The ground tone is fitted on its own grid and saved. Turning the view changed the former gains on `panaroma1` by 38 % (median); now they stay the same. At the saved view the new gains differ from the old ones by 1.6 % (median) and at most 7.6 % on `panaroma1`, and by 0.4 % and 1.7 % on `s4_sg`.
+- **Added:** Previews, native detail and detail grids run in a second process. The window takes over when that process fails twice. The package check ends the process once and looks for leftovers.
+- **Fixed after two reviews:** Quick drags one after another, undo, a projection change or a declined close during a rebuild lost a drag or brought it back. A cancelled grid job could end a healthy preview process. Ground panels without any shared sky panel got a brightness fit in the user's view.
+- **Measured on `panaroma1` (OpenGL, process on):** 21 of 21 checks passed at `d290d00` with nothing else running. The first mask pass comes from an earlier commit of the same day. Earlier runs beside other work gave up to 12.4 s after a turn.
+
+| Check | Before | Required | Now |
+| --- | --- | --- | --- |
+| View blank after turning the sky | 47 s | Never | Never |
+| Complete after turning the sky | 54 s | 20 s | 8.6 s |
+| Complete after a projection change | 56 s | - | 10.2 s |
+| Complete after one changed mask | 84 s | - | 28.0 s |
+| Complete after opening again | 72 s | - | 24.7 s |
+| Steps computed again after a turn or a projection change | All | 0 | 0 |
+| Masks computed after one changed mask | All | 1 | 1 |
+| First mask pass | 23.5 s | 10 s | 7.9 s |
+| Pan during a rebuild, P95 | Not measurable | 33 ms | 8.0 ms |
+| Peak memory | 3.5 GB | Not set in time | 5.3 GB |
+
+- **Process on and off:** Same pictures in every step both modes run, and about the same times: 8.6 s and 10.2 s after a turn, 10.2 s and 10.3 s after a projection change. The process is not a clear gain in speed.
+- **Memory:** The peak comes from the CPU preview after a lost GPU scene, which failed in the old version. It is similar with the process off (5.1 GB). The limit was not set before the new value was known, as the design asked.
+- **Measured without a GPU (`s4_sg --cpu`, process on, `d290d00`):** 18 of 18 checks passed in 1085 s, including an ended process. After turning the sky the first new picture takes 78 s and the complete one 159 s (230 s in the old version, which passed none of 13 checks). The old picture stays and can be moved meanwhile.
+- **Checked:** `s4_sg` with OpenGL 21 of 21. Exports of `s4_sg` with the store off, empty and filled are equal in every pixel and in the alpha file. Package check from the source checkout with CPU and OpenGL.
+- **Not checked:** Other graphics cards. The changed ground brightness of projects in which no panel shows both sky and ground.
+- **Known limits:** After a lost GPU, `panaroma1` needs 83 s for the first picture and 109 s for the complete one. Without a GPU, previews of large sets still take minutes. A lost process that fails twice hands its job to the window, so a crash in the calculation itself could still close the window.
+
+### 2026-12-26 - Local beta 0.5.0b7
+
+- **Built:** `dist/AstroMosaic-0.5.0b7-windows-x64/AstroMosaic.exe` (SHA-256 `E55F85B2C7B84C9F93A887A0E29A42FC5AA3B02588049F1A8FF4F74CF5043AB9`) and `dist/astromosaic-cli-0.5.0b7-windows-x64/astromosaic-cli.exe` (`5F814FE2F974C93FF7699DF0C1CF2B18DD823DE7A90ADADE0FAFEF2679A16DCC`) from a clean worktree at `687fd7b55b63f96cf156f58ac22f169f45544362`, each with `BUILD-INFO.json`. [Release notes](docs/releases/0.5.0b7.md)
+- **Checked (source):** Full suite on `e097a22` in nine parallel parts: 1505 passed, 16 skipped. The build commit adds only records, the version and the release notes. Ruff clean on `src` and `tests`; mypy shows the same 24 errors as before this stage.
+- **Checked (package):** CLI check; desktop check on CPU and OpenGL (RTX 4070), including an ended preview process. The real EXE shows the version in its title, stays open when its preview process is ended, and leaves no process after closing. `tools/preview_scenario.py` in the packaged runtime on `s4_sg`: 21 of 21 checks, and the same pictures as the source build in every step. For that run QtTest was added to a copy of the package.
+- **Not checked:** `panaroma1` in the package; a clean machine; other graphics cards. The real EXE was not operated by hand with a project.
+- **Changed after the build:** Only records and the release notes; the notes in the repository are newer than the build commit.
+- **Kept:** 0.5.0b4 stays in `dist/` until the owner has tried 0.5.0b7, because it was never published.
+- **Next:** Owner: try 0.5.0b7 and decide about the merge into `main`. Then the design of stage 2, the viewer.
+
+### 2026-12-26 - Acceleration stages 2 to 4 (Q-081, Q-082)
+
+- **Asked (owner):** Complete the whole plan without further questions, note what comes up, and watch what other programs use during the tests.
+- **Stage 2, viewer:** The scene keeps the panel positions, so pan and zoom do not calculate them again. The CPU preview of *Composition* and *Ground* reads the reduced panel levels. The planned tile cache, the separate tone step and the single image path were left out, because the measured speed is within the target without them.
+- **Stage 3, Align:** Star detection, pair matching and ground features run in up to eight processes. Stars and ground features are saved for each panel. [ADR-0049](docs/adr/0049-align-in-processes.md)
+- **Stage 4, export:** Closed without GPU compute. A GPU that costs nothing would make the export of `panaroma1` about 1.4 times faster; the gate is 1.5. [ADR-0050](docs/adr/0050-no-gpu-compute-for-export.md)
+- **Fixed, an older defect:** The native detail of *Composition* and *Ground* ignored a photo profile that was assigned to TIFF files without one, and had the wrong brightness.
+- **Fixed after one independent review:** A ground file that changed during Align was used without a message. Some damaged saved results stopped Align at every run. More than 61 workers, or a pool that cannot be made, ended the job. RAW files without a developed copy did not count against the memory limit. A process lost at the wrong moment could block Align for good.
+
+| `panaroma1`, quiet PC | Before | Required | Now |
+| --- | --- | --- | --- |
+| Align with the star catalog, whole command | 200 s | - | 70 s, again 50 s |
+| Align without the catalog | 183 s and 207 s, both beside other work | 60 s | 48.4 s |
+| Align again | As the first time | 40 s | 28.0 s |
+| Pan and zoom, slowest P95, ZEA / CAR | 47.9 ms / not measured | 33 ms | 23.1 / 25.8 ms |
+| Overview without a GPU | About 257 s | - | 13.8 s |
+| First picture after a lost GPU | 83 s | - | 2.6 s |
+| Complete after turning the sky | 8.6 s | 20 s | 8.5 s |
+| Peak memory of the scenario | 5.3 GB | - | 3.0 GB |
+| Export, 273 megapixels | 246 s | - | Unchanged |
+
+- **Without a GPU, `s4_sg`:** Overview 186 s before, 2.9 s now, 33.6 s with empty caches. The scenario takes 57 s instead of 1085 s. The picture now equals the one of the GPU path, so it differs slightly from the former CPU picture.
+- **Checked:** Full suite in nine parallel parts on `6900298`: 1549 passed, 16 skipped. 72 native OpenGL tests. Placements of `panaroma1` and `s4_sg` identical to the old code; for the last code the ground features came partly from the store. Scenarios: `s4_sg` 21 of 21 with OpenGL and 18 of 18 on the CPU, `panaroma1` 21 of 21. Ruff clean; mypy shows the same 24 errors as before.
+- **Load of other programs (12:10 to 14:00):** Above 30 % of the processor for about 20 minutes in all: speed tests of `Timelapse_Stacker` (up to 87 %), tests of `RollformStudio_v2` (up to 33 %) and Windows Defender (up to 38 %). Memory and the GPU were never short. One test missed its 30 s limit once under this load and passed when repeated. The numbers of the table were measured on a quiet PC unless marked.
+- **Not checked:** Other graphics cards, larger screens, a PC with little memory, a real project with `ASTROMOSAIC_DECODE_CACHE=off`.
+- **Known limits:** Pair matches are not saved; a second Align of `panaroma1` spends about 16 s there. A process that is ended while it develops a RAW file with the cache off leaves a temporary folder. Reading takes more than half of the calculation time of an export; a faster export has to start there.
+- **Next:** Owner: try 0.5.0b8, agree to close stage 4, and decide about the merge into `main`.
+
+### 2026-12-26 - Local beta 0.5.0b8
+
+- **Built:** `dist/AstroMosaic-0.5.0b8-windows-x64/AstroMosaic.exe` (SHA-256 `E85FFC92F2352F716A36E274834CECAA91C2CC0ABE65219FC88C7EC2CF00DE25`) and `dist/astromosaic-cli-0.5.0b8-windows-x64/astromosaic-cli.exe` (`5AA60E6D61787172CD775CA535457EAF534370FE809D8BED147B7D457E677D8A`) from a clean worktree at `690029812ae176ea6e7013b1af6c46f4a33914ff`, each with `BUILD-INFO.json`. [Release notes](docs/releases/0.5.0b8.md)
+- **First build discarded:** Align ended with an error in the package, because the package has no version of SEP to read. The source tests could not show this. The package check now runs Align and counts its processes; it failed on that build and passes on this one.
+- **Checked (package):** CLI check; desktop check on CPU and OpenGL (RTX 4070). Align of `panaroma1` with the packaged CLI: nine processes, none left, 2.4 GB, and the same report as the old code. Align through the packaged window, with the real launcher as worker: cancelled after 0.4 s, then 23 of 23 panels placed in 68 s with ten processes, no worker left. The real EXE shows its version, survives the end of its preview process and closes with exit code 0.
+- **Not checked:** `tools/preview_scenario.py` in the package; a clean machine; other graphics cards. The real EXE was not operated by hand with a project.
+- **Changed after the build:** Only records, the release notes and the decision records.
+- **Kept:** 0.5.0b4 to b6 stay in `dist/` until the owner decides, because 0.5.0b4 was never published and 0.5.0b7 is not confirmed.
+- **Next:** Owner: try 0.5.0b8 and decide about the merge into `main`.

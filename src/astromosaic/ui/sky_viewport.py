@@ -97,6 +97,7 @@ _GUIDE_INK = QColor(94, 214, 255)
 _GRID_SPACING = 90  # screen pixels between grid lines, at least
 _CROP_KEYS = "Arrow keys move the crop. Shift+arrows resize it. Ctrl+arrows pan. Esc cancels."
 type DragTarget = Literal["panorama", "ground"]
+type HeldPicture = Literal["right", "old"]  # shows the wanted settings, or earlier ones
 _ARROW_DIRECTIONS: dict[int, tuple[int, int]] = {
     Qt.Key.Key_Left: (-1, 0),
     Qt.Key.Key_Right: (1, 0),
@@ -203,6 +204,7 @@ class SkyViewport(QWidget):
     outline_selected = Signal(object)
     grid_dragged = Signal(object)  # the sky grid with a new center and roll
     ground_dragged = Signal(object)  # the ground offset at the end of a ground drag
+    drag_ended = Signal(bool)  # after a sky or ground drag; True when it moved something
     layered_scene_lost = Signal()  # a GPU failure: the CPU frame is shown in its place
     guides_changed = Signal(object)  # the guides after an edit, as a tuple of Guide
 
@@ -212,7 +214,10 @@ class SkyViewport(QWidget):
         self._gl: OpenGLPreview | None = None
         self._vram_share = DEFAULT_VRAM_SHARE
         self._frame: DisplayFrame | None = None
+        self._held: HeldPicture | None = None  # the picture stays while a new preview is built
         self._layer_view: LayerView = "composite"  # shown by a layered GPU scene
+        self._picture: DisplayFrame | None = None  # the frame as it was given
+        self._picture_view: LayerView = "composite"  # the layer view its CPU picture shows
         self._highlight_common = False
         self._zoom = 1.0
         self._pan = QPointF()
@@ -236,6 +241,7 @@ class SkyViewport(QWidget):
         self._drag_target: DragTarget = "panorama"
         self._ground_offset = GroundOffset()
         self._ground_drag: tuple[GroundDrag, Qt.MouseButton] | None = None
+        self._view_before_drag: ViewFrame | None = None  # shown again after a cancelled drag
         self._ground_analytic = False  # the ground adjust turned the analytic view on
         # Guides at full-grid output positions; a guide being placed or moved.
         self._guides: tuple[Guide, ...] = ()
@@ -508,6 +514,33 @@ class SkyViewport(QWidget):
             self._update_keyboard_help()
 
     @property
+    def held(self) -> HeldPicture | None:
+        """Whether the picture is only kept until a new preview is shown, and which one it is."""
+        return self._held
+
+    def hold_frame(self, kind: HeldPicture) -> None:
+        """Keep the picture to look at while a new preview is built.
+
+        Zoom, pan and stretch go on working. What belongs to a finished preview is removed. An
+        old picture cannot be dragged: a drag would save a position of the old settings.
+        """
+        if self._frame is None:
+            return
+        self._held = kind
+        self.clear_detail()
+        self.set_outlines(())
+        self.set_crop(None)
+        if kind == "old":
+            if self._sky_drag is not None:
+                self.cancel_sky_drag()
+            if self._ground_drag is not None:
+                self.cancel_ground_drag()
+
+    @property
+    def dragging(self) -> bool:
+        return self._sky_drag is not None or self._ground_drag is not None
+
+    @property
     def can_drag_ground(self) -> bool:
         frame = self._frame
         scene = frame.gpu_scene if frame is not None else None
@@ -550,17 +583,19 @@ class SkyViewport(QWidget):
             )
             self._ground_analytic = True
         elif self._ground_analytic and self._sky_drag is None:
-            gl.set_analytic_view(None)
+            gl.set_analytic_view(self._sky_view)
             self._ground_analytic = False
 
     def cancel_ground_drag(self) -> None:
         """Drop a ground drag and show the saved offset again."""
-        self._ground_drag = None
+        dropped, self._ground_drag = self._ground_drag, None
         self._press = None
         self._pose_readout.clear()
         self.canvas.unsetCursor()
         self._show_ground(self._ground_offset)
         self.canvas.update()
+        if dropped is not None:
+            self.drag_ended.emit(False)
 
     def _ground_drag_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
         if self._ground_drag is None:
@@ -581,15 +616,16 @@ class SkyViewport(QWidget):
                 return True
             drag.update(self._output_pixel(event.position()), lock=lock)
             offset = drag.finish()
+            if offset == drag.start:
+                self.cancel_ground_drag()
+                return True
             self._ground_drag = None
             self.canvas.unsetCursor()
             self._pose_readout.clear()
-            if offset != drag.start:
-                self._ground_offset = offset  # shown until the project confirms or undoes it
-                self._show_ground(offset)
-                self.ground_dragged.emit(offset)
-            else:
-                self.cancel_ground_drag()
+            self._ground_offset = offset  # shown until the project confirms or undoes it
+            self._show_ground(offset)
+            self.ground_dragged.emit(offset)
+            self.drag_ended.emit(True)
             return True
         return True  # other buttons wait for the drag to end
 
@@ -600,11 +636,16 @@ class SkyViewport(QWidget):
         self._position_floating_bar()
         self._show_ground(offset)
 
+    def shows_scene(self) -> bool:
+        """Whether the GPU draws the displayed frame from its panels."""
+        frame = self._frame
+        return self.gpu_scene_enabled and frame is not None and frame.gpu_scene is not None
+
     def shows_layered_scene(self) -> bool:
         """Whether the displayed frame carries a GPU scene with a ground layer."""
         frame = self._frame
         return (
-            self.gpu_scene_enabled
+            self.shows_scene()
             and frame is not None
             and frame.gpu_scene is not None
             and 1 in frame.gpu_scene.layers
@@ -686,6 +727,11 @@ class SkyViewport(QWidget):
             self._show_ground(self._ground_offset)
 
     @property
+    def level(self) -> SkyPose | None:
+        """The panorama's level pose, for the horizon line."""
+        return self._level
+
+    @property
     def guides(self) -> tuple[Guide, ...]:
         return self._guides
 
@@ -740,6 +786,8 @@ class SkyViewport(QWidget):
         spec, frame, gl = self._sky_grid, self._frame, self._gl
         if spec is None or frame is None or gl is None or self.canvas is not gl:
             return False
+        if self._held == "old":
+            return False
         region = spec.output_region()
         return (
             not self._editing_crop
@@ -774,16 +822,17 @@ class SkyViewport(QWidget):
                     if button == Qt.MouseButton.LeftButton:
                         self._pick_outline(event.position())
                     return True
+                view = drag.update(self._output_pixel(event.position()), lock=lock)
+                spec = drag.finish(view)
+                if spec == drag.spec:
+                    self.cancel_sky_drag()
+                    return True
                 self._sky_drag = None
                 self.canvas.unsetCursor()
-                view = drag.update(self._output_pixel(event.position()), lock=lock)
                 self._show_sky_view(view)
                 self._pose_readout.clear()
-                spec = drag.finish(view)
-                if spec != drag.spec:
-                    self.grid_dragged.emit(spec)
-                else:
-                    self.cancel_sky_drag()
+                self.grid_dragged.emit(spec)
+                self.drag_ended.emit(True)
                 return True
             return True  # other buttons wait for the drag to end
         others = event.modifiers() & (
@@ -823,6 +872,7 @@ class SkyViewport(QWidget):
             if started is None:
                 return False
             self._sky_drag = started, button
+            self._view_before_drag = self._sky_view
             self._press = event.position()
             self.clear_detail()
             self.canvas.setCursor(
@@ -922,15 +972,19 @@ class SkyViewport(QWidget):
             self._gl.set_analytic_view(view)
 
     def cancel_sky_drag(self) -> None:
-        """Drop a drag and its view, returning to the shown preview grid."""
-        self._sky_drag = None
-        self._sky_view = None
+        """Drop a drag and its view, returning to what was shown before it."""
+        dropped, self._sky_drag = self._sky_drag, None
+        self._sky_view, self._view_before_drag = self._view_before_drag, None
         self._press = None
         self._pose_readout.clear()
         self.canvas.unsetCursor()
         if self._gl is not None:
-            self._gl.set_analytic_view(None)
+            self._gl.set_analytic_view(self._sky_view)
+        if self._ground_analytic:
+            self._show_ground(self._ground_offset)  # a turned ground has its own analytic view
         self.canvas.update()
+        if dropped is not None:
+            self.drag_ended.emit(False)
 
     def _paint_guides(self, painter: QPainter, image: QRectF) -> None:
         """Grid, horizon and guide lines; the grid and horizon follow the preview grid."""
@@ -1027,7 +1081,7 @@ class SkyViewport(QWidget):
         self._surface.setToolTip(help_text if self._frame is not None else "")
 
     def set_detail(self, region: Region, frame: DisplayFrame) -> None:
-        if self._ground_drag is not None or self._sky_drag is not None:
+        if self.dragging or self._held is not None:
             # A detail job started before the drag shows the old view or ground; drawn over the
             # live GPU scene it would hide the drag. The drag's release rebuilds the preview.
             return
@@ -1057,7 +1111,7 @@ class SkyViewport(QWidget):
         frame = self._frame
         if (
             frame is None or frame.size == frame.output_size
-            or frame.tone_levels is None
+            or frame.tone_levels is None or self._held is not None
         ):
             return None
         image = self.image_rect()
@@ -1108,6 +1162,8 @@ class SkyViewport(QWidget):
         gl, frame = self._gl, self._frame
         if gl is None or self.canvas is not gl or frame is None or not gl.scene_active:
             return None
+        if self._held is not None:
+            return None
         scene = frame.gpu_scene
         visible = self._visible_output()
         image = self.image_rect()
@@ -1138,10 +1194,16 @@ class SkyViewport(QWidget):
 
     def set_frame(self, frame: DisplayFrame | None, *, highlight_common: bool = False) -> None:
         previous = self._frame
+        dropped = False
+        self._held = None
+        if frame is not self._picture:
+            self._picture, self._picture_view = frame, self._layer_view
         if frame is None or previous is None or frame.gpu_scene is not previous.gpu_scene:
             # A new scene shows its own grid; the preview window passes it again.
+            dropped = self.dragging
             self._sky_drag = None
             self._sky_view = None
+            self._view_before_drag = None
             self._ground_drag = None
             self._ground_analytic = False
         self._frame = highlight_overlap(frame) if frame is not None and highlight_common else frame
@@ -1165,6 +1227,8 @@ class SkyViewport(QWidget):
         self._update_rulers()
         if frame is not None and frame.gpu_scene is not None and self._ground_drag is None:
             self._show_ground(self._ground_offset)
+        if dropped:
+            self.drag_ended.emit(False)
 
     def set_vram_share(self, vram_share: float) -> None:
         """Set the share of video memory the GPU preview textures may hold."""
@@ -1193,7 +1257,7 @@ class SkyViewport(QWidget):
         gl.set_layer_view(self._layer_view)
         gl.set_vram_share(self._vram_share)
         gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
-        gl.scene_lost.connect(self.layered_scene_lost.emit, Qt.ConnectionType.QueuedConnection)
+        gl.scene_lost.connect(self._scene_lost, Qt.ConnectionType.QueuedConnection)
         gl.resources_changed.connect(self._update_readout, Qt.ConnectionType.QueuedConnection)
         self._configure_canvas(gl)
 
@@ -1287,10 +1351,30 @@ class SkyViewport(QWidget):
     def _fallback(self, reason: str) -> None:
         if self._gl is None or self.sender() is not self._gl:
             return
+        self._hold_other_picture()
         self.set_gpu_enabled(False)
         self._backend_reason = reason
         self._update_readout()
         self.layered_scene_lost.emit()
+
+    @Slot(str)
+    def _scene_lost(self, _reason: str) -> None:
+        self._hold_other_picture()
+        self.layered_scene_lost.emit()
+
+    def _hold_other_picture(self) -> None:
+        """After a GPU failure the CPU picture is shown: hold it if the scene showed another one."""
+        scene = self._frame.gpu_scene if self._frame is not None else None
+        if self._held is not None or (
+            scene is not None
+            and (
+                self._sky_view is not None
+                or self._ground_analytic
+                or (1 in scene.layers and self._ground_offset != scene.ground_offset)
+                or self._layer_view != self._picture_view
+            )
+        ):
+            self.hold_frame("old")
 
     @Slot()
     def _update_display(self) -> None:

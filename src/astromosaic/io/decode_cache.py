@@ -18,7 +18,6 @@ import os
 import shutil
 import time
 import traceback
-import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -32,6 +31,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core import PanelDescriptor, Region, SourceFingerprint, Tile
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
+from astromosaic.io.partials import partial_path
 
 if TYPE_CHECKING:
     from astromosaic.io import PanelSource
@@ -178,7 +178,7 @@ class DecodeCache:
     ) -> Iterator[CachedPanelSource]:
         """Yield a cached view of ``source``, decoding it first when no entry exists."""
         key = self.ensure(source, path, settings, build_bytes=build_bytes, context=context)
-        levels = _load_levels(self.entry(key))
+        levels = load_levels(self.entry(key))
         try:
             yield CachedPanelSource(source, levels, key, pyramid=pyramid)
         finally:
@@ -285,7 +285,7 @@ class DecodeCache:
             todo.append((source, key))
         if not todo:
             return
-        partials = [self.root / f".{key}.{uuid.uuid4().hex}.part" for _, key in todo]
+        partials = [partial_path(self.root, key) for _, key in todo]
         try:
             for partial in partials:
                 partial.mkdir()
@@ -312,6 +312,13 @@ class DecodeCache:
             raise
 
 
+def user_cache_folder(name: str) -> Path:
+    """The folder ``name`` of the user's AstroMosaic cache; it may not exist yet."""
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"]) / "AstroMosaic" / "cache" / name
+    return Path.home() / ".cache" / "astromosaic" / name
+
+
 def default_decode_cache() -> DecodeCache | None:
     """Return the per-user decode cache, or ``None`` when it is turned off.
 
@@ -321,12 +328,7 @@ def default_decode_cache() -> DecodeCache | None:
     setting = os.environ.get(CACHE_ENV, "").strip()
     if setting.lower() in {"off", "0", "false", "no"}:
         return None
-    if setting:
-        root = Path(setting)
-    elif os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        root = Path(os.environ["LOCALAPPDATA"]) / "AstroMosaic" / "cache" / "decode"
-    else:
-        root = Path.home() / ".cache" / "astromosaic" / "decode"
+    root = Path(setting) if setting else user_cache_folder("decode")
     limit = DEFAULT_LIMIT_BYTES
     if os.environ.get(LIMIT_ENV):
         try:
@@ -342,7 +344,7 @@ def evict(folder: Path) -> bool:
     Windows cannot rename a folder with a memory-mapped file. Deleting it in place would
     remove its entry file and keep its pixels.
     """
-    doomed = folder.with_name(f".{folder.name}.{uuid.uuid4().hex}.part")
+    doomed = partial_path(folder.parent, folder.name)
     try:
         folder.rename(doomed)
     except OSError:
@@ -373,7 +375,8 @@ def _memmap_path(folder: Path, name: str) -> str:
     return str(folder / name)
 
 
-def _load_levels(folder: Path) -> tuple[CacheLevel, ...]:
+def load_levels(folder: Path) -> tuple[CacheLevel, ...]:
+    """The memory-mapped levels of a complete entry, finest first."""
     entry = _read_entry(folder)
     if entry is None:
         raise ValueError("The decode cache entry is incomplete.")

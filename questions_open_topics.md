@@ -14,14 +14,29 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-082 - Acceleration infrastructure for preview, Align and export
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-25 / 2026-12-26
+- **Affected phase:** Possible new stages; the export decision of 2026-11-29 and [ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md).
+- **Impact and evidence:** The owner wants a larger infrastructure update for the preview, Align and export instead of single fixes, with OpenCL and `wgpu` compared. The [report](docs/acceleration-infrastructure-report.md) holds the measurements, three approaches and the comparison. The benefit of GPU compute for Align and export is not proven.
+- **Owner requirement (2026-12-25):** On a PC that does not support the acceleration, the program keeps working on the CPU without interruption.
+- **Current assumption:** The owner chose approach B on 2026-12-25: saved results and separate processes, then the viewer, then Align, then GPU compute only if it passes a measured gate.
+- **Owner decision (2026-12-26):** Where the user looks must not change the data. The ground tone is fitted once on a fixed sampling grid and saved, instead of on the current view. Ground gains, and exports with them, may differ slightly from earlier versions.
+- **State (2026-12-26):** Stages 1 to 3 of [R12](docs/core_base_update.md#r12--acceleration-infrastructure) are implemented on the branch `acceleration-stage-2` ([ADR-0048](docs/adr/0048-saved-steps-and-preview-worker.md), [ADR-0049](docs/adr/0049-align-in-processes.md)). Stage 4 misses its gate before any GPU work and is closed as a proposal ([ADR-0050](docs/adr/0050-no-gpu-compute-for-export.md)). [Results](progression.md#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
+- **Next action / responsibility:** Owner: try the beta, agree to close stage 4 and decide about the merge. Later, if exports are too slow: the lead measures reading on the CPU first, that is RAW conversion, mask refinement and gap fill.
+- **Closure condition:** The stages are in the main plan, or the owner drops the update.
+
 ### Q-081 - Zooming and panning the preview is slow
 
 - **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-25 / 2026-12-25
+- **Opened / updated:** 2026-12-25 / 2026-12-26
 - **Affected workflow:** Desktop preview. Reported by the owner on 2026-12-25: zooming in and out and moving around is very slow. For later, by the owner's choice.
-- **Impact and evidence:** Not measured yet. The R4a criterion is a P95 frame time of 33 ms or less for pan and zoom ([plan](docs/core_base_update.md)), and the source build met it on 2026-12-01 ([ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md)); layered Sky + Ground scenes, overlays and rulers came later.
+- **Impact and evidence:** Measured on 2026-12-25 on `panaroma1` (23 RAW panels, *Composition*, RTX 4070). Releasing the sky after turning it left the CAR view blank for 33–35 s and took 43–46 s to complete; about 24 s of that is the mask correction, which does not depend on the projection. Panning and zooming recalculate panel positions on the CPU for every frame, and the CPU detail job raised the 1:1 pan from 17/17 to 40/89 ms (P50/P95). [Report](docs/acceleration-infrastructure-report.md#3-what-is-slow) The R4a criterion is a P95 frame time of 33 ms or less for pan and zoom ([plan](docs/core_base_update.md)), and the source build met it on 2026-12-01 ([ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md)); layered Sky + Ground scenes, overlays and rulers came later.
+- **After stage 1 (2026-12-26):** On `panaroma1` with OpenGL the picture no longer goes blank, turning the sky takes 8.6 s, and panning during a rebuild has a P95 frame time of 8.0 ms. [Results](progression.md#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Current assumption:** The slow preview ran on OpenGL, not on the CPU fallback (owner, 2026-12-25), so the GPU path itself is slow.
-- **Next action / responsibility:** Lead: measure frame times for pan and zoom on `panaroma1` in the native window, for the Sky and Composition layers, with overlays on and off, and find what takes the time before changing anything.
+- **After stage 2 (2026-12-26):** All 32 measured movements of `panaroma1` have a P95 of 26 ms or less: pan, zoom up to 4:1 and stretch, in *Sky* and *Composition*, in ZEA and CAR, on a window of 2593 x 1133. [Results](progression.md#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
+- **Next action / responsibility:** Owner: try the pan and zoom of beta 0.5.0b8. The first fixes parked on the branch `q-081-preview-speed` are not needed any more; the lead deletes the branch when the owner agrees.
 - **Closure condition:** Pan and zoom hold a P95 frame time of 33 ms or less on `panaroma1` in both layers, or the owner accepts a measured limit.
 
 ### Q-080 - Stacking support

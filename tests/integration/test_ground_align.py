@@ -22,7 +22,11 @@ from astromosaic.core.masks import FOREGROUND, MASK_EDGE, SKY, SourceMask, bound
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.pipeline import ground_align
 from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
-from astromosaic.pipeline.ground_stitch_features import GroundFeatures, detect_ground_features
+from astromosaic.pipeline.ground_stitch_features import (
+    GroundFeatures,
+    GroundPoints,
+    detect_ground_points,
+)
 from astromosaic.storage.project import (
     FileReference,
     MosaicProject,
@@ -393,16 +397,16 @@ def test_cancellation_inside_detection_propagates(
 ) -> None:
     project = _with_prior_solution(_project(tmp_path)[0])
     before, prior, files = copy.deepcopy(project), project.ground_solution, _files(tmp_path)
-    original = detect_ground_features
+    original = detect_ground_points
     calls: list[int] = []
 
-    def cancelling(*args: object, **kwargs: object) -> GroundFeatures:
+    def cancelling(*args: object, **kwargs: object) -> GroundPoints:
         calls.append(1)
         if len(calls) == 2:
             raise MosaicCancelled("The job was cancelled.")
         return original(*args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(ground_align, "detect_ground_features", cancelling)
+    monkeypatch.setattr(ground_align, "detect_ground_points", cancelling)
     with pytest.raises(MosaicCancelled):
         align_ground(project, BUDGET, JobContext())
     assert len(calls) == 2

@@ -64,8 +64,8 @@ def test_close_real_preview_releases_opengl(
         window.show()
         monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(_ATLAS), ""))
         window._file_actions[1].trigger()
+        wait_idle()  # a job opens the project
         assert window.project_path == _ATLAS
-        wait_idle()
         assert window.preview_button.isEnabled()
         window.preview_button.click()
         assert window.job is not None

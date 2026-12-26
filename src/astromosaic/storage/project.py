@@ -6,7 +6,7 @@ from base64 import b64decode, b64encode
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from functools import partial
+from functools import partial, wraps
 from hashlib import sha256
 from importlib.metadata import version
 from math import isfinite
@@ -67,10 +67,11 @@ from astromosaic.core.masks import (
     bounded_grid,
 )
 from astromosaic.core.raw import RawWhiteBalance
+from astromosaic.core.step_counts import step_counts
 from astromosaic.geometry import read_panel_geometry
 from astromosaic.geometry.camera import PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
-from astromosaic.io import RAW_SUFFIXES, PanelSource, SkyMask, open_panel
+from astromosaic.io import PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
 from astromosaic.io.fits import optional_header_text
 from astromosaic.io.tiff_metadata import RawOrigin
@@ -299,6 +300,11 @@ class ProjectPanel:
                 f"{self.source.path.name}: Apply a sky mask or mark the panel Sky only."
             )
         return None
+
+    def files_ready(self) -> bool:
+        """Whether the image and its attached mask are still the files the project names."""
+        files = (self.source, self.sky_mask)
+        return all(file is None or file.status() == "Ready" for file in files)
 
     def references(self) -> tuple[tuple[str, FileReference], ...]:
         references = [("Source", self.source)]
@@ -810,6 +816,7 @@ class _GroundRender:
 
     inputs: _GroundPanelInputs
     placement: GroundLayerPlacement
+    aligned: GroundLayerPlacement  # the placement before the user's ground offset
     left_out: tuple[int, ...]  # placed panels of other sky frames, as project indices
     focal_px: float
     project_indices: tuple[int, ...]  # project index of each ground panel, in input order
@@ -870,7 +877,8 @@ def _verified_ground_inputs(
     if not sky:
         return None
     roles = {index: panel.role for index, panel in enumerate(project.panels)}
-    placement = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
+    aligned = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
+    placement = aligned
     if project.ground_offset.turns:
         placement = apply_offset(placement, project.ground_offset, ground_level_frame(project))
     candidates = [
@@ -926,7 +934,7 @@ def _verified_ground_inputs(
     enhanced = _local_enhancements(project, indices, context, require_enhancement)
     if enhanced:
         inputs["enhanced"] = enhanced
-    return _GroundRender(inputs, placement, left_out, lens.focal_px, tuple(indices))
+    return _GroundRender(inputs, placement, aligned, left_out, lens.focal_px, tuple(indices))
 
 
 def validate_project_sky(
@@ -983,6 +991,19 @@ def render_project_photo(
     )
 
 
+def _with_steps[**P](preview: Callable[P, PreviewFrame]) -> Callable[P, PreviewFrame]:
+    """Add the panel steps that ``preview`` computed and reused to its frame."""
+
+    @wraps(preview)
+    def counted(*args: P.args, **kwargs: P.kwargs) -> PreviewFrame:
+        before = step_counts()
+        frame = preview(*args, **kwargs)
+        return replace(frame, steps=step_counts().since(before))
+
+    return counted
+
+
+@_with_steps
 def preview_project(
     project: MosaicProject,
     context: JobContext,
@@ -1126,6 +1147,7 @@ def _layer_sets(
                     # The composition frames like the sky preview, so export matches the view.
                     auto_frame=project.auto_frame_preview,
                     frame_locks=project.frame_locks,
+                    limit_output=required,  # a preview writes no file
                     **sky_inputs,
                 )
             )
@@ -1137,7 +1159,8 @@ def _layer_sets(
                     fixed_grid=True,
                     refine_edges=True,
                     intent=intent,
-                    **_ground_set_inputs(project, ground),
+                    limit_output=required,
+                    **_ground_set_inputs(ground),
                 )
             )
         toned = _share_tone(project, sky, ground_set, ground)
@@ -1146,22 +1169,20 @@ def _layer_sets(
         twins = set(project.sky_indices())
         anchors = [index in twins for index in ground.project_indices]
         if toned.panels:
-            toned = apply_ground_tone(toned, fit_ground_tone(toned, anchors, context))
+            tone = fit_ground_tone(_as_aligned(toned, ground), anchors, context)
+            toned = apply_ground_tone(toned, tone)
         yield sky, _exposed(toned, project.ground_offset), ground
 
 
-def _ground_set_inputs(project: MosaicProject, ground: _GroundRender) -> _GroundPanelInputs:
-    """The inputs of the ground set, without a brightness fit that the sky set replaces.
+def _ground_set_inputs(ground: _GroundRender) -> _GroundPanelInputs:
+    """The inputs of the ground set, without a brightness fit.
 
-    ``_share_tone`` gives every ground panel a correction of the sky set as soon as one of
-    them also is a sky panel, and measuring stars on the ground takes minutes on large sets.
+    The ground tone sets the brightness of the ground panels. The brightness fit measures
+    stars in the user's view, so it would let the view change the ground, and it takes
+    minutes on large sets.
     """
     photo = ground.inputs.get("photo_inputs")
-    alignment = project.current_alignment()
-    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
-    if photo is None or alignment is None or frame is None:
-        return ground.inputs
-    if not set(ground.project_indices) & set(alignment.render_cameras(frame)):
+    if photo is None:
         return ground.inputs
     settings = replace(photo.settings, brightness="off")
     return {**ground.inputs, "photo_inputs": replace(photo, settings=settings)}
@@ -1196,7 +1217,7 @@ def _share_tone(
             if panel.name == project.panels[index].source.path.name
         },
         ground.project_indices,
-        ground.placement.rotations,
+        ground.aligned.rotations,  # moving the ground does not change its tone
         {i: camera.matrix for i, camera in cameras.items()},
     )
     return replace(
@@ -1206,6 +1227,22 @@ def _share_tone(
             for panel, correction in zip(ground_set.panels, corrections, strict=True)
         ],
     )
+
+
+def _as_aligned(ground_set: _PreparedMosaic, ground: _GroundRender) -> _PreparedMosaic:
+    """The ground set where Align placed it, without the user's ground offset."""
+    if ground.placement is ground.aligned:
+        return ground_set
+    cameras = ground.inputs["cameras"]
+    assert cameras is not None
+    panels = []
+    for local, (index, panel) in enumerate(
+        zip(ground.project_indices, ground_set.panels, strict=True)
+    ):
+        placed = cameras[local]
+        camera = replace(placed.camera, rotation_vector=ground.aligned.rotations[index])
+        panels.append(replace(panel, geometry=replace(placed, camera=camera)))
+    return replace(ground_set, panels=panels)
 
 
 def _offset_scene(
@@ -1283,6 +1320,7 @@ def _project_layer(
         yield plan
 
 
+@_with_steps
 def preview_project_layer(
     project: MosaicProject,
     layer: Layer,
@@ -1310,96 +1348,38 @@ def preview_project_layer(
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
 
-    if gpu_scene and layer == "composition" and project.workflow == "sky-ground" and window is None:
-        with _layer_sets(project, context, photo=True, preview=True) as (sky, ground_set, ground):
-            return _preview_raster(
-                _layer_plan(sky, ground_set, ground, view),
+    if project.workflow != "sky-ground":
+        raise ValueError("The composition and ground layers need a Sky + Ground project.")
+    # Every preview prepares the panels as the GPU viewer needs them. An overview then reads
+    # the reduced cache levels, with or without a GPU: the full-resolution panels take minutes.
+    # A detail window has the output's own scale, so it reads them at full resolution.
+    with _layer_sets(project, context, photo=True, preview=True) as (sky, ground_set, ground):
+        plan = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else view)
+        if window is not None:
+            return _preview_detail(plan, window, context)
+        make_scene = partial(
+            _offset_scene,
+            partial(
+                _gpu_scene,
+                sky,
+                _scene_raster(sky.size, adaptive_edge),
                 context,
-                on_proxy,
-                fitted_grid=sky.spec,  # the grid the scene's analytic drags draw through
-                visual_only=sky.visual_only,
-                adaptive_edge=adaptive_edge,
-                resolution_scale=resolution_scale,
-                make_scene=partial(
-                    _offset_scene,
-                    partial(
-                        _gpu_scene,
-                        sky,
-                        _scene_raster(sky.size, adaptive_edge),
-                        context,
-                        ground=ground_set,
-                    ),
-                    project.ground_offset,
-                    ground_level_frame(project),
-                ),
-            )
-
-    def preview(photo: bool) -> PreviewFrame:
-        with _project_layer(
-            project, layer, context, view=view, photo=photo, require_enhancement=False
-        ) as raster:
-            if window is not None:
-                return _preview_detail(raster, window, context)
-            return _preview_raster(
-                raster,
-                context,
-                on_proxy,
-                visual_only=photo,
-                adaptive_edge=adaptive_edge,
-                resolution_scale=resolution_scale,
-            )
-
-    if any(
-        project.panels[index].source.path.suffix.lower() in RAW_SUFFIXES
-        for index in _layer_contributors(project)
-    ):
-        return preview(photo=True)  # the scale of the GPU scene, also in detail windows
-    try:
-        return preview(photo=False)
-    except ValueError:
-        # sRGB photo panels have no linear scale; they preview as display-only (visual) data.
-        try:
-            encoded = _layer_uses_srgb_samples(project, context)
-        except (OSError, ValueError, OverflowError):
-            encoded = False  # the original error explains the failure better
-        if not encoded:
-            raise
-    return preview(photo=True)
-
-
-def _uses_srgb_samples(source: PanelSource) -> bool:
-    """Whether the source holds sRGB-encoded samples, which scientific rendering refuses.
-
-    This is the condition under which ``_set_calibration`` in ``pipeline.mosaic`` rejects a
-    panel as "sRGB-encoded".
-    """
-    descriptor, metadata = source.descriptor, source.photo_metadata
-    return descriptor.icc_encoding == "srgb" or (
-        descriptor.icc_encoding is None
-        and metadata is not None
-        and metadata.uint16_rgb
-        and metadata.exif_srgb
-    )
-
-
-def _layer_contributors(project: MosaicProject) -> list[int]:
-    """The panels of the sky and ground sets of a layered project."""
-    ground = {
-        index
-        for index, panel in enumerate(project.panels)
-        if panel.source_mask is not None and FOREGROUND in panel.source_mask.labels
-    }
-    return sorted(set(project.sky_indices()) | ground)
-
-
-def _layer_uses_srgb_samples(project: MosaicProject, context: JobContext) -> bool:
-    """Whether a sky or ground contributor of the layered sets holds sRGB-encoded samples."""
-    for index in _layer_contributors(project):
-        context.check_cancelled()
-        with open_panel(project.panels[index].source.path) as source:
-            if _uses_srgb_samples(source):
-                return True
-    return False
+                ground=ground_set,
+            ),
+            project.ground_offset,
+            ground_level_frame(project),
+        )
+        return _preview_raster(
+            plan,
+            context,
+            on_proxy,
+            # The grid that the scene's analytic drags draw through.
+            fitted_grid=sky.spec if layer == "composition" else None,
+            visual_only=sky.visual_only,
+            adaptive_edge=adaptive_edge,
+            resolution_scale=resolution_scale,
+            make_scene=make_scene if gpu_scene and layer == "composition" else None,
+        )
 
 
 def render_project_layer(

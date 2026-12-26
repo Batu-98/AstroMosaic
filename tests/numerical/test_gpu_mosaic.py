@@ -15,6 +15,7 @@ from mosaic_reference import CENTER, SCALE_ARCSEC
 from numpy.typing import NDArray
 from photo_reference import write_photo_panels
 from scipy.ndimage import binary_dilation, binary_erosion, maximum_filter, minimum_filter
+from scipy.signal import fftconvolve
 from warp_reference import (
     _geometry,
     _output,
@@ -948,3 +949,86 @@ def test_viewport_paints_each_layer_view_of_a_layered_scene(
         viewport.close()
         viewport.release_opengl()
         viewport.deleteLater()
+
+
+# --- pan and zoom without evaluating the node grids again (Q-081) --------------------------
+
+
+def _edge_panels() -> tuple[GpuPanel, GpuPanel]:
+    """A panel across the edge of a ZEA domain, as (paged level 0) and (level 0 only)."""
+    region = Region(0, 0, 256, 256)
+    target = _geometry(
+        sky_output_wcs((10.0, 40.0), (256, 256), 4100.0, 0.0, region, projection="ZEA")
+    )
+    panel = _geometry(
+        sky_output_wcs((10.0, 40.0), (256, 256), 4300.0, 31.0, region, projection="ZEA")
+    )
+    grid = PanelNodeGrid.build(target, panel, region)
+    assert len(grid.overrides) and (grid.cells < 0).any()
+    rng = np.random.default_rng(81)
+    pixels = rng.uniform(0.1, 0.9, (256, 256, 3)).astype(np.float32)
+    valid = np.ones((256, 256), np.bool_)
+    coarse = pixels.reshape(64, 4, 64, 4, 3).mean(axis=(1, 3)).astype(np.float32)
+    common = ((256, 256), grid, 1.0, None, 1.0)
+    paged = GpuPanel(coarse, valid[::4, ::4], 4, *common, (GpuLevel(1, pixels, valid),))
+    return paged, GpuPanel(pixels, valid, 1, *common)
+
+
+def test_every_view_of_a_domain_edge_draws_all_its_pages(
+    compositor: GpuMosaicCompositor,
+) -> None:
+    paged, direct = _edge_panels()
+    compositor.make_current()
+    small = GpuMosaicCompositor(compositor.context, page_size=32)
+    rng = np.random.default_rng(7)
+    views = [((0.0, 0.0), (1.0, 1.0)), ((0.0, 255.0), (1.0, -1.0))]
+    for zoom in (1.0, 1.7, 4.0, 11.0):
+        for x, y in rng.uniform(-20, 240, (6, 2)):
+            views.append(((float(x), float(y)), (1 / zoom, 1 / zoom)))
+    try:
+        drawn = []
+        for panel in (direct, paged):
+            small.set_panels([panel])
+            drawn.append(
+                [small.render((200, 160), *view, refine=True) for view in views]
+            )
+        covered = 0
+        for reference, actual in zip(*drawn, strict=True):
+            np.testing.assert_array_equal(actual, reference)
+            covered += int((reference[..., 3] > 0).sum())
+        assert covered > 100_000
+    finally:
+        small.release()
+
+
+def test_panning_does_not_evaluate_the_node_grids(
+    compositor: GpuMosaicCompositor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, _, paged, _ = _paged_scene(4)
+    compositor.set_panels(paged)
+
+    def evaluated(*_: object) -> None:
+        raise AssertionError("A pan evaluated a node grid.")
+
+    monkeypatch.setattr(PanelNodeGrid, "evaluate", evaluated)
+    for shift in range(0, 60, 10):
+        compositor.render((300, 200), (float(shift), 5.0), refine=True)
+        assert compositor.drawn_factors == (1, 1)
+
+
+@pytest.mark.parametrize("sigma", [0.1, 1.5, 6.9, 20.0])
+def test_blend_edge_matches_a_two_dimensional_gaussian(
+    compositor: GpuMosaicCompositor, sigma: float
+) -> None:
+    _, _, gpu = _layer_panels(_layer_target())
+    compositor.set_panels(gpu)
+    ground = compositor.render(_LAYER_SIZE, (0, 0), view="ground")[..., 3] > 0
+    alpha = compositor.render(_LAYER_SIZE, (0, 0), view="alpha", alpha_sigma=sigma)[..., 0]
+    radius = int(3.0 * sigma + 0.5)
+    offsets = np.arange(-radius, radius + 1)
+    row = np.exp(-0.5 * (offsets / sigma) ** 2)
+    kernel = np.outer(row, row)
+    padded = np.pad(ground.astype(np.float64), radius, mode="edge")
+    expected = fftconvolve(padded, kernel / kernel.sum(), mode="valid")
+    assert 0.05 < ground.mean() < 0.95
+    np.testing.assert_allclose(alpha, expected, atol=2e-6)

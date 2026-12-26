@@ -7,6 +7,7 @@ from collections.abc import Iterator
 import pytest
 
 from astromosaic.io.decode_cache import CACHE_ENV
+from astromosaic.pipeline.step_store import STORE_ENV
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -20,6 +21,27 @@ def _session_decode_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[
         os.environ.pop(CACHE_ENV, None)
     else:
         os.environ[CACHE_ENV] = previous
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _session_step_store(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Keep saved panel steps out of the user's profile while still exercising them."""
+    previous = os.environ.get(STORE_ENV)
+    if previous is None or previous.strip().lower() != "off":
+        os.environ[STORE_ENV] = str(tmp_path_factory.mktemp("step-store"))
+    yield
+    if previous is None:
+        os.environ.pop(STORE_ENV, None)
+    else:
+        os.environ[STORE_ENV] = previous
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_preview_process() -> Iterator[None]:
+    """Windows of tests prepare previews themselves; the tests of the process turn it on."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ASTROMOSAIC_PREVIEW_WORKER", "off")
+        yield
 
 
 @pytest.fixture(autouse=True, scope="session")

@@ -9,9 +9,11 @@ checkout, which keeps the script testable without a Windows build.
 """
 
 import argparse
+import ctypes
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -870,6 +872,35 @@ def check_plate_solve(window: ProjectWindow, directory: Path, fixtures: Path) ->
     return {"gaia": "gaia-dr3", "astap": "astap-hinted", "fallback": "gaia-dr3"}
 
 
+def check_preview_process(window: ProjectWindow, directory: Path, backend: str) -> bool:
+    """End the preview process once, preview again in a new one, and close without leaving it."""
+    client = window._preview_client
+    first = client.pid
+    assert first is not None and client.available, "Previews did not run in their own process."
+    open_project(window, directory / SIMPLE_MANIFEST)
+    before = build_preview(window, backend)
+    os.kill(first, signal.SIGTERM)
+    after = build_preview(window, backend)
+    second = client.pid
+    assert second is not None and second != first and client.available
+    assert np.array_equal(before.rgba, after.rgba)
+    client.close()
+    assert client.pid is None and not process_runs(second)
+    return True
+
+
+def process_runs(pid: int) -> bool:
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return bool(kernel.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0x102)
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+
+
 # Runners ------------------------------------------------------------------------------
 
 
@@ -949,6 +980,7 @@ def run_checks(
                 else None
             )
             raw_project = check_raw_project(window, *raw) if raw is not None else None
+            preview_process = check_preview_process(window, directory, backend)
             return {
                 "backend": backend,
                 "platform": platform,
@@ -964,6 +996,7 @@ def run_checks(
                 "plate_solve": plate_solve,
                 "raw_project": raw_project,
                 "gpu_mosaic": GPU_MOSAIC or None,
+                "preview_process": preview_process,
             }
         finally:
             panel = window.command_panel
@@ -997,6 +1030,7 @@ def verify_report(report: dict[str, Any], backend: str, solve_fixtures: Path | N
         # The small fixture fits zoomed in, so the readout may name native samples.
         assert gpu["texture_bytes"] > 0 and gpu["renderer"], gpu
         assert gpu["readout"].startswith("OpenGL · ") and " / " in gpu["readout"], gpu
+    assert report["preview_process"]
     if solve_fixtures is not None:
         assert report["plate_solve"]["fallback"] == "gaia-dr3"
 

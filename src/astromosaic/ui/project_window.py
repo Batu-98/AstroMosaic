@@ -38,6 +38,7 @@ from PySide6.QtGui import (
     QKeyEvent,
     QKeySequence,
     QScreen,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -165,6 +166,7 @@ from astromosaic.ui.plate_solve_settings import (
     load_star_catalog_folder,
     save_plate_solve_settings,
 )
+from astromosaic.ui.preview_client import PreviewClient
 from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
 from astromosaic.ui.preview_state import PreviewSelection, PreviewState
 from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectSettings
@@ -342,8 +344,14 @@ class ProjectWindow(QMainWindow):
         self._selected_sky_band: str | None = None
         self._layer_chosen = False
         self._scene_view_only = False  # the layer view changed on the GPU scene alone
+        # What the shown picture was made for, or where a drag moved it; None when unknown.
+        self._picture_selection: PreviewSelection | None = None
+        self._view_waiting = False  # a new picture waits for the end of a drag
         self._detail_job: PreviewDetailJob | None = None
         self._scene_detail_job: SceneDetailJob | None = None
+        self._preview_client = PreviewClient()
+        self._worker_loss_shown = False
+        self._shown = False
         self._live_ready = False
         self._live_pending = False
         self._preview_timer = QTimer(self)
@@ -359,9 +367,7 @@ class ProjectWindow(QMainWindow):
         self._adaptive_timer.setInterval(350)
         self._adaptive_timer.timeout.connect(self._refresh_adaptive_preview)
         self._close_after_job = False
-        self._pending_grid: RenderSpec | None = None  # a sky drag waiting for a preview to stop
-        self._pending_ground: GroundOffset | None = None  # a ground drag waiting likewise
-        self._pending_settings_preview = False
+        self._pending_preview = False  # starts when the cancelled preview has ended
         self._settings_preview_timer = QTimer(self)
         self._settings_preview_timer.setSingleShot(True)
         self._settings_preview_timer.setInterval(400)
@@ -532,6 +538,7 @@ class ProjectWindow(QMainWindow):
         self.viewport.outline_selected.connect(self._select_preview_panel)
         self.viewport.grid_dragged.connect(self._apply_dragged_grid)
         self.viewport.ground_dragged.connect(self._apply_dragged_ground)
+        self.viewport.drag_ended.connect(self._drag_ended)
         self.viewport.layered_scene_lost.connect(self._layered_scene_lost)
         self.viewport.guides_changed.connect(self._apply_guides)
 
@@ -1107,6 +1114,12 @@ class ProjectWindow(QMainWindow):
         self._activity_timer.timeout.connect(self._update_activity_indicator)
         self._activity_timer.start()
 
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if not self._shown:
+            self._shown = True
+            QTimer.singleShot(0, self._preview_client.start)
+
     def show_workspace(self, screen: QScreen | None = None) -> None:
         self._workspace_restored = True
         self._recent_projects = recent_projects(self._preferences.value(RECENT_KEY))
@@ -1334,8 +1347,15 @@ class ProjectWindow(QMainWindow):
         linked = all(row.linked for row in rows)
         self._refresh_bands()
         if self._preview_state.is_stale(self._preview_selection(), linked=linked):
+            if not linked:
+                self._picture_selection = None  # a changed file, with the same settings
             self._clear_preview()
             self._queue_live_preview()
+        elif self.viewport.held is not None:
+            if self.project.panels:
+                self._hold_picture()  # the change may have made a kept picture old, or right
+            else:
+                self._clear_preview_view()
         self._selection_changed()
         name = self.project_path.name if self.project_path else "Untitled"
         marker = "*" if self.project != self._saved else ""
@@ -1716,7 +1736,9 @@ class ProjectWindow(QMainWindow):
         self.band_label.setVisible(show_band)
         self.band_box.setVisible(show_band)
         self.band_box.setEnabled(idle and show_band)
-        self.overlap_check.setEnabled(frame is not None and frame.common_coverage is not None)
+        self.overlap_check.setEnabled(
+            frame is not None and frame.common_coverage is not None and self.viewport.held is None
+        )
         self._overlap_overlay_action.setVisible(layer == "composition")
         self._overlap_overlay_action.setEnabled(self.overlap_check.isEnabled())
         self.auto_frame_check.setVisible(layer == "sky")
@@ -1872,8 +1894,11 @@ class ProjectWindow(QMainWindow):
 
     @Slot()
     def _layer_changed(self) -> None:
+        self._show_layer(keep=False)
+
+    def _show_layer(self, *, keep: bool) -> None:
         self._scene_view_only = False
-        self._clear_preview()
+        self._clear_preview(keep=keep)
         self._queue_live_preview()
         self._layer_controls()
         self.progress.setValue(0)
@@ -1896,9 +1921,15 @@ class ProjectWindow(QMainWindow):
     def _layered_scene_lost(self) -> None:
         """After a GPU failure, rebuild a CPU frame that shows an earlier layer view."""
         self._update_ground_drag()
+        if self.viewport.held is not None or self._scene_view_only:
+            self._picture_selection = None  # the CPU picture is not what the scene showed
         if self._scene_view_only:
             self.layer_view_bar.set_report(None)
-            self._layer_changed()
+            self._show_layer(keep=True)
+            if self._preview_state.crop is None:
+                self._start_preview()
+        elif self.viewport.held is not None:
+            self._hold_picture()
 
     def _selection_changed(self) -> None:
         index = self.panels.currentIndex().row()
@@ -2066,9 +2097,9 @@ class ProjectWindow(QMainWindow):
         self._preview_timer.stop()
         self._settings_preview_timer.stop()
         self.preview_settings.set_pending_update(False)
-        self._pending_settings_preview = False
+        self._pending_preview = False
         self._live_ready = self._live_pending = False
-        self._clear_preview()
+        self._clear_preview(keep=False)
         self.viewport.reset_tone_choice()
         self._solved_panels = ()
         self._solve_outcomes.clear()
@@ -3065,6 +3096,7 @@ class ProjectWindow(QMainWindow):
         if self._can_start_settings_preview(had_preview):
             self.preview_settings.set_pending_update(True)
             self._settings_preview_timer.start()
+            self._show_held_title()
 
     @Slot()
     def _trigger_settings_preview(self) -> None:
@@ -3072,7 +3104,7 @@ class ProjectWindow(QMainWindow):
         if self._close_after_job or self._preview_state.crop is not None or not self.project.panels:
             return
         if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
-            self._pending_settings_preview = True
+            self._pending_preview = True
             self._cancel()
             return
         if self._is_running():
@@ -3323,6 +3355,7 @@ class ProjectWindow(QMainWindow):
         self.progress.setValue(100)
         self._commit_project(project_with_tools, "Build enhanced panels")
         if report.built:
+            self._picture_selection = None  # other pixels, perhaps with the same settings
             self._clear_preview()
         self._start_enhancement_status(force=True)
         self._refresh(self.panels.currentIndex().row())
@@ -3585,7 +3618,7 @@ class ProjectWindow(QMainWindow):
             description,
             self,
             destination=destination,
-            preview_frame=self.viewport.frame,
+            preview_frame=self.viewport.frame if self.viewport.held is None else None,
             midtones=self.viewport.midtones.value() / 100.0,
             preserve_tone=self.viewport.tone_box.currentIndex() == 1,
         )
@@ -3649,23 +3682,69 @@ class ProjectWindow(QMainWindow):
             f"Preparing {layer} mosaic export to {path.name}…",
         )
 
-    def _clear_preview(self) -> None:
+    def _clear_preview(self, *, keep: bool = True) -> None:
+        """Drop the preview; its picture stays to look at when ``keep`` is true."""
         self._preview_state.clear()
         if isinstance(self.job, PreviewJob):
             self.job.cancel()
-        self._clear_preview_view()
+        self._clear_preview_view(keep=keep)
 
-    def _clear_preview_view(self) -> None:
+    def _clear_preview_view(self, *, keep: bool = True) -> None:
         self._detail_timer.stop()
         if self._detail_job is not None:
             self._detail_job.cancel()
-        self.preview_title.setText("Preview")
         self.overlap_check.setEnabled(False)
-        self.viewport.set_crop(None)
-        self.viewport.set_frame(None)
-        self.preview_settings.set_preview_frame(None)
-        self.viewport.set_outlines(())
+        self._view_waiting = False
+        if keep and self.project.panels and self.viewport.frame is not None:
+            self._hold_picture()
+        else:
+            self._picture_selection = None
+            self.preview_title.setText("Preview")
+            self.viewport.set_crop(None)
+            self.viewport.set_frame(None)
+            self.preview_settings.set_preview_frame(None)
+            self.viewport.set_outlines(())
         self._update_outlines()
+
+    def _hold_picture(self) -> None:
+        """Keep the picture until a new preview replaces it, and say what it shows."""
+        self.viewport.hold_frame("right" if self._picture_is_right() else "old")
+        self._show_held_title()
+
+    def _picture_is_right(self) -> bool:
+        """Whether the picture shows the current settings, as the drag of a GPU scene does."""
+        shown, wanted = self._picture_selection, self._preview_selection()
+        if shown is None or self._preview_state.crop is not None:
+            return False
+        if shown != wanted:  # guides change no pixel, and a layered scene draws every view
+            view = wanted.view if self.viewport.shows_layered_scene() else shown.view
+            project = replace(shown.project, guides=wanted.project.guides)
+            shown = replace(shown, project=project, view=view)
+        return shown == wanted
+
+    def _show_held_title(self) -> None:
+        held, job = self.viewport.held, self.job
+        if held is None:
+            return
+        updating = (
+            (isinstance(job, PreviewJob) and not job.cancellation_requested)
+            or self._pending_preview
+            or self._settings_preview_timer.isActive()
+        )
+        if not updating:
+            text = "Outdated"
+        else:
+            text = "Updating" if held == "right" else "Updating, previous settings shown"
+        self.preview_title.setText(text)
+
+    @Slot(bool)
+    def _drag_ended(self, _moved: bool) -> None:
+        """Show the picture that waited for the drag, unless the drag made it outdated."""
+        if not self._view_waiting:
+            return
+        self._view_waiting = False
+        if self._preview_state.frame is not None:  # a saved drag has dropped it
+            self._update_preview_view()
 
     @Slot(bool)
     def _toggle_live_preview(self, enabled: bool) -> None:
@@ -3762,7 +3841,9 @@ class ProjectWindow(QMainWindow):
             adaptive_edge=edge,
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
+            client=self._preview_client,
         )
+        job.worker_lost.connect(self._report_lost_worker)
         self._launch_job(job, "Updating the preview for this window size…")
 
     def _request_scene_detail(self) -> None:
@@ -3772,7 +3853,8 @@ class ProjectWindow(QMainWindow):
         request = self.viewport.scene_detail_request()
         if request is None:
             return
-        job = self._scene_detail_job = SceneDetailJob(*request, self)
+        job = self._scene_detail_job = SceneDetailJob(*request, self, client=self._preview_client)
+        job.worker_lost.connect(self._report_lost_worker)
         job.finished.connect(self._finish_scene_detail)
         job.start()
 
@@ -3787,7 +3869,11 @@ class ProjectWindow(QMainWindow):
         job.deleteLater()
         if self._close_after_job:
             self._finish_close_if_ready()
-        elif job.error is None and self.pages.currentIndex() == _PREVIEW:
+        elif (
+            job.error is None
+            and self.pages.currentIndex() == _PREVIEW
+            and not isinstance(self.job, PreviewJob)
+        ):
             self._request_scene_detail()  # the view may have moved meanwhile
 
     @Slot()
@@ -3818,7 +3904,10 @@ class ProjectWindow(QMainWindow):
         padded = window.with_halo(*overview.frame.output_size, 48)
         if padded.width * padded.height <= MAX_DETAIL_PIXELS:
             window = padded
-        job = self._detail_job = PreviewDetailJob(overview, self, window)
+        job = self._detail_job = PreviewDetailJob(
+            overview, self, window, client=self._preview_client
+        )
+        job.worker_lost.connect(self._report_lost_worker)
         self._detail_revision = self._revision
         job.finished.connect(self._finish_detail)
         job.start()
@@ -3867,6 +3956,7 @@ class ProjectWindow(QMainWindow):
             replace(self.project, render=grid, auto_frame_preview=False), "Use Preview Grid"
         )
         self._preview_state.adopt_grid(self.project)
+        self._picture_selection = self._preview_selection()
         self._refresh(self.panels.currentIndex().row())
         self._report_operation("Applied the preview grid to the sky export settings.")
 
@@ -3878,31 +3968,35 @@ class ProjectWindow(QMainWindow):
 
     def _apply_dragged_ground(self, offset: GroundOffset) -> None:
         """Save the ground offset of a ground drag in the viewer and rebuild the preview."""
-        if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
-            # A preview of the old offset is outdated; apply the drag once it stops.
-            self._pending_ground = offset
-            self._cancel()
-            return
-        if self._is_running() or self._preview_state.crop is not None:
+        if not self._can_save_drag():
             self.viewport.set_ground_offset(self.project.ground_offset)
             self._report_operation("Wait for the running task to finish before moving the ground.")
             return
         self._commit_project(replace(self.project, ground_offset=offset), "Adjust ground layer")
+        self._picture_selection = self._preview_selection()  # the drag drew it there
         self._refresh(self.panels.currentIndex().row())
-        self._start_preview()
+        self._restart_preview()
         self._report_operation(
             f"Moved the ground layer to yaw {offset.yaw:+.2f}°, pitch {offset.pitch:+.2f}°, "
             f"roll {offset.roll:+.2f}°."
         )
 
+    def _can_save_drag(self) -> bool:
+        """A drag is saved at once, also while a preview runs; other work must end first."""
+        previewing = isinstance(self.job, PreviewJob) and not self.command_panel.is_running
+        return self._preview_state.crop is None and (previewing or not self._is_running())
+
+    def _restart_preview(self) -> None:
+        """Preview the current project, after the running preview has stopped."""
+        if self._is_running():
+            self._pending_preview = True
+            self._cancel()
+        else:
+            self._start_preview()
+
     def _apply_dragged_grid(self, grid: RenderSpec) -> None:
         """Save the center and roll of a sky drag in the viewer and rebuild the preview."""
-        if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
-            # A preview of the old grid is outdated; apply the drag once it stops.
-            self._pending_grid = grid
-            self._cancel()
-            return
-        if self._is_running() or self._preview_state.crop is not None:
+        if not self._can_save_drag():
             self.viewport.cancel_sky_drag()
             self._report_operation("Wait for the running task to finish before moving the sky.")
             return
@@ -3916,8 +4010,11 @@ class ProjectWindow(QMainWindow):
             ),
             "Move Sky Grid",
         )
+        self._picture_selection = self._preview_selection()  # the drag drew it there
         self._refresh(self.panels.currentIndex().row())
-        self._preview()
+        self._restart_preview()
+        if self.viewport.held == "right":
+            self.viewport.set_sky_grid(grid, self.viewport.level)  # the next drag starts here
         ra, dec = grid.center
         text = f"Moved the sky grid to RA {ra:.5g}°, Dec {dec:.5g}°, roll {grid.rotation_deg:.4g}°."
         self._report_operation(text)
@@ -3954,7 +4051,9 @@ class ProjectWindow(QMainWindow):
             adaptive_edge=edge,
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
+            client=self._preview_client,
         )
+        job.worker_lost.connect(self._report_lost_worker)
         job.proxy_ready.connect(self._show_proxy)
         self._launch_job(job, f"Preparing {layer} preview…")
 
@@ -3975,7 +4074,9 @@ class ProjectWindow(QMainWindow):
             adaptive_edge=self.viewport.overview_edge(),
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
+            client=self._preview_client,
         )
+        job.worker_lost.connect(self._report_lost_worker)
         job.proxy_ready.connect(self._show_proxy)
         self._launch_job(job, "Preparing the full sky grid for crop editing…")
 
@@ -4041,12 +4142,25 @@ class ProjectWindow(QMainWindow):
             and not job.cancellation_requested
             and self._preview_state.show_proxy(job.request, self._preview_selection(), frame)
         ):
+            if (
+                self.viewport.held == "right"
+                and self.viewport.shows_scene()
+                and frame.gpu_scene is None
+            ):
+                return  # coarser than the kept scene, which already shows the same view
             self.preview_title.setText("Visual Preview" if visual_only else "Preview")
             self._update_preview_view()
 
     def _update_preview_view(self) -> None:
+        if self.viewport.dragging:
+            self._view_waiting = True  # a new scene would end the drag
+            return
+        self._view_waiting = False
         frame = self._preview_state.frame
         assert frame is not None
+        self._picture_selection = (
+            self._preview_selection() if self._preview_state.crop is None else None
+        )
         self.overlap_check.setEnabled(frame.common_coverage is not None)
         self._paint_display()
         overview = self._preview_state.current(self._preview_selection())
@@ -4061,7 +4175,16 @@ class ProjectWindow(QMainWindow):
                 sky_grid = overview.fitted_grid or self.project.render
         elif self.viewport.shows_layered_scene() and overview is not None:
             sky_grid = overview.fitted_grid  # the GPU scene's grid, for panorama and ground drags
-        self.viewport.set_sky_grid(sky_grid, overview.level if overview is not None else None)
+        level = overview.level if overview is not None else None
+        if (
+            overview is None
+            and self._preview_state.crop is None
+            and not self.project.auto_frame_preview
+            and self.viewport.shows_scene()
+        ):
+            # A first picture with its scene: its grid is known, so drags work already.
+            sky_grid, level = self.project.render, self.viewport.level
+        self.viewport.set_sky_grid(sky_grid, level)
         self._update_ground_drag()
 
     @Slot()
@@ -4093,6 +4216,8 @@ class ProjectWindow(QMainWindow):
         self._report_operation(message)
         if isinstance(job, PlateSolveJob):
             self._refresh(self.panels.currentIndex().row())
+        if isinstance(job, PreviewJob) and self._scene_detail_job is not None:
+            self._scene_detail_job.cancel()
         if self._detail_job is None:
             job.start()
         else:
@@ -4291,6 +4416,7 @@ class ProjectWindow(QMainWindow):
         running = self._is_running()
         can_edit = not running and self._preview_state.crop is None
         self._show_job_progress(running, timed=isinstance(self.job, PlateSolveJob))
+        self._show_held_title()
         self.cancel_button.setVisible(running)
         if self.command_panel.is_running:
             self._command_feedback()
@@ -4359,28 +4485,8 @@ class ProjectWindow(QMainWindow):
         self._set_running()
         if self._pending_auto_masks is not None:
             QTimer.singleShot(0, self._run_pending_auto_masks)
-        if (
-            self._pending_grid is not None
-            and isinstance(job, PreviewJob)
-            and not self._close_after_job
-        ):
-            grid, self._pending_grid = self._pending_grid, None
-            self._apply_dragged_grid(grid)
-            return
-        if (
-            self._pending_ground is not None
-            and isinstance(job, PreviewJob)
-            and not self._close_after_job
-        ):
-            offset, self._pending_ground = self._pending_ground, None
-            self._apply_dragged_ground(offset)
-            return
-        if (
-            self._pending_settings_preview
-            and isinstance(job, PreviewJob)
-            and not self._close_after_job
-        ):
-            self._pending_settings_preview = False
+        if self._pending_preview and isinstance(job, PreviewJob) and not self._close_after_job:
+            self._pending_preview = False
             self._start_preview()
             return
         if isinstance(job, ProjectOpenJob):
@@ -4906,12 +5012,20 @@ class ProjectWindow(QMainWindow):
     def _cancel(self) -> None:
         if self.job is not None:
             self.job.cancel()
+            self._show_held_title()
             self.cancel_button.setEnabled(False)
             self.status.setText(f"Cancelling {self.job.label}…")
             if isinstance(self.job, PlateSolveJob):
                 self._set_solve_summary("Cancelling Plate Solve…")
         else:
             self.command_panel.cancel()
+
+    @Slot()
+    def _report_lost_worker(self) -> None:
+        if self._worker_loss_shown or self._close_after_job:
+            return
+        self._worker_loss_shown = True
+        self._report_operation("The preview process stopped. Previews run in the window.")
 
     def _report_operation(self, summary: str, *, detail: str = "") -> None:
         if not self._is_running():
@@ -4966,6 +5080,7 @@ class ProjectWindow(QMainWindow):
             self._settings_preview_timer.stop()
             self._adaptive_timer.stop()
             self._detail_timer.stop()
+            self._preview_client.begin_close()
             self._cancel()
             if self._inspection_job is not None:
                 self._inspection_job.cancel()
@@ -4992,8 +5107,12 @@ class ProjectWindow(QMainWindow):
             self._save_workspace()
             self.viewport.release_opengl()
             self._set_project(MosaicProject(auto_frame_preview=True), None)
+            self._preview_client.close()
             event.accept()
         else:
+            self._preview_client.cancel_close()
+            self._pending_preview = False  # closing has cancelled its predecessor for good
+            self._show_held_title()
             event.ignore()
             self._start_panel_inspection()
             self._start_enhancement_status()

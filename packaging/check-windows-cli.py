@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from typing import Any, cast
 
 import fitsio
 import numpy as np
@@ -15,10 +17,13 @@ import tifffile
 from astropy.io import fits
 from astropy.wcs import WCS
 from numpy.typing import NDArray
+from scipy.spatial.transform import Rotation
 
 from astromosaic.astrometry.solve import SolverAttempt, SolveResult, write_solution
 from astromosaic.core import Region
+from astromosaic.core.resources import cpu_workers
 from astromosaic.geometry import tan_output_wcs
+from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import open_panel
 from astromosaic.io.decode_cache import CACHE_ENV
 from astromosaic.pipeline.mosaic import RenderSpec
@@ -271,6 +276,53 @@ def check_raw(cli: Path, cwd: Path) -> None:
     assert np.abs(pixels[1][inner] - pixels[0][inner]).max() > 0.01 * expected[inner].max()
 
 
+def check_align(cli: Path, cwd: Path) -> None:
+    """Align three star fields that are large enough to be measured in other processes."""
+    lens = LensIntrinsics(4000, 2700, 4000.0)
+    rng = np.random.default_rng(5)
+    stars = rng.normal(size=(12_000, 3))
+    stars /= np.linalg.norm(stars, axis=1, keepdims=True)
+    flux = 400 * rng.pareto(1.3, len(stars)) + 200
+    yy, xx = np.mgrid[-6:7, -6:7]
+    paths = []
+    for index in range(3):
+        rotation = Rotation.from_euler("y", 20.0 * index, degrees=True)
+        x, y, seen = lens.rays_to_pixels(rotation.inv().apply(stars))
+        inside = seen & (x > 10) & (y > 10) & (x < lens.width - 11) & (y < lens.height - 11)
+        image = rng.normal(100.0, 2.0, (lens.height, lens.width)).astype(np.float32)
+        for sx, sy, value in zip(x[inside], y[inside], flux[inside], strict=True):
+            column, row = int(sx), int(sy)
+            spot = np.exp(-((xx + column - sx) ** 2 + (yy + row - sy) ** 2) / (2 * 1.3**2))
+            image[row - 6 : row + 7, column - 6 : column + 7] += value / 10.6 * spot
+        header = fits.Header({"FOCALLEN": 20.0, "XPIXSZ": 5.0, "YPIXSZ": 5.0})
+        paths.append(cwd / f"stars {index + 1}.fits")
+        fits.writeto(paths[-1], image, header)
+    project = cwd / "stars.astromosaic"
+    grid = ("--center", *map(str, CENTER), "--size", *map(str, SIZE), "--scale", str(SCALE))
+    run_cli(cli, cwd, "project", "create", *map(str, paths), "-o", str(project), *grid, "--json")
+
+    most, over = 0, Event()
+
+    def count() -> None:
+        nonlocal most
+        while not over.wait(0.2):
+            command = ["tasklist", "/FI", f"IMAGENAME eq {cli.name}", "/FO", "CSV", "/NH"]
+            listed = subprocess.run(command, capture_output=True, text=True, check=False).stdout
+            most = max(most, listed.count(cli.name))
+
+    counter = Thread(target=count)
+    counter.start()
+    try:
+        report = run_cli(cli, cwd, "align", str(project), "--no-anchors")
+    finally:
+        over.set()
+        counter.join()
+    linked = [tuple(link["panels"]) for link in cast(Any, report["links"]) if link["accepted"]]
+    assert {(1, 2), (2, 3)} <= set(linked)
+    if cpu_workers() > 2:
+        assert most >= 3, f"Align used {most} process(es); its workers did not start."
+
+
 def check_bundle(bundle: Path) -> None:
     with TemporaryDirectory(prefix="AstroMosaic package check ") as scratch:
         cwd = Path(scratch)
@@ -280,6 +332,7 @@ def check_bundle(bundle: Path) -> None:
         assert not list(runtime.rglob("Qt6Core.dll")), "The headless bundle contains Qt."
         assert run_cli(cli, cwd, "smoke", "--spawn")["spawned"] is True
         check_raw(cli, cwd)
+        check_align(cli, cwd)
         width, height = SIZE
         target = tan_output_wcs(CENTER, SIZE, SCALE, 0.0, Region(0, 0, width, height))
         header = target.to_header()
@@ -326,7 +379,7 @@ def check_bundle(bundle: Path) -> None:
                 report = run_cli(cli, cwd, "solve", str(xisf))
                 assert report["stage"] == "existing-wcs"
         print(
-            "Passed frozen worker spawning, camera RAW import, FITS/TIFF/XISF exports, ZEA, "
+            "Passed frozen worker spawning, camera RAW import, Align in several processes, FITS/TIFF/XISF exports, ZEA, "
             "and saved band selection."
         )
 

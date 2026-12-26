@@ -13,7 +13,6 @@ same labels.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -40,7 +39,10 @@ from astromosaic.core.masks import (
     bounded_grid,
     grid_cells,
 )
+from astromosaic.core.step_counts import record_step
 from astromosaic.io import PanelSource
+from astromosaic.pipeline.panel_steps import mask_inputs
+from astromosaic.pipeline.step_store import Inputs, Step, default_step_store
 
 EDGE_BAND_CELLS = 2  # cells on each side of the boundary that the refinement may reassign
 _STRIPS = 16  # evenly spaced strips that give the guide's variance
@@ -78,6 +80,21 @@ GROUND_TAKE_CELLS = 6  # sky cells this close to the ground may become ground
 # most: the median of every color, and the high percentile, which any visible sky raises.
 _GROUND_MEDIAN = 0.5
 _GROUND_HIGH = 0.6
+
+
+# Raise a version whenever the code or a constant behind that result changes.
+CELL_MASK: Step[bytes | None] = Step(  # the corrected labels; None when no cell changes
+    "cell-mask",
+    1,
+    lambda labels: {} if labels is None else {"labels": np.frombuffer(labels, dtype=np.uint8)},
+    lambda data: data["labels"].tobytes() if "labels" in data else None,
+)
+EDGE_STRIPS: Step[tuple[float, float]] = Step(  # brightness variance and median
+    "edge-strips",
+    1,
+    lambda value: {"value": np.array(value, dtype=np.float64)},
+    lambda data: (float(data["value"][0]), float(data["value"][1])),
+)
 
 
 @dataclass(slots=True)
@@ -272,13 +289,19 @@ class EdgeRefiner:
 
     @classmethod
     def for_panel(
-        cls, source: PanelSource, mask: SourceMask, context: JobContext | None = None
+        cls,
+        source: PanelSource,
+        mask: SourceMask,
+        context: JobContext | None = None,
+        *,
+        pixels: Inputs | None = None,
     ) -> EdgeRefiner | None:
         """Settings from the mask's cell size and a few strips of the image; None when the
         mask has no boundary to refine.
 
         Inside ``shared_refiners`` a panel already measured with the same mask object is not
-        read again, and the scope's context is used when ``context`` is None.
+        read again, and the scope's context is used when ``context`` is None. With ``pixels``
+        (``pixels_inputs`` of the source) the strips are also kept for later renders.
         """
         if SKY not in mask.labels or FOREGROUND not in mask.labels:
             return None
@@ -291,7 +314,14 @@ class EdgeRefiner:
         width = source.descriptor.width
         columns, _ = bounded_grid((width, source.descriptor.height), MASK_EDGE)
         cell = max(1, round(width / columns))
-        variance, median = _strip_statistics(source, context)
+        run = context
+        variance, median = (
+            _strip_statistics(source, run)
+            if pixels is None
+            else default_step_store().get(
+                EDGE_STRIPS, pixels, lambda: _strip_statistics(source, run)
+            )
+        )
         refiner = cls(EDGE_BAND_CELLS * cell, max(2, cell), max(1e-3 * variance, 1e-12), median)
         if scope is not None:
             scope.refiners[key] = (mask, refiner)
@@ -308,12 +338,17 @@ def _strip_statistics(source: PanelSource, context: JobContext) -> tuple[float, 
         luma = tile.pixels.mean(axis=-1) if tile.pixels.ndim == 3 else tile.pixels
         samples.append(luma[tile.valid & np.isfinite(luma)].ravel()[::7])
     values = np.concatenate(samples) if samples else np.zeros(0)
+    record_step("edge-strips", "computed")
     variance = float(np.var(values)) if values.size > 1 else 1.0
     return variance, float(np.median(values)) if values.size else 0.0
 
 
 def cell_corrected_mask(
-    source: PanelSource, mask: SourceMask, context: JobContext | None = None
+    source: PanelSource,
+    mask: SourceMask,
+    context: JobContext | None = None,
+    *,
+    pixels: Inputs | None = None,
 ) -> SourceMask:
     """``mask`` with the cells near its boundary that plainly carry the wrong label changed.
 
@@ -336,7 +371,8 @@ def cell_corrected_mask(
     the user made (``shared_refiners``) keep their sky cells.
 
     The correction is per cell and per panel, so every tiling sees the same labels. Inside
-    ``shared_refiners`` a panel is corrected once.
+    ``shared_refiners`` a panel is corrected once. With ``pixels`` (``pixels_inputs`` of the
+    source) the result is also kept for later renders.
     """
     if SKY not in mask.labels or FOREGROUND not in mask.labels:
         return mask
@@ -346,6 +382,27 @@ def cell_corrected_mask(
         return scope.corrected[key][1]
     if context is None:
         context = scope.context if scope is not None else DEFAULT_JOB_CONTEXT
+    run = context
+    by_hand = scope is not None and mask in scope.hand_masks
+    labels = (
+        _corrected_labels(source, mask, run, by_hand)
+        if pixels is None
+        else default_step_store().get(
+            CELL_MASK,
+            (pixels, mask_inputs(mask), by_hand),
+            lambda: _corrected_labels(source, mask, run, by_hand),
+        )
+    )
+    corrected = mask if labels is None else SourceMask(mask.source_size, labels)
+    if scope is not None:
+        scope.corrected[key] = (mask, corrected)
+    return corrected
+
+
+def _corrected_labels(
+    source: PanelSource, mask: SourceMask, context: JobContext, by_hand: bool
+) -> bytes | None:
+    """The labels of ``cell_corrected_mask``; None when no cell changes."""
     grid = mask.grid()
     sky, ground = grid == SKY, grid == FOREGROUND
     candidates, sky_references, ground_references = _return_cells(grid)
@@ -355,7 +412,6 @@ def cell_corrected_mask(
     returned = _sky_like(features, candidates, sky_references, ground_references)
     joined, _ = ndimage_label(sky | returned)
     returned &= np.isin(joined, np.unique(joined[sky]))
-    by_hand = scope is not None and mask in scope.hand_masks
     if not by_hand:
         deeper, features = _returned_inward(
             source, mask, np.where(returned, SKY, grid).astype(np.uint8), features, context
@@ -381,12 +437,8 @@ def cell_corrected_mask(
     else:
         taken = _taken_by_ground(source, mask, result, features, context)
     result[taken] = FOREGROUND
-    corrected = (
-        SourceMask(mask.source_size, result.tobytes()) if returned.any() or taken.any() else mask
-    )
-    if scope is not None:
-        scope.corrected[key] = (mask, corrected)
-    return corrected
+    record_step("cell-mask", "computed")
+    return result.tobytes() if returned.any() or taken.any() else None
 
 
 def _within(cells: NDArray[np.bool_], reach: int) -> NDArray[np.bool_]:
@@ -661,6 +713,19 @@ def _sorted_quantile(
     return np.asarray(lower + (upper - lower) * (position - low), dtype=np.float64)
 
 
+def _row_median(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The median along axis 1 without the NaN values, NaN where a row has no other.
+
+    Equal to ``np.nanmedian``, which warns once per empty row from Python code: millions of
+    warnings per panel, and no other thread can work meanwhile.
+    """
+    ordered = np.sort(values, axis=1)  # NaN last
+    counts = np.count_nonzero(~np.isnan(ordered), axis=1, keepdims=True)
+    low = np.take_along_axis(ordered, np.maximum(counts - 1, 0) // 2, axis=1)
+    high = np.take_along_axis(ordered, counts // 2, axis=1)
+    return np.asarray((low + high)[:, 0] / 2.0, dtype=np.float64)
+
+
 def _sky_like(
     features: NDArray[np.float64],
     candidates: NDArray[np.bool_],
@@ -688,11 +753,10 @@ def _sky_like(
     usable = np.isfinite(sky).all(axis=-1).sum(axis=1) >= _MIN_REFERENCES
     if not alone:
         usable &= compared
-    with np.errstate(all="ignore"), warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN rows are not usable anyway
-        center = np.nanmedian(sky, axis=1)
-        spread = 1.4826 * np.nanmedian(np.abs(sky - center[:, None]), axis=1)
-        ground_center = np.nanmedian(ground, axis=1)
+    with np.errstate(all="ignore"):  # rows without a reference stay NaN and are not usable
+        center = _row_median(sky)
+        spread = 1.4826 * _row_median(np.abs(sky - center[:, None]))
+        ground_center = _row_median(ground)
         ground_center[~compared] = np.nan
         floor = np.fmax(
             _SPREAD_FLOOR * np.abs(center), _CONTRAST_FLOOR * np.abs(center - ground_center)
@@ -738,8 +802,8 @@ def _ground_like(
     if not len(cells):
         return result
     # The high percentile and the color medians; the low one says little about a dark cell.
-    sky_level = np.nanmedian(sky[..., 1:], axis=1)
-    ground_level = np.nanmedian(ground[..., 1:], axis=1)
+    sky_level = _row_median(sky[..., 1:])
+    ground_level = _row_median(ground[..., 1:])
     contrast = sky_level - ground_level
     decided = (contrast > _LEVEL_CONTRAST * np.abs(sky_level)).all(axis=1)
     offset = features[cells[:, 0], cells[:, 1], 1:] - ground_level

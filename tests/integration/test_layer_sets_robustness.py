@@ -16,6 +16,7 @@ from composition_scene import SIZE, scene_project, srgb_icc  # noqa: E402
 
 import astromosaic.pipeline.edge_refine as edge_refine  # noqa: E402
 import astromosaic.storage.project as project_module  # noqa: E402
+from astromosaic.core import Region  # noqa: E402
 from astromosaic.core.job import JobContext, MosaicCancelled  # noqa: E402
 from astromosaic.core.masks import MaskState  # noqa: E402
 from astromosaic.io import PanelSource  # noqa: E402
@@ -25,6 +26,7 @@ from astromosaic.storage.project import (  # noqa: E402
     _layer_sets,
     _share_tone,
     preview_project_layer,
+    render_project_composition_photo,
     render_project_layer,
 )
 
@@ -95,24 +97,31 @@ def test_srgb_composition_previews_as_display_only(
     monkeypatch.setattr(tifffile, "imwrite", write)
     with pytest.raises(ValueError, match="sRGB-encoded"):
         render_project_layer(project, "composition", tmp_path / "science.fits", JobContext())
+    prepared: list[str] = []
+    prepare: Any = vars(project_module)["_prepare_mosaic"]
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        prepared.append(kwargs["intent"])
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(project_module, "_prepare_mosaic", counted)
     frame = preview_project_layer(project, "composition", JobContext())
     assert frame.visual_only and frame.tile.valid.any()
+    assert prepared == ["preview", "preview"]  # one sky and one ground set, no second attempt
+    prepared.clear()
+    window = Region(0, 0, 20, 20)
+    preview_project_layer(project, "composition", JobContext(), window=window)
+    assert prepared == ["preview", "preview"]  # the preparation of the overview
 
 
-def test_linear_preview_errors_are_not_retried_as_photo(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = scene_project(tmp_path)
-    calls: list[bool] = []
-
-    def failing(*args: Any, photo: bool = False, **kwargs: Any) -> Any:
-        calls.append(photo)
-        raise ValueError("Input BUNIT values must use the same brightness scale.")
-
-    monkeypatch.setattr(project_module, "_project_layer", failing)
-    with pytest.raises(ValueError, match="BUNIT"):
-        preview_project_layer(project, "composition", JobContext())
-    assert calls == [False]
+def test_the_size_limit_of_the_photo_file_does_not_stop_a_preview(tmp_path: Path) -> None:
+    project = scene_project(tmp_path, raw=True)  # RAW layers preview in photo colors
+    project = replace(project, render=replace(project.render, max_output_bytes=1000))
+    for view in ("composite", "ground"):
+        frame = preview_project_layer(project, "composition", JobContext(), view=view)
+        assert frame.tile.valid.any()
+    with pytest.raises(ValueError, match="photo TIFF exceeds"):
+        render_project_composition_photo(project, tmp_path / "photo.tif", JobContext(), tone=None)
 
 
 def _no_staged_files(directory: Path) -> bool:

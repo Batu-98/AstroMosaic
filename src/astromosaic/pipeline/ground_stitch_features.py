@@ -1,10 +1,12 @@
 """Detect SIFT features on the ground label of one panel, away from other labels."""
 
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from threading import Lock
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -15,6 +17,7 @@ from astromosaic.core.masks import FOREGROUND, SourceMask, bounded_grid, grid_ce
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import PanelSource
 from astromosaic.pipeline.masking import MATCHING_EDGE, read_thumbnail
+from astromosaic.pipeline.step_store import Step
 
 # Ground fills only part of a frame; 12 per cell kept 268-455 features on pano16-denoise
 # and too few pair matches. 32 keeps 643-1147 (S2 real-data run, 2026-12-05).
@@ -36,6 +39,59 @@ class GroundFeatures:
     source_size: tuple[int, int]
     ground_cells: int
     empty_reason: str | None = None  # why no features were found, when none were
+
+
+@dataclass(frozen=True, slots=True)
+class GroundPoints:
+    """What detection finds on one panel, before a lens turns the points into rays."""
+
+    x: NDArray[np.float64]
+    y: NDArray[np.float64]
+    descriptors: NDArray[np.float32]
+    source_size: tuple[int, int]
+    ground_cells: int
+    empty_reason: str | None = None
+
+    def features(self, panel: int, lens: LensIntrinsics) -> GroundFeatures:
+        rays, valid = lens.pixels_to_rays(self.x, self.y)
+        keep = np.flatnonzero(valid)
+        return GroundFeatures(
+            panel,
+            self.x[keep],
+            self.y[keep],
+            self.descriptors[keep],
+            rays[keep],
+            self.source_size,
+            self.ground_cells,
+            self.empty_reason,
+        )
+
+
+def _point_arrays(points: GroundPoints) -> dict[str, NDArray[Any]]:
+    return {
+        "x": points.x,
+        "y": points.y,
+        "descriptors": points.descriptors,
+        "size": np.array(points.source_size),
+        "ground_cells": np.array(points.ground_cells),
+        "reason": np.array(points.empty_reason or ""),
+    }
+
+
+def _points_from(data: Mapping[str, NDArray[Any]]) -> GroundPoints:
+    width, height = (int(value) for value in data["size"])
+    return GroundPoints(
+        np.asarray(data["x"], np.float64),
+        np.asarray(data["y"], np.float64),
+        np.asarray(data["descriptors"], np.float32),
+        (width, height),
+        int(data["ground_cells"]),
+        str(data["reason"]) or None,
+    )
+
+
+# Kept for the next Align. Raise the version together with ``detect_ground_points``.
+GROUND_POINTS: Step[GroundPoints] = Step("ground-features", 1, _point_arrays, _points_from)
 
 
 def require_backend() -> ModuleType:
@@ -70,13 +126,21 @@ def _source_coordinate(
     return np.interp(value, np.arange(view_span), (edges[:-1] + edges[1:] - 1) / 2)
 
 
-def _empty(panel: int, size: tuple[int, int], ground_cells: int, reason: str) -> GroundFeatures:
-    return GroundFeatures(
-        panel,
+def matching_view(source: PanelSource, budget: int) -> tuple[int, int]:
+    """The longest side of the view that SIFT reads, and the bytes this takes.
+
+    The view changes the features. It therefore follows from the whole budget, however many
+    panels are measured at once.
+    """
+    edge, _, reserve = _view(source, budget)
+    return edge, reserve
+
+
+def _empty(size: tuple[int, int], ground_cells: int, reason: str) -> GroundPoints:
+    return GroundPoints(
         np.empty(0, np.float64),
         np.empty(0, np.float64),
         np.empty((0, 128), np.float32),
-        np.empty((0, 3), np.float64),
         size,
         ground_cells,
         reason,
@@ -112,6 +176,29 @@ def detect_ground_features(
     max_features: int = 2000,
     clahe: bool = True,
 ) -> GroundFeatures:
+    """The ground features of one panel, see ``detect_ground_points``."""
+    points = detect_ground_points(
+        source,
+        mask,
+        budget,
+        context,
+        margin_cells=margin_cells,
+        max_features=max_features,
+        clahe=clahe,
+    )
+    return points.features(panel, lens)
+
+
+def detect_ground_points(
+    source: PanelSource,
+    mask: SourceMask,
+    budget: int,
+    context: JobContext,
+    *,
+    margin_cells: int = 2,
+    max_features: int = 2000,
+    clahe: bool = True,
+) -> GroundPoints:
     """Return SIFT features on ground cells, at least ``margin_cells`` from non-ground.
 
     The margin is the chessboard distance, in mask cells, to the nearest cell whose
@@ -139,13 +226,13 @@ def detect_ground_features(
             if not ground.any()
             else "No ground cell is far enough from the sky edge; lower the margin or widen the ground."
         )
-        return _empty(panel, size, 0, reason)
+        return _empty(size, 0, reason)
 
     cv = require_backend()
     edge, (width, height), reserve = _view(source, budget)
     thumb = read_thumbnail(source, edge, reserve, context, complete_support=True)
     if int(thumb.valid.sum()) < 64:
-        return _empty(panel, size, ground_cells, "The matching view has too few valid pixels.")
+        return _empty(size, ground_cells, "The matching view has too few valid pixels.")
 
     # Cell centers of the matching view, looked up in the (coarser) mask grid.
     grid_width, grid_height = mask.size
@@ -155,7 +242,7 @@ def detect_ground_features(
     rows = grid_cells(0, size[1], size[1], grid_height)[np.rint(cy).astype(np.int64)]
     detect_mask = (allowed[rows[:, None], columns] & thumb.valid).astype(np.uint8)
     if not detect_mask.any():
-        return _empty(panel, size, ground_cells, "The ground cells lie outside the valid image.")
+        return _empty(size, ground_cells, "The ground cells lie outside the valid image.")
 
     context.check_cancelled()
     with _SIFT_LOCK:
@@ -197,7 +284,7 @@ def detect_ground_features(
                 if len(chosen) == max_features:
                     break
             if not chosen:
-                return _empty(panel, size, ground_cells, "SIFT found no features on the ground.")
+                return _empty(size, ground_cells, "SIFT found no features on the ground.")
             keys, descriptors = sift.compute(view, [found[i] for i in chosen])
             if len(keys) != len(chosen) or descriptors.shape != (len(chosen), 128):
                 raise ValueError("The SIFT backend returned an unexpected descriptor shape.")
@@ -207,15 +294,6 @@ def detect_ground_features(
             cv.setNumThreads(threads)
     context.check_cancelled()
 
-    x, y = sx[chosen], sy[chosen]
-    rays, valid = lens.pixels_to_rays(x, y)
-    keep = np.flatnonzero(valid)
-    return GroundFeatures(
-        panel,
-        x[keep],
-        y[keep],
-        np.asarray(descriptors, np.float32)[keep],
-        rays[keep],
-        size,
-        ground_cells,
+    return GroundPoints(
+        sx[chosen], sy[chosen], np.asarray(descriptors, np.float32), size, ground_cells
     )

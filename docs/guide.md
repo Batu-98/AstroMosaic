@@ -48,6 +48,20 @@ Add camera RAW files as they come from the camera; there is no need to convert t
 - **White balance.** RAW panels use the camera's daylight white balance. **Mosaic Settings → Photo → RAW white balance** can use the as-shot values of one panel for all RAW panels of the same camera model instead. In the CLI, use `project set-photo <project> -o <copy> --raw-white-balance as-shot:2`, or `daylight` to go back. The alignment stays valid after a change; RC Astro results of RAW panels have to be made again. Projects with an as-shot choice need AstroMosaic 0.5 or later (manifest version 22).
 - **Disk space.** The developed panels are in the per-user decode cache: about 0.25 GB per 24-megapixel file and 0.37 GB per 36-megapixel file, preview levels included. The cache holds up to 20 GiB and removes the least recently used entries. Set the environment variable `ASTROMOSAIC_DECODE_CACHE_GIB` to change the limit. Deleting the cache is safe; the files are developed again.
 
+#### Preview while it is rebuilt
+
+The preview keeps its picture while a new one is prepared. The title above it says what you see:
+
+- *Updating*: the picture already shows the new position, for example after turning the sky. You can zoom, pan and turn it again.
+- *Updating, previous settings shown*: the picture belongs to the settings before your last change.
+- *Outdated*: no new preview is running. Refresh the preview to see the current settings.
+
+Corrected masks, gap fits, edge settings, brightness solutions and the ground tone are saved and used again, also after closing the program and in exports. They are in the folder `steps` beside the decode cache and take at most 1 GiB. Deleting the folder is safe; the results are computed again. The environment variable `ASTROMOSAIC_STEP_STORE` selects another folder, or `off` to compute everything each time.
+
+The desktop prepares previews in a second process, so Task Manager shows AstroMosaic twice. If that process ends, AstroMosaic starts a new one and repeats the preview. If that fails as well, previews run in the window until you restart the program, and the status line says so. Set `ASTROMOSAIC_PREVIEW_WORKER` to `off` to always work that way.
+
+Align uses more processes while it runs, up to one for each processor core and at most eight. It keeps the stars and ground features of each panel, so a second Align measures only panels whose file, mask or enhancement changed.
+
 #### Control points and lens groups
 
 When Align leaves a sky panel unlinked or a ground panel *Ground unplaced*, select the panel and choose **More → Control Points…**. Pick the neighboring panel and the layer, then click the same star (sky) or the same ground feature in the left and the right view. Two or three sky pairs spread across the overlap are enough; ground needs at least three. The wheel zooms and a right-drag pans. Run **Align** again: the pair is linked from the points, and the Align report marks it *manual*. A point that disagrees with the others rejects the pair instead of distorting the mosaic. An automatic link always wins over control points. [Design](superpowers/specs/2026-12-09-r6b-control-points-design.md)

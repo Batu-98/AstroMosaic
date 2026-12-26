@@ -10,6 +10,7 @@ rotation and adjusts each linked group with the lens held. The result is a new
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from importlib.metadata import version
 from itertools import combinations
@@ -31,13 +32,27 @@ from astromosaic.alignment.ground_solve import solve_ground
 from astromosaic.alignment.links import PairLink
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import FOREGROUND, PanelRole
+from astromosaic.core.step_counts import record_step
 from astromosaic.geometry.camera import LensIntrinsics
 from astromosaic.io import open_panel
+from astromosaic.io.raw_source import development_bytes
 from astromosaic.pipeline import ground_stitch_features
-from astromosaic.pipeline.ground_stitch_features import GroundFeatures, detect_ground_features
-from astromosaic.storage.project import MosaicProject
+from astromosaic.pipeline.ground_stitch_features import (
+    GROUND_POINTS,
+    GroundFeatures,
+    GroundPoints,
+    detect_ground_points,
+    matching_view,
+)
+from astromosaic.pipeline.panel_pool import PanelPool, panel_pool
+from astromosaic.pipeline.panel_steps import mask_inputs, pixels_inputs
+from astromosaic.pipeline.step_store import Inputs, default_step_store
+from astromosaic.storage.project import MosaicProject, ProjectPanel
 
 FloatArray = NDArray[np.float64]
+
+# Two or three panels are done before a process could take them.
+MIN_PROCESS_PANELS = 4
 
 NEEDS_SKY = "Ground alignment needs a current sky alignment; align the sky first."
 NEEDS_GROUND = "No panel has a ground label in its mask; mask the ground first."
@@ -104,21 +119,88 @@ def _pairs(
     return sorted(pairs)
 
 
-def _detect(
-    project: MosaicProject,
-    index: int,
-    lens: LensIntrinsics,
-    budget: int,
-    context: JobContext,
-) -> GroundFeatures:
+@dataclass(frozen=True, slots=True)
+class _Prepared:
+    """What is known about a panel before its features are detected."""
+
+    inputs: Inputs
+    bytes: int
+
+
+def _prepare(project: MosaicProject, index: int, budget: int) -> _Prepared:
     panel = project.panels[index]
     mask = panel.source_mask
     assert mask is not None
-    context.check_cancelled()
     with open_panel(panel.source.path, max_tile_bytes=budget) as source:
         if source.descriptor.fingerprint != panel.source.fingerprint:
             raise ValueError(f"Source file changed: {panel.source.path.name}")
-        return detect_ground_features(source, mask, lens, index, budget, context)
+        edge, needed = matching_view(source, budget)
+        inputs = (
+            pixels_inputs(panel.source.path, source, None, None, False),
+            mask_inputs(mask),
+            edge,
+            str(ground_stitch_features.require_backend().__version__),
+        )
+    return _Prepared(inputs, needed + development_bytes(panel.source.path))
+
+
+def detect_panel_points(
+    context: JobContext, panel: ProjectPanel, budget: int
+) -> GroundPoints | str:
+    """The ground features of a panel, or the error that prevents them."""
+    mask = panel.source_mask
+    assert mask is not None
+    try:
+        with open_panel(panel.source.path, max_tile_bytes=budget) as source:
+            if source.descriptor.fingerprint != panel.source.fingerprint:
+                raise ValueError(f"Source file changed: {panel.source.path.name}")
+            return detect_ground_points(source, mask, budget, context)
+    except (OSError, ValueError) as error:
+        return str(error)
+
+
+def _detect_all(
+    project: MosaicProject, panels: list[int], budget: int, pool: PanelPool
+) -> Iterator[GroundPoints | str]:
+    """The features of ``panels`` in order; those saved by an earlier Align are reused."""
+    store = default_step_store()
+    prepared: dict[int, _Prepared | str] = {}
+    known: dict[int, GroundPoints] = {}
+    for index in panels:
+        pool.context.check_cancelled()
+        try:
+            item = _prepare(project, index, budget)
+        except (OSError, ValueError) as error:
+            prepared[index] = str(error)
+            continue
+        prepared[index] = item
+        found = store.load(GROUND_POINTS, item.inputs)
+        if found is not None:
+            known[index] = found.value
+    missing = {
+        index: item
+        for index, item in prepared.items()
+        if isinstance(item, _Prepared) and index not in known
+    }
+    limit = 1
+    if missing and len(missing) >= MIN_PROCESS_PANELS:
+        limit = budget // max(item.bytes for item in missing.values())
+    detected = pool.map(
+        detect_panel_points, [(project.panels[index], budget) for index in missing], limit=limit
+    )
+    for index in panels:
+        ready = prepared[index]
+        if isinstance(ready, str):
+            yield ready
+        elif index in known:
+            yield known[index]
+        else:
+            points = next(detected)
+            if isinstance(points, GroundPoints):
+                record_step(GROUND_POINTS.name, "computed")
+                if project.panels[index].files_ready():
+                    store.save(GROUND_POINTS, ready.inputs, points)
+            yield points
 
 
 def _manual_link(
@@ -249,14 +331,15 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
         quiet = JobContext(context.is_cancelled, checkpoint=context.checkpoint)
         if context.on_stage is not None:
             context.on_stage("ground features")
-        for done, index in enumerate(panels, start=1):
-            try:
-                features[index] = _detect(project, index, lens, budget, quiet)
-            except (OSError, ValueError) as error:
-                name = project.panels[index].source.path.name
-                reasons[index] = f"{name}: {error}"
-            _progress(context, done, total)
-            context.check_cancelled()
+        with panel_pool(quiet) as pool:
+            found = _detect_all(project, panels, budget, pool)
+            for done, (index, detected) in enumerate(zip(panels, found, strict=True), start=1):
+                if isinstance(detected, GroundPoints):
+                    features[index] = detected.features(index, lens)
+                else:
+                    reasons[index] = f"{project.panels[index].source.path.name}: {detected}"
+                _progress(context, done, total)
+                context.check_cancelled()
         if context.on_stage is not None:
             context.on_stage("ground matching")
         for done, (left, right) in enumerate(pairs, start=len(panels) + 1):
@@ -281,9 +364,7 @@ def align_ground(project: MosaicProject, budget: int, context: JobContext) -> Gr
         solved = tuple(GroundPlacement("unplaced", reason="no lens group") for _ in range(count))
         solution = GroundSolution(sources_key, solved, (), None, application)
     else:
-        solution = solve_ground(
-            features, links, lens, count, sources_key, application, drift=drift
-        )
+        solution = solve_ground(features, links, lens, count, sources_key, application, drift=drift)
     placements = tuple(
         GroundPlacement("unplaced", reason=reasons[index]) if index in reasons else placement
         for index, placement in enumerate(solution.panels)

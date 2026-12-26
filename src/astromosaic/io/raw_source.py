@@ -16,7 +16,6 @@ import shutil
 import tempfile
 import threading
 import time
-import uuid
 from collections.abc import Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
@@ -37,6 +36,7 @@ from astromosaic.core.resources import cpu_workers
 from astromosaic.io import raw as raw_files
 from astromosaic.io.decode_cache import default_decode_cache, evict
 from astromosaic.io.fits import FitsTileSource, open_fits_sky_mask
+from astromosaic.io.partials import partial_path
 from astromosaic.io.raw import RawInfo, RawLevels, Triple
 from astromosaic.io.tiff_metadata import CameraExposure, RawOrigin, TiffPhotoMetadata
 
@@ -318,6 +318,20 @@ def develop_files(
             raise
 
 
+def development_bytes(path: Path) -> int:
+    """The memory that reading ``path`` takes to develop it; 0 with an entry or another format."""
+    from astromosaic.io import RAW_SUFFIXES
+
+    if path.suffix.lower() not in RAW_SUFFIXES:
+        return 0
+    path = path.resolve()
+    cache = default_decode_cache()
+    if cache is not None and _open_entry(cache.entry(_entry_key(path, path.stat()))) is not None:
+        return 0
+    info = raw_files.read_raw_info(path)
+    return raw_files.DEVELOPMENT_BYTES_PER_PIXEL * info.width * info.height
+
+
 def _entry_key(path: Path, stat: os.stat_result) -> str:
     identity = dict(
         schema=_SCHEMA,
@@ -340,7 +354,7 @@ def _build_entry(path: Path, key: str, root: Path) -> None:
     if _entry_key(path, path.stat()) != key:
         raise ValueError(f"{path.name} changed while it was open. Add or open it again.")
     entry = dict(schema=_SCHEMA, info=asdict(info), levels=asdict(levels))
-    partial = root / f".{key}.{uuid.uuid4().hex}.part"
+    partial = partial_path(root, key)
     try:
         partial.mkdir(parents=True)
         # Flushed before the rename: a power loss must not leave a complete-looking entry.

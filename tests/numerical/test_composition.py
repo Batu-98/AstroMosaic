@@ -35,6 +35,7 @@ from astromosaic.pipeline.mosaic import (
     _RenderedTile,
     _WorkingBudget,
 )
+from astromosaic.pipeline.step_store import STORE_ENV
 from astromosaic.storage.project import (
     MosaicProject,
     _verified_ground_inputs,
@@ -363,6 +364,7 @@ def test_gap_models_fit_in_parallel_equal_the_serial_fit(
                 if model is not None and model.coefficients is not None
             ]
 
+    monkeypatch.setenv(STORE_ENV, "off")  # each run fits its own models
     monkeypatch.setattr(mosaic, "_GAP_FIT_WORKERS", 1)
     serial = models()
     assert len(serial) == 3  # every Sky + Ground panel got a fitted surface
@@ -387,6 +389,7 @@ def test_gap_fit_that_misses_its_share_refits_with_the_whole_budget(
             raise ValueError("The horizon gap fit samples exceed the configured byte budget.")
         return fit(source, mask, band_px, budget, context)
 
+    monkeypatch.setenv(STORE_ENV, "off")  # the second run must fit again
     monkeypatch.setattr(mosaic, "fit_gap_model", needs_the_whole_budget)
     monkeypatch.setattr(mosaic, "_GAP_FIT_WORKERS", 4)
     with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, _):
