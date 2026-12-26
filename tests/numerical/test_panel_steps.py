@@ -284,7 +284,9 @@ def test_preview_and_export_equal_with_the_store_off(
     assert _computed(step_counts().since(before)) == {}
     monkeypatch.setattr("astromosaic.pipeline.step_store._stores", {})
     from_disk = results("third")
-    assert step_counts().since(before).of("cell-mask", "disk") == 3
+    # A preview reads the panels with their color profile and a linear export without, so each
+    # has its own entries.
+    assert step_counts().since(before).of("cell-mask", "disk") == (3 if photo else 6)
     monkeypatch.setenv(STORE_ENV, "off")
     fresh = results("fourth")
 

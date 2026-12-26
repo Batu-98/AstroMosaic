@@ -16,6 +16,7 @@ from composition_scene import SIZE, scene_project, srgb_icc  # noqa: E402
 
 import astromosaic.pipeline.edge_refine as edge_refine  # noqa: E402
 import astromosaic.storage.project as project_module  # noqa: E402
+from astromosaic.core import Region  # noqa: E402
 from astromosaic.core.job import JobContext, MosaicCancelled  # noqa: E402
 from astromosaic.core.masks import MaskState  # noqa: E402
 from astromosaic.io import PanelSource  # noqa: E402
@@ -106,7 +107,11 @@ def test_srgb_composition_previews_as_display_only(
     monkeypatch.setattr(project_module, "_prepare_mosaic", counted)
     frame = preview_project_layer(project, "composition", JobContext())
     assert frame.visual_only and frame.tile.valid.any()
-    assert prepared == ["photo", "photo"]  # one sky and one ground set, no scientific attempt
+    assert prepared == ["preview", "preview"]  # one sky and one ground set, no second attempt
+    prepared.clear()
+    window = Region(0, 0, 20, 20)
+    preview_project_layer(project, "composition", JobContext(), window=window)
+    assert prepared == ["photo", "photo"]  # full resolution, no scientific attempt
 
 
 def test_the_size_limit_of_the_photo_file_does_not_stop_a_preview(tmp_path: Path) -> None:
@@ -119,7 +124,7 @@ def test_the_size_limit_of_the_photo_file_does_not_stop_a_preview(tmp_path: Path
         render_project_composition_photo(project, tmp_path / "photo.tif", JobContext(), tone=None)
 
 
-def test_linear_preview_errors_are_not_retried_as_photo(
+def test_linear_detail_errors_are_not_retried_as_photo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = scene_project(tmp_path)
@@ -131,7 +136,9 @@ def test_linear_preview_errors_are_not_retried_as_photo(
 
     monkeypatch.setattr(project_module, "_project_layer", failing)
     with pytest.raises(ValueError, match="BUNIT"):
-        preview_project_layer(project, "composition", JobContext())
+        preview_project_layer(
+            project, "composition", JobContext(), window=Region(0, 0, 20, 20)
+        )
     assert calls == [False]
 
 

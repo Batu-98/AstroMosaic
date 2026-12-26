@@ -1343,44 +1343,42 @@ def preview_project_layer(
     if band is not None:
         raise ValueError("A band selection requires the sky layer.")
 
-    if gpu_scene and layer == "composition" and project.workflow == "sky-ground" and window is None:
+    if project.workflow != "sky-ground":
+        raise ValueError("The composition and ground layers need a Sky + Ground project.")
+    if window is None:
+        # An overview reads the reduced cache levels, with or without a GPU scene: reading the
+        # full-resolution panels gives the same picture and takes minutes.
         with _layer_sets(project, context, photo=True, preview=True) as (sky, ground_set, ground):
+            make_scene = partial(
+                _offset_scene,
+                partial(
+                    _gpu_scene,
+                    sky,
+                    _scene_raster(sky.size, adaptive_edge),
+                    context,
+                    ground=ground_set,
+                ),
+                project.ground_offset,
+                ground_level_frame(project),
+            )
             return _preview_raster(
-                _layer_plan(sky, ground_set, ground, view),
+                _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else view),
                 context,
                 on_proxy,
-                fitted_grid=sky.spec,  # the grid the scene's analytic drags draw through
+                # The grid that the scene's analytic drags draw through.
+                fitted_grid=sky.spec if layer == "composition" else None,
                 visual_only=sky.visual_only,
                 adaptive_edge=adaptive_edge,
                 resolution_scale=resolution_scale,
-                make_scene=partial(
-                    _offset_scene,
-                    partial(
-                        _gpu_scene,
-                        sky,
-                        _scene_raster(sky.size, adaptive_edge),
-                        context,
-                        ground=ground_set,
-                    ),
-                    project.ground_offset,
-                    ground_level_frame(project),
-                ),
+                make_scene=make_scene if gpu_scene and layer == "composition" else None,
             )
+    detail = window
 
     def preview(photo: bool) -> PreviewFrame:
         with _project_layer(
             project, layer, context, view=view, photo=photo, require_enhancement=False
         ) as raster:
-            if window is not None:
-                return _preview_detail(raster, window, context)
-            return _preview_raster(
-                raster,
-                context,
-                on_proxy,
-                visual_only=photo,
-                adaptive_edge=adaptive_edge,
-                resolution_scale=resolution_scale,
-            )
+            return _preview_detail(raster, detail, context)
 
     if any(
         project.panels[index].source.path.suffix.lower() in RAW_SUFFIXES
