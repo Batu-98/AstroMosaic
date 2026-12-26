@@ -72,12 +72,38 @@ void main() {
 }
 """
 
+_SMOOTH = """#version 330 core
+// First half of the blend edge: the ground coverage smoothed along each row. The final pass
+// smooths the result along the columns; the Gaussian and its clamped border are separable,
+// so close views cost 2 x (2 radius + 1) samples per pixel instead of (2 radius + 1) squared.
+uniform sampler2D groundLayer;
+uniform float sigma;    // framebuffer pixels
+uniform int radius;
+out vec4 result;
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    int last = textureSize(groundLayer, 0).x - 1;
+    float covered = 0.0;
+    float total = 0.0;
+    for (int d = -radius; d <= radius; ++d) {
+        float w = exp(-0.5 * float(d * d) / (sigma * sigma));
+        ivec2 q = ivec2(clamp(p.x + d, 0, last), p.y);
+        covered += w * (texelFetch(groundLayer, q, 0).a > 0.0 ? 1.0 : 0.0);
+        total += w;
+    }
+    result = vec4(covered / total);
+}
+"""
+
 _BLEND = """#version 330 core
 // Final pass of a Sky + Ground scene: alpha is the Gaussian-smoothed ground coverage and the
 // layers blend as pipeline.composition.blend_layers does. Inputs are the two accumulation
-// targets (weight x value in RGB, weight in A); the output holds value in RGB, 1 where covered.
+// targets (weight x value in RGB, weight in A) and, for the composite and alpha views, the
+// coverage smoothed along the rows; the output holds value in RGB, 1 where covered.
 uniform sampler2D skyLayer;
 uniform sampler2D groundLayer;
+uniform sampler2D rowCoverage;
 uniform int view;       // 0 composite, 1 sky, 2 ground, 3 horizon-check, 4 alpha
 uniform float sigma;    // framebuffer pixels
 uniform int radius;
@@ -95,16 +121,13 @@ void main() {
     bool hasGround = below.a > 0.0;
     float alpha = 0.5;
     if (view == 0 || view == 4) {
-        ivec2 size = textureSize(groundLayer, 0);
+        int last = textureSize(rowCoverage, 0).y - 1;
         float covered = 0.0;
         float total = 0.0;
-        for (int dy = -radius; dy <= radius; ++dy) {
-            for (int dx = -radius; dx <= radius; ++dx) {
-                float w = exp(-0.5 * float(dx * dx + dy * dy) / (sigma * sigma));
-                ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), size - 1);
-                covered += w * (texelFetch(groundLayer, q, 0).a > 0.0 ? 1.0 : 0.0);
-                total += w;
-            }
+        for (int d = -radius; d <= radius; ++d) {
+            float w = exp(-0.5 * float(d * d) / (sigma * sigma));
+            covered += w * texelFetch(rowCoverage, ivec2(p.x, clamp(p.y + d, 0, last)), 0).r;
+            total += w;
         }
         alpha = clamp(covered / total, 0.0, 1.0);
     }
@@ -361,6 +384,7 @@ UPLOAD_SECONDS = 0.008  # page upload time per accumulate call after the first p
 LOADER_THREADS = 2
 MAX_PENDING_PAGES = 8
 _LATTICE = 33  # samples per axis that locate the visible part of a panel
+_LATTICE_STEP = 8  # raster pixels between the samples kept per panel for that
 _GL_SCISSOR_TEST = 0x0C11
 _GL_DEDICATED_VIDMEM_NVX = 0x9047  # kB
 _GL_TEXTURE_FREE_MEMORY_ATI = 0x87FC  # kB, first of four values
@@ -446,11 +470,58 @@ class _Geometry:
                 texture.destroy()
 
 
+@dataclass(frozen=True, slots=True)
+class _Lattice:
+    """Source positions of a panel at every `_LATTICE_STEP`-th raster index of its region.
+
+    They do not depend on the view, so a pan or zoom selects samples instead of evaluating
+    the node grid of every panel again.
+    """
+
+    columns: NDArray[np.int64]  # raster x, the region's first and last column included
+    rows: NDArray[np.int64]
+    source: NDArray[np.float64]  # (rows, columns, 2)
+    usable: NDArray[np.bool_]
+    across: NDArray[np.float64]  # source distance to the next column; 0 when unknown
+    down: NDArray[np.float64]  # source distance to the next row; 0 when unknown
+
+    @classmethod
+    def of(cls, grid: PanelNodeGrid) -> "_Lattice":
+        region = grid.region
+        columns = _ticks(region.x, region.width)
+        rows = _ticks(region.y, region.height)
+        grid_y, grid_x = np.meshgrid(rows, columns, indexing="ij")
+        x, y, usable = grid.evaluate(grid_x.ravel(), grid_y.ravel())
+        source = np.column_stack((x, y)).reshape(*grid_x.shape, 2)
+        across, down = (
+            np.nan_to_num(np.hypot(*np.moveaxis(np.diff(source, axis=axis), -1, 0)), nan=0.0)
+            for axis in (1, 0)
+        )
+        return cls(columns, rows, source, usable.reshape(grid_x.shape), across, down)
+
+
+def _ticks(start: int, length: int) -> NDArray[np.int64]:
+    """Every `_LATTICE_STEP`-th index of a range and its last one."""
+    return np.unique(np.append(np.arange(start, start + length, _LATTICE_STEP), start + length - 1))
+
+
+def _covering(ticks: NDArray[np.int64], low: int, high: int) -> tuple[NDArray[np.intp], int]:
+    """Positions in ``ticks`` that cover ``low`` to ``high``, and the stride between them.
+
+    The stride keeps the samples no farther apart than `_LATTICE` samples over the range.
+    """
+    first = max(0, int(np.searchsorted(ticks, low, side="right")) - 1)
+    last = min(ticks.size - 1, int(np.searchsorted(ticks, high, side="left")))
+    stride = max(1, (last - first) // (_LATTICE - 1))
+    return np.unique(np.append(np.arange(first, last + 1, stride), last)), stride
+
+
 @dataclass(slots=True)
 class _Resident:
     panel: GpuPanel
     geometry: _Geometry
     base: _Page
+    lattice: _Lattice
     pages: dict[tuple[int, int, int], _Page] = field(default_factory=dict)  # level, col, row
     pending: dict[tuple[int, int, int], Future[_Prepared]] = field(default_factory=dict)
     detail: _Geometry | None = None  # finer grid inside the compositor's detail window
@@ -596,6 +667,13 @@ class GpuMosaicCompositor:
             and blend.link()
         ):
             raise GpuMosaicUnavailable(f"GPU layer blend shader build failed. {blend.log()}")
+        smooth = self._smooth = QOpenGLShaderProgram()
+        if not (
+            smooth.addShaderFromSourceCode(shader.Vertex, _VERTEX)
+            and smooth.addShaderFromSourceCode(shader.Fragment, _SMOOTH)
+            and smooth.link()
+        ):
+            raise GpuMosaicUnavailable(f"GPU blend edge shader build failed. {smooth.log()}")
         self._vao = QOpenGLVertexArrayObject()
         if not self._vao.create():
             raise GpuMosaicUnavailable("OpenGL could not create the mosaic vertex array.")
@@ -803,7 +881,7 @@ class GpuMosaicCompositor:
                 geometry.destroy()
                 base.destroy()
                 raise
-        return _Resident(panel, geometry, base, sky=sky)
+        return _Resident(panel, geometry, base, _Lattice.of(panel.grid), sky=sky)
 
     @property
     def ground_adjust(self) -> tuple[NDArray[np.float64], float] | None:
@@ -923,7 +1001,7 @@ class GpuMosaicCompositor:
                     else None
                 )
                 if wanted is not None:
-                    visible = self._visible(resident.panel, size, view_origin, view_step)
+                    visible = self._visible(resident, size, view_origin, view_step)
                     if visible is None:
                         continue
                     pages = self._pages(resident, wanted, visible, frame)
@@ -1018,11 +1096,18 @@ class GpuMosaicCompositor:
 
     def _visible(
         self,
-        panel: GpuPanel,
+        resident: _Resident,
         size: tuple[int, int],
         origin: tuple[float, float],
         step: tuple[float, float],
     ) -> _Visible | None:
+        """Samples of the panel's visible part; None when it does not reach the detector.
+
+        They come from the stored lattice. Only a close view of a domain edge, where the
+        lattice is coarser than `_LATTICE` samples over the view and some of its samples
+        have no source position, evaluates the node grid again.
+        """
+        panel, lattice = resident.panel, resident.lattice
         region = panel.grid.region
         corners_x = (origin[0], origin[0] + size[0] * step[0])
         corners_y = (origin[1], origin[1] + size[1] * step[1])
@@ -1032,26 +1117,42 @@ class GpuMosaicCompositor:
         bottom = min(region.y + region.height - 1, ceil(max(corners_y)))
         if right < left or bottom < top:
             return None
-        columns = np.unique(np.rint(np.linspace(left, right, _LATTICE)).astype(np.int64))
-        rows = np.unique(np.rint(np.linspace(top, bottom, _LATTICE)).astype(np.int64))
-        grid_y, grid_x = np.meshgrid(rows, columns, indexing="ij")
-        x, y, usable = panel.grid.evaluate(grid_x.ravel(), grid_y.ravel())
+        at_x, stride_x = _covering(lattice.columns, left, right)
+        at_y, stride_y = _covering(lattice.rows, top, bottom)
+        usable = lattice.usable[np.ix_(at_y, at_x)]
+        dense = max(right - left, bottom - top) < _LATTICE_STEP * (_LATTICE - 1)
+        if dense and not usable.all():
+            columns = np.unique(np.rint(np.linspace(left, right, _LATTICE)).astype(np.int64))
+            rows = np.unique(np.rint(np.linspace(top, bottom, _LATTICE)).astype(np.int64))
+            grid_y, grid_x = np.meshgrid(rows, columns, indexing="ij")
+            x, y, found = panel.grid.evaluate(grid_x.ravel(), grid_y.ravel())
+            source = np.column_stack((x, y)).reshape(*grid_x.shape, 2)
+            usable = found.reshape(grid_x.shape)
+            distance = 0.0
+            for axis in (0, 1):
+                if grid_x.shape[axis] > 1:
+                    delta = np.diff(source, axis=axis).reshape(-1, 2)
+                    finite = np.isfinite(delta).all(axis=1)
+                    if finite.any():
+                        distance = max(distance, float(np.hypot(*delta[finite].T).max()))
+        else:
+            columns, rows = lattice.columns[at_x], lattice.rows[at_y]
+            source = lattice.source[np.ix_(at_y, at_x)]
+            # A stride of n steps moves at most n times the largest single step under it.
+            x0, x1, y0, y1 = at_x[0], at_x[-1], at_y[0], at_y[-1]
+            distance = max(
+                stride_x * float(lattice.across[y0 : y1 + 1, x0:x1].max(initial=0.0)),
+                stride_y * float(lattice.down[y0:y1, x0 : x1 + 1].max(initial=0.0)),
+            )
         if not usable.any():
             return None
-        source = np.column_stack((x, y)).reshape(*grid_x.shape, 2)
-        distance = 0.0
-        for axis in (0, 1):
-            if grid_x.shape[axis] > 1:
-                delta = np.diff(source, axis=axis).reshape(-1, 2)
-                finite = np.isfinite(delta).all(axis=1)
-                if finite.any():
-                    distance = max(distance, float(np.hypot(*delta[finite].T).max()))
-        raster = np.column_stack((grid_x.ravel(), grid_y.ravel())).astype(np.float64)
-        pixels = (raster - np.asarray(origin)) / np.asarray(step)
-        spacing_x = float(columns[1] - columns[0]) if columns.size > 1 else 1.0
-        spacing_y = float(rows[1] - rows[0]) if rows.size > 1 else 1.0
+        pixels = np.empty_like(source)
+        pixels[..., 0] = (columns - origin[0]) / step[0]
+        pixels[..., 1] = ((rows - origin[1]) / step[1])[:, None]
+        spacing_x = float(np.diff(columns).max(initial=1))
+        spacing_y = float(np.diff(rows).max(initial=1))
         screen_step = max(spacing_x / abs(step[0]), spacing_y / abs(step[1]))
-        return _Visible(source.reshape(-1, 2)[usable], pixels[usable], distance, screen_step)
+        return _Visible(source[usable], pixels[usable], distance, screen_step)
 
     def _panel_scissor(
         self,
@@ -1246,12 +1347,12 @@ class GpuMosaicCompositor:
         return any(item.panel.layer for item in self._panels)
 
     def _layer_targets(self, size: tuple[int, int]) -> tuple[QOpenGLFramebufferObject, ...]:
-        """The sky and ground accumulation targets, kept while the size stays the same."""
+        """The sky, ground and row coverage targets, kept while the size stays the same."""
         cached = self._layer_fbos
         if cached is None or cached[0] != size:
             self._layer_fbos = None
             cached = self._layer_fbos = (
-                size, (accumulation_target(size), accumulation_target(size))
+                size, tuple(accumulation_target(size) for _ in range(3))
             )
         return cached[1]
 
@@ -1276,7 +1377,7 @@ class GpuMosaicCompositor:
         width, height = size
         gl = self._gl
         wanted = set(range(len(self._panels))) if panels is None else set(panels)
-        layers = self._layer_targets(size)
+        *layers, row_coverage = self._layer_targets(size)
         complete = True
         for layer, fbo in enumerate(layers):
             chosen = [
@@ -1296,6 +1397,11 @@ class GpuMosaicCompositor:
             complete = complete and (self.complete or not chosen)
             fbo.release()
         self.complete = complete
+        sigma = max(float(alpha_sigma), 1e-3)
+        radius = int(_ALPHA_TRUNCATE * sigma + 0.5)
+        smoothed = view in ("composite", "alpha")
+        if smoothed:
+            self._smooth_rows(size, layers[1], row_coverage, sigma, radius)
         if not target.bind():
             raise GpuMosaicUnavailable("OpenGL could not bind the layer blend target.")
         gl.glViewport(0, 0, width, height)
@@ -1303,21 +1409,49 @@ class GpuMosaicCompositor:
         if not program.bind():
             raise GpuMosaicUnavailable("OpenGL could not bind the layer blend shader.")
         self._vao.bind()
-        for unit, (name, fbo) in enumerate((("skyLayer", layers[0]), ("groundLayer", layers[1]))):
+        inputs = [("skyLayer", layers[0]), ("groundLayer", layers[1])]
+        inputs.append(("rowCoverage", row_coverage if smoothed else layers[1]))
+        for unit, (name, fbo) in enumerate(inputs):
             gl.glActiveTexture(_GL_TEXTURE0 + unit)
             gl.glBindTexture(_GL_TEXTURE_2D, fbo.texture())
             gl.glUniform1i(program.uniformLocation(name.encode()), unit)
         choices = {"composite": 0, "sky": 1, "ground": 2, "horizon-check": 3, "alpha": 4}
-        sigma = max(float(alpha_sigma), 1e-3)
         gl.glUniform1i(program.uniformLocation(b"view"), choices[view])
         gl.glUniform1f(program.uniformLocation(b"sigma"), sigma)
-        gl.glUniform1i(program.uniformLocation(b"radius"), int(_ALPHA_TRUNCATE * sigma + 0.5))
+        gl.glUniform1i(program.uniformLocation(b"radius"), radius)
         gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
         self._vao.release()
         program.release()
-        for unit in (1, 0):
+        for unit in (2, 1, 0):
             gl.glActiveTexture(_GL_TEXTURE0 + unit)
             gl.glBindTexture(_GL_TEXTURE_2D, 0)
+
+    def _smooth_rows(
+        self,
+        size: tuple[int, int],
+        ground: QOpenGLFramebufferObject,
+        target: QOpenGLFramebufferObject,
+        sigma: float,
+        radius: int,
+    ) -> None:
+        """Write the ground coverage, smoothed along the rows, into ``target``."""
+        gl, program = self._gl, self._smooth
+        if not target.bind():
+            raise GpuMosaicUnavailable("OpenGL could not bind the blend edge target.")
+        gl.glViewport(0, 0, *size)
+        if not program.bind():
+            raise GpuMosaicUnavailable("OpenGL could not bind the blend edge shader.")
+        self._vao.bind()
+        gl.glActiveTexture(_GL_TEXTURE0)
+        gl.glBindTexture(_GL_TEXTURE_2D, ground.texture())
+        gl.glUniform1i(program.uniformLocation(b"groundLayer"), 0)
+        gl.glUniform1f(program.uniformLocation(b"sigma"), sigma)
+        gl.glUniform1i(program.uniformLocation(b"radius"), radius)
+        gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
+        self._vao.release()
+        program.release()
+        gl.glBindTexture(_GL_TEXTURE_2D, 0)
+        target.release()
 
     def _render_layers(
         self,
