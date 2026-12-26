@@ -1065,7 +1065,7 @@ def test_overlays_are_drawn_over_the_gpu_picture_without_a_close_view(
         viewport.set_frame(frame)
         viewport.set_sky_grid(preview.fitted_grid, preview.level)
         gl = viewport.gpu_view
-        assert gl is not None and viewport.detail is None
+        assert gl is not None and not viewport.details
         plain = gl.grabFramebuffer()
         if overlay == "grid":
             viewport.grid_box.setChecked(True)
@@ -1076,7 +1076,7 @@ def test_overlays_are_drawn_over_the_gpu_picture_without_a_close_view(
         else:
             viewport.set_frame(frame, highlight_common=True)
         assert gl.grabFramebuffer() != plain
-        assert gl.scene_active and viewport.detail is None
+        assert gl.scene_active and not viewport.details
     finally:
         viewport.close()
         viewport.release_opengl()

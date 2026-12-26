@@ -90,7 +90,7 @@ from astromosaic.photometry.photo_settings import raw_white_balance_note
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
 from astromosaic.pipeline.mask_preview import mask_preview
-from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, RenderSpec, SkyCalibrationRequirement
+from astromosaic.pipeline.mosaic import RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.project_enhancement import PanelEnhancementState
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.sky_ground import detect_workflow, may_hide_ground, needs_estimate
@@ -3885,7 +3885,8 @@ class ProjectWindow(QMainWindow):
         self._request_scene_detail()
         window = self.viewport.visible_detail()
         if window is None:
-            self.viewport.clear_detail()
+            if self.viewport.draws_native_pixels:
+                self.viewport.clear_detail()
             if self._detail_job is not None:
                 self._detail_job.cancel()
             return
@@ -3897,15 +3898,10 @@ class ProjectWindow(QMainWindow):
             or self._close_after_job
         ):
             return
-        if self.viewport.detail is not None and self.viewport.detail.contains(window):
-            return
         if self._detail_job is not None:
-            if not self._detail_job.window.contains(window):
+            if not self.viewport.wants_detail(self._detail_job.window):
                 self._detail_job.cancel()
             return
-        padded = window.with_halo(*overview.frame.output_size, 48)
-        if padded.width * padded.height <= MAX_DETAIL_PIXELS:
-            window = padded
         job = self._detail_job = PreviewDetailJob(
             overview, self, window, client=self._preview_client
         )
@@ -3918,23 +3914,16 @@ class ProjectWindow(QMainWindow):
     def _finish_detail(self) -> None:
         job, self._detail_job = self._detail_job, None
         assert job is not None
-        request = self.viewport.visible_detail()
         if self.job is not None:
             self.job.start()
         elif (
             not self._close_after_job
-            and request is not None
-            and (
-                self._detail_revision == self._revision
-                and self._preview_state.current(self._preview_selection()) is job.overview
-            )
+            and self._detail_revision == self._revision
+            and self._preview_state.current(self._preview_selection()) is job.overview
         ):
-            if (
-                not job.cancellation_requested
-                and job.result is not None
-                and job.window.contains(request)
-            ):
+            if not job.cancellation_requested and job.result is not None:
                 self.viewport.set_detail(job.window, job.result)
+                self._request_detail()  # the view's next tiles
             elif job.error is None:
                 self._detail_timer.start()
         job.deleteLater()

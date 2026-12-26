@@ -151,14 +151,14 @@ def test_a_held_picture_has_no_detail_outlines_or_crop(viewport: Any) -> None:
     viewport.set_outlines((DetectorOutline(Path("a.fits"), corners),))
     viewport.set_crop(Region(0, 0, 50, 50))
     viewport.set_detail(Region(0, 0, 10, 10), viewport.frame)
-    assert viewport._outline_paths and viewport.detail is not None
+    assert viewport._outline_paths and viewport.details
 
     viewport.hold_frame("old")
 
     assert not viewport._outline_paths
-    assert viewport.crop is None and viewport.detail is None
+    assert viewport.crop is None and not viewport.details
     viewport.set_detail(Region(0, 0, 10, 10), viewport.frame)  # an in-flight job finishes
-    assert viewport.detail is None
+    assert not viewport.details
 
 
 def test_a_held_picture_requests_no_detail(viewport: Any, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -162,8 +162,11 @@ def test_sky_viewport_pixels_pan_zoom_and_stretch(
         check_samples()
         np.testing.assert_array_equal(frame.rgba, rgba)
 
-        detail = DisplayFrame((3, 2), np.array([[[0, 1, 0, 1]]], dtype=np.float32), True)
-        viewport.set_detail(Region(1, 0, 1, 1), detail)
+        # Native tiles belong to a picture that is smaller than its output.
+        viewport.set_frame(replace(frame, output_size=(6, 4), tone_levels=(0.0, 1.0)))
+        green = np.zeros((2, 2, 4), dtype=np.float32)
+        green[..., (1, 3)] = 1
+        viewport.set_detail(Region(2, 0, 2, 2), DisplayFrame((6, 4), green, True))
         image = screenshot()
         center = viewport.image_rect()
         pixel = image.pixelColor(
@@ -244,13 +247,14 @@ def test_overlap_toggle_recolors_the_displayed_detail(
     rgba[..., 3] = 1
     rgba[0, 3, 3] = 0
     common = np.array([[True, True, False, False], [False] * 4])
-    overview = DisplayFrame((4, 2), rgba, True, common_coverage=common)
-    region = Region(1, 0, 3, 1)
+    overview = DisplayFrame((8, 4), rgba, True, common_coverage=common, tone_levels=(0.0, 1.0))
+    region = Region(2, 0, 6, 2)
+    row = np.array([[[0.25, 0.25, 0.25, 1], [0.15, 0.15, 0.15, 1], [0, 0, 0, 0]]], np.float32)
     detail = DisplayFrame(
         overview.output_size,
-        np.array([[[0.25, 0.25, 0.25, 1], [0.15, 0.15, 0.15, 1], [0, 0, 0, 0]]], np.float32),
+        row.repeat(2, axis=0).repeat(2, axis=1),
         True,
-        common_coverage=common[region.slices],
+        common_coverage=common[:1, 1:].repeat(2, axis=0).repeat(2, axis=1),
     )
 
     def row_colors() -> list[tuple[int, int, int]]:
@@ -300,12 +304,12 @@ def test_overlap_toggle_recolors_the_displayed_detail(
         assert highlighted[0] != before[0]
         np.testing.assert_allclose(highlighted[1], highlighted[0], atol=1, rtol=0)
         assert highlighted[2:] == before[2:]
-        assert viewport.detail == region and viewport.image_rect() == rect
+        assert viewport.details == (region,) and viewport.image_rect() == rect
         assert "native samples" in viewport._backend.text().casefold()
 
         window.overlap_check.click()
         assert row_colors() == before
-        assert viewport.detail == region and viewport.image_rect() == rect
+        assert viewport.details == (region,) and viewport.image_rect() == rect
     finally:
         window.close()
         window.deleteLater()
@@ -610,7 +614,7 @@ def test_native_detail_finishing_during_a_ground_drag_is_not_shown(
         detail = viewport.frame
         assert detail is not None
         viewport.set_detail(Region(0, 0, 301, 201), detail)  # an in-flight job finishes
-        assert viewport.detail is None
+        assert not viewport.details
         QTest.mouseRelease(
             canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start + QPoint(30, -12)
         )

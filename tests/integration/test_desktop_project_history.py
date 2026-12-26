@@ -531,7 +531,7 @@ def test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint
             assert window.project is previewed
             release.set()
             until(lambda: window._detail_job is None and window._inspection_job is None)
-            assert window.viewport.detail is None
+            assert not window.viewport.details
 
         window._set_project(initial, None)
         window._history = EditHistory(initial, max_steps=2)

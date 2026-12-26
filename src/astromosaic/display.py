@@ -138,6 +138,55 @@ def stretch_rgba(
     return rgba
 
 
+_CODES = 65535
+
+
+def _codes(rgba: NDArray[np.float32]) -> NDArray[np.uint16]:
+    """Unit-range color as 16-bit square roots, which keep the dark steps finest."""
+    return np.rint(np.sqrt(np.clip(rgba[..., :3], 0.0, 1.0)) * np.float32(_CODES)).astype(np.uint16)
+
+
+class TonedPicture:
+    """A frame's color as codes, so that a new stretch is one table lookup per sample.
+
+    ``stretch_rgba`` computes powers for every sample, about 95 ms per megapixel; this takes
+    about 12 ms and differs by at most one display code.
+    """
+
+    def __init__(self, frame: DisplayFrame) -> None:
+        self._color = _codes(frame.rgba)
+        preserved = frame.preserved_rgba
+        self._preserved = _codes(preserved) if preserved is not None else None
+        self._alpha = np.rint(255 * frame.rgba[..., 3]).astype(np.uint8)
+        self._common = frame.common_coverage
+        self._photo = frame.photo_levels is not None
+
+    def rgba(
+        self, midtones: float, *, preserve_tone: bool = False, highlight_common: bool = False
+    ) -> NDArray[np.uint8]:
+        validate_midtones(midtones)
+        preserve = preserve_tone and self._preserved is not None
+        codes = self._preserved if preserve and self._preserved is not None else self._color
+        table = self._encoded(
+            (np.arange(_CODES + 1, dtype=np.float32) / np.float32(_CODES)) ** 2, midtones, preserve
+        )
+        result = np.empty((*self._alpha.shape, 4), dtype=np.uint8)
+        result[..., :3] = table[codes]
+        if highlight_common and self._common is not None:
+            color = np.asarray(_OVERLAP_RGB, dtype=np.float32)
+            result[self._common, :3] = self._encoded(color, midtones, preserve)
+        result[..., 3] = self._alpha
+        return result
+
+    def _encoded(
+        self, samples: NDArray[np.float32], midtones: float, preserve: bool
+    ) -> NDArray[np.uint8]:
+        toned = samples.copy() if preserve else stretch_midtones(samples, midtones)
+        if self._photo:
+            encode_srgb(toned)
+        return np.rint(255.0 * toned).astype(np.uint8)
+
+
 # Median displayed luminance below which Preserve Tone reads as black (about 13 of 255).
 DARK_PHOTO_MEDIAN = 0.05
 
