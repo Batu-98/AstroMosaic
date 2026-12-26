@@ -1,7 +1,7 @@
 # ADR-0050 Export stays on the CPU
 
 - **Date** 2026-12-26
-- **Status** Accepted by the owner on 2026-12-26. [Q-082](../../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)
+- **Status** Superseded on 2026-12-26 by [ADR-0051](0051-optional-gpu-export.md), after faster CPU reading removed its reason. Accepted by the owner earlier the same day. [Q-082](../../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)
 
 ## Context
 

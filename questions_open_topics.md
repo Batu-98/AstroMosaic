@@ -14,6 +14,17 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-083 - GPU export tolerance and default
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-26 / 2026-12-26
+- **Affected phase:** [R12](docs/core_base_update.md#r12--acceleration-infrastructure) stage 4, export of *Sky + Ground* photos.
+- **Impact and evidence:** The GPU draws an export of `panaroma1` in 35 s instead of 83 s. 99 % of the pixels lie within a quarter of one 8-bit step of the CPU export; 17,755 of 235.7 million (0.008 %) differ by more than one step, single pixels at mask edges in the cases that were followed. [ADR-0051](docs/adr/0051-optional-gpu-export.md)
+- **Current assumption:** The switch is off, so exports stay on the CPU.
+- **Also changed on the branch, for every export:** the ground tone of an export now equals the one of the preview. Before, they differed by up to about 15 % in red on `panaroma1`. Exports of *Sky + Ground* projects look slightly different from those of 0.5.0b9 and earlier.
+- **Next action / responsibility:** Owner: accept or refuse these differences, and decide whether the switch starts on. Lead: check an AMD or Intel GPU before support is stated.
+- **Closure condition:** The owner's decision is recorded and the default follows it.
+
 ### Q-082 - Acceleration infrastructure for preview, Align and export
 
 - **Status / priority:** Resolved / P2
@@ -26,7 +37,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **State (2026-12-26):** Stages 1 to 3 of [R12](docs/core_base_update.md#r12--acceleration-infrastructure) are implemented and merged into the local `main` ([ADR-0048](docs/adr/0048-saved-steps-and-preview-worker.md), [ADR-0049](docs/adr/0049-align-in-processes.md)). Stage 4 misses its gate before any GPU work and is closed ([ADR-0050](docs/adr/0050-no-gpu-compute-for-export.md)). [Results](progression.md#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
 - **Next action / responsibility:** None. If exports are too slow later, the lead measures reading on the CPU first, that is RAW conversion, mask refinement and gap fill.
 - **Closure condition:** The stages are in the main plan, or the owner drops the update.
-- **Resolution (2026-12-26):** Stages 1 to 3 are in the plan and in the local `main`. The owner agreed to close stage 4 without GPU compute: even a GPU that costs no time makes the export only about 1.4 times faster, and the gate is 1.5.
+- **Reopened and completed (2026-12-26):** The owner asked for the skipped parts of stage 2 and for stage 4. Both are done on the branch `acceleration-b-complete`. ADR-0050 is superseded by [ADR-0051](docs/adr/0051-optional-gpu-export.md); what is left to decide is in Q-083. [Results](docs/acceleration-infrastructure-report.md#completion-of-stages-2-and-4-2026-12-26)
+- **Earlier resolution (2026-12-26):** Stages 1 to 3 are in the plan and in the local `main`. The owner agreed to close stage 4 without GPU compute: even a GPU that costs no time makes the export only about 1.4 times faster, and the gate is 1.5.
 
 ### Q-081 - Zooming and panning the preview is slow
 
@@ -37,7 +49,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **After stage 1 (2026-12-26):** On `panaroma1` with OpenGL the picture no longer goes blank, turning the sky takes 8.6 s, and panning during a rebuild has a P95 frame time of 8.0 ms. [Results](progression.md#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Current assumption:** The slow preview ran on OpenGL, not on the CPU fallback (owner, 2026-12-25), so the GPU path itself is slow.
 - **After stage 2 (2026-12-26):** All 32 measured movements of `panaroma1` have a P95 of 26 ms or less: pan, zoom up to 4:1 and stretch, in *Sky* and *Composition*, in ZEA and CAR, on a window of 2593 x 1133. [Results](progression.md#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
-- **Next action / responsibility:** Owner: try the pan and zoom of beta 0.5.0b8. The first fixes parked on the branch `q-081-preview-speed` are not needed any more; the lead deletes the branch when the owner agrees.
+- **After the rest of stage 2 (2026-12-26, branch `acceleration-b-complete`):** 126 cases on `panaroma1` and `s4_sg`, with and without a GPU, all have a P95 within 33 ms; the slowest is 30.9 ms.
+- **Next action / responsibility:** Owner: try the pan and zoom of beta 0.5.0b8 or later. The first fixes parked on the branch `q-081-preview-speed` are not needed any more; the lead deletes the branch when the owner agrees.
 - **Closure condition:** Pan and zoom hold a P95 frame time of 33 ms or less on `panaroma1` in both layers, or the owner accepts a measured limit.
 
 ### Q-080 - Stacking support

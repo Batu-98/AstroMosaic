@@ -601,12 +601,12 @@ Goal added by the owner on 2026-12-25 ([Q-082](../questions_open_topics.md#q-082
 - **Goal:** Preview, Align and export are faster on large sets. A PC without a supported GPU keeps working on the CPU without interruption.
 - **Stages:** ([report](acceleration-infrastructure-report.md))
   1. Saved results and a process for preview work: [design](superpowers/specs/2026-12-25-saved-steps-and-preview-worker-design.md), [plan](superpowers/plans/2026-12-26-saved-steps-and-preview-worker.md), [ADR-0048](adr/0048-saved-steps-and-preview-worker.md).
-  2. Viewer: stored panel positions on the GPU, and reduced panel levels for the CPU preview. Screen tiles on the CPU were planned and are not needed at the measured speed.
+  2. Viewer: stored panel positions on the GPU, and reduced panel levels for the CPU preview. Close views draw native pixels on the GPU, or native tiles on the CPU that stay in memory.
   3. Align in separate processes, with saved stars and ground features: [ADR-0049](adr/0049-align-in-processes.md).
-  4. GPU compute for export: closed without a trial, because even a GPU that costs nothing misses the gate: [ADR-0050](adr/0050-no-gpu-compute-for-export.md).
+  4. Export: refined masks and gap fill are kept once per panel, and a checked GPU renderer may draw large *Sky + Ground* photos, off by default: [ADR-0051](adr/0051-optional-gpu-export.md). It supersedes [ADR-0050](adr/0050-no-gpu-compute-for-export.md).
 - **Acceptance of stage 1:** [Section 7 of the design](superpowers/specs/2026-12-25-saved-steps-and-preview-worker-design.md#7-acceptance), measured on `panaroma1`. For stages 2 to 4 see the [results](acceleration-infrastructure-report.md#results-of-stages-2-to-4-2026-12-26).
-- **Status (2026-12-26):** Stages 1 to 3 are implemented and merged into the local `main`. Stage 4 is closed without GPU compute (owner decision of 2026-12-26). R12 is complete.
-- **Impact:** The ground brightness of existing *Sky + Ground* projects changes slightly once, because the ground tone no longer depends on the view (owner decision of 2026-12-26). Other results stay bit-identical. Project files and the CLI do not change.
+- **Status (2026-12-26):** Stages 1 to 3 are in the local `main`. The rest of stage 2 and stage 4 are implemented on the branch `acceleration-b-complete` and wait for the owner: merge, and tolerance and default of the GPU export ([Q-083](../questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). Not tested on AMD or Intel graphics.
+- **Impact:** The ground brightness of existing *Sky + Ground* projects changes slightly once, because the ground tone no longer depends on the view (owner decision of 2026-12-26). The ground of an export changes once more on the branch, because it now has the tone of the preview. The other changes of the branch keep a CPU export bit-identical (24 areas of `panaroma1` compared). An export drawn on the GPU differs slightly from one of the CPU. Project files and the CLI do not change.
 
 ## 13. Risks
 

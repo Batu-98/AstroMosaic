@@ -1,7 +1,7 @@
 # Acceleration Infrastructure Report
 
 - **Date:** 2026-12-25
-- **Status:** The owner chose approach B on 2026-12-25. Stages 1 to 3 are implemented and merged into the local `main`. The owner closed stage 4 without GPU compute on 2026-12-26 ([ADR-0050](adr/0050-no-gpu-compute-for-export.md)). Section 7 keeps the limits and the test plan as they were proposed. [Results](#results-of-stages-2-to-4-2026-12-26)
+- **Status:** The owner chose approach B on 2026-12-25. Stages 1 to 3 are implemented and merged into the local `main`. The owner closed stage 4 without GPU compute on 2026-12-26 ([ADR-0050](adr/0050-no-gpu-compute-for-export.md)) and asked on the same day to complete stages 2 and 4 after all. Both are done on the branch `acceleration-b-complete`; the GPU export is off by default ([ADR-0051](adr/0051-optional-gpu-export.md), [results](#completion-of-stages-2-and-4-2026-12-26)). Section 7 keeps the limits and the test plan as they were proposed. [Results](#results-of-stages-2-to-4-2026-12-26)
 - **Scope (owner, 2026-12-25):** Preview, Align and export.
 - **Topic:** [Q-082](../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export). It follows from the slow preview in [Q-081](../questions_open_topics.md#q-081---zooming-and-panning-the-preview-is-slow).
 
@@ -256,6 +256,22 @@ The owner asked on 2026-12-26 to complete the remaining stages without further q
 - **Stage 2** did not need the planned tile cache. Without a GPU the slow part was reading full-size panels for an overview. The CPU picture is now the same as the one beside the GPU scene, so it differs slightly from the former CPU picture.
 - **Stage 3** met its target, set after the first measurement: 60 s the first time and 40 s again. The placements are identical to the old code on both sets. These times leave out the star catalog. With it, as in the desktop, Align takes 70 s instead of 200 s, and 50 s when it runs again; the catalog steps still use one process.
 - **Stage 4** misses the gate of 1.5 before any GPU work is done ([ADR-0050](adr/0050-no-gpu-compute-for-export.md)). Reading takes more than half of the calculation time of an export: RAW conversion, mask refinement and gap fill. A faster export has to start there, on the CPU.
+
+### Completion of stages 2 and 4 (2026-12-26)
+
+The table above is the state before this work. Where the two differ, this section holds. RTX 4070 and i5-14600K, prepared caches.
+
+| Measured on `panaroma1` | Before | Now |
+| --- | --- | --- |
+| Export, 273 megapixels, CPU | 246 s | 83 s |
+| Export with the GPU, chosen in the settings | - | 35 s |
+| Close view with a GPU | A CPU patch over the 2x level | Native pixels on the GPU, without a patch |
+| Close view without a GPU, preparation of a request | 3.0 s | 0.55 s; the view keeps its tiles, a stretch does not read them again |
+| Pan, zoom and stretch, slowest P95 of 126 cases on two sets | - | 30.9 ms, all within 33 ms |
+
+- **Stage 2:** the statement that the tile cache was not needed was wrong for close views without a GPU. It exists now (`ui/detail_tiles.py`). The blend edge in two passes was already in the program.
+- **Stage 4:** reading no longer dominates, because refined masks and gap fill are kept once per panel. The GPU then passes the gate with 2.3 times.
+- **Corrected with it:** exports fitted the ground tone on single pixels and the preview on averaged ones, so the ground of an export could differ from its preview by up to about 15 % in red on `panaroma1`. Both now use the averaged pixels. Exports of *Sky + Ground* projects therefore change.
 
 ### Test plan
 

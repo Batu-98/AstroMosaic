@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-26
+- **Acceleration, rest of stages 2 and 4 (2026-12-26)** On the branch `acceleration-b-complete`, not merged, no beta. An export of `panaroma1` takes 83 s instead of 246 s on the CPU, and 35 s with the GPU, which is off by default. Exports of *Sky + Ground* now have the ground tone of the preview, so they change. The owner decides on the merge and on the GPU export ([Q-083](questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). [Entry](#2026-12-26---acceleration-rest-of-stages-2-and-4-q-081-q-082-q-083)
 - **Local beta 0.5.0b9 (2026-12-26)** Built from the local `main` at `0dd5e75`, not pushed or published. It fixes four defects of 0.5.0b8: the dark box after zooming in, the broken picture without *Vignetting*, the overlays when zoomed out, and the panel list without a scroll bar. [Entry](#2026-12-26---local-beta-050b9)
 - **Acceleration stages 2 to 4 (2026-12-26)** Merged into the local `main` with stage 1 (`2335bd7`), not pushed. Local beta 0.5.0b8 is built from the same code. [Beta entry](#2026-12-26---local-beta-050b8) Align of `panaroma1` with the star catalog takes 70 s instead of 200 s, a second one 50 s. Without a GPU the *Composition* overview takes 14 s instead of about 257 s. Pan and zoom hold 33 ms in both projections and layers. Stage 4 is closed without GPU compute (owner decision). [Entry](#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
 - **Acceleration stage 1 (2026-12-26)** All tasks are done and merged into the local `main` with stages 2 to 4, not pushed. Local beta 0.5.0b7 was built from stage 1 alone. [Beta entry](#2026-12-26---local-beta-050b7) Turning the sky on `panaroma1` takes 8.6 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
@@ -4324,3 +4325,16 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** A clean machine and other graphics cards. The close view of *Ground* in this probe showed only empty background. The real EXE was not operated by hand with a project.
 - **Removed (owner decision):** 0.5.0b4, b5 and b6 with their release folders. `dist/` holds b7, b8 and b9. b5 and b6 stay on GitHub; b4 was never published and can be built again from `f00240b2d56685b7552faa77d98c3bdadada1e17`.
 - **Next:** Owner: try 0.5.0b9.
+
+### 2026-12-26 - Acceleration, rest of stages 2 and 4 (Q-081, Q-082, Q-083)
+
+- **Asked by the owner:** complete the skipped parts of stage 2 and do stage 4. [Design](docs/superpowers/specs/2026-12-26-acceleration-b-complete-design.md). Branch `acceleration-b-complete`.
+- **Export on the CPU:** Refined masks and gap fill are kept once per panel, and a tile is sampled and blended in parts that fit the CPU cache. `panaroma1` (273 megapixels) takes 83 s instead of 246 s. These steps left the export bit-identical (24 areas, 70 million values).
+- **Close views:** Native pixels on the GPU without a CPU patch. Without a GPU, native tiles stay in memory; a stretch does not read them again.
+- **Defect found, also in 0.5.0b9 and earlier:** An export fitted the ground tone on single pixels and the preview on averaged ones. The ground of an export differed from its preview by up to about 15 % in red on `panaroma1`. Both are the same now (`40b017d`), so exports of *Sky + Ground* projects change. The owner has not seen this yet.
+- **Defect found in the viewer:** Close views left the first half raster pixel at the top and left edge of the picture empty, up to 8 output pixels. Fixed in the shader.
+- **GPU export:** The viewer's compositor draws large *Composition* and *Ground* photos after a check against the CPU, and the CPU continues after a failure. Off by default. 35 s instead of 83 s; in the real window with the viewer open 38 s, and 99 % of the event loop pauses stay below 45 ms (longest 404 ms). [ADR-0051](docs/adr/0051-optional-gpu-export.md) supersedes ADR-0050.
+- **Checked:** Pan, zoom and stretch in 126 cases on `panaroma1` and `s4_sg`, with and without a GPU, P95 at most 30.9 ms (measured before the GPU export and its shader change). Every pixel of a GPU and a CPU export compared on both projects. The full suite in seven parallel parts: 1625 passed, 16 skipped. The OpenGL tests on their own. Ruff and mypy (`src`) clean.
+- **Not checked:** AMD and Intel graphics, a PC with little video memory, a packaged build.
+- **Known limit:** Without a GPU the *Composition* overview is only as wide as the preview scale sets it (704 pixels at 50 % on `panaroma1`), because refinement covers only *Sky*. This is the same in `main`.
+- **Next:** Owner: merge or not, and Q-083. Then a local beta.
