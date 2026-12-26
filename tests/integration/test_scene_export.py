@@ -126,6 +126,7 @@ def test_a_small_export_stays_on_the_cpu(
     monkeypatch.setattr(scene_render, "MIN_PIXELS", picture.valid.size + 1)
     result, _ = _export(project, tmp_path / "gpu.tif", picture)
     assert result.backend == "cpu" and not picture.shown
+    assert result.layers is not None and result.layers.filled_px is not None
     monkeypatch.setattr(scene_render, "MIN_PIXELS", picture.valid.size)
     result, _ = _export(project, tmp_path / "gpu2.tif", picture)
     assert result.backend == "gpu"
@@ -152,6 +153,18 @@ def test_cancelling_leaves_no_file(scene: tuple[MosaicProject, _Picture], tmp_pa
         _export(project, tmp_path / "gpu.tif", picture, context)
     assert picture.closed
     assert not [path for path in tmp_path.iterdir() if "gpu" in path.name or path.name[0] == "."]
+
+
+def test_a_scene_that_cannot_be_built_leaves_the_export_to_the_cpu(
+    scene: tuple[MosaicProject, _Picture], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: object, **__: object) -> None:
+        raise OSError("The cache drive is full.")
+
+    project, picture = scene
+    monkeypatch.setattr(scene_render, "_gpu_scene", broken)
+    result, _ = _export(project, tmp_path / "gpu.tif", picture)
+    assert result.backend == "cpu" and not picture.shown
 
 
 def test_panels_without_native_pixels_stay_on_the_cpu(tmp_path: Path) -> None:

@@ -59,6 +59,7 @@ from astromosaic.pipeline.project_enhancement import (
     enhance_project,
     panel_enhancement_states,
 )
+from astromosaic.pipeline.scene_render import SceneRenderer
 from astromosaic.pipeline.sky_ground import (
     apply_mask_estimates,
     estimate_panel_masks,
@@ -455,8 +456,11 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         photo_grid: RenderSpec | None = None,
         photo_tone: PhotoTone | None = None,
         alpha_destination: Path | None = None,
+        renderer: SceneRenderer | None = None,
     ) -> None:
+        """``renderer`` may draw a layered photo; close it with `close_renderer` at the end."""
         super().__init__(project, parent)
+        self.renderer = renderer
         self.destination = destination
         self.layer = layer
         self.band = band
@@ -473,6 +477,7 @@ class MosaicJob(_ProjectJob[MosaicResult]):
                 tone=self.photo_tone,
                 layer=self.layer,
                 alpha_destination=self.alpha_destination,
+                renderer=self.renderer,
             )
         if self.photo_grid is not None:
             return render_project_photo(
@@ -492,6 +497,23 @@ class MosaicJob(_ProjectJob[MosaicResult]):
             context,
             band=self.band,
             alpha_destination=self.alpha_destination,
+        )
+
+
+    def close_renderer(self) -> str | None:
+        """Close the renderer on the GUI thread; what drew the export, when there was one."""
+        renderer, self.renderer = self.renderer, None
+        if renderer is None:
+            return None
+        renderer.close()
+        if self.result is None:
+            return None
+        return {
+            "gpu": f"The picture was drawn on the GPU with {renderer.name}.",
+            "gpu+cpu": "The picture was drawn on the GPU until it failed, then on the CPU.",
+        }.get(
+            self.result.backend,
+            "The picture was drawn on the CPU: it is small, or the GPU could not draw it.",
         )
 
 

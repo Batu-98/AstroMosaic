@@ -122,12 +122,7 @@ from astromosaic.pipeline.mosaic import SkyPreflight as SkyPreflight
 from astromosaic.pipeline.photo_preparation import SkyRenderIntent
 from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.rulers import Guide
-from astromosaic.pipeline.scene_render import (
-    SceneRenderer,
-    SceneTiles,
-    checked_tiles,
-    export_scene,
-)
+from astromosaic.pipeline.scene_render import SceneRenderer, SceneTiles, checked_tiles
 from astromosaic.pipeline.tonal_fit import TonalSettings
 
 _TAN_SCHEMA_VERSION = 4
@@ -1490,9 +1485,9 @@ def render_project_composition_photo(
         # A photo TIFF holds the picture only; the contribution raster is not written.
         raster = replace(raster, seam_width=None)
         supply = None
-        if renderer is not None and (scene := export_scene(sky, ground_set, context)) is not None:
+        if renderer is not None:
             view: LayerView = "ground" if layer == "ground" else "composite"
-            supply = checked_tiles(raster, scene, renderer, view, context)
+            supply = checked_tiles(raster, sky, ground_set, renderer, view, context)
         if supply is not None:
             raster = replace(raster, header=supply.header)
         try:

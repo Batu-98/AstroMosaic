@@ -50,6 +50,10 @@ class SceneRenderer(Protocol):
     @property
     def name(self) -> str: ...
 
+    def close(self) -> None:
+        """Release what it holds; it draws nothing afterwards."""
+        ...
+
     def tiles(
         self, scene: GpuScene, regions: Sequence[Region], view: LayerView, context: JobContext,
         memory_bytes: int,
@@ -135,10 +139,28 @@ class SceneTiles:
 
 
 def checked_tiles(
+    raster: _RasterPlan, sky: _PreparedMosaic, ground: _PreparedMosaic,
+    renderer: SceneRenderer, view: LayerView, context: JobContext,
+) -> SceneTiles | None:
+    """The renderer's tiles of ``raster``, or None when the CPU should draw all of it.
+
+    That is when `export_scene` has no scene, and when the renderer fails or differs.
+    """
+    try:
+        scene = export_scene(sky, ground, context)
+        return None if scene is None else _agreeing(raster, scene, renderer, view, context)
+    except MosaicCancelled:
+        raise
+    except Exception as error:  # a driver or a file reader may raise anything
+        _LOG.warning("The CPU renders this export instead of %s. %s", renderer.name, error)
+        return None
+
+
+def _agreeing(
     raster: _RasterPlan, scene: GpuScene, renderer: SceneRenderer, view: LayerView,
     context: JobContext,
-) -> SceneTiles | None:
-    """The renderer's tiles of ``raster``, or None when it fails or differs from the CPU."""
+) -> SceneTiles:
+    """The renderer's tiles after a check of a few areas; raises when they differ."""
     width, height = raster.size
     regions = [
         Region(x, y, min(TILE, width - x), min(TILE, height - y))
@@ -161,12 +183,9 @@ def checked_tiles(
                 raise ValueError(f"Its picture differs from the CPU's: {difference}.")
         if not covered:
             raise ValueError("No checked area holds a picture.")
-    except BaseException as error:
+    except BaseException:
         _close(stream)
-        if isinstance(error, MosaicCancelled) or not isinstance(error, Exception):
-            raise
-        _LOG.warning("The CPU renders this export instead of %s. %s", renderer.name, error)
-        return None
+        raise
     return SceneTiles(raster, renderer, stream, regions)
 
 

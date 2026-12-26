@@ -115,6 +115,7 @@ from astromosaic.storage.project import (
     save_project,
     with_panorama_grid,
 )
+from astromosaic.ui import gpu_export
 from astromosaic.ui.appearance import ResponsiveRow, add_theme_menu, theme_tokens
 from astromosaic.ui.command_panel import CommandPanel
 from astromosaic.ui.control_points_dialog import (
@@ -199,6 +200,7 @@ from astromosaic.ui.workspace_settings import (
 
 _PROJECT_FILTER = "AstroMosaic project (*.astromosaic)"
 _GPU_ACCELERATION_SETTING = "preview/gpuAcceleration"
+_GPU_EXPORT_SETTING = "export/gpuAcceleration"
 _VRAM_SHARE_SETTING = "preview/vramPercent"
 _PROJECTION_KEEPS_GRID_SETTING = "preview/projectionKeepsGrid"
 _PREVIEW_SETTINGS_PANEL_SETTING = "view/previewSettingsPanel"
@@ -3116,6 +3118,10 @@ class ProjectWindow(QMainWindow):
     def _gpu_acceleration_preference(self) -> bool:
         return bool(self._preferences.value(_GPU_ACCELERATION_SETTING, True, type=bool))
 
+    def _gpu_export_preference(self) -> bool:
+        """Off until chosen: its pixels differ slightly from those of the CPU."""
+        return bool(self._preferences.value(_GPU_EXPORT_SETTING, False, type=bool))
+
     def _vram_percent_preference(self) -> int:
         low, high = (round(share * 100) for share in VRAM_SHARE_RANGE)
         default = round(DEFAULT_VRAM_SHARE * 100)
@@ -3133,6 +3139,16 @@ class ProjectWindow(QMainWindow):
         enabled.setChecked(self._gpu_acceleration_preference())
         enabled.setEnabled(self._allow_gpu_preview)
         layout.addWidget(enabled)
+        exports = QCheckBox("Also draw large Sky + Ground photo exports on the GPU")
+        exports.setObjectName("gpuExport")
+        exports.setChecked(self._gpu_export_preference())
+        exports.setEnabled(self._allow_gpu_preview)
+        exports.setToolTip(
+            "For exports from 50 megapixels. Most pixels stay within a fraction of one 8-bit "
+            "step of a CPU export; single pixels at the edge between sky and ground can differ "
+            "more. The CPU takes over when the GPU fails or its picture does not match."
+        )
+        layout.addWidget(exports)
         help_text = QLabel(
             "AstroMosaic uses the CPU automatically when GPU acceleration is unavailable."
             if self._allow_gpu_preview
@@ -3169,6 +3185,8 @@ class ProjectWindow(QMainWindow):
                 self._preferences.setValue(_VRAM_SHARE_SETTING, memory.value())
                 self.viewport.set_vram_share(memory.value() / 100)
             if accepted and self._allow_gpu_preview:
+                if exports.isChecked() != self._gpu_export_preference():
+                    self._preferences.setValue(_GPU_EXPORT_SETTING, exports.isChecked())
                 requested = enabled.isChecked()
                 if requested != self._use_gpu_preview:
                     self._preferences.setValue(_GPU_ACCELERATION_SETTING, requested)
@@ -3662,6 +3680,9 @@ class ProjectWindow(QMainWindow):
             raise ValueError("Build a covered sRGB sky preview before exporting a photo.")
         selection = overview.selection
         layered = selection.layer in ("composition", "ground")
+        renderer = None
+        if layered and self._allow_gpu_preview and self._gpu_export_preference():
+            renderer = gpu_export.OpenGLExportRenderer(self._vram_percent_preference() / 100)
         self._launch_job(
             MosaicJob(
                 selection.project,
@@ -3672,6 +3693,7 @@ class ProjectWindow(QMainWindow):
                 photo_grid=selection.project.render if layered else overview.grid,
                 photo_tone=self.viewport.photo_tone(),
                 alpha_destination=alpha,
+                renderer=renderer,
             ),
             f"Preparing photo mosaic export to {path.name}…",
         )
@@ -4474,6 +4496,7 @@ class ProjectWindow(QMainWindow):
     def _finished(self) -> None:
         job, self.job = self.job, None
         assert job is not None
+        drawn = job.close_renderer() if isinstance(job, MosaicJob) else None
         self._set_running()
         if self._pending_auto_masks is not None:
             QTimer.singleShot(0, self._run_pending_auto_masks)
@@ -4529,6 +4552,8 @@ class ProjectWindow(QMainWindow):
             if job.result.common_pixels is not None:
                 text += f" Both layers cover {job.result.common_pixels:,} pixels."
             self._report_operation(text)
+            if drawn is not None:
+                self.command_panel.append_summary(drawn)
             if job.result.photo is not None:
                 for line in job.result.photo.lines():
                     self.command_panel.append_summary(line)
