@@ -29,11 +29,12 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 ### Q-081 - Zooming and panning the preview is slow
 
 - **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-25 / 2026-12-25
+- **Opened / updated:** 2026-12-25 / 2026-12-26
 - **Affected workflow:** Desktop preview. Reported by the owner on 2026-12-25: zooming in and out and moving around is very slow. For later, by the owner's choice.
 - **Impact and evidence:** Measured on 2026-12-25 on `panaroma1` (23 RAW panels, *Composition*, RTX 4070). Releasing the sky after turning it left the CAR view blank for 33–35 s and took 43–46 s to complete; about 24 s of that is the mask correction, which does not depend on the projection. Panning and zooming recalculate panel positions on the CPU for every frame, and the CPU detail job raised the 1:1 pan from 17/17 to 40/89 ms (P50/P95). [Report](docs/acceleration-infrastructure-report.md#3-what-is-slow) The R4a criterion is a P95 frame time of 33 ms or less for pan and zoom ([plan](docs/core_base_update.md)), and the source build met it on 2026-12-01 ([ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md)); layered Sky + Ground scenes, overlays and rulers came later.
+- **After stage 1 (2026-12-26):** On `panaroma1` with OpenGL the picture no longer goes blank, turning the sky takes 8.6 s, and panning during a rebuild has a P95 frame time of 8.0 ms. [Results](progression.md#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Current assumption:** The slow preview ran on OpenGL, not on the CPU fallback (owner, 2026-12-25), so the GPU path itself is slow.
-- **Next action / responsibility:** The owner stopped the direct fixes on 2026-12-25 and chose a larger infrastructure update, [Q-082](#q-082---acceleration-infrastructure-for-preview-align-and-export). First fixes are parked on the branch `q-081-preview-speed`: `e2aed39`, plus uncommitted edits that are not reviewed and not fully tested. Their speed gain is not measured. Still not measured: the *Sky* view on its own and overlays in that view.
+- **Next action / responsibility:** Lead: design stage 2 of [Q-082](#q-082---acceleration-infrastructure-for-preview-align-and-export), the viewer. Panel positions are still recalculated on the CPU for every frame. Not measured: zoom, the 1:1 pan with native detail, the *Sky* view on its own and its overlays. The first fixes parked on the branch `q-081-preview-speed` are not part of stage 1.
 - **Closure condition:** Pan and zoom hold a P95 frame time of 33 ms or less on `panaroma1` in both layers, or the owner accepts a measured limit.
 
 ### Q-080 - Stacking support

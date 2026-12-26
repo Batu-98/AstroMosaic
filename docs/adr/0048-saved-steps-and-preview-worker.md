@@ -26,6 +26,7 @@ Everything here runs on the CPU, so PCs without a usable GPU get it too.
 ## Consequences
 
 - The ground brightness of existing *Sky + Ground* projects changes once. Against the former fit at the saved view the gains differ by 1.6 % (median) and at most 7.6 % on `panaroma1`, and by 0.4 % and 1.7 % on `s4_sg`. The sky and everything else stay bit-identical.
+- Projects in which no panel is placed in both the sky and the ground lose one more step: the *Standard* brightness fit of the ground panels, which measured stars in the user's view. The change there is not measured.
 - Preview and export keep separate ground tone fits, because they read different pixels. Scientific exports without cached pixels fit it each time.
 - The preview process needs memory of its own.
 - `ASTROMOSAIC_STEP_STORE=off` and `ASTROMOSAIC_PREVIEW_WORKER=off` turn the parts off.
