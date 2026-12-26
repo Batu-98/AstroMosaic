@@ -8,10 +8,11 @@ and narrow overlaps are represented
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import sep
@@ -22,6 +23,7 @@ from astromosaic.astrometry.stars import astrometry_pixels
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext
 from astromosaic.io import PanelSource
+from astromosaic.pipeline.step_store import Step
 
 DEFAULT_STAR_LIMIT = 2000
 COVERAGE_CELL = 32  # source pixels per side of a coverage cell
@@ -118,12 +120,18 @@ def spread_selection(
     return np.asarray(chosen[np.argsort(-flux[chosen], kind="stable")], dtype=np.intp)
 
 
-def _tile_step(source: PanelSource, budget: int) -> int:
+def detection_tile(source: PanelSource, budget: int) -> tuple[int, int]:
+    """The side of a detection tile and the bytes one takes.
+
+    The side changes the background grid, and with it the stars that are found. It therefore
+    follows from the whole budget, however many panels are measured at once.
+    """
     step = _TILE
     while step >= _MIN_TILE:
         window = Region(0, 0, step + 2 * _HALO, step + 2 * _HALO)
-        if source.tile_bytes(window) + _PER_PIXEL_BYTES * window.width * window.height <= budget:
-            return step
+        needed = source.tile_bytes(window) + _PER_PIXEL_BYTES * window.width * window.height
+        if needed <= budget:
+            return step, needed
         step //= 2
     raise FeatureBudgetError("The working budget cannot fit a star detection tile and its halo.")
 
@@ -209,7 +217,7 @@ def detect_stars(
     if limit < 1:
         raise ValueError("Keep at least one star.")
     width, height = source.descriptor.width, source.descriptor.height
-    step = _tile_step(source, max_working_bytes)
+    step, _ = detection_tile(source, max_working_bytes)
     columns = ceil(width / COVERAGE_CELL)
     rows = ceil(height / COVERAGE_CELL)
     coverage_counts = np.zeros((rows, columns), dtype=np.int64)
@@ -288,25 +296,36 @@ def detect_stars(
 _STAR_FILE_FIELDS = ("x", "y", "flux", "peak", "fwhm", "elongation")
 
 
+def _star_arrays(stars: StarList) -> dict[str, NDArray[Any]]:
+    return {
+        "size": np.array([stars.width, stars.height]),
+        "coverage": stars.coverage,
+        "valid_count": np.array(-1 if stars.valid_count is None else stars.valid_count),
+        **{name: getattr(stars, name) for name in _STAR_FILE_FIELDS},
+    }
+
+
+def _stars_from(data: Mapping[str, NDArray[Any]]) -> StarList:
+    width, height = (int(value) for value in data["size"])
+    count = int(data["valid_count"])
+    x, y, flux, peak, fwhm, elongation = (
+        np.asarray(data[name], dtype=np.float64) for name in _STAR_FILE_FIELDS
+    )
+    coverage = np.asarray(data["coverage"], dtype=bool)
+    valid = None if count < 0 else count
+    return StarList(width, height, x, y, flux, peak, fwhm, elongation, coverage, valid)
+
+
+# The stars of one panel, kept for the next Align. Raise the version with ``detect_stars``.
+STAR_LIST: Step[StarList] = Step("star-list", 1, _star_arrays, _stars_from)
+
+
 def save_star_list(stars: StarList, path: Path) -> None:
     """Write detected star positions and coverage (no image samples) to an ``.npz`` file."""
     with path.open("xb") as handle:
-        np.savez_compressed(
-            handle,
-            size=np.array([stars.width, stars.height]),
-            coverage=stars.coverage,
-            valid_count=np.array(-1 if stars.valid_count is None else stars.valid_count),
-            **{name: getattr(stars, name) for name in _STAR_FILE_FIELDS},
-        )
+        np.savez_compressed(handle, **cast(dict[str, Any], _star_arrays(stars)))
 
 
 def load_star_list(path: Path) -> StarList:
     with np.load(path, allow_pickle=False) as data:
-        width, height = (int(value) for value in data["size"])
-        count = int(data["valid_count"])
-        x, y, flux, peak, fwhm, elongation = (
-            np.asarray(data[name], dtype=np.float64) for name in _STAR_FILE_FIELDS
-        )
-        coverage = np.asarray(data["coverage"], dtype=bool)
-    valid = None if count < 0 else count
-    return StarList(width, height, x, y, flux, peak, fwhm, elongation, coverage, valid)
+        return _stars_from(data)

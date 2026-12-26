@@ -43,6 +43,7 @@ from astromosaic.astrometry.star_catalog import StarCatalog
 from astromosaic.astrometry.star_patterns import QUAD_BANDS, build_quads, local_maxima
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
 from astromosaic.geometry.camera import LensIntrinsics, PanelCamera, fit_rotation
+from astromosaic.pipeline.panel_pool import PanelPool
 
 FloatArray = NDArray[np.float64]
 
@@ -359,6 +360,7 @@ def correct_focal_lengths(
     control_pairs: Sequence[ControlPair] = (),
     names: Mapping[int, str] | None = None,
     budget_seconds: float = BUDGET_SECONDS,
+    pool: PanelPool | None = None,
 ) -> tuple[PanelGraph, list[GroupFocal]]:
     """Check the focal length of every lens group and relink the groups that had it wrong.
 
@@ -388,6 +390,7 @@ def correct_focal_lengths(
                 all_pairs=all_pairs,
                 control_pairs=control_pairs,
                 lens_groups=names,
+                pool=pool,
             )
     return graph, searches
 

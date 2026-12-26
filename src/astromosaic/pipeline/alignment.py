@@ -21,6 +21,7 @@ from astromosaic.core.job import JobContext
 from astromosaic.geometry.camera import LensProjection
 from astromosaic.io import PanelSource
 from astromosaic.pipeline.enhancement import EnhancedRaster
+from astromosaic.pipeline.panel_pool import PanelPool, panel_pool
 from astromosaic.pipeline.project_enhancement import resolve_enhancements
 from astromosaic.storage.project import MosaicProject
 
@@ -97,6 +98,7 @@ def _check_focal_lengths(
     options: AlignOptions,
     catalog: StarCatalog,
     context: JobContext,
+    pool: PanelPool,
 ) -> tuple[PanelGraph, list[GroupFocal]]:
     """Find the focal length of lens groups that were given a wrong one (Q-071)."""
     from astromosaic.alignment.focal_search import correct_focal_lengths
@@ -108,6 +110,7 @@ def _check_focal_lengths(
         all_pairs=options.all_pairs,
         control_pairs=project.control_pairs,
         names=_lens_group_names(project),
+        pool=pool,
     )
 
 
@@ -286,25 +289,29 @@ def align_project(
     enhanced = resolve_enhancements(
         project, project.sky_indices(), context, required=False, max_tile_bytes=budget
     )
-    graph = build_panel_graph(
-        project,
-        budget,
-        context,
-        projection=options.projection,
-        all_pairs=options.all_pairs,
-        on_stage=context.on_stage,
-        enhanced=enhanced,
-    )
-    context.check_cancelled()
-    if links_only:
-        return AlignResult(graph, None, graph_report(graph))
     catalog: StarCatalog | None = None
     catalog_status: dict[str, object] = {"status": "off"}
     searches: list[GroupFocal] = []
-    if options.anchors:
-        catalog, catalog_status = _open_star_catalog(options)
-        if catalog is not None and options.pattern_anchors:
-            graph, searches = _check_focal_lengths(project, graph, options, catalog, context)
+    with panel_pool(context) as pool:
+        graph = build_panel_graph(
+            project,
+            budget,
+            context,
+            projection=options.projection,
+            all_pairs=options.all_pairs,
+            on_stage=context.on_stage,
+            enhanced=enhanced,
+            pool=pool,
+        )
+        context.check_cancelled()
+        if links_only:
+            return AlignResult(graph, None, graph_report(graph))
+        if options.anchors:
+            catalog, catalog_status = _open_star_catalog(options)
+            if catalog is not None and options.pattern_anchors:
+                graph, searches = _check_focal_lengths(
+                    project, graph, options, catalog, context, pool
+                )
     report = graph_report(graph)
     from astromosaic.alignment.bundle import adjust_components, adjustment_report
     from astromosaic.alignment.focal_search import focal_report

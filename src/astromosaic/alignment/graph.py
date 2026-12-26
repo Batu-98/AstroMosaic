@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import combinations
 from time import perf_counter
@@ -13,14 +13,25 @@ from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
 from astromosaic.alignment.control_points import ControlPair, manual_sky_link, pair_points
-from astromosaic.alignment.features import StarList, detect_stars
+from astromosaic.alignment.features import (
+    DEFAULT_STAR_LIMIT,
+    STAR_LIST,
+    StarList,
+    detect_stars,
+    detection_tile,
+)
 from astromosaic.alignment.links import PairLink, match_pair
 from astromosaic.astrometry.hints import read_optics
 from astromosaic.astrometry.registration import components
 from astromosaic.core.job import JobContext
+from astromosaic.core.masks import SourceMask
+from astromosaic.core.step_counts import record_step
 from astromosaic.geometry.camera import LensIntrinsics, LensProjection
 from astromosaic.io import develop_raw_panels
 from astromosaic.pipeline.enhancement import EnhancedRaster
+from astromosaic.pipeline.panel_pool import PanelPool, Waiting, panel_pool
+from astromosaic.pipeline.panel_steps import mask_inputs, pixels_inputs
+from astromosaic.pipeline.step_store import Inputs, default_step_store
 from astromosaic.storage.project import MosaicProject, ProjectPanel, open_project_sky_panel
 
 # Panels whose focal lengths in pixels differ by less than this share a lens group.
@@ -31,6 +42,9 @@ _OVERLAP_GRID = 24
 # A shared group lens needs this many links that each refined their own lens.
 _GROUP_LENS_LINKS = 3
 _GROUP_LENS_INLIERS = 100
+# Less work than this is done before the first process could take it (about 0.5 s).
+MIN_PROCESS_PIXELS = 20_000_000
+_MIN_PROCESS_PAIRS = 6
 
 FloatArray = NDArray[np.float64]
 
@@ -182,6 +196,19 @@ def group_lens(lens: LensIntrinsics, links: Sequence[PairLink]) -> LensIntrinsic
     return replace(lens, focal_px=lens.focal_px * focal, k1=k1)
 
 
+def match_panels(
+    context: JobContext,
+    left: int,
+    right: int,
+    left_stars: StarList,
+    right_stars: StarList,
+    lens: LensIntrinsics,
+    fit_lens: bool,
+) -> PairLink:
+    """``match_pair`` as work of a ``PanelPool``."""
+    return match_pair(left, right, left_stars, right_stars, lens, fit_lens=fit_lens)
+
+
 def _link_pass(
     pairs: Sequence[tuple[PanelFeatures, PanelFeatures]],
     lenses: Mapping[int, LensIntrinsics],
@@ -191,35 +218,61 @@ def _link_pass(
     fit_lens: bool,
     on_stage: Callable[[str], None] | None,
     manual: Mapping[tuple[int, int], FloatArray],
+    pool: PanelPool,
 ) -> tuple[list[PairLink], int]:
+    """Try the pairs in their order; an accepted link can make later pairs unnecessary.
+
+    With several workers the next pairs are matched ahead of their turn. Only their turn
+    decides whether a pair counts, so the links are those of a single worker.
+    """
     poses = _Poses()
     links: list[PairLink] = []
     skipped = 0
-    for first, second in pairs:
-        context.check_cancelled()
-        lens = lenses[first.index]
+
+    def unnecessary(first: PanelFeatures, second: PanelFeatures) -> bool:
         shared = poses.component(first.index)
-        points = manual.get((first.index, second.index))
-        if (
+        return (
             not all_pairs
-            and points is None
+            and (first.index, second.index) not in manual
             and shared is not None
             and shared == poses.component(second.index)
-            and predicted_overlap(lens, poses.relative(first.index, second.index))
+            and predicted_overlap(
+                lenses[first.index], poses.relative(first.index, second.index)
+            )
             < _MIN_PREDICTED_OVERLAP
-        ):
-            skipped += 1
-            continue
-        if on_stage is not None:
-            on_stage(f"Matching panels {first.index + 1} and {second.index + 1}")
-        link = match_pair(
+        )
+
+    def start(first: PanelFeatures, second: PanelFeatures) -> Waiting[PairLink]:
+        return pool.start(
+            match_panels,
             first.index,
             second.index,
             cast(StarList, first.stars),
             cast(StarList, second.stars),
-            lens,
-            fit_lens=fit_lens,
+            lenses[first.index],
+            fit_lens,
         )
+
+    if len(pairs) < _MIN_PROCESS_PAIRS:
+        pool = PanelPool(context)
+    ahead: dict[int, Waiting[PairLink]] = {}
+    upcoming = 0
+    for number, (first, second) in enumerate(pairs):
+        context.check_cancelled()
+        if unnecessary(first, second):
+            ahead.pop(number, None)
+            skipped += 1
+            continue
+        upcoming = max(upcoming, number)
+        while upcoming < len(pairs) and len(ahead) < 2 * pool.workers and pool.workers > 1:
+            if not unnecessary(*pairs[upcoming]):
+                ahead[upcoming] = start(*pairs[upcoming])
+            upcoming += 1
+        lens = lenses[first.index]
+        points = manual.get((first.index, second.index))
+        if on_stage is not None:
+            on_stage(f"Matching panels {first.index + 1} and {second.index + 1}")
+        link = (ahead.pop(number, None) or start(first, second)).result()
         if not link.accepted and points is not None:
             link = manual_sky_link(
                 first.index,
@@ -243,6 +296,7 @@ def link_panels(
     on_stage: Callable[[str], None] | None = None,
     control_pairs: Sequence[ControlPair] = (),
     lens_groups: Mapping[int, str] | None = None,
+    pool: PanelPool | None = None,
 ) -> tuple[list[PairLink], int, dict[int, LensIntrinsics]]:
     """Match panel pairs in a lens group, nearest in project order first.
 
@@ -258,6 +312,7 @@ def link_panels(
     Returns the tried links, the number of skipped pairs and each panel's lens.
     """
     names = dict(lens_groups or {})
+    pool = PanelPool(context) if pool is None else pool
 
     def grouped(first: PanelFeatures, second: PanelFeatures) -> bool:
         left, right = cast(LensIntrinsics, first.lens), cast(LensIntrinsics, second.lens)
@@ -286,6 +341,7 @@ def link_panels(
         fit_lens=True,
         on_stage=on_stage,
         manual=manual,
+        pool=pool,
     )
     refined = dict(lenses)
     changed = False
@@ -312,22 +368,29 @@ def link_panels(
         fit_lens=False,
         on_stage=on_stage,
         manual=manual,
+        pool=pool,
     )
     return second, skipped, refined
 
 
-def _panel_features(
+@dataclass(frozen=True, slots=True)
+class _Prepared:
+    """What is known about a panel before its stars are detected."""
+
+    features: PanelFeatures  # without stars; with the reason when the panel cannot be used
+    inputs: Inputs = ()  # what the stars depend on; empty when the panel cannot be used
+    pixels: int = 0
+    tile_bytes: int = 0
+
+
+def _prepare_panel(
     index: int,
     panel: ProjectPanel,
     max_working_bytes: int,
     context: JobContext,
     projection: LensProjection,
     enhancement: EnhancedRaster | None = None,
-) -> PanelFeatures:
-    # Detection reads the source directly. A decode cache entry of its own was slower on
-    # the first run (Test1 11.4 s against 7.1 s) and duplicated about 400 MiB per panel,
-    # because the preview entries are keyed by photo color settings.
-    begin = perf_counter()
+) -> _Prepared:
     try:
         with open_project_sky_panel(panel, max_working_bytes, context, enhancement) as source:
             optics = read_optics(source.header).with_overrides(panel.optics)
@@ -340,15 +403,92 @@ def _panel_features(
                 projection,
             )
             if lens is None:
-                return PanelFeatures(index, "missing focal length or pixel size")
-            # Per-tile progress would restart for every panel; the graph reports panels.
-            quiet = JobContext(context.is_cancelled, None, context.checkpoint)
-            stars = detect_stars(source, max_working_bytes, quiet)
+                return _Prepared(PanelFeatures(index, "missing focal length or pixel size"))
+            step, tile_bytes = detection_tile(source, max_working_bytes)
+            inputs = (
+                pixels_inputs(panel.source.path, source, enhancement, None, False),
+                _sky_inputs(panel),
+                step,
+                DEFAULT_STAR_LIMIT,
+            )
     except ValueError as error:
-        return PanelFeatures(index, str(error))
-    return PanelFeatures(
-        index, "detected", stars, lens, perf_counter() - begin, optics.focal_length_mm
+        return _Prepared(PanelFeatures(index, str(error)))
+    features = PanelFeatures(index, "detected", lens=lens, focal_mm=optics.focal_length_mm)
+    return _Prepared(features, inputs, descriptor.width * descriptor.height, tile_bytes)
+
+
+def _sky_inputs(panel: ProjectPanel) -> Inputs:
+    """What decides which of the panel's pixels are sky."""
+    sky = panel.sky_input()
+    if isinstance(sky, SourceMask):
+        return mask_inputs(sky)
+    if sky is None or panel.sky_mask is None:
+        return ()
+    fingerprint = panel.sky_mask.fingerprint
+    return (str(sky.resolve()), fingerprint.size_bytes, fingerprint.modified_ns)
+
+
+def detect_panel_stars(
+    context: JobContext,
+    panel: ProjectPanel,
+    max_working_bytes: int,
+    enhancement: EnhancedRaster | None,
+) -> tuple[StarList | str, float]:
+    """The stars of a panel, or why it has none, and the seconds this took."""
+    # Detection reads the source directly. A decode cache entry of its own was slower on
+    # the first run (Test1 11.4 s against 7.1 s) and duplicated about 400 MiB per panel,
+    # because the preview entries are keyed by photo color settings.
+    begin = perf_counter()
+    try:
+        with open_project_sky_panel(panel, max_working_bytes, context, enhancement) as source:
+            stars = detect_stars(source, max_working_bytes, context)
+    except ValueError as error:
+        return str(error), perf_counter() - begin
+    return stars, perf_counter() - begin
+
+
+def _detect_all(
+    prepared: Sequence[_Prepared],
+    project: MosaicProject,
+    max_working_bytes: int,
+    enhanced: Mapping[int, EnhancedRaster],
+    pool: PanelPool,
+) -> Iterator[PanelFeatures]:
+    """The features of every panel in order; stars saved by an earlier Align are reused."""
+    store = default_step_store()
+    known = {
+        item.features.index: found.value
+        for item in prepared
+        if item.inputs and (found := store.load(STAR_LIST, item.inputs)) is not None
+    }
+    missing = [
+        item for item in prepared if item.inputs and item.features.index not in known
+    ]
+    limit = 1
+    if missing and sum(item.pixels for item in missing) >= MIN_PROCESS_PIXELS:
+        limit = max_working_bytes // max(item.tile_bytes for item in missing)
+    detected = pool.map(
+        detect_panel_stars,
+        [
+            (project.panels[index], max_working_bytes, enhanced.get(index))
+            for index in (item.features.index for item in missing)
+        ],
+        limit=limit,
     )
+    for item in prepared:
+        features = item.features
+        if not item.inputs:
+            yield features
+        elif features.index in known:
+            yield replace(features, stars=known[features.index])
+        else:
+            stars, seconds = next(detected)
+            if isinstance(stars, str):
+                yield PanelFeatures(features.index, stars)
+                continue
+            record_step(STAR_LIST.name, "computed")
+            store.save(STAR_LIST, item.inputs, stars)
+            yield replace(features, stars=stars, seconds=seconds)
 
 
 def build_panel_graph(
@@ -360,14 +500,26 @@ def build_panel_graph(
     all_pairs: bool = False,
     on_stage: Callable[[str], None] | None = None,
     enhanced: Mapping[int, EnhancedRaster] | None = None,
+    pool: PanelPool | None = None,
 ) -> PanelGraph:
     """Detect stars on every sky panel and link the panels of each lens group.
 
     No plate solution or prior placement is used, so the graph is an independent
     check of any existing solves.
     """
+    if pool is None:
+        with panel_pool(context) as pool:
+            return build_panel_graph(
+                project,
+                max_working_bytes,
+                context,
+                projection=projection,
+                all_pairs=all_pairs,
+                on_stage=on_stage,
+                enhanced=enhanced,
+                pool=pool,
+            )
     started = perf_counter()
-    features: list[PanelFeatures] = []
     sky = set(project.sky_indices())
     enhanced_map = {} if enhanced is None else enhanced
     # A missing, changed or unusable file fails its own panel below, not the job.
@@ -378,24 +530,26 @@ def build_panel_graph(
         replace(context, on_stage=on_stage),
         skip_unusable=True,
     )
+    # Per-tile progress would restart for every panel; the graph reports panels.
+    quiet = JobContext(context.is_cancelled, None, context.checkpoint)
+    prepared = []
     for index, panel in enumerate(project.panels):
         context.check_cancelled()
-        if index not in sky:
-            features.append(PanelFeatures(index, "no sky"))
-            continue
-        if on_stage is not None:
-            on_stage(f"Detecting stars in panel {index + 1}")
-        features.append(
-            _panel_features(
-                index,
-                panel,
-                max_working_bytes,
-                context,
-                projection,
-                enhanced_map.get(index),
+        prepared.append(
+            _prepare_panel(
+                index, panel, max_working_bytes, quiet, projection, enhanced_map.get(index)
             )
+            if index in sky
+            else _Prepared(PanelFeatures(index, "no sky"))
         )
-        if context.on_progress is not None:
+    features: list[PanelFeatures] = []
+    found = _detect_all(prepared, project, max_working_bytes, enhanced_map, pool)
+    for index in range(len(project.panels)):
+        context.check_cancelled()
+        if on_stage is not None and index in sky:
+            on_stage(f"Detecting stars in panel {index + 1}")
+        features.append(next(found))
+        if context.on_progress is not None and index in sky:
             context.on_progress(index + 1, len(project.panels))
     detected = perf_counter()
 
@@ -410,6 +564,7 @@ def build_panel_graph(
             for index, panel in enumerate(project.panels)
             if panel.lens_group is not None
         },
+        pool=pool,
     )
     return PanelGraph(
         tuple(features),
@@ -430,6 +585,7 @@ def relink_group(
     all_pairs: bool = False,
     control_pairs: Sequence[ControlPair] = (),
     lens_groups: Mapping[int, str] | None = None,
+    pool: PanelPool | None = None,
 ) -> PanelGraph:
     """Link the panels in ``lenses`` again, starting from these lenses.
 
@@ -447,6 +603,7 @@ def relink_group(
         on_stage=context.on_stage,
         control_pairs=control_pairs,
         lens_groups=lens_groups,
+        pool=pool,
     )
     kept = [link for link in graph.links if link.left not in lenses and link.right not in lenses]
     merged = (*kept, *links)
