@@ -32,7 +32,7 @@ from astromosaic.geometry.warp import TileWarp
 from astromosaic.photometry import PanelCorrection, SkyWeight, TonalTerms
 from astromosaic.pipeline.feather import feather_weight
 from astromosaic.pipeline.gpu_scene import GpuLevel, build_detail, detail_request
-from astromosaic.pipeline.mosaic import RenderSpec, preview_mosaic
+from astromosaic.pipeline.mosaic import SCENE_NODE_SPACING, RenderSpec, preview_mosaic
 from astromosaic.resampling import sample_visual, source_window
 
 pytest.importorskip("PySide6")
@@ -123,6 +123,32 @@ def test_gpu_coordinates_match_cpu_warp_on_reduced_and_detail_views(
         )
         == 320 * 200
     )
+
+
+def test_a_close_view_reaches_the_first_output_pixels(compositor: GpuMosaicCompositor) -> None:
+    """The output begins half a raster pixel before the first position of the node grid."""
+    panel = _wide_sip_panel()
+    target = _output(panel, "ZEA", (1600, 1600))
+    region, scale = Region(0, 0, 100, 100), (16.0, 16.0)
+    grid = PanelNodeGrid.build(target, panel, region, scale, spacing=SCENE_NODE_SPACING)
+    assert not len(grid.overrides)  # a detail grid would serve those
+    pixels, valid = _blank(16, (6000, 4000))
+    compositor.set_panels([GpuPanel(pixels, valid, 16, (6000, 4000), grid)])
+    warp = TileWarp.from_region(target, Region(0, 0, 1600, 1600), always=True)
+    assert warp is not None
+    checked = 0
+    for x, y in ((0, 0), (800, 0), (0, 800), (1576, 1576)):
+        origin = ((x + 0.5) / 16 - 0.5, (y + 0.5) / 16 - 0.5)
+        drawn = compositor.render((24, 24), origin, (1 / 16, 1 / 16), mode="coordinates")
+        columns, rows = np.meshgrid(np.arange(x, x + 24.0), np.arange(y, y + 24.0))
+        true_x, true_y, usable = warp.exact(panel, columns.ravel(), rows.ravel(), (0.0, 0.0))
+        drawn = drawn.reshape(-1, 4)
+        inside = usable & (true_x > 0) & (true_x < 5999) & (true_y > 0) & (true_y < 3999)
+        checked += int(inside.sum())
+        assert (drawn[inside, 2] == 1).all()
+        error = np.hypot(drawn[inside, 0] - true_x[inside], drawn[inside, 1] - true_y[inside])
+        assert float(error.max(initial=0.0)) <= COORDINATE_TOLERANCE
+    assert checked == 4 * 24 * 24
 
 
 def test_gpu_coordinates_follow_domain_edge_overrides(compositor: GpuMosaicCompositor) -> None:

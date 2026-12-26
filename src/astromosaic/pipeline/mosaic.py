@@ -243,8 +243,10 @@ class LayerReport:
     ground_panels: int
     left_out: tuple[int, ...] = ()  # project panel indices of other sky frames
     fallback_groups: tuple[int, ...] = ()
-    max_gap_px: int = 0  # tallest contiguous gap fill run in one raster column, output pixels
-    filled_px: int = 0  # output pixels the sky layer's gap fill supplies (previews scale)
+    # Tallest contiguous gap fill run in one raster column, and the output pixels that the
+    # sky layer's gap fill supplies (previews scale); None when a renderer cannot tell.
+    max_gap_px: int | None = 0
+    filled_px: int | None = 0
     gap_fit_fallback: int = 0  # sky panels whose gap fill copies the nearest row (too few samples)
 
 
@@ -2134,20 +2136,34 @@ class _GapRuns:
         self._end[columns] = region.y + region.height
 
 
+class _TileSupply(Protocol):
+    """Another source for the tiles of a raster (``scene_render.SceneTiles``)."""
+
+    backend: str
+
+    def tiles(
+        self, width: int, height: int, budget: _WorkingBudget, context: JobContext,
+        *, profile: _ProfileTotals,
+    ) -> Iterator[_RenderedTile]: ...
+
+
 def _write_raster(
     mosaic: _RasterPlan,
     destination: Path,
     context: JobContext,
     *,
     photo: PhotoExport | None = None,
+    supply: _TileSupply | None = None,
 ) -> MosaicResult:
+    """Write every tile of ``mosaic``; ``supply`` delivers them in the renderer's place."""
     width, height = mosaic.size
     total = width * height
     layers = mosaic.seam_width is not None
     max_bytes = mosaic.spec.max_output_bytes
     budget = _WorkingBudget(mosaic.spec.working_bytes)
     covered = completed = tiles = rejected = common = 0
-    gaps = _GapRuns(Region(0, 0, width, height)) if mosaic.layers is not None else None
+    counts_gaps = mosaic.layers is not None and supply is None
+    gaps = _GapRuns(Region(0, 0, width, height)) if counts_gaps else None
     context.check_cancelled()
     format_name = _output_format(destination)
     if format_name == "TIFF":
@@ -2191,7 +2207,12 @@ def _write_raster(
         )
     profile = _ProfileTotals()
     with writer_context as writer:
-        for rendered in mosaic.tiles(width, height, budget, context, export=True, profile=profile):
+        rendered_tiles = (
+            mosaic.tiles(width, height, budget, context, export=True, profile=profile)
+            if supply is None
+            else supply.tiles(width, height, budget, context, profile=profile)
+        )
+        for rendered in rendered_tiles:
             profile.add(rendered)
             started = perf_counter()
             if photo is not None:
@@ -2221,14 +2242,19 @@ def _write_raster(
         tiles,
         mosaic.peak_reserved_bytes(budget.peak),
         rejected,
+        backend="cpu" if supply is None else supply.backend,
         refinement=mosaic.refinement,
         common_pixels=common if layers else None,
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
         layers=(
-            replace(mosaic.layers, max_gap_px=gaps.tallest, filled_px=gaps.filled)
-            if mosaic.layers is not None and gaps is not None
+            replace(
+                mosaic.layers,
+                max_gap_px=gaps.tallest if gaps is not None else None,
+                filled_px=gaps.filled if gaps is not None else None,
+            )
+            if mosaic.layers is not None
             else None
         ),
     )

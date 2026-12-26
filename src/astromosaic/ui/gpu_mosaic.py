@@ -232,7 +232,9 @@ float skyAt(vec2 source) {{
 
 bool sourcePixel(vec2 raster, out vec2 source) {{
     vec2 global = raster + vec2(phase);
-    ivec2 cell = ivec2(floor(global / float(spacing)));
+    // The output begins half a raster pixel before index 0; the first cell reaches there.
+    vec2 within = max(raster, vec2(0.0)) + vec2(phase);
+    ivec2 cell = ivec2(floor(within / float(spacing)));
     ivec2 local = cell - firstCell;
     if (any(lessThan(local, ivec2(0))) || any(greaterThanEqual(local, textureSize(cells, 0)))) {{
         return false;
@@ -255,7 +257,7 @@ bool sourcePixel(vec2 raster, out vec2 source) {{
         }}
         return true;
     }}
-    ivec2 offset = ivec2(floor(global)) - cell * spacing;
+    ivec2 offset = ivec2(floor(within)) - cell * spacing;
     int slot = state - 1;
     ivec2 atlas = ivec2(slot % atlasColumns, slot / atlasColumns) * spacing + offset;
     source = texelFetch(overrides, atlas, 0).rg;
@@ -397,7 +399,7 @@ _GL_TEXTURE_FREE_MEMORY_ATI = 0x87FC  # kB, first of four values
 
 
 @dataclass(frozen=True, slots=True)
-class _Prepared:
+class PreparedPage:
     """Page samples ready for upload: invalid pixels zeroed and an 8-bit validity mask."""
 
     image: NDArray[np.float32]
@@ -405,8 +407,24 @@ class _Prepared:
     owned: tuple[int, int, int, int]
     level_size: tuple[int, int]
 
+    @property
+    def nbytes(self) -> int:
+        return self.image.nbytes + self.mask.nbytes
 
-def _prepare_page(level: GpuLevel | NativePixels, owned: tuple[int, int, int, int]) -> _Prepared:
+
+@dataclass(frozen=True, slots=True)
+class NativePage:
+    """One page of a panel's native pixels; pages of different panels never compare equal."""
+
+    level: NativePixels
+    owned: tuple[int, int, int, int]
+
+    @property
+    def nbytes(self) -> int:
+        return _page_bytes(self.level, self.owned)
+
+
+def prepare_page(level: GpuLevel | NativePixels, owned: tuple[int, int, int, int]) -> PreparedPage:
     """Read one page and its halo from a level; safe off the GUI thread."""
     width, height = level.size
     x0, y0, x1, y1 = owned
@@ -415,7 +433,7 @@ def _prepare_page(level: GpuLevel | NativePixels, owned: tuple[int, int, int, in
     if data.ndim == 3 and data.shape[-1] != 3:
         raise ValueError("GPU mosaic panels must have one or three channels.")
     image = np.where(mask if data.ndim == 2 else mask[..., None], data, np.float32(0))
-    return _Prepared(image, mask.astype(np.uint8) * 255, owned, (width, height))
+    return PreparedPage(image, mask.astype(np.uint8) * 255, owned, (width, height))
 
 
 @dataclass(slots=True)
@@ -523,7 +541,7 @@ class _Resident:
     base: _Page
     lattice: _Lattice
     pages: dict[tuple[int, int, int], _Page] = field(default_factory=dict)  # factor, col, row
-    pending: dict[tuple[int, int, int], Future[_Prepared]] = field(default_factory=dict)
+    pending: dict[tuple[int, int, int], Future[PreparedPage]] = field(default_factory=dict)
     detail: _Geometry | None = None  # finer grid inside the compositor's detail window
     sky: QOpenGLTexture | None = None  # the tonal terms' open-sky weight
     sky_bytes: int = 0
@@ -850,7 +868,7 @@ class GpuMosaicCompositor:
             raise GpuMosaicUnavailable(f"OpenGL mosaic upload failed (0x{error:04x}).")
         return texture
 
-    def _page(self, prepared: _Prepared, factor: int) -> _Page:
+    def _page(self, prepared: PreparedPage, factor: int) -> _Page:
         kind = QOpenGLTexture.TextureFormat
         pixel = QOpenGLTexture.PixelFormat
         number = QOpenGLTexture.PixelType
@@ -897,7 +915,7 @@ class GpuMosaicCompositor:
         geometry = self._geometry(panel.grid)
         try:
             level = GpuLevel(panel.factor, panel.pixels, panel.valid)
-            base = self._page(_prepare_page(level, (0, 0, *level.size)), panel.factor)
+            base = self._page(prepare_page(level, (0, 0, *level.size)), panel.factor)
         except GpuMosaicUnavailable:
             geometry.destroy()
             raise
@@ -1174,6 +1192,54 @@ class GpuMosaicCompositor:
         self._plan = (key, plan, visibles)
         return plan, visibles
 
+    def missing_native_pages(
+        self, size: tuple[int, int], origin: tuple[float, float], step: tuple[float, float]
+    ) -> list[NativePage]:
+        """Native pages of a view that are not in video memory; changes nothing."""
+        missing = []
+        for item in self._panels:
+            level = item.panel.native
+            if level is None or self._panel_scissor(item.panel, size, origin, step) is None:
+                continue
+            visible = self._visible(item, size, origin, step)
+            if visible is not None:
+                pages = self._wanted_pages(level, visible, size).pages
+                missing += [
+                    NativePage(level, owned) for key, (owned, _) in pages.items()
+                    if key not in item.pages
+                ]
+        return missing
+
+    def load_native_pages(
+        self,
+        size: tuple[int, int],
+        origin: tuple[float, float],
+        step: tuple[float, float],
+        read: Callable[[NativePixels, tuple[int, int, int, int]], PreparedPage],
+    ) -> None:
+        """Put every native page of a view into video memory now, for one complete render."""
+        self._frames += 1
+        plan, _ = self._page_plan(size, origin, step)
+        wanted = [
+            (item, item.panel.native, entry)
+            for item, entry in zip(self._panels, plan, strict=True)
+            if entry is not None and entry.level is item.panel.native
+        ]
+        for item, _, entry in wanted:
+            for key in entry.pages:
+                if key in item.pages:
+                    item.pages[key].used = self._frames
+        for item, level, entry in wanted:
+            assert level is not None
+            for key, (owned, _) in entry.pages.items():
+                if key in item.pages:
+                    continue
+                if not self._make_room(_page_bytes(level, owned)):
+                    raise GpuMosaicUnavailable("The view does not fit into video memory.")
+                page = item.pages[key] = self._page(read(level, owned), level.factor)
+                page.used = self._frames
+                self.page_uploads += 1
+
     def _wanted_level(
         self, resident: _Resident, view_step: tuple[float, float], finest: int
     ) -> GpuLevel | NativePixels | None:
@@ -1374,7 +1440,7 @@ class GpuMosaicCompositor:
                     self._loader = ThreadPoolExecutor(
                         max_workers=LOADER_THREADS, thread_name_prefix="gpu-mosaic-pages"
                     )
-                future = resident.pending[key] = self._loader.submit(_prepare_page, level, owned)
+                future = resident.pending[key] = self._loader.submit(prepare_page, level, owned)
                 future.add_done_callback(self._note_page)
             frame.complete = False
             return None
@@ -1404,7 +1470,7 @@ class GpuMosaicCompositor:
         self.page_uploads += 1
         return page
 
-    def _note_page(self, future: Future[_Prepared]) -> None:
+    def _note_page(self, future: Future[PreparedPage]) -> None:
         ready = self.page_ready
         if ready is not None and not future.cancelled():
             ready()
@@ -1735,12 +1801,8 @@ def accumulation_target(size: tuple[int, int]) -> QOpenGLFramebufferObject:
     return fbo
 
 
-@contextmanager
-def offscreen_compositor() -> Iterator[GpuMosaicCompositor]:
-    """Open a compositor on a private offscreen OpenGL 3.3 core context.
-
-    Needs a running QGuiApplication on a platform with OpenGL.
-    """
+def offscreen_surface() -> QOffscreenSurface:
+    """A surface for `offscreen_compositor`; Qt wants it created on the GUI thread."""
     surface_format = QSurfaceFormat()
     surface_format.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
     surface_format.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
@@ -1748,10 +1810,26 @@ def offscreen_compositor() -> Iterator[GpuMosaicCompositor]:
     surface = QOffscreenSurface()
     surface.setFormat(surface_format)
     surface.create()
+    return surface
+
+
+@contextmanager
+def offscreen_compositor(
+    surface: QOffscreenSurface | None = None,
+) -> Iterator[GpuMosaicCompositor]:
+    """Open a compositor on a private offscreen OpenGL 3.3 core context.
+
+    Needs a running QGuiApplication on a platform with OpenGL. A given ``surface`` stays
+    the caller's, so another thread than the GUI's can open the context on it.
+    """
+    owned = surface is None
+    if surface is None:
+        surface = offscreen_surface()
     context = QOpenGLContext()
-    context.setFormat(surface_format)
+    context.setFormat(surface.requestedFormat())
     if not surface.isValid() or not context.create() or not context.makeCurrent(surface):
-        surface.destroy()
+        if owned:
+            surface.destroy()
         raise GpuMosaicUnavailable("No OpenGL 3.3 core context is available.")
     compositor = None
     try:
@@ -1762,4 +1840,5 @@ def offscreen_compositor() -> Iterator[GpuMosaicCompositor]:
         if compositor is not None:
             compositor.release()
         context.doneCurrent()
-        surface.destroy()
+        if owned:
+            surface.destroy()
