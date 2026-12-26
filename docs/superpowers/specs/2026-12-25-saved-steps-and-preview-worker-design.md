@@ -46,7 +46,7 @@ The owner reported a very slow preview and chose a larger infrastructure update 
 1. A result that does not depend on the view is computed once and reused, also after a restart.
 2. A visible picture is not replaced by a blank view during a rebuild of the same project and layer.
 3. Preview work runs outside the window's process.
-4. Pictures and exports stay bit-identical to today's.
+4. Pictures and exports stay bit-identical to today's, except for the ground tone (owner decision of 2026-12-26, Section 6).
 
 **Not in this stage**
 - Pan, zoom and stretch inside the viewer, the native detail patch, and an instant picture after a projection change: stage 2.
@@ -156,10 +156,11 @@ Each preview result carries counts per step: computed, read from memory, read fr
 
 ## 6. What stays the same
 
-- The pictures and exports, bit for bit.
-- The ground tone fit. It depends slightly on the view today, so it is repeated after a turn (about 3.6 s). Making it independent would change exports and is left for a later decision.
+- The pictures and exports, bit for bit, apart from the ground tone.
 - The order of pictures for a first preview.
 - Project files, the CLI commands and their JSON output.
+
+**Changed on 2026-12-26, ground tone.** The first design kept the ground tone fit in the user's view. The owner decided that where the user looks must not change the data. The fit now uses its own grid, which follows from the ground panels alone, and is a saved step. The ground brightness of existing *Sky + Ground* projects changes slightly once ([ADR-0048](../../adr/0048-saved-steps-and-preview-worker.md)).
 
 ## 7. Acceptance
 

@@ -513,7 +513,9 @@ def test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint
             assert window.project is previewed
             release.set()
             until(lambda: window.job is None and window._inspection_job is None)
-            assert window.viewport.frame is None and window.status.text() == "Redid Change Sky Framing."
+            # The rejected result is not the current preview; only a picture is kept, for looking.
+            assert window._preview_state.frame is None and window.viewport.held is not None
+            assert window.status.text() == "Redid Change Sky Framing."
 
         window.preview_button.click()
         until(lambda: window.job is None)

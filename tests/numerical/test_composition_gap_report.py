@@ -30,6 +30,7 @@ from astromosaic.pipeline.mosaic import (
     _write_raster,
 )
 from astromosaic.pipeline.photo_preparation import SkyRenderIntent
+from astromosaic.pipeline.step_store import STORE_ENV
 from astromosaic.storage.project import (
     MosaicProject,
     _layer_sets,
@@ -212,6 +213,7 @@ def test_photo_sources_report_the_gap_fill_and_fallback(
     assert exported is not None and exported.filled_px > 0 and exported.max_gap_px >= 8
     from astromosaic.pipeline import horizon_gap
 
+    monkeypatch.setenv(STORE_ENV, "off")  # the saved fits do not know the changed constant
     monkeypatch.setattr(horizon_gap, "MIN_SAMPLES", 10**9)
     with _layer_sets(project, context, photo=True) as (sky, ground_set, _):
         report = layered_raster(sky, ground_set).layers

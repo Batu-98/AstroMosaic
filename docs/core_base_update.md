@@ -594,6 +594,20 @@ Goal added by the owner on 2026-12-25 ([Q-079](../questions_open_topics.md#q-079
 - **Spike R11.0 (2026-12-25):** Go. Eight of ten exports were placed from their stars alone, with the fitted projection within 0.5 px median and 0.9 px P95 of the true mapping. A wide Panini and a pole-reaching Mercator image were not solved, and no panorama from another program was available. [Result](superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25)
 - **Impact:** A new project manifest version and a new kind of output grid. Existing projects keep their results. An ADR comes with R11.1.
 
+### R12 — Acceleration infrastructure
+
+Goal added by the owner on 2026-12-25 ([Q-082](../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)).
+
+- **Goal:** Preview, Align and export are faster on large sets. A PC without a supported GPU keeps working on the CPU without interruption.
+- **Stages:** ([report](acceleration-infrastructure-report.md))
+  1. Saved results and a process for preview work: [design](superpowers/specs/2026-12-25-saved-steps-and-preview-worker-design.md), [plan](superpowers/plans/2026-12-26-saved-steps-and-preview-worker.md), [ADR-0048](adr/0048-saved-steps-and-preview-worker.md).
+  2. Viewer: positions on the GPU, and screen tiles on the CPU without one.
+  3. Align in separate processes, with saved features.
+  4. GPU compute for export, only when a trial passes a measured gate.
+- **Acceptance of stage 1:** [Section 7 of the design](superpowers/specs/2026-12-25-saved-steps-and-preview-worker-design.md#7-acceptance), measured on `panaroma1`. Stages 2 to 4 get their own designs.
+- **Status (2026-12-26):** Stage 1 is implemented on the branch `acceleration-stage-1`.
+- **Impact:** The ground brightness of existing *Sky + Ground* projects changes slightly once, because the ground tone no longer depends on the view (owner decision of 2026-12-26). Other results stay bit-identical. Project files and the CLI do not change.
+
 ## 13. Risks
 
 | Risk | Mitigation |
