@@ -261,8 +261,7 @@ class DecodeCache:
                     continue
             marker = folder / _ENTRY_FILE
             used = marker.stat().st_mtime if marker.exists() else 0.0
-            size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
-            entries.append((used, folder, size))
+            entries.append((used, folder, _folder_bytes(folder)))
         total = sum(size for _, _, size in entries)
         for _, folder, size in sorted(entries, key=lambda item: item[0]):
             if total <= self.limit_bytes:
@@ -272,6 +271,24 @@ class DecodeCache:
             if evict(folder):
                 total -= size
         return total
+
+    def trim_changed(self, keep: frozenset[str] = frozenset()) -> None:
+        """``trim``, unless the folder is as the last one in this process left it.
+
+        Measuring every file of a full cache takes about a second, and most previews write
+        nothing. Listing the entries shows those that any process has added since.
+        """
+        try:
+            names = frozenset(os.listdir(self.root))
+        except FileNotFoundError:
+            return
+        if _SETTLED.get(self.root) == (self.limit_bytes, names):
+            return
+        size = self.trim(keep)
+        if size <= self.limit_bytes:
+            _SETTLED[self.root] = (self.limit_bytes, frozenset(os.listdir(self.root)))
+        else:
+            _SETTLED.pop(self.root, None)
 
     def _build(self, source: PanelSource, key: str, build_bytes: int, context: JobContext) -> None:
         self._build_group([(source, key)], build_bytes, context)
@@ -315,6 +332,22 @@ class DecodeCache:
             for partial in partials:
                 shutil.rmtree(partial, ignore_errors=True)
             raise
+
+
+def _folder_bytes(folder: Path) -> int:
+    """The size of every file under ``folder``; Windows lists the sizes with the names."""
+    total = 0
+    with os.scandir(folder) as items:
+        for item in items:
+            if item.is_dir(follow_symlinks=False):
+                total += _folder_bytes(Path(item.path))
+            else:
+                total += item.stat(follow_symlinks=False).st_size
+    return total
+
+
+# The limit and the entries of each cache folder after its last measurement here.
+_SETTLED: dict[Path, tuple[int, frozenset[str]]] = {}
 
 
 def user_cache_folder(name: str) -> Path:

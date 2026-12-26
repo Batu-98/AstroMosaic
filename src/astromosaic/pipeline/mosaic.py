@@ -981,7 +981,7 @@ def _decoded_panels(
         plain = cached[1] if len(cached) > 1 else None
         result.append(replace(panel, source=cached[0], plain=plain))
     try:
-        cache.trim(frozenset(keys))
+        cache.trim_changed(frozenset(keys))
     except OSError:
         pass  # trimming is best effort; the next job retries it
     return result

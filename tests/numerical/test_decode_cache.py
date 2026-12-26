@@ -390,3 +390,48 @@ def test_build_returns_when_the_entry_is_complete(tmp_path: Path) -> None:
     assert source.reads == 0
     assert entry_file.read_text("utf-8") == entry_text
     assert sorted(p.name for p in entry_dir.iterdir()) == level_files
+
+
+def _entry(root: Path, name: str, size: int) -> Path:
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "entry.json").write_text("{}", "utf-8")
+    (folder / "data.npy").write_bytes(bytes(size))
+    return folder
+
+
+def test_an_unchanged_cache_is_not_measured_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cache"
+    _entry(root, "labels-a", 1000)
+    trims: list[int] = []
+    trim = DecodeCache.trim
+
+    def counted(self: DecodeCache, keep: frozenset[str] = frozenset()) -> int:
+        trims.append(self.limit_bytes)
+        return trim(self, keep)
+
+    monkeypatch.setattr(DecodeCache, "trim", counted)
+    DecodeCache(root, 5000).trim_changed()
+    DecodeCache(root, 5000).trim_changed()
+    assert trims == [5000]
+    _entry(root, "labels-b", 9000)  # by any process
+    DecodeCache(root, 5000).trim_changed(frozenset({"labels-a"}))
+    assert trims == [5000, 5000] and not (root / "labels-b").exists()
+    DecodeCache(root, 5000).trim_changed()
+    assert len(trims) == 2
+    DecodeCache(root, 500).trim_changed()  # another limit
+    assert len(trims) == 3 and not (root / "labels-a").exists()
+
+
+def test_a_cache_over_its_limit_is_measured_until_it_fits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cache"
+    kept = _entry(root, "labels-a", 9000)
+    cache = DecodeCache(root, 5000)
+    cache.trim_changed(frozenset({"labels-a"}))  # in use now, so it stays
+    assert kept.exists()
+    cache.trim_changed()
+    assert not kept.exists()
