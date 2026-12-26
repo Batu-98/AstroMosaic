@@ -97,7 +97,7 @@ def test_srgb_composition_previews_as_display_only(
     with pytest.raises(ValueError, match="sRGB-encoded"):
         render_project_layer(project, "composition", tmp_path / "science.fits", JobContext())
     prepared: list[str] = []
-    prepare = project_module._prepare_mosaic
+    prepare: Any = vars(project_module)["_prepare_mosaic"]
 
     def counted(*args: Any, **kwargs: Any) -> Any:
         prepared.append(kwargs["intent"])

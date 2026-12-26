@@ -1,7 +1,8 @@
 """Panel data the desktop GPU mosaic viewer draws (R4a), without Qt or OpenGL."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil, floor, log2
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,6 +15,7 @@ from astromosaic.geometry.camera_sky import SkyGeometry
 from astromosaic.geometry.footprint import PixelBounds
 from astromosaic.geometry.node_grid import MISSING_LIMIT, PanelNodeGrid
 from astromosaic.geometry.warp import WARP_NODE_SPACING
+from astromosaic.io.decode_cache import load_levels
 from astromosaic.photometry import PanelCorrection
 
 # Upper bound for the level textures of one scene until page residency lands.
@@ -41,6 +43,7 @@ class PanelWarp:
     shift: tuple[float, float] = (0.0, 0.0)
     footprint: PixelBounds | None = None  # output pixels the panel can reach
 
+
 ALPHA_SIGMA_PX = 1.5  # output pixels; the width of the join between sky and ground layers
 
 
@@ -66,6 +69,7 @@ class GpuPanel:
     warp: PanelWarp | None = None
     feather: float = 0.0  # source pixels; see `pipeline.feather`
     layer: int = 0  # 0 sky, 1 ground (a Sky + Ground project's two layers)
+    cache_key: str = ""  # the decode cache entry that holds the levels
 
     @property
     def nbytes(self) -> int:
@@ -98,6 +102,7 @@ class GpuScene:
     # in, so the viewer can draw a dragged offset relative to the scene (S4b).
     ground_offset: GroundOffset = GroundOffset()
     ground_level: NDArray[np.float64] | None = None
+    scene_id: str = ""  # names a scene that the preview process sent
 
     @property
     def layers(self) -> tuple[int, ...]:
@@ -115,6 +120,49 @@ class GpuScene:
             self.output_size[0] / self.raster_size[0],
             self.output_size[1] / self.raster_size[1],
         )
+
+
+def without_pixels(scene: GpuScene) -> GpuScene:
+    """The scene without its levels: small enough to send, and enough for detail grids."""
+    panels = tuple(
+        replace(
+            panel,
+            pixels=np.empty((0, 0, *panel.pixels.shape[2:]), dtype=np.float32),
+            valid=np.empty((0, 0), dtype=np.bool_),
+            finer=(),
+        )
+        for panel in scene.panels
+    )
+    return replace(scene, panels=panels)
+
+
+def open_scene(scene: GpuScene, root: Path) -> GpuScene:
+    """A scene that was sent without pixels, with its levels from the decode cache ``root``.
+
+    An entry that is gone or incomplete raises an ``OSError``.
+    """
+    panels = []
+    for panel in scene.panels:
+        try:
+            levels = load_levels(root / panel.cache_key)
+        except ValueError as error:
+            raise OSError(f"A decode cache entry of the preview is gone: {error}") from error
+        level = next((item for item in levels if item.factor == panel.factor), None)
+        if level is None:
+            raise OSError("A decode cache entry of the preview has no level of its scale.")
+        panels.append(
+            replace(
+                panel,
+                pixels=np.array(level.pixels, dtype=np.float32),
+                valid=np.array(level.valid, dtype=np.bool_),
+                finer=tuple(
+                    GpuLevel(item.factor, item.pixels, item.valid)
+                    for item in levels
+                    if item.factor < panel.factor
+                ),
+            )
+        )
+    return replace(scene, panels=tuple(panels))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

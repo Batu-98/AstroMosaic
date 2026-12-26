@@ -178,7 +178,7 @@ class DecodeCache:
     ) -> Iterator[CachedPanelSource]:
         """Yield a cached view of ``source``, decoding it first when no entry exists."""
         key = self.ensure(source, path, settings, build_bytes=build_bytes, context=context)
-        levels = _load_levels(self.entry(key))
+        levels = load_levels(self.entry(key))
         try:
             yield CachedPanelSource(source, levels, key, pyramid=pyramid)
         finally:
@@ -375,7 +375,8 @@ def _memmap_path(folder: Path, name: str) -> str:
     return str(folder / name)
 
 
-def _load_levels(folder: Path) -> tuple[CacheLevel, ...]:
+def load_levels(folder: Path) -> tuple[CacheLevel, ...]:
+    """The memory-mapped levels of a complete entry, finest first."""
     entry = _read_entry(folder)
     if entry is None:
         raise ValueError("The decode cache entry is incomplete.")

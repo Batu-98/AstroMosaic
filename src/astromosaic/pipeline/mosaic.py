@@ -149,6 +149,9 @@ class SkyCalibrationError(ValueError):
         super().__init__(message)
         self.requirement = requirement
 
+    def __reduce__(self) -> tuple[type["SkyCalibrationError"], tuple[SkyCalibrationRequirement, str]]:
+        return type(self), (self.requirement, str(self))
+
 
 @dataclass(frozen=True, slots=True)
 class RenderSpec:
@@ -2463,6 +2466,7 @@ def _gpu_scene(
                 PanelWarp(panel.geometry, shift, panel.footprint),
                 feather=panel.feather,
                 layer=layer,
+                cache_key=source.key,
             )
         )
     return GpuScene(raster, mosaic.size, tuple(panels), mosaic.target) if panels else None

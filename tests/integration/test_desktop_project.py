@@ -532,6 +532,7 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QFileDialog
 
+    from astromosaic.pipeline import preview_request
     from astromosaic.ui import mosaic_job
     from astromosaic.ui.export_review import ExportReview
     from astromosaic.ui.project_settings import PanelSettings, ProjectSettings
@@ -717,14 +718,14 @@ def test_desktop_project_roundtrip_progress_cancel_and_retry(
             raise SkyCalibrationError("filter", "Expected a common FILTER.")
 
         with monkeypatch.context() as patch:
-            patch.setattr(mosaic_job, "preview_project", mixed_filters)
+            patch.setattr(preview_request, "preview_project", mixed_filters)
             click(window.preview_button)
             until(lambda: window.job is None)
         assert "Select a Sky band" in window.status.text()
         assert window.status.text() in window.command_panel.output.toPlainText().splitlines()
 
         with monkeypatch.context() as patch:
-            patch.setattr(mosaic_job, "preview_project", pause_preview)
+            patch.setattr(preview_request, "preview_project", pause_preview)
             click(window.preview_button)
             until(lambda: entered.is_set() and 0 < window.progress.value() < 100)
             assert window.cancel_button.isEnabled() and not window.start_button.isEnabled()

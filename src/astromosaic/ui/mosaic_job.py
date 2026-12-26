@@ -29,7 +29,7 @@ from astromosaic.io import open_panel
 from astromosaic.io.fits import open_fits_sky_mask
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.alignment import AlignOptions, AlignResult, align_project
-from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, build_detail
+from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
 from astromosaic.pipeline.ground_align import GroundAlignResult, align_ground
 from astromosaic.pipeline.masking import (
     DETECTION_EDGE,
@@ -43,6 +43,12 @@ from astromosaic.pipeline.mosaic import (
     RenderSpec,
     SkyCalibrationError,
     SkyCalibrationRequirement,
+)
+from astromosaic.pipeline.preview_request import (
+    DetailRequest,
+    GridsRequest,
+    LayerRequest,
+    run_request,
 )
 from astromosaic.pipeline.project_enhancement import (
     EnhanceReport,
@@ -65,8 +71,6 @@ from astromosaic.storage.project import (
     inspect_project_panel,
     load_project,
     panels_needing_wcs,
-    preview_project,
-    preview_project_layer,
     render_project,
     render_project_composition_photo,
     render_project_layer,
@@ -499,31 +503,20 @@ class PreviewJob(_ProjectJob[PreviewResult]):
         selection = self.request.selection
         crop_grid = self.request.crop_grid
         adaptive = self.request.adaptive_from
-        if selection.layer == "sky":
-            preview = preview_project(
-                self.project,
-                context,
-                self._publish_proxy if adaptive is None else None,
-                band=selection.band,
-                allow_visual=True,
-                adaptive_edge=self.adaptive_edge,
-                resolution_scale=self.resolution_scale,
-                grid=adaptive.grid if adaptive is not None else crop_grid,
-                inspect_crop=crop_grid is not None,
-                gpu_scene=self.gpu_scene,
-            )
-        else:
-            preview = preview_project_layer(
-                self.project,
-                selection.layer,
-                context,
-                self._publish_proxy,
-                band=selection.band,
-                adaptive_edge=self.adaptive_edge,
-                resolution_scale=self.resolution_scale,
-                view=selection.view,
-                gpu_scene=self.gpu_scene,
-            )
+        request = LayerRequest(
+            self.project,
+            selection.layer,
+            band=selection.band,
+            view=selection.view,
+            adaptive_edge=self.adaptive_edge,
+            resolution_scale=self.resolution_scale,
+            grid=adaptive.grid if adaptive is not None else crop_grid,
+            inspect_crop=crop_grid is not None,
+            gpu_scene=self.gpu_scene,
+            proxies=adaptive is None or selection.layer != "sky",
+        )
+        preview = run_request(request, context, self._publish_proxy)
+        assert isinstance(preview, PreviewFrame)
         frame = normalize_preview(preview)
         context.check_cancelled()
         return PreviewResult(
@@ -552,19 +545,16 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
         selection = self.overview.selection
         levels = self.overview.frame.tone_levels
         assert levels is not None
-        if selection.layer == "sky":
-            frame = preview_project(
-                self.project,
-                context,
-                band=selection.band,
-                grid=self.overview.grid,
-                window=self.window,
-                allow_visual=True,
-            )
-        else:
-            frame = preview_project_layer(
-                self.project, selection.layer, context, window=self.window, view=selection.view
-            )
+        request = DetailRequest(
+            self.project,
+            selection.layer,
+            band=selection.band,
+            view=selection.view,
+            grid=self.overview.grid,
+            window=self.window,
+        )
+        frame = run_request(request, context)
+        assert isinstance(frame, PreviewFrame)
         display = normalize_preview(frame, levels=levels)
         context.check_cancelled()
         return display
@@ -582,7 +572,10 @@ class SceneDetailJob(BackgroundJob[GpuDetail]):
         self.step = step
 
     def perform(self, context: JobContext) -> GpuDetail:
-        return build_detail(self.scene, self.window, self.step, context)
+        request = GridsRequest(self.scene.scene_id, self.window, self.step, self.scene)
+        detail = run_request(request, context)
+        assert isinstance(detail, GpuDetail)
+        return detail
 
 
 def _panel_thumbnail(
