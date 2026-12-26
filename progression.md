@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-26
-- **Acceleration stage 1 (2026-12-26)** Tasks 1 to 6 of the plan are on the local branch `acceleration-stage-1`; paused by the owner before the CPU check was finished. The preview keeps its picture and reuses masks, gap fits and edge settings. Turning the sky on `panaroma1` takes 34 s instead of the required 20 s. [Entry](#2026-12-26---saved-steps-and-kept-picture-tasks-2-to-6-q-081-q-082)
+- **Acceleration stage 1 (2026-12-26)** All tasks are done on the local branch `acceleration-stage-1`, not merged and not pushed. Turning the sky on `panaroma1` takes 9.7 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
 - **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b4, b5 and b6. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. In beta 0.5.0b6. [Entry](#2026-12-25---preview-window-and-panel-pictures)
@@ -4194,3 +4194,30 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** `s4_sg` with `--cpu`: stopped after 12 minutes without a result when the owner paused. The lost GPU scene on `panaroma1` with the corrected check. The full test suite, which runs at the end of the stage.
 - **Known limit:** Without OpenGL the first *Composition* picture of `panaroma1` takes about 257 s; screen tiles on the CPU belong to stage 2.
 - **Next:** Run the CPU scenario on a quiet PC. Then make the ground tone fit independent of the view, as the owner decided on 2026-12-26 ([Q-082](questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)), before Tasks 7 to 10. Nothing is pushed or merged.
+
+### 2026-12-26 - Ground tone, preview process and acceptance of stage 1 (Q-081, Q-082)
+
+- **Decided (owner):** Where the user looks must not change the data.
+- **Changed:** The ground tone is fitted on its own grid and saved. Turning the view changed the former gains on `panaroma1` by 38 % (median); now they stay the same. At the saved view the new gains differ from the old ones by 1.6 % (median) and at most 7.6 % on `panaroma1`, and by 0.4 % and 1.7 % on `s4_sg`.
+- **Added:** Previews, native detail and detail grids run in a second process. The window takes over when that process fails twice. The package check ends the process once and looks for leftovers.
+- **Fixed after two reviews:** Quick drags one after another, undo, a projection change or a declined close during a rebuild lost a drag or brought it back. A cancelled grid job could end a healthy preview process. Ground panels without any shared sky panel got a brightness fit in the user's view.
+- **Measured on `panaroma1` (OpenGL, process on):** 21 of 21 checks passed.
+
+| Check | Before | Required | Now |
+| --- | --- | --- | --- |
+| View blank after turning the sky | 47 s | Never | Never |
+| Complete after turning the sky | 54 s | 20 s | 9.7 s |
+| Complete after a projection change | 56 s | - | 10.7 s |
+| Complete after one changed mask | 84 s | - | 32.7 s |
+| Complete after opening again | 72 s | - | 23.8 s |
+| Steps computed again after a turn or a projection change | All | 0 | 0 |
+| Masks computed after one changed mask | All | 1 | 1 |
+| First mask pass | 23.5 s | 10 s | 7.9 s |
+| Pan during a rebuild, P95 | Not measurable | 33 ms | 8.8 ms |
+| Peak memory | 3.5 GB | Not set in time | 5.7 GB |
+
+- **Process on and off:** Same pictures in every step. Turning the sky took 9.7 s with the process and 14.5 s without it; the second run shared the PC with a code review.
+- **Memory:** The peak comes from the CPU preview after a lost GPU scene, which failed in the old version. It is the same with the process off (5.7 GB). The limit was not set before the new value was known, as the design asked.
+- **Checked:** `s4_sg` with OpenGL 21 of 21 and with `--cpu` 16 of 16 (977 s beside other work; the old version passed none of 13). Exports of `s4_sg` with the store off, empty and filled are equal in every pixel and in the alpha file. Package check from the source checkout with CPU and OpenGL.
+- **Not checked:** Other graphics cards. The CPU scenario with the preview process.
+- **Known limits:** Without a GPU, `panaroma1` needs about 85 s for the first picture and 111 s for the complete one. A lost process that fails twice hands its job to the window, so a crash in the calculation itself could still close the window.
