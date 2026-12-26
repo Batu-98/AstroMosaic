@@ -385,3 +385,12 @@ def test_undeveloped_raw_files_count_against_the_memory(
     develop_files([path], BUDGET, JobContext())
     assert development_bytes(path) == 0
     assert development_bytes(tmp_path / "a.fits") == 0
+
+
+def test_a_package_without_library_metadata_detects_stars(
+    strip: MosaicProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SEP reads its version from its metadata, which the Windows package does not hold."""
+    monkeypatch.delattr("sep.__version__")
+    project = replace(strip, panels=strip.panels[:1])
+    assert build_panel_graph(project, BUDGET, JobContext()).panels[0].status == "detected"

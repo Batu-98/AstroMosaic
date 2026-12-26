@@ -412,7 +412,8 @@ def _prepare_panel(
                 _sky_inputs(panel),
                 step,
                 DEFAULT_STAR_LIMIT,
-                str(sep.__version__),
+                # Empty in the Windows package, where the application version decides.
+                str(getattr(sep, "__version__", "")),
             )
             if enhancement is None:  # otherwise the pixels come from the enhanced file
                 tile_bytes += development_bytes(panel.source.path)
