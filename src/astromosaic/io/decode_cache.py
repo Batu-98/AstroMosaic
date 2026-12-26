@@ -122,6 +122,12 @@ class CachedPanelSource:
     def header(self) -> Header:
         return self._source.header
 
+    def with_pyramid(self) -> CachedPanelSource:
+        """The same panel, with its reduced levels for decimated samples."""
+        if self.pyramid:
+            return self
+        return CachedPanelSource(self._source, self.levels, self.key, pyramid=True)
+
     @property
     def original(self) -> PanelSource:
         """The source that full-resolution tiles come from."""

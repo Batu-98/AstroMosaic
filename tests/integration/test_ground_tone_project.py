@@ -194,8 +194,16 @@ def test_changed_data_gives_a_new_ground_tone(tmp_path: Path, fits: _Fits) -> No
     changed = replace(solution, panels=(*solution.panels[:2], moved))
     _gains(replace(project, ground_solution=changed), photo=True, preview=True)
     assert fits.count == 2
-    _gains(project, photo=True)  # an export samples the full-resolution pixels
-    assert fits.count == 3
+
+
+def test_an_export_has_the_ground_tone_of_the_preview(tmp_path: Path, fits: _Fits) -> None:
+    project = scene_project(tmp_path, raw=True, ground_gain=(1.0, 1.25, 1.0))
+    shown = _gains(project, photo=True, preview=True)
+    assert len(shown) == 3
+    assert _gains(project, photo=True) == shown
+    assert fits.count == 1
+    fits.restart()
+    assert _gains(project, photo=True) == shown and fits.count == 1
 
 
 def test_ground_tone_fit_raises_when_cancelled(
