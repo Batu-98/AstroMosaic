@@ -96,8 +96,17 @@ def test_srgb_composition_previews_as_display_only(
     monkeypatch.setattr(tifffile, "imwrite", write)
     with pytest.raises(ValueError, match="sRGB-encoded"):
         render_project_layer(project, "composition", tmp_path / "science.fits", JobContext())
+    prepared: list[str] = []
+    prepare = project_module._prepare_mosaic
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        prepared.append(kwargs["intent"])
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(project_module, "_prepare_mosaic", counted)
     frame = preview_project_layer(project, "composition", JobContext())
     assert frame.visual_only and frame.tile.valid.any()
+    assert prepared == ["photo", "photo"]  # one sky and one ground set, no scientific attempt
 
 
 def test_the_size_limit_of_the_photo_file_does_not_stop_a_preview(tmp_path: Path) -> None:

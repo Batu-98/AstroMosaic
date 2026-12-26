@@ -1371,17 +1371,12 @@ def preview_project_layer(
         for index in _layer_contributors(project)
     ):
         return preview(photo=True)  # the scale of the GPU scene, also in detail windows
+    # sRGB photo panels have no linear scale; they preview as display-only (visual) data.
     try:
-        return preview(photo=False)
-    except ValueError:
-        # sRGB photo panels have no linear scale; they preview as display-only (visual) data.
-        try:
-            encoded = _layer_uses_srgb_samples(project, context)
-        except (OSError, ValueError, OverflowError):
-            encoded = False  # the original error explains the failure better
-        if not encoded:
-            raise
-    return preview(photo=True)
+        encoded = _layer_uses_srgb_samples(project, context)
+    except (OSError, ValueError, OverflowError):
+        encoded = False  # the preview's own error explains the failure better
+    return preview(photo=encoded)
 
 
 def _uses_srgb_samples(source: PanelSource) -> bool:
