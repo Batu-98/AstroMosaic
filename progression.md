@@ -5,7 +5,8 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-26
-- **Acceleration stage 1 (2026-12-26)** All tasks are done on the local branch `acceleration-stage-1`, not merged and not pushed. Local beta 0.5.0b7 is built from it. [Beta entry](#2026-12-26---local-beta-050b7) Turning the sky on `panaroma1` takes 8.6 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
+- **Acceleration stages 2 to 4 (2026-12-26)** Done on the local branch `acceleration-stage-2`, which contains stage 1. Not merged and not pushed. Local beta 0.5.0b8 is built from it. [Beta entry](#2026-12-26---local-beta-050b8) Align of `panaroma1` with the star catalog takes 70 s instead of 200 s, a second one 50 s. Without a GPU the *Composition* overview takes 14 s instead of about 257 s. Pan and zoom hold 33 ms in both projections and layers. Stage 4 is closed without GPU compute, if the owner agrees. [Entry](#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
+- **Acceleration stage 1 (2026-12-26)** All tasks are done on the local branch `acceleration-stage-1`, not merged and not pushed. Local beta 0.5.0b7 was built from it. [Beta entry](#2026-12-26---local-beta-050b7) Turning the sky on `panaroma1` takes 8.6 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
 - **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b4, b5 and b6. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. In beta 0.5.0b6. [Entry](#2026-12-25---preview-window-and-panel-pictures)
@@ -4232,3 +4233,41 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed after the build:** Only records and the release notes; the notes in the repository are newer than the build commit.
 - **Kept:** 0.5.0b4 stays in `dist/` until the owner has tried 0.5.0b7, because it was never published.
 - **Next:** Owner: try 0.5.0b7 and decide about the merge into `main`. Then the design of stage 2, the viewer.
+
+### 2026-12-26 - Acceleration stages 2 to 4 (Q-081, Q-082)
+
+- **Asked (owner):** Complete the whole plan without further questions, note what comes up, and watch what other programs use during the tests.
+- **Stage 2, viewer:** The scene keeps the panel positions, so pan and zoom do not calculate them again. The CPU preview of *Composition* and *Ground* reads the reduced panel levels. The planned tile cache, the separate tone step and the single image path were left out, because the measured speed is within the target without them.
+- **Stage 3, Align:** Star detection, pair matching and ground features run in up to eight processes. Stars and ground features are saved for each panel. [ADR-0049](docs/adr/0049-align-in-processes.md)
+- **Stage 4, export:** Closed without GPU compute. A GPU that costs nothing would make the export of `panaroma1` about 1.4 times faster; the gate is 1.5. [ADR-0050](docs/adr/0050-no-gpu-compute-for-export.md)
+- **Fixed, an older defect:** The native detail of *Composition* and *Ground* ignored a photo profile that was assigned to TIFF files without one, and had the wrong brightness.
+- **Fixed after one independent review:** A ground file that changed during Align was used without a message. Some damaged saved results stopped Align at every run. More than 61 workers, or a pool that cannot be made, ended the job. RAW files without a developed copy did not count against the memory limit. A process lost at the wrong moment could block Align for good.
+
+| `panaroma1`, quiet PC | Before | Required | Now |
+| --- | --- | --- | --- |
+| Align with the star catalog, whole command | 200 s | - | 70 s, again 50 s |
+| Align without the catalog | 183 s and 207 s, both beside other work | 60 s | 48.4 s |
+| Align again | As the first time | 40 s | 28.0 s |
+| Pan and zoom, slowest P95, ZEA / CAR | 47.9 ms / not measured | 33 ms | 23.1 / 25.8 ms |
+| Overview without a GPU | About 257 s | - | 13.8 s |
+| First picture after a lost GPU | 83 s | - | 2.6 s |
+| Complete after turning the sky | 8.6 s | 20 s | 8.5 s |
+| Peak memory of the scenario | 5.3 GB | - | 3.0 GB |
+| Export, 273 megapixels | 246 s | - | Unchanged |
+
+- **Without a GPU, `s4_sg`:** Overview 186 s before, 2.9 s now, 33.6 s with empty caches. The scenario takes 57 s instead of 1085 s. The picture now equals the one of the GPU path, so it differs slightly from the former CPU picture.
+- **Checked:** Full suite in nine parallel parts on `6900298`: 1549 passed, 16 skipped. 72 native OpenGL tests. Placements of `panaroma1` and `s4_sg` identical to the old code; for the last code the ground features came partly from the store. Scenarios: `s4_sg` 21 of 21 with OpenGL and 18 of 18 on the CPU, `panaroma1` 21 of 21. Ruff clean; mypy shows the same 24 errors as before.
+- **Load of other programs (12:10 to 14:00):** Above 30 % of the processor for about 20 minutes in all: speed tests of `Timelapse_Stacker` (up to 87 %), tests of `RollformStudio_v2` (up to 33 %) and Windows Defender (up to 38 %). Memory and the GPU were never short. One test missed its 30 s limit once under this load and passed when repeated. The numbers of the table were measured on a quiet PC unless marked.
+- **Not checked:** Other graphics cards, larger screens, a PC with little memory, a real project with `ASTROMOSAIC_DECODE_CACHE=off`.
+- **Known limits:** Pair matches are not saved; a second Align of `panaroma1` spends about 16 s there. A process that is ended while it develops a RAW file with the cache off leaves a temporary folder. Reading takes more than half of the calculation time of an export; a faster export has to start there.
+- **Next:** Owner: try 0.5.0b8, agree to close stage 4, and decide about the merge into `main`.
+
+### 2026-12-26 - Local beta 0.5.0b8
+
+- **Built:** `dist/AstroMosaic-0.5.0b8-windows-x64/AstroMosaic.exe` (SHA-256 `E85FFC92F2352F716A36E274834CECAA91C2CC0ABE65219FC88C7EC2CF00DE25`) and `dist/astromosaic-cli-0.5.0b8-windows-x64/astromosaic-cli.exe` (`5AA60E6D61787172CD775CA535457EAF534370FE809D8BED147B7D457E677D8A`) from a clean worktree at `690029812ae176ea6e7013b1af6c46f4a33914ff`, each with `BUILD-INFO.json`. [Release notes](docs/releases/0.5.0b8.md)
+- **First build discarded:** Align ended with an error in the package, because the package has no version of SEP to read. The source tests could not show this. The package check now runs Align and counts its processes; it failed on that build and passes on this one.
+- **Checked (package):** CLI check; desktop check on CPU and OpenGL (RTX 4070). Align of `panaroma1` with the packaged CLI: nine processes, none left, 2.4 GB, and the same report as the old code. Align through the packaged window, with the real launcher as worker: cancelled after 0.4 s, then 23 of 23 panels placed in 68 s with ten processes, no worker left. The real EXE shows its version, survives the end of its preview process and closes with exit code 0.
+- **Not checked:** `tools/preview_scenario.py` in the package; a clean machine; other graphics cards. The real EXE was not operated by hand with a project.
+- **Changed after the build:** Only records, the release notes and the decision records.
+- **Kept:** 0.5.0b4 to b6 stay in `dist/` until the owner decides, because 0.5.0b4 was never published and 0.5.0b7 is not confirmed.
+- **Next:** Owner: try 0.5.0b8 and decide about the merge into `main`.

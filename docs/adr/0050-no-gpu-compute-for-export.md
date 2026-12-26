@@ -12,8 +12,8 @@ The gate was checked without a prototype. A share of the *Sky + Ground* photo ex
 | Part | Now | With a GPU that costs nothing |
 | --- | --- | --- |
 | Tiles, 6 % of the picture | 13.1 s and 13.2 s | 8.8 s |
-| Whole export, 2.04 GiB TIFF | 246 s | About 175 s, calculated |
-| Gain | - | 1.5 times for the tiles, 1.4 times for the whole export |
+| Whole export, 2.04 GiB TIFF | 246 s | Roughly 175 s, calculated |
+| Gain | - | About 1.5 times for the tiles, 1.4 times for the whole export |
 
 ## Decision
 

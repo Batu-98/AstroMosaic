@@ -10,7 +10,7 @@ Align used one CPU core. On `panaroma1` (23 RAW panels) star detection and pair 
 ## Decision
 
 - **Processes.** Star detection, pair matching and ground features run in up to eight spawned processes with low priority. `ASTROMOSAIC_RENDER_WORKERS` limits them, as in the renderer. Small jobs stay in the calling process. When processes cannot start or one is lost, the rest of the work runs in the calling process. RAW files without a developed copy count against the memory limit, because each process would develop its own.
-- **Saved results.** The step store of [ADR-0048](0048-saved-steps-and-preview-worker.md) keeps `star-list` and `ground-features` for each panel. Their keys hold everything the result depends on: file, enhancement, mask, tile side or view size, limits and library version. A second Align detects only panels that changed. Failures are not saved, and neither is a result whose file changed meanwhile.
+- **Saved results.** The step store of [ADR-0048](0048-saved-steps-and-preview-worker.md) keeps `star-list` and `ground-features` for each panel. Their keys hold everything the result depends on: file, enhancement, mask, tile side or view size, limits, library version and application version. A second Align detects only panels that changed. Failures are not saved, and neither is a result whose file changed meanwhile.
 - **Same result for every number of processes.** The detection tile and the ground view follow from the whole memory budget. Only the number of processes follows from the share each one needs. Pairs are matched ahead of their turn, but the original loop decides in the original order which ones count.
 
 Only the calling process writes to the store.
@@ -24,6 +24,7 @@ Only the calling process writes to the store.
 ## Consequences
 
 - Placements stay identical to the former code on both test sets.
-- Each process needs its own memory, and Task Manager shows more processes while Align runs.
+- Each process needs its own memory: eight of them and the program took 2.4 GB on `panaroma1`. Task Manager shows them while Align runs.
+- The checks of the star catalog still run in one process. They take about 20 s of an Align of `panaroma1`.
 - The step version must be raised whenever star or ground detection changes.
 - `ASTROMOSAIC_RENDER_WORKERS=1` and `ASTROMOSAIC_STEP_STORE=off` turn the parts off.
