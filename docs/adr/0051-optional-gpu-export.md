@@ -1,7 +1,7 @@
 # ADR-0051 A checked GPU renderer may draw large photo exports
 
 - **Date** 2026-12-26
-- **Status** Implemented on the branch `acceleration-b-complete`, off by default. The owner decides on the tolerance and the default ([Q-083](../../questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). Supersedes [ADR-0050](0050-no-gpu-compute-for-export.md).
+- **Status** Implemented and merged into the local `main` (`a76c39f`), off by default. The owner decides on the tolerance and the default ([Q-083](../../questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). Supersedes [ADR-0050](0050-no-gpu-compute-for-export.md).
 
 ## Context
 
