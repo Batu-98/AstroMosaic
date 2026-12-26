@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext, MosaicCancelled
-from astromosaic.display import normalize_preview, stretch_rgba
+from astromosaic.display import DisplayFrame, normalize_preview, stretch_rgba
 from astromosaic.geometry import tan_output_wcs
 from astromosaic.io import open_panel
 from astromosaic.io.decode_cache import CACHE_ENV
@@ -566,3 +566,17 @@ def test_cached_photo_preview_area_averages_decimated_sources(
         cached.tile.pixels[interior, 1:], direct.tile.pixels[interior, 1:], rtol=1e-5
     )
     assert any((tmp_path / "cache").iterdir())
+
+@pytest.mark.parametrize("preserve_tone", [False, True])
+def test_highlighted_overlap_is_shown_in_both_tones(preserve_tone: bool) -> None:
+    rgba = np.full((2, 3, 4), 0.25, np.float32)
+    rgba[..., 3] = 1
+    common = np.array([[True, False, False], [False, False, True]])
+    frame = DisplayFrame(
+        (3, 2), rgba, True, common_coverage=common, photo_levels=(0.0, 1.0), preserved_rgba=rgba
+    )
+    plain = stretch_rgba(frame, 0.5, preserve_tone=preserve_tone)
+    marked = stretch_rgba(frame, 0.5, preserve_tone=preserve_tone, highlight_common=True)
+
+    assert (marked[common] != plain[common]).any(axis=-1).all()
+    np.testing.assert_array_equal(marked[~common], plain[~common])

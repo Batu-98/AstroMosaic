@@ -459,3 +459,44 @@ def test_panel_terms_apply_the_solved_correction(channels: int) -> None:
         applied = values.copy() if channels > 1 else values[:, 0].copy()
         PanelCorrection(tonal=term).apply(applied, x, y, _WIDTH, _HEIGHT)
         np.testing.assert_allclose(applied.reshape(500, -1), expected, rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.parametrize("channels", [1, 3])
+def test_gradients_do_not_absorb_the_vignetting_that_is_left_in(channels: int) -> None:
+    """Without the vignetting correction the falloff stays; it is not a slope of the sky."""
+    rng = np.random.default_rng(5 + channels)
+    panels = _panels(rng, channels)
+    samples, stars = _samples(rng, panels, channels), _stars(rng, panels, channels)
+    solution = solve_tonal(_problem(len(panels), channels, vignetting=False), samples, stars)
+
+    np.testing.assert_array_equal(solution.vignetting, 0.0)
+    assert not solution.vignetting_constrained.any()
+    for index, panel in enumerate(panels):
+        assert _gradient_error(solution.gradient[index], panel) < 0.002, index
+    for side, (panel_index, values, uv, radius) in enumerate(
+        (
+            (samples.first, samples.first_values, samples.first_uv, samples.first_radius),
+            (samples.second, samples.second_values, samples.second_uv, samples.second_radius),
+        )
+    ):
+        for index in range(len(panels)):
+            mine = panel_index == index
+            assert not mine.any() or solution.corrected(
+                index, values[mine], uv[mine], radius[mine]
+            ).min() > 0, side
+
+
+def test_flat_panels_keep_their_gradients_without_the_vignetting_term() -> None:
+    """Panels without falloff are the usual reason to switch the correction off."""
+    rng = np.random.default_rng(6)
+    panels = _panels(rng, 1)
+    flat = np.zeros((1, 3))
+    solution = solve_tonal(
+        _problem(len(panels), 1, vignetting=False),
+        _samples(rng, panels, 1, curves=flat),
+        _stars(rng, panels, 1, flat),
+    )
+
+    for index, panel in enumerate(panels):
+        assert _gradient_error(solution.gradient[index], panel) < 0.002, index
+    assert all(pair.after_step.max() <= 0.01 for pair in solution.pairs)

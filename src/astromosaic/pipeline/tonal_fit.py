@@ -395,7 +395,7 @@ def _decode_solution(data: Mapping[str, NDArray[Any]]) -> TonalSolution:
 
 # 2: star cutouts use the coarse sky mask. 3: a vignetting curve per channel and differences
 # relative to the local level. 4: kept in the step store.
-TONAL: Step[TonalSolution] = Step("tonal", 4, _encode_solution, _decode_solution)
+TONAL: Step[TonalSolution] = Step("tonal", 5, _encode_solution, _decode_solution)
 
 
 # Previews repeat the solve for every view; it depends only on the panels and settings.

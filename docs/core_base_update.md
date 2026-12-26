@@ -232,7 +232,7 @@ The 12-panel `panaroma1` set shows the result: the offsets barely change the ove
 `I' = g[i,c] · I / V[L,c](r) + o[i,c] + G[i,c](u, v)`
 
 The terms are:
-- **Vignetting `V[L,c](r) = 1 + a1·r² + a2·r⁴ + a3·r⁶`.** It is shared by every panel of a lens group, with one curve per channel ([ADR-0046](adr/0046-vignetting-per-channel.md)). It is turned off when the panels are already flat-corrected or the user supplies flats.
+- **Vignetting `V[L,c](r) = 1 + a1·r² + a2·r⁴ + a3·r⁶`.** It is shared by every panel of a lens group, with one curve per channel ([ADR-0046](adr/0046-vignetting-per-channel.md)). It is turned off when the panels are already flat-corrected or the user supplies flats. When it is off and gradients are on, the gradients still come from a solve that fits the falloff, because a plane would take the falloff for a slope of the sky. The falloff itself then stays in the picture, and only the offsets are fitted to the uncorrected samples.
 - **Per-panel, per-channel gain `g[i,c]`.** This covers exposure and white balance.
 - **Per-panel, per-channel offset `o[i,c]`.** This covers the sky level.
 - **Low-order relative gradient `G[i,c]`.** A plane by default; a second-order surface is used when the overlaps cover enough of the panel.

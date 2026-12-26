@@ -1032,3 +1032,51 @@ def test_blend_edge_matches_a_two_dimensional_gaussian(
     expected = fftconvolve(padded, kernel / kernel.sum(), mode="valid")
     assert 0.05 < ground.mean() < 0.95
     np.testing.assert_allclose(alpha, expected, atol=2e-6)
+
+
+@pytest.mark.parametrize("overlay", ["grid", "horizon", "guide", "highlight"])
+def test_overlays_are_drawn_over_the_gpu_picture_without_a_close_view(
+    compositor: GpuMosaicCompositor, tmp_path: Path, overlay: str
+) -> None:
+    from composition_scene import scene_project
+
+    from astromosaic.core.job import JobContext
+    from astromosaic.display import normalize_preview
+    from astromosaic.pipeline.rulers import Guide
+    from astromosaic.storage.project import preview_project_layer
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    if not isinstance(QGuiApplication.instance(), QApplication):
+        pytest.skip("Widgets need a QApplication.")
+    preview = preview_project_layer(
+        scene_project(tmp_path), "composition", JobContext(), gpu_scene=True
+    )
+    frame = normalize_preview(preview)
+    assert preview.fitted_grid is not None and preview.level is not None
+    assert frame.common_coverage is not None and frame.common_coverage.any()
+    viewport = SkyViewport(use_gpu=True)
+    viewport.resize(900, 640)
+    screens = QGuiApplication.screens()
+    if len(screens) > 1:
+        viewport.move(screens[1].availableGeometry().topLeft())
+    try:
+        viewport.show()
+        viewport.set_frame(frame)
+        viewport.set_sky_grid(preview.fitted_grid, preview.level)
+        gl = viewport.gpu_view
+        assert gl is not None and viewport.detail is None
+        plain = gl.grabFramebuffer()
+        if overlay == "grid":
+            viewport.grid_box.setChecked(True)
+        elif overlay == "horizon":
+            viewport.horizon_box.setChecked(True)
+        elif overlay == "guide":
+            viewport.set_guides((Guide("horizontal", frame.output_size[1] / 2),))
+        else:
+            viewport.set_frame(frame, highlight_common=True)
+        assert gl.grabFramebuffer() != plain
+        assert gl.scene_active and viewport.detail is None
+    finally:
+        viewport.close()
+        viewport.release_opengl()
+        viewport.deleteLater()

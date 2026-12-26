@@ -105,7 +105,11 @@ def degree_ticks(
 
 
 def horizon_line(spec: RenderSpec, level: SkyPose) -> NDArray[np.float64]:
-    """Output pixels along the level pose's horizon (NaN rows where it leaves the grid)."""
+    """Output pixels along the level pose's horizon (NaN rows where it leaves the grid).
+
+    A crop does not cut the line: a panorama cropped to its panels often ends just above
+    the horizon, and the line then shows in the margin beside the picture.
+    """
     up_spec = RenderSpec(level.center, (3, 3), 3600.0, level.roll, projection=spec.projection)
     frame = ViewFrame.from_geometry(up_spec.output_geometry(), spec.projection, 3600.0)
     up = -frame.matrix[:, 1]
@@ -119,12 +123,13 @@ def horizon_line(spec: RenderSpec, level: SkyPose) -> NDArray[np.float64]:
     )
     pixels = np.asarray(spec.output_geometry().inverse(sky), dtype=np.float64)
     region = spec.output_region()
+    width, height = spec.size
+    column, row = pixels[:, 0] + region.x, pixels[:, 1] + region.y
     outside = (
-        (pixels[:, 0] < -0.5) | (pixels[:, 0] > region.width - 0.5)
-        | (pixels[:, 1] < -0.5) | (pixels[:, 1] > region.height - 0.5)
+        (column < -0.5) | (column > width - 0.5) | (row < -0.5) | (row > height - 0.5)
     )
     pixels[outside] = np.nan
     # A jump across the grid (a cylindrical seam) breaks the line.
-    jumps = np.hypot(*np.diff(pixels, axis=0).T) > 0.25 * max(region.width, region.height)
+    jumps = np.hypot(*np.diff(pixels, axis=0).T) > 0.25 * max(width, height)
     pixels[1:][jumps] = np.nan
     return pixels

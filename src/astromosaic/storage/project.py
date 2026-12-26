@@ -1369,7 +1369,7 @@ def preview_project_layer(
             project.ground_offset,
             ground_level_frame(project),
         )
-        return _preview_raster(
+        frame = _preview_raster(
             plan,
             context,
             on_proxy,
@@ -1380,6 +1380,7 @@ def preview_project_layer(
             resolution_scale=resolution_scale,
             make_scene=make_scene if gpu_scene and layer == "composition" else None,
         )
+        return replace(frame, level=sky.level)
 
 
 def render_project_layer(

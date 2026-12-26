@@ -22,6 +22,11 @@ favor a smaller sky, hence a weaker vignetting correction, the more the noisier 
 samples are (Q-075). Each channel has its own curve: one curve for all leaves a color
 difference that the offsets then spread over whole panels.
 
+With the vignetting correction switched off the falloff stays in the panels. A plane would
+take it for a slope of the sky, reach far below zero at the outer edges and spoil the
+mosaic. The gradients then come from a solve that fits the falloff as well, and only the
+offsets are fitted to the samples as they are.
+
 Values are solved in units of the median sample level of their channel ("sky units"); the returned
 offsets and gradients are in the input units again. This module has no I/O and no
 knowledge of panels or projections: the pipeline supplies the samples.
@@ -558,6 +563,11 @@ def solve_tonal(
     group_count = int(raw_groups.max(initial=-1)) + 1
     groups = raw_groups if problem.vignetting else np.full(n, -1, dtype=np.int64)
     layout = _Layout(problem, group_count)
+    beside_curve: TonalSolution | None = None
+    if not problem.vignetting and layout.terms and group_count:
+        full = solve_tonal(replace(problem, vignetting=True), samples, stars)
+        if full.vignetting_constrained.any():
+            beside_curve = full
 
     prior_log = (
         np.zeros(n) if problem.log_gain_prior is None else np.asarray(problem.log_gain_prior)
@@ -567,6 +577,8 @@ def solve_tonal(
         reference = references[component[panel]] if component[panel] >= 0 else None
         relative = prior_log[panel] - (prior_log[reference] if reference is not None else 0.0)
         prior[layout.log_gain[panel]] = 0.0 if panel == reference else relative
+    if beside_curve is not None:
+        prior[layout.gradient] = beside_curve.gradient / units[:, None]
 
     in_component = component >= 0
     use = training & np.isin(pair_ids, list(linked_pairs))
@@ -605,7 +617,7 @@ def solve_tonal(
         if panel in references:
             continue
         layout.free[layout.offset[panel]] = True
-        if layout.terms:
+        if layout.terms and beside_curve is None:
             layout.free[layout.gradient[panel].ravel()] = True
             gradient_free[panel] = True
     if unmeasured:
@@ -756,7 +768,9 @@ def solve_tonal(
             else np.zeros((0, channels, VIGNETTING_TERMS))
         ),
         vignetting_constrained=vignetting_constrained,
-        gradient_constrained=gradient_free,
+        gradient_constrained=(
+            gradient_free if beside_curve is None else beside_curve.gradient_constrained
+        ),
         component=component,
         references=tuple(references),
         pairs=(),

@@ -74,6 +74,19 @@ def test_the_level_horizon_is_the_middle_row_at_pitch_zero(projection: str) -> N
     assert near[1] > 250 + 0.9 * 10 * 3600 / 300
 
 
+@pytest.mark.parametrize("projection", ["TAN", "ZEA", "CAR", "MER"])
+def test_the_horizon_shows_just_outside_a_cropped_picture(projection: str) -> None:
+    """A panorama cropped to its panels often ends a little above the horizon."""
+    level = SkyPose((70.0, 25.0), 17.0)
+    spec = RenderSpec(
+        level.center, (801, 501), 300.0, level.roll, Region(0, 0, 801, 240), projection=projection  # type: ignore[arg-type]
+    )
+    line = horizon_line(spec, level)
+    finite = line[np.isfinite(line).all(axis=1)]
+    assert len(finite) > 50
+    np.testing.assert_allclose(finite[:, 1], 250.0, atol=1e-6)  # ten pixels below the picture
+
+
 def test_guides_need_an_axis_and_a_finite_position() -> None:
     assert Guide("vertical", 12.5).position == 12.5
     with pytest.raises(ValueError):

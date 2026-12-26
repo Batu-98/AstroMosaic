@@ -3014,7 +3014,9 @@ class ProjectWindow(QMainWindow):
                 overview.fitted_grid if overview is not None and self._layer() == "sky" else None
             ),
             suggested_rotation=overview.suggested_rotation if overview is not None else None,
-            level=overview.level if overview is not None else None,
+            level=(
+                overview.level if overview is not None and self._layer() == "sky" else None
+            ),
             input_metadata=", ".join(sorted(inputs)),
             projection_keeps_grid=self._projection_keeps_grid_preference(),
         )

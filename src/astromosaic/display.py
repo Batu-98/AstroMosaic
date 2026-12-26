@@ -62,10 +62,26 @@ def normalize_preview(
 def highlight_overlap(frame: DisplayFrame) -> DisplayFrame:
     if frame.common_coverage is None:
         return frame
-    rgba = frame.rgba.copy()
-    rgba[frame.common_coverage, :3] = _OVERLAP_RGB
-    rgba.setflags(write=False)
-    return replace(frame, rgba=rgba)
+    colored = []
+    for pixels in (frame.rgba, frame.preserved_rgba):
+        if pixels is not None:
+            pixels = pixels.copy()
+            pixels[frame.common_coverage, :3] = _OVERLAP_RGB
+            pixels.setflags(write=False)
+        colored.append(pixels)
+    assert colored[0] is not None
+    return replace(frame, rgba=colored[0], preserved_rgba=colored[1])
+
+
+def overlap_layer(
+    frame: DisplayFrame, midtones: float, *, preserve_tone: bool = False
+) -> NDArray[np.uint8] | None:
+    """The overlap highlight alone, clear elsewhere, to lay over a picture drawn by the GPU."""
+    if frame.common_coverage is None:
+        return None
+    pixels = stretch_rgba(highlight_overlap(frame), midtones, preserve_tone=preserve_tone)
+    pixels[~frame.common_coverage] = 0
+    return pixels
 
 
 def normalize_tile(
@@ -107,6 +123,8 @@ def stretch_rgba(
     validate_midtones(midtones)
     if preserve_tone and frame.preserved_rgba is not None:
         stretched = frame.preserved_rgba[..., :3].copy()
+        if highlight_common and frame.common_coverage is not None:
+            stretched[frame.common_coverage] = _OVERLAP_RGB
     else:
         stretched = stretch_midtones(frame.rgba[..., :3], midtones)
         if highlight_common and (common := frame.common_coverage) is not None:

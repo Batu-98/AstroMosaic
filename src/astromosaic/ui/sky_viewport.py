@@ -58,6 +58,7 @@ from astromosaic.display import (
     MIN_MIDTONES,
     DisplayFrame,
     highlight_overlap,
+    overlap_layer,
     photo_needs_stretch,
     stretch_rgba,
 )
@@ -219,6 +220,7 @@ class SkyViewport(QWidget):
         self._picture: DisplayFrame | None = None  # the frame as it was given
         self._picture_view: LayerView = "composite"  # the layer view its CPU picture shows
         self._highlight_common = False
+        self._overlap_image = QImage()  # the highlight over a GPU picture, which has none
         self._zoom = 1.0
         self._pan = QPointF()
         self._drag: QPointF | None = None
@@ -348,7 +350,10 @@ class SkyViewport(QWidget):
         for box in (self.rulers_box, self.grid_box, self.horizon_box):
             box.hide()
             box.toggled.connect(self._overlays_toggled)
-            self.add_overlay_toggle(box.text(), box)
+            action = self.add_overlay_toggle(box.text(), box)
+            if box is self.horizon_box:
+                self._horizon_action = action
+                action.setEnabled(False)
 
         # Compact display strip below the canvas (hidden automatically when inspector hosts controls)
         self._display_bar = QFrame(self)
@@ -721,6 +726,7 @@ class SkyViewport(QWidget):
         self._sky_grid = spec
         self._level = level
         self.horizon_box.setEnabled(level is not None)
+        self._horizon_action.setEnabled(level is not None)
         self._update_keyboard_help()
         self._update_rulers()
         if self._ground_drag is None:
@@ -1391,6 +1397,18 @@ class SkyViewport(QWidget):
             self._detail_image = _display_image(
                 self._detail[1], midtones, preserve, highlight_common=self._highlight_common
             )
+        self._overlap_image = QImage()
+        if (
+            self._highlight_common
+            and self.canvas is self._gl
+            and frame is not None
+            and frame.gpu_scene is not None
+            and (overlap := overlap_layer(frame, midtones, preserve_tone=preserve)) is not None
+        ):
+            width, height = frame.size
+            self._overlap_image = QImage(
+                overlap.data, width, height, 4 * width, QImage.Format.Format_RGBA8888
+            ).copy()
         surface.set_display(frame, midtones, preserve_tone=preserve)
 
     @Slot()
@@ -1612,7 +1630,16 @@ class SkyViewport(QWidget):
         return False
 
     def _paint_gl_overlay(self) -> None:
-        if self._crop is not None or self._detail is not None or self._outlines_visible:
+        if (
+            self._crop is not None
+            or self._detail is not None
+            or self._outlines_visible
+            or self.grid_box.isChecked()
+            or self.horizon_box.isChecked()
+            or self._guides
+            or self._guide_drag is not None
+            or not self._overlap_image.isNull()
+        ):
             painter = QPainter(self.canvas)
             try:
                 self.paint_overlay(painter)
@@ -1624,6 +1651,17 @@ class SkyViewport(QWidget):
             return
         image = self.image_rect()
         size = self._frame.output_size
+        # The overlap belongs to the computed picture, not to a dragged or switched view.
+        if (
+            not self._overlap_image.isNull()
+            and self._sky_view is None
+            and not self._ground_analytic
+            and self._layer_view == self._picture_view
+        ):
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(image, self._overlap_image)
+            painter.restore()
         if self._detail is not None and not self._detail_image.isNull():
             rect = screen_rect(self._detail[0], image, size)
             painter.fillRect(rect, QColor(*BACKGROUND_RGB))
