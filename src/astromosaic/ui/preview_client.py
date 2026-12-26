@@ -44,6 +44,7 @@ WORKER_ENV = "ASTROMOSAIC_PREVIEW_WORKER"
 START_SECONDS = 60.0  # until a new process answers
 CANCEL_SECONDS = 60.0  # some steps, such as developing a RAW file, cannot be interrupted
 CLOSE_SECONDS = 2.0
+END_SECONDS = 10.0  # for a killed process to be gone
 _POLL_SECONDS = 0.05
 _OFF = frozenset({"off", "0", "false", "no"})
 _LOST: Message = ("lost",)
@@ -61,6 +62,13 @@ class _Lost(Exception):
 
 class _SceneGone(Exception):
     """The window could not open the cache files of a scene."""
+
+
+def _kill(process: SpawnProcess) -> None:
+    try:
+        process.kill()
+    except OSError:  # Windows refuses while the process is just ending
+        pass
 
 
 class _Process:
@@ -110,13 +118,13 @@ class _Process:
         if not self.gone.wait(seconds):
             self.end()
 
-    def end(self) -> None:
-        self.ended_here = True
+    def end(self, *, failed: bool = False) -> None:
+        self.ended_here = not failed
         with self._lock:
             process = self._process
         if process is not None:
-            process.kill()
-        self.gone.wait(10.0)
+            _kill(process)
+        self.gone.wait(END_SECONDS)
 
     def _ask_to_stop(self) -> None:
         try:
@@ -137,23 +145,29 @@ class _Process:
             with self._lock:
                 self._process, self._connection, self.pid = process, connection, process.pid
             if self.ended_here:
-                process.kill()
+                _kill(process)
             self._read(connection, process)
         except Exception as error:
             _log.info("The preview process ended (%s).", type(error).__name__)
         finally:
-            if process is not None and process.pid is not None:
-                process.join(0.5)
-                if process.is_alive():
-                    process.kill()
-                    process.join(5.0)
-                remove_process_partials(process.pid)
-            if connection is not None:
-                connection.close()
-            with self._lock:
-                self.gone.set()
-                for queue in self._queues.values():
-                    queue.put(_LOST)
+            try:
+                if process is not None and process.pid is not None:
+                    process.join(0.5)
+                    if process.is_alive():
+                        _kill(process)
+                        process.join(5.0)
+                if connection is not None:
+                    with self._sending:  # a message on its way fails, as its reader has ended
+                        connection.close()
+                if process is not None and process.pid is not None:
+                    remove_process_partials(process.pid)
+            except Exception as error:
+                _log.warning("The preview process left files behind (%s).", type(error).__name__)
+            finally:
+                with self._lock:
+                    self.gone.set()
+                    for queue in self._queues.values():
+                        queue.put(_LOST)
 
     def _read(self, connection: Connection, process: SpawnProcess) -> None:
         """Pass messages on until the process ends; this thread never sends."""
@@ -234,6 +248,7 @@ class PreviewClient:
             try:
                 return self._try(process, request, context, on_picture, progress)
             except _Lost:
+                process.gone.wait(END_SECONDS)  # else the next try meets the same process
                 context.check_cancelled()
                 lost += not process.ended_here
             except _SceneGone:
@@ -282,7 +297,8 @@ class PreviewClient:
                     limit = CLOSE_SECONDS if self._closing else CANCEL_SECONDS
                     if monotonic() - cancelled_at > limit:
                         process.end()
-                        self.start()
+                        if not self._closing:
+                            self.start()
                         raise MosaicCancelled("The job was cancelled.")
                 try:
                     message = queue.get(timeout=_POLL_SECONDS)
@@ -291,7 +307,7 @@ class PreviewClient:
                 kind = message[0]
                 if kind == "lost":
                     raise _Lost
-                answered = kind in ("done", "failed", "cancelled")
+                answered = kind in ("done", "failed", "cancelled", "unknown-scene")
                 if kind == "cancelled" or (cancelled_at is not None and answered):
                     raise MosaicCancelled("The job was cancelled.")
                 if cancelled_at is not None:
@@ -303,6 +319,7 @@ class PreviewClient:
                 elif kind == "progress" and context.on_progress is not None:
                     context.on_progress(message[2], message[3])
                 elif kind == "unknown-scene":
+                    answered = False
                     process.send(("run", job, _with_scene(request)))
                 elif kind in ("picture", "done"):
                     _, _, answer, scene_id, sent = message
@@ -336,8 +353,7 @@ class PreviewClient:
             if process.gone.is_set():
                 raise _Lost
             if monotonic() > deadline:
-                process.end()
-                process.ended_here = False  # a process that does not start has failed
+                process.end(failed=True)
                 raise _Lost
 
 

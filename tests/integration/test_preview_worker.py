@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -135,6 +135,9 @@ class Background:
             self.answer = client.run(request, JobContext(self.cancelled.is_set))
         except BaseException as error:
             self.error = error
+
+    def wait(self, seconds: float) -> None:
+        self._thread.join(seconds)
 
     def finish(self, seconds: float = 60.0) -> None:
         self._thread.join(seconds)
@@ -399,6 +402,65 @@ def test_a_worker_that_ends_while_idle_is_replaced(make: Callable[..., PreviewCl
     until(process.gone.is_set)
     assert frame_text(client.run(small("pid"), JOB)) != first
     assert client.available
+
+
+def test_one_death_counts_once_while_its_files_are_removed(
+    make: Callable[..., PreviewClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = make(small_jobs)
+    first = frame_text(client.run(small("pid"), JOB))
+    process = client._process
+    assert process is not None and process._process is not None
+    monkeypatch.setattr(preview_client, "remove_process_partials", lambda pid: time.sleep(1.0))
+    process._process.kill()
+    process._process.join()
+    assert not process.gone.is_set()  # the next job still meets the dead process
+    assert frame_text(client.run(small("pid"), JOB)) != first
+    assert client.available
+
+
+def test_files_that_cannot_be_removed_do_not_block_jobs(
+    make: Callable[..., PreviewClient], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def refuse(pid: int) -> None:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(preview_client, "CANCEL_SECONDS", 0.5)
+    monkeypatch.setattr(preview_client, "remove_process_partials", refuse)
+    job = Background(make(small_jobs), small(f"die-once:{tmp_path / 'died'}"))
+    job.wait(20.0)
+    job.cancelled.set()  # frees a job that would wait for ever
+    job.finish()
+    assert job.answer is not None and frame_text(job.answer) == "second try"
+
+
+def test_cancelled_grids_of_an_unknown_scene_end_at_once(
+    make: Callable[..., PreviewClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(preview_client, "CANCEL_SECONDS", 3.0)  # then the process is ended
+    client = make(small_jobs)
+    pid = frame_text(client.run(small("pid"), JOB))
+    answers = iter((False,))  # cancelled right after the request is sent
+    context = JobContext(lambda: next(answers, True))
+    request = GridsRequest("unknown", Region(0, 0, 8, 8), 1, cast(Any, object()))
+    with pytest.raises(MosaicCancelled):
+        client.run(request, context)
+    assert frame_text(client.run(small("pid"), JOB)) == pid
+
+
+def test_a_stuck_job_starts_no_process_while_closing(
+    make: Callable[..., PreviewClient], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(preview_client, "CLOSE_SECONDS", 0.5)
+    client = make(small_jobs)
+    job = Background(client, small(f"stuck:{tmp_path / 'started'}"))
+    until((tmp_path / "started").exists)
+    process = client._process
+    client.begin_close()
+    job.cancelled.set()
+    job.finish()
+    assert isinstance(job.error, MosaicCancelled)
+    assert client._process is process
 
 
 def test_a_stuck_job_is_ended(
