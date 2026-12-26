@@ -1,5 +1,6 @@
 """Windowed, mask-aware bilinear sampling of original image data."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from math import ceil, floor
 from typing import cast
@@ -85,21 +86,52 @@ def supported(tile: Tile, window: SamplingWindow, *, visual: bool = False) -> ND
     return cast(NDArray[np.intp], window.indices[support >= 1 - _SUPPORT_TOLERANCE])
 
 
+def sample_parts(
+    tile: Tile, window: SamplingWindow, *, visual: bool = False, size: int
+) -> Iterator[_Samples | VisualSamples]:
+    """``sample_panel`` for at most ``size`` window points at a time, with the same results.
+
+    Parts that fit the processor's cache keep the arithmetic off the main memory, which is
+    what several tile workers wait for.
+    """
+    count = window.indices.size
+    pieces = [slice(start, start + size) for start in range(0, count, size)]
+    fast = sample_visual(tile, window) if visual else None
+    if fast is not None:
+        indices, values = fast
+        ends = np.searchsorted(indices, [window.indices[p][-1] for p in pieces], side="right")
+        for first, last in zip((0, *ends[:-1]), ends, strict=True):
+            yield indices[first:last], values[first:last]
+        return
+    _clear_invalid(tile)
+    for piece in pieces:
+        part = SamplingWindow(window.region, window.indices[piece], window.coordinates[:, piece])
+        yield _interpolate(tile, part)
+
+
 def sample(tile: Tile, window: SamplingWindow) -> _Samples:
+    _clear_invalid(tile)
+    return _interpolate(tile, window)
+
+
+def _clear_invalid(tile: Tile) -> None:
+    """Zero the missing payloads for interpolation. The separate mask gates each sample."""
+    valid = tile.valid if tile.pixels.ndim == 2 else tile.valid[..., None]
+    np.copyto(tile.pixels, 0, where=~valid)
+
+
+def _interpolate(tile: Tile, window: SamplingWindow) -> _Samples:
     support = map_coordinates(
         tile.valid, window.coordinates, order=1, output=np.float64, prefilter=False
     )
     has_support = support >= 1 - _SUPPORT_TOLERANCE
-    # Zero the missing payloads for interpolation. The separate mask gates each sample.
     coordinates = window.coordinates[:, has_support]
     normalization = support[has_support]
     if tile.pixels.ndim == 2:
-        np.copyto(tile.pixels, 0, where=~tile.valid)
         values = map_coordinates(
             tile.pixels, coordinates, order=1, output=np.float64, prefilter=False
         )
     else:
-        np.copyto(tile.pixels, 0, where=~tile.valid[..., None])
         values = np.stack(
             [
                 map_coordinates(plane, coordinates, order=1, output=np.float64, prefilter=False)

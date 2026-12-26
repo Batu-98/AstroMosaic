@@ -117,7 +117,7 @@ from astromosaic.pipeline.tonal_fit import (
 )
 from astromosaic.resampling import (
     SamplingWindow,
-    sample_panel,
+    sample_parts,
     source_window,
     supported,
 )
@@ -761,6 +761,7 @@ def _finished_contents(
         return dict(zip(masks, pool.map(finish, masks), strict=True))
 
 
+_CHUNK_PIXELS = 1 << 15  # output pixels blended at a time; their arrays fit the CPU cache
 _KEEP_PANEL_CONTENT = True  # tests switch it off to compare against computing every tile
 _SKIP_UNREACHED_PANELS = True  # tests switch it off to compare against reading every panel
 
@@ -811,7 +812,7 @@ def _try_tile[P: _RasterPanel](
         if _SKIP_UNREACHED_PANELS and reach is not None and not reach.touches(window.region):
             continue  # its mask gives no valid pixel in this window
         try:
-            sampled = None
+            section, points = None, window
             level = _pyramid_level(panel.source, window, px, py)
             if level is not None:
                 reduced = _reduced_window(level, px, py, usable)
@@ -819,51 +820,46 @@ def _try_tile[P: _RasterPanel](
                     continue
                 if not budget.reserve(output_bytes + level.tile_bytes(reduced.region)):
                     return None
-                section = level.read(reduced.region)
-                read_s, mark = read_s + perf_counter() - mark, perf_counter()
-                sampled = (
-                    (supported(section, reduced, visual=visual), None)
-                    if coverage_only
-                    else sample_panel(section, reduced, visual=visual)
-                )
-                del section
-            if sampled is None:
+                section, points = level.read(reduced.region), reduced
+            if section is None:
                 reserved_bytes = output_bytes + panel.source.tile_bytes(window.region)
                 if not budget.reserve(reserved_bytes):
                     return None
                 with _read_lock(panel.source, getattr(panel, "reader", None)):
-                    tile = panel.source.read_tile(window.region)
-                read_s, mark = read_s + perf_counter() - mark, perf_counter()
-                sampled = (
-                    (supported(tile, window, visual=visual), None)
-                    if coverage_only
-                    else sample_panel(tile, window, visual=visual)
-                )
-                del tile
+                    section = panel.source.read_tile(window.region)
+            read_s, mark = read_s + perf_counter() - mark, perf_counter()
+            parts: Iterable[tuple[NDArray[np.intp], NDArray[np.floating] | None]] = (
+                [(supported(section, points, visual=visual), None)]
+                if coverage_only
+                else sample_parts(section, points, visual=visual, size=_CHUNK_PIXELS)
+            )
         except (OSError, ValueError) as error:
             raise ValueError(f"{panel.name}: {error}") from error
-        sample_s, mark = sample_s + perf_counter() - mark, perf_counter()
-        indices, values = sampled
-        if values is not None and correction is not None:
-            correction.apply(values, px[indices], py[indices], descriptor.width, descriptor.height)
+        del section
+        for indices, values in parts:
+            sample_s, mark = sample_s + perf_counter() - mark, perf_counter()
+            x, y = px[indices], py[indices]
+            if values is not None and correction is not None:
+                correction.apply(values, x, y, descriptor.width, descriptor.height)
 
-        weight: float | NDArray[np.float64] = panel.weight
-        if panel.feather > 0:
-            weight = panel.weight * feather_weight(
-                px[indices], py[indices], descriptor.width, descriptor.height, panel.feather
-            )
-        # Scale at each pixel so both very large and very small finite weights remain usable.
-        scale = np.maximum(weight_scale[indices], weight)
-        previous = (weight_scale[indices] / scale).astype(numerator.dtype)
-        current = (weight / scale).astype(numerator.dtype)
-        if values is not None:
-            numerator[indices] = (
-                numerator[indices] * previous[:, None]
-                + values.reshape(indices.size, channels) * current[:, None]
-            )
-        denominator[indices] = denominator[indices] * previous + current
-        weight_scale[indices] = scale
-        blend_s += perf_counter() - mark
+            weight: float | NDArray[np.float64] = panel.weight
+            if panel.feather > 0:
+                weight = panel.weight * feather_weight(
+                    x, y, descriptor.width, descriptor.height, panel.feather
+                )
+            # Scale at each pixel so both very large and very small finite weights stay usable.
+            before = weight_scale[indices]
+            scale = np.maximum(before, weight)
+            previous = (before / scale).astype(numerator.dtype)
+            current = (weight / scale).astype(numerator.dtype)
+            if values is not None:
+                numerator[indices] = (
+                    numerator[indices] * previous[:, None]
+                    + values.reshape(indices.size, channels) * current[:, None]
+                )
+            denominator[indices] = denominator[indices] * previous + current
+            weight_scale[indices] = scale
+            blend_s, mark = blend_s + perf_counter() - mark, perf_counter()
 
     started = perf_counter()
     valid = denominator > 0
