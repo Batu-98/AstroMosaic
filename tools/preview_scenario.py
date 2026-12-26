@@ -19,13 +19,14 @@ from typing import Any
 
 _OPEN_TIMEOUT_S = 900.0
 _STEP_TIMEOUT_S = 300.0
+_CPU_PREVIEW_TIMEOUT_S = 900.0  # large sets take minutes without the GPU
 _POLL_SLEEP_S = 0.002
 _MEM_SAMPLE_S = 0.5
 _PAN_STEP_PX = 8.0
 _PAN_INTERVAL_S = 0.016
 _PAN_REVERSE_FRAMES = 20
 _CHECKED_ORIGINS = ("computed", "memory", "disk")
-_ALL_STEP_NAMES = ("cell-mask", "gap-model", "edge-strips")
+_ALL_STEP_NAMES = ("cell-mask", "gap-model", "edge-strips", "ground-tone")
 
 
 @dataclass(slots=True)
@@ -686,7 +687,7 @@ def _run(args: argparse.Namespace) -> int:
                 gl._disable_scene("scenario")
                 ok, blank_ms, _ = runner.wait(
                     lambda: runner.preview_finished_count() >= 1 and _idle(window),
-                    _STEP_TIMEOUT_S,
+                    _CPU_PREVIEW_TIMEOUT_S,
                     "gpu",
                 )
                 runner.end_step(step, blank_ms)
@@ -709,6 +710,7 @@ def _run(args: argparse.Namespace) -> int:
         if ok:
             runner.check_eq("reopen.cell-mask", step.counts["cell-mask"]["computed"], 0)
             runner.check_eq("reopen.gap-model", step.counts["gap-model"]["computed"], 0)
+            runner.check_eq("reopen.ground-tone", step.counts["ground-tone"]["computed"], 0)
 
         # 7. worker
         step = runner.begin_step("worker")

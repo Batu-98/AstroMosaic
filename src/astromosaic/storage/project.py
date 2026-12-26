@@ -811,6 +811,7 @@ class _GroundRender:
 
     inputs: _GroundPanelInputs
     placement: GroundLayerPlacement
+    aligned: GroundLayerPlacement  # the placement before the user's ground offset
     left_out: tuple[int, ...]  # placed panels of other sky frames, as project indices
     focal_px: float
     project_indices: tuple[int, ...]  # project index of each ground panel, in input order
@@ -871,7 +872,8 @@ def _verified_ground_inputs(
     if not sky:
         return None
     roles = {index: panel.role for index, panel in enumerate(project.panels)}
-    placement = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
+    aligned = place_ground_layer({i: camera.matrix for i, camera in sky.items()}, solution, roles)
+    placement = aligned
     if project.ground_offset.turns:
         placement = apply_offset(placement, project.ground_offset, ground_level_frame(project))
     candidates = [
@@ -927,7 +929,7 @@ def _verified_ground_inputs(
     enhanced = _local_enhancements(project, indices, context, require_enhancement)
     if enhanced:
         inputs["enhanced"] = enhanced
-    return _GroundRender(inputs, placement, left_out, lens.focal_px, tuple(indices))
+    return _GroundRender(inputs, placement, aligned, left_out, lens.focal_px, tuple(indices))
 
 
 def validate_project_sky(
@@ -1162,7 +1164,8 @@ def _layer_sets(
         twins = set(project.sky_indices())
         anchors = [index in twins for index in ground.project_indices]
         if toned.panels:
-            toned = apply_ground_tone(toned, fit_ground_tone(toned, anchors, context))
+            tone = fit_ground_tone(_as_aligned(toned, ground), anchors, context)
+            toned = apply_ground_tone(toned, tone)
         yield sky, _exposed(toned, project.ground_offset), ground
 
 
@@ -1212,7 +1215,7 @@ def _share_tone(
             if panel.name == project.panels[index].source.path.name
         },
         ground.project_indices,
-        ground.placement.rotations,
+        ground.aligned.rotations,  # moving the ground does not change its tone
         {i: camera.matrix for i, camera in cameras.items()},
     )
     return replace(
@@ -1222,6 +1225,22 @@ def _share_tone(
             for panel, correction in zip(ground_set.panels, corrections, strict=True)
         ],
     )
+
+
+def _as_aligned(ground_set: _PreparedMosaic, ground: _GroundRender) -> _PreparedMosaic:
+    """The ground set where Align placed it, without the user's ground offset."""
+    if ground.placement is ground.aligned:
+        return ground_set
+    cameras = ground.inputs["cameras"]
+    assert cameras is not None
+    panels = []
+    for local, (index, panel) in enumerate(
+        zip(ground.project_indices, ground_set.panels, strict=True)
+    ):
+        placed = cameras[local]
+        camera = replace(placed.camera, rotation_vector=ground.aligned.rotations[index])
+        panels.append(replace(panel, geometry=replace(placed, camera=camera)))
+    return replace(ground_set, panels=panels)
 
 
 def _offset_scene(
