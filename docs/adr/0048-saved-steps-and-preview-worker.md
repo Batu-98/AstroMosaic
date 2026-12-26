@@ -1,7 +1,7 @@
 # ADR-0048 Save view-independent steps and prepare previews in their own process
 
 - **Date** 2026-12-26
-- **Status** Implemented on branch `acceleration-stage-1`; waits for the owner's approval. [Q-081](../../questions_open_topics.md#q-081---zooming-and-panning-the-preview-is-slow), [Q-082](../../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)
+- **Status** Accepted; merged into `main` on 2026-12-26 with the owner's approval. [Q-081](../../questions_open_topics.md#q-081---zooming-and-panning-the-preview-is-slow), [Q-082](../../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)
 
 ## Context
 

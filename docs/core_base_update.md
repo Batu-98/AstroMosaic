@@ -605,7 +605,7 @@ Goal added by the owner on 2026-12-25 ([Q-082](../questions_open_topics.md#q-082
   3. Align in separate processes, with saved stars and ground features: [ADR-0049](adr/0049-align-in-processes.md).
   4. GPU compute for export: closed without a trial, because even a GPU that costs nothing misses the gate: [ADR-0050](adr/0050-no-gpu-compute-for-export.md).
 - **Acceptance of stage 1:** [Section 7 of the design](superpowers/specs/2026-12-25-saved-steps-and-preview-worker-design.md#7-acceptance), measured on `panaroma1`. For stages 2 to 4 see the [results](acceleration-infrastructure-report.md#results-of-stages-2-to-4-2026-12-26).
-- **Status (2026-12-26):** Stage 1 is implemented on the branch `acceleration-stage-1`, stages 2 and 3 on `acceleration-stage-2`, which contains it. Stage 4 is closed, if the owner agrees. Nothing is merged.
+- **Status (2026-12-26):** Stages 1 to 3 are implemented and merged into the local `main`. Stage 4 is closed, if the owner agrees.
 - **Impact:** The ground brightness of existing *Sky + Ground* projects changes slightly once, because the ground tone no longer depends on the view (owner decision of 2026-12-26). Other results stay bit-identical. Project files and the CLI do not change.
 
 ## 13. Risks

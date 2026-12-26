@@ -1,7 +1,7 @@
 # ADR-0049 Align in separate processes and keep the detected stars
 
 - **Date** 2026-12-26
-- **Status** Implemented on branch `acceleration-stage-2`; waits for the owner's approval. [Q-082](../../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)
+- **Status** Accepted; merged into `main` on 2026-12-26 with the owner's approval. [Q-082](../../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)
 
 ## Context
 
