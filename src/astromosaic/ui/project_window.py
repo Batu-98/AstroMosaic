@@ -367,9 +367,7 @@ class ProjectWindow(QMainWindow):
         self._adaptive_timer.setInterval(350)
         self._adaptive_timer.timeout.connect(self._refresh_adaptive_preview)
         self._close_after_job = False
-        self._pending_grid: RenderSpec | None = None  # a sky drag waiting for a preview to stop
-        self._pending_ground: GroundOffset | None = None  # a ground drag waiting likewise
-        self._pending_settings_preview = False
+        self._pending_preview = False  # starts when the cancelled preview has ended
         self._settings_preview_timer = QTimer(self)
         self._settings_preview_timer.setSingleShot(True)
         self._settings_preview_timer.setInterval(400)
@@ -2099,7 +2097,7 @@ class ProjectWindow(QMainWindow):
         self._preview_timer.stop()
         self._settings_preview_timer.stop()
         self.preview_settings.set_pending_update(False)
-        self._pending_settings_preview = False
+        self._pending_preview = False
         self._live_ready = self._live_pending = False
         self._clear_preview(keep=False)
         self.viewport.reset_tone_choice()
@@ -3106,7 +3104,7 @@ class ProjectWindow(QMainWindow):
         if self._close_after_job or self._preview_state.crop is not None or not self.project.panels:
             return
         if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
-            self._pending_settings_preview = True
+            self._pending_preview = True
             self._cancel()
             return
         if self._is_running():
@@ -3730,9 +3728,7 @@ class ProjectWindow(QMainWindow):
             return
         updating = (
             (isinstance(job, PreviewJob) and not job.cancellation_requested)
-            or self._pending_grid is not None
-            or self._pending_ground is not None
-            or self._pending_settings_preview
+            or self._pending_preview
             or self._settings_preview_timer.isActive()
         )
         if not updating:
@@ -3742,13 +3738,12 @@ class ProjectWindow(QMainWindow):
         self.preview_title.setText(text)
 
     @Slot(bool)
-    def _drag_ended(self, moved: bool) -> None:
+    def _drag_ended(self, _moved: bool) -> None:
         """Show the picture that waited for the drag, unless the drag made it outdated."""
         if not self._view_waiting:
             return
         self._view_waiting = False
-        applied = self._pending_grid is not None or self._pending_ground is not None
-        if self._preview_state.frame is not None and not (moved and applied):
+        if self._preview_state.frame is not None:  # a saved drag has dropped it
             self._update_preview_view()
 
     @Slot(bool)
@@ -3973,32 +3968,35 @@ class ProjectWindow(QMainWindow):
 
     def _apply_dragged_ground(self, offset: GroundOffset) -> None:
         """Save the ground offset of a ground drag in the viewer and rebuild the preview."""
-        if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
-            # A preview of the old offset is outdated; apply the drag once it stops.
-            self._pending_ground = offset
-            self._cancel()
-            return
-        if self._is_running() or self._preview_state.crop is not None:
+        if not self._can_save_drag():
             self.viewport.set_ground_offset(self.project.ground_offset)
             self._report_operation("Wait for the running task to finish before moving the ground.")
             return
         self._commit_project(replace(self.project, ground_offset=offset), "Adjust ground layer")
         self._picture_selection = self._preview_selection()  # the drag drew it there
         self._refresh(self.panels.currentIndex().row())
-        self._start_preview()
+        self._restart_preview()
         self._report_operation(
             f"Moved the ground layer to yaw {offset.yaw:+.2f}°, pitch {offset.pitch:+.2f}°, "
             f"roll {offset.roll:+.2f}°."
         )
 
+    def _can_save_drag(self) -> bool:
+        """A drag is saved at once, also while a preview runs; other work must end first."""
+        previewing = isinstance(self.job, PreviewJob) and not self.command_panel.is_running
+        return self._preview_state.crop is None and (previewing or not self._is_running())
+
+    def _restart_preview(self) -> None:
+        """Preview the current project, after the running preview has stopped."""
+        if self._is_running():
+            self._pending_preview = True
+            self._cancel()
+        else:
+            self._start_preview()
+
     def _apply_dragged_grid(self, grid: RenderSpec) -> None:
         """Save the center and roll of a sky drag in the viewer and rebuild the preview."""
-        if isinstance(self.job, PreviewJob) and not self.command_panel.is_running:
-            # A preview of the old grid is outdated; apply the drag once it stops.
-            self._pending_grid = grid
-            self._cancel()
-            return
-        if self._is_running() or self._preview_state.crop is not None:
+        if not self._can_save_drag():
             self.viewport.cancel_sky_drag()
             self._report_operation("Wait for the running task to finish before moving the sky.")
             return
@@ -4014,7 +4012,7 @@ class ProjectWindow(QMainWindow):
         )
         self._picture_selection = self._preview_selection()  # the drag drew it there
         self._refresh(self.panels.currentIndex().row())
-        self._preview()
+        self._restart_preview()
         if self.viewport.held == "right":
             self.viewport.set_sky_grid(grid, self.viewport.level)  # the next drag starts here
         ra, dec = grid.center
@@ -4487,28 +4485,8 @@ class ProjectWindow(QMainWindow):
         self._set_running()
         if self._pending_auto_masks is not None:
             QTimer.singleShot(0, self._run_pending_auto_masks)
-        if (
-            self._pending_grid is not None
-            and isinstance(job, PreviewJob)
-            and not self._close_after_job
-        ):
-            grid, self._pending_grid = self._pending_grid, None
-            self._apply_dragged_grid(grid)
-            return
-        if (
-            self._pending_ground is not None
-            and isinstance(job, PreviewJob)
-            and not self._close_after_job
-        ):
-            offset, self._pending_ground = self._pending_ground, None
-            self._apply_dragged_ground(offset)
-            return
-        if (
-            self._pending_settings_preview
-            and isinstance(job, PreviewJob)
-            and not self._close_after_job
-        ):
-            self._pending_settings_preview = False
+        if self._pending_preview and isinstance(job, PreviewJob) and not self._close_after_job:
+            self._pending_preview = False
             self._start_preview()
             return
         if isinstance(job, ProjectOpenJob):
@@ -5133,6 +5111,8 @@ class ProjectWindow(QMainWindow):
             event.accept()
         else:
             self._preview_client.cancel_close()
+            self._pending_preview = False  # closing has cancelled its predecessor for good
+            self._show_held_title()
             event.ignore()
             self._start_panel_inspection()
             self._start_enhancement_status()

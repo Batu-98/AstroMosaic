@@ -1155,7 +1155,7 @@ def _layer_sets(
                     refine_edges=True,
                     intent=intent,
                     limit_output=required,
-                    **_ground_set_inputs(project, ground),
+                    **_ground_set_inputs(ground),
                 )
             )
         toned = _share_tone(project, sky, ground_set, ground)
@@ -1169,18 +1169,15 @@ def _layer_sets(
         yield sky, _exposed(toned, project.ground_offset), ground
 
 
-def _ground_set_inputs(project: MosaicProject, ground: _GroundRender) -> _GroundPanelInputs:
-    """The inputs of the ground set, without a brightness fit that the sky set replaces.
+def _ground_set_inputs(ground: _GroundRender) -> _GroundPanelInputs:
+    """The inputs of the ground set, without a brightness fit.
 
-    ``_share_tone`` gives every ground panel a correction of the sky set as soon as one of
-    them also is a sky panel, and measuring stars on the ground takes minutes on large sets.
+    The ground tone sets the brightness of the ground panels. The brightness fit measures
+    stars in the user's view, so it would let the view change the ground, and it takes
+    minutes on large sets.
     """
     photo = ground.inputs.get("photo_inputs")
-    alignment = project.current_alignment()
-    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
-    if photo is None or alignment is None or frame is None:
-        return ground.inputs
-    if not set(ground.project_indices) & set(alignment.render_cameras(frame)):
+    if photo is None:
         return ground.inputs
     settings = replace(photo.settings, brightness="off")
     return {**ground.inputs, "photo_inputs": replace(photo, settings=settings)}

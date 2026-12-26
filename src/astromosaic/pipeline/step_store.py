@@ -187,7 +187,7 @@ def default_step_store() -> StepStore:
 
     ``ASTROMOSAIC_STEP_STORE`` selects a folder, or ``off``. Otherwise the store is the
     ``steps`` folder of the user's cache, or ``<folder>-steps`` beside a decode cache that
-    ``ASTROMOSAIC_DECODE_CACHE`` puts elsewhere.
+    ``ASTROMOSAIC_DECODE_CACHE`` puts elsewhere. Nothing is beside a drive's root folder.
     """
     setting = os.environ.get(STORE_ENV, "").strip()
     cache = os.environ.get(CACHE_ENV, "").strip()
@@ -196,7 +196,7 @@ def default_step_store() -> StepStore:
         root = None
     elif setting:
         root = Path(setting)
-    elif cache and cache.lower() not in _OFF:
+    elif cache and cache.lower() not in _OFF and Path(cache).name:
         root = Path(cache).with_name(f"{Path(cache).name}-steps")
     else:
         root = user_cache_folder("steps")

@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 from composition_scene import scene_project
 
+from astromosaic.alignment.ground_solution import GroundPlacement
+from astromosaic.alignment.solution import PanelPlacement
 from astromosaic.core.job import JobContext
 from astromosaic.storage import project as project_module
 
@@ -52,10 +54,35 @@ def test_automatic_grid_fits_native_scale_in_a_relative_frame(tmp_path: Path) ->
         assert sky.spec.scale_arcsec == 2.0
 
 
-def test_ground_set_skips_the_brightness_fit_that_the_sky_set_replaces(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("roles", [None, ("sky", "ground", "ground")])
+def test_ground_set_fits_no_brightness_in_the_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, roles: tuple[Any, ...] | None
 ) -> None:
+    """The ground tone sets the ground level, also when no panel shows both sky and ground."""
     project = scene_project(tmp_path, raw=True)
+    if roles is not None:
+        panels = tuple(p.with_role(r) for p, r in zip(project.panels, roles, strict=True))
+        project = replace(project, panels=panels)
+        assert project.alignment is not None and project.ground_solution is not None
+        project = replace(
+            project,
+            alignment=replace(
+                project.alignment,
+                sources_key=project.alignment_sources_key(),
+                panels=(
+                    project.alignment.panels[0],
+                    *(PanelPlacement("unplaced") for _ in range(2)),
+                ),
+            ),
+            ground_solution=replace(
+                project.ground_solution,
+                sources_key=project.ground_sources_key(),
+                panels=(
+                    GroundPlacement("unplaced", reason="no foreground"),
+                    *project.ground_solution.panels[1:],
+                ),
+            ),
+        )
     seen: list[str] = []
     prepare = project_module.__dict__["_prepare_mosaic"]
 

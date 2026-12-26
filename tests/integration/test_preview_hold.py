@@ -691,6 +691,79 @@ def test_a_second_drag_starts_from_the_first_and_cancels_the_running_preview(rig
     assert None not in rig.shown
 
 
+def _stopping(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Two sky drags whose cancelled preview does not end before the gate opens."""
+    from astromosaic.ui.mosaic_job import PreviewJob
+
+    def perform(job: PreviewJob, context: JobContext) -> PreviewResult:
+        rig.jobs.append(job)
+        assert rig.gate.wait(10)
+        context.check_cancelled()
+        return PreviewResult(rig.frame(job.project), fitted_grid=job.project.render)
+
+    monkeypatch.setattr(PreviewJob, "perform", perform)
+    rig.open()
+    rig.pause()
+    _drag(rig.view)
+    job, once = rig.running(), rig.window.project.render
+    _drag(rig.view)
+    assert job.cancellation_requested and rig.window.job is job
+    return once
+
+
+def test_a_third_drag_continues_from_the_second(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    once = _stopping(rig, monkeypatch)
+    _drag(rig.view)
+    assert rig.view.held == "right" and rig.title == "Updating"
+    rig.resume()
+    start, one, last = (
+        grid.center[0] for grid in (rig.project.render, once, rig.window.project.render)
+    )
+    step = (one - start + 180.0) % 360.0 - 180.0
+    assert (last - one + 180.0) % 360.0 - 180.0 == pytest.approx(2 * step, rel=0.2)
+    assert rig.jobs[-1].project == rig.window.project and None not in rig.shown
+
+
+def test_undo_takes_back_a_drag_that_waits(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    once = _stopping(rig, monkeypatch)
+    rig.window.undo_action.trigger()
+    rig.resume()
+    assert rig.window.project.render == once and rig.window.redo_action.isEnabled()
+    assert rig.jobs[-1].project == rig.window.project and rig.title == "Preview"
+
+
+def test_a_projection_chosen_after_a_drag_stays(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    once = _stopping(rig, monkeypatch)
+    changed = replace(rig.window.project.render, projection="CAR")
+    rig.window._preview_settings_changed(replace(rig.window.project, render=changed))
+    rig.resume()
+    rig.until(lambda: rig.title == "Preview")
+    render = rig.window.project.render
+    assert render.projection == "CAR" and render.center != once.center
+
+
+def test_a_declined_close_keeps_the_drag_and_its_title(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    once = _stopping(rig, monkeypatch)
+    monkeypatch.setattr(rig.window, "_confirm_discard", lambda: False)
+    rig.window.close()
+    rig.resume()
+    rig.until(lambda: rig.title == "Outdated")  # the window asks after the job has ended
+    assert rig.window.isVisible() and not rig.window._close_after_job
+    assert rig.window.project.render != once
+    monkeypatch.undo()
+
+
+def test_a_sky_and_a_ground_drag_are_both_kept(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    once = _stopping(rig, monkeypatch)
+    _ground_drag(rig)
+    assert rig.view.held == "right"
+    rig.resume()
+    assert rig.window.project.render != once
+    assert rig.jobs[-1].project == rig.window.project
+
+
 def test_undo_during_a_rebuild_shows_the_current_settings(rig: _Rig) -> None:
     before = rig.open()
     rig.pause()

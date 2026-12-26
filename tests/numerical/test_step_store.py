@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 
 from astromosaic.core.job import MosaicCancelled
 from astromosaic.core.step_counts import step_counts
-from astromosaic.io.decode_cache import CACHE_ENV
+from astromosaic.io.decode_cache import CACHE_ENV, user_cache_folder
 from astromosaic.pipeline import step_store
 from astromosaic.pipeline.step_store import (
     STORE_ENV,
@@ -219,3 +219,11 @@ def test_default_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv(STORE_ENV, str(tmp_path / "own"))
     assert default_step_store().root == tmp_path / "own"
     assert not (tmp_path / "own").exists()  # asking for the store creates no folder
+
+
+def test_a_decode_cache_at_a_drive_root_uses_the_user_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(STORE_ENV, raising=False)
+    monkeypatch.setenv(CACHE_ENV, Path(Path.cwd().anchor).as_posix())
+    assert default_step_store().root == user_cache_folder("steps")

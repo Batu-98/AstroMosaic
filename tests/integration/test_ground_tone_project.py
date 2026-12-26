@@ -13,6 +13,7 @@ from astromosaic.core import Region
 from astromosaic.core.job import JobContext, MosaicCancelled
 from astromosaic.core.step_counts import step_counts
 from astromosaic.photometry.ground_tone import GroundPair
+from astromosaic.pipeline.framing import FRAME_LOCKS
 from astromosaic.pipeline.mosaic import _PreparedMosaic
 from astromosaic.storage.project import MosaicProject, _layer_sets
 
@@ -78,9 +79,7 @@ def test_ground_tone_cache_reuses_fit_for_same_prepared_set(
     calls = 0
     real_ground_pairs = ground_tone_pipeline.ground_pairs
 
-    def counting_ground_pairs(
-        prepared: _PreparedMosaic, context: JobContext
-    ) -> list[GroundPair]:
+    def counting_ground_pairs(prepared: _PreparedMosaic, context: JobContext) -> list[GroundPair]:
         nonlocal calls
         calls += 1
         return real_ground_pairs(prepared, context)
@@ -138,8 +137,11 @@ def test_the_view_does_not_change_the_ground_tone(tmp_path: Path, fits: _Fits) -
     project = scene_project(tmp_path, ground_gain=(1.0, 1.25, 1.0))
     expected = _gains(project)
     assert len(expected) == 3 and fits.count == 1
+    # Without a fixed framing the preparation would fit the grid to the panels again.
+    project = replace(project, auto_frame_preview=False, frame_locks=FRAME_LOCKS)
     render = project.render
     width, height = render.size
+    shown = set()
     views = (
         replace(render, rotation_deg=5.0),
         replace(render, center=(render.center[0] + 7.0, render.center[1] - 3.0)),
@@ -148,8 +150,11 @@ def test_the_view_does_not_change_the_ground_tone(tmp_path: Path, fits: _Fits) -
         replace(render, crop=Region(0, 0, width // 2, height)),  # one overlap out of sight
     )
     for view in views:
-        assert _gains(replace(project, render=view)) == expected
-    assert fits.count == 1
+        turned = replace(project, render=view)
+        assert _gains(turned) == expected
+        with _layer_sets(turned, JobContext()) as (sky, _, _):
+            shown.add(sky.spec)
+    assert fits.count == 1 and len(shown) == len(views)  # each view was really used
 
 
 def test_a_ground_drag_does_not_change_the_ground_tone(tmp_path: Path, fits: _Fits) -> None:

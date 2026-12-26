@@ -219,6 +219,8 @@ def _decode_tone(data: Mapping[str, NDArray[Any]]) -> GroundTone:
     return GroundTone(gains, steps, tuple(str(note) for note in json.loads(str(data["notes"]))))
 
 
+# Raise the version when this module, photometry/ground_tone.py, the sampling grid in
+# framing.py or the tile renderer changes the result.
 GROUND_TONE: Step[GroundTone] = Step("ground-tone", 1, _encode_tone, _decode_tone)
 
 
