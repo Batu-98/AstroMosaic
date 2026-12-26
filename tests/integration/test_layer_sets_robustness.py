@@ -111,7 +111,7 @@ def test_srgb_composition_previews_as_display_only(
     prepared.clear()
     window = Region(0, 0, 20, 20)
     preview_project_layer(project, "composition", JobContext(), window=window)
-    assert prepared == ["photo", "photo"]  # full resolution, no scientific attempt
+    assert prepared == ["preview", "preview"]  # the preparation of the overview
 
 
 def test_the_size_limit_of_the_photo_file_does_not_stop_a_preview(tmp_path: Path) -> None:
@@ -122,24 +122,6 @@ def test_the_size_limit_of_the_photo_file_does_not_stop_a_preview(tmp_path: Path
         assert frame.tile.valid.any()
     with pytest.raises(ValueError, match="photo TIFF exceeds"):
         render_project_composition_photo(project, tmp_path / "photo.tif", JobContext(), tone=None)
-
-
-def test_linear_detail_errors_are_not_retried_as_photo(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = scene_project(tmp_path)
-    calls: list[bool] = []
-
-    def failing(*args: Any, photo: bool = False, **kwargs: Any) -> Any:
-        calls.append(photo)
-        raise ValueError("Input BUNIT values must use the same brightness scale.")
-
-    monkeypatch.setattr(project_module, "_project_layer", failing)
-    with pytest.raises(ValueError, match="BUNIT"):
-        preview_project_layer(
-            project, "composition", JobContext(), window=Region(0, 0, 20, 20)
-        )
-    assert calls == [False]
 
 
 def _no_staged_files(directory: Path) -> bool:

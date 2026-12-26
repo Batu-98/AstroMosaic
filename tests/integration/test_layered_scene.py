@@ -1,5 +1,6 @@
 """The composition preview of a Sky + Ground project carries the two-layer GPU scene (S4a)."""
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ from composition_scene import scene_project
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext
 from astromosaic.io import SharedReads
+from astromosaic.photometry.photo_settings import PhotoProfile
 from astromosaic.pipeline import mosaic
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.storage.project import Layer, preview_project_layer
@@ -70,3 +72,20 @@ def test_cpu_preview_reads_reduced_levels_instead_of_whole_panels(
     monkeypatch.setattr(SharedReads, "read", counted)
     assert preview_project_layer(project, layer, JobContext()).tile.valid.any()
     assert not shared
+
+
+@pytest.mark.parametrize("source", ["linear", "photo", "raw"])
+def test_detail_window_has_the_brightness_of_the_overview(tmp_path: Path, source: str) -> None:
+    project = scene_project(tmp_path, photo=source == "photo", raw=source == "raw")
+    if source == "photo":  # the user's own profile for TIFFs without one
+        settings = replace(project.photo_settings, profile=PhotoProfile("srgb"))
+        project = replace(project, photo_settings=settings)
+    overview = preview_project_layer(project, "composition", JobContext(), adaptive_edge=1024)
+    width, height = overview.output_size
+    assert overview.tile.valid.shape == (height, width)  # one overview pixel per output pixel
+    window = Region(width // 2 - 60, height // 2 - 60, 120, 120)
+
+    detail = preview_project_layer(project, "composition", JobContext(), window=window)
+
+    shown = overview.tile.pixels[window.slices]
+    np.testing.assert_allclose(detail.tile.pixels, shown, rtol=1e-3, atol=1e-3)

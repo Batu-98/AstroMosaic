@@ -71,7 +71,7 @@ from astromosaic.core.step_counts import step_counts
 from astromosaic.geometry import read_panel_geometry
 from astromosaic.geometry.camera import PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
-from astromosaic.io import RAW_SUFFIXES, PanelSource, SkyMask, open_panel
+from astromosaic.io import PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
 from astromosaic.io.fits import optional_header_text
 from astromosaic.io.tiff_metadata import RawOrigin
@@ -1345,87 +1345,36 @@ def preview_project_layer(
 
     if project.workflow != "sky-ground":
         raise ValueError("The composition and ground layers need a Sky + Ground project.")
-    if window is None:
-        # An overview reads the reduced cache levels, with or without a GPU scene: reading the
-        # full-resolution panels gives the same picture and takes minutes.
-        with _layer_sets(project, context, photo=True, preview=True) as (sky, ground_set, ground):
-            make_scene = partial(
-                _offset_scene,
-                partial(
-                    _gpu_scene,
-                    sky,
-                    _scene_raster(sky.size, adaptive_edge),
-                    context,
-                    ground=ground_set,
-                ),
-                project.ground_offset,
-                ground_level_frame(project),
-            )
-            return _preview_raster(
-                _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else view),
+    # Every preview prepares the panels as the GPU viewer needs them. An overview then reads
+    # the reduced cache levels, with or without a GPU: the full-resolution panels take minutes.
+    # A detail window has the output's own scale, so it reads them at full resolution.
+    with _layer_sets(project, context, photo=True, preview=True) as (sky, ground_set, ground):
+        plan = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else view)
+        if window is not None:
+            return _preview_detail(plan, window, context)
+        make_scene = partial(
+            _offset_scene,
+            partial(
+                _gpu_scene,
+                sky,
+                _scene_raster(sky.size, adaptive_edge),
                 context,
-                on_proxy,
-                # The grid that the scene's analytic drags draw through.
-                fitted_grid=sky.spec if layer == "composition" else None,
-                visual_only=sky.visual_only,
-                adaptive_edge=adaptive_edge,
-                resolution_scale=resolution_scale,
-                make_scene=make_scene if gpu_scene and layer == "composition" else None,
-            )
-    detail = window
-
-    def preview(photo: bool) -> PreviewFrame:
-        with _project_layer(
-            project, layer, context, view=view, photo=photo, require_enhancement=False
-        ) as raster:
-            return _preview_detail(raster, detail, context)
-
-    if any(
-        project.panels[index].source.path.suffix.lower() in RAW_SUFFIXES
-        for index in _layer_contributors(project)
-    ):
-        return preview(photo=True)  # the scale of the GPU scene, also in detail windows
-    # sRGB photo panels have no linear scale; they preview as display-only (visual) data.
-    try:
-        encoded = _layer_uses_srgb_samples(project, context)
-    except (OSError, ValueError, OverflowError):
-        encoded = False  # the preview's own error explains the failure better
-    return preview(photo=encoded)
-
-
-def _uses_srgb_samples(source: PanelSource) -> bool:
-    """Whether the source holds sRGB-encoded samples, which scientific rendering refuses.
-
-    This is the condition under which ``_set_calibration`` in ``pipeline.mosaic`` rejects a
-    panel as "sRGB-encoded".
-    """
-    descriptor, metadata = source.descriptor, source.photo_metadata
-    return descriptor.icc_encoding == "srgb" or (
-        descriptor.icc_encoding is None
-        and metadata is not None
-        and metadata.uint16_rgb
-        and metadata.exif_srgb
-    )
-
-
-def _layer_contributors(project: MosaicProject) -> list[int]:
-    """The panels of the sky and ground sets of a layered project."""
-    ground = {
-        index
-        for index, panel in enumerate(project.panels)
-        if panel.source_mask is not None and FOREGROUND in panel.source_mask.labels
-    }
-    return sorted(set(project.sky_indices()) | ground)
-
-
-def _layer_uses_srgb_samples(project: MosaicProject, context: JobContext) -> bool:
-    """Whether a sky or ground contributor of the layered sets holds sRGB-encoded samples."""
-    for index in _layer_contributors(project):
-        context.check_cancelled()
-        with open_panel(project.panels[index].source.path) as source:
-            if _uses_srgb_samples(source):
-                return True
-    return False
+                ground=ground_set,
+            ),
+            project.ground_offset,
+            ground_level_frame(project),
+        )
+        return _preview_raster(
+            plan,
+            context,
+            on_proxy,
+            # The grid that the scene's analytic drags draw through.
+            fitted_grid=sky.spec if layer == "composition" else None,
+            visual_only=sky.visual_only,
+            adaptive_edge=adaptive_edge,
+            resolution_scale=resolution_scale,
+            make_scene=make_scene if gpu_scene and layer == "composition" else None,
+        )
 
 
 def render_project_layer(
