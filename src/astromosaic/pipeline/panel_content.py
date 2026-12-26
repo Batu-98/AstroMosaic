@@ -112,29 +112,45 @@ def panel_content(
     labels = fill = None
     try:
         if refiner is not None:
-            labels = _open_labels(cache, "labels-" + _key(label_inputs), mask.source_size)
+            labels = _open_labels(cache.entry("labels-" + _key(label_inputs)), mask.source_size)
             if labels is None:
                 folder = _store(
                     cache,
                     "labels-" + _key(label_inputs),
                     lambda part: _write_labels(part, source, mask, refiner, build_bytes, context),
                 )
-                labels = _open_labels(cache, folder.name, mask.source_size)
+                labels = _open_labels(folder, mask.source_size)
                 record_step("panel-labels", "computed")
         if model is not None and band_px > 0:
             key = "fill-" + _key((label_inputs, int(band_px), _model_inputs(model)))
-            fill = _open_fill(cache, key, mask.source_size[1])
+            fill = _open_fill(cache.entry(key), mask.source_size[1])
             if fill is None:
                 view = GapFilledSource(
                     source, mask, model, band_px, build_bytes, refiner,
                     SharedReads(source, mask, refiner, labels),
                 )
                 _store(cache, key, lambda part: _write_fill(part, view, build_bytes, context))
-                fill = _open_fill(cache, key, mask.source_size[1])
+                fill = _open_fill(cache.entry(key), mask.source_size[1])
                 record_step("panel-fill", "computed")
     except OSError:
         return PanelContent(labels, None)
     return PanelContent(labels, fill)
+
+
+def open_label_map(folder: Path, size: tuple[int, int]) -> LabelMap:
+    """The stored labels in ``folder``; an ``OSError`` when they are gone or damaged."""
+    labels = _open_labels(folder, size)
+    if labels is None:
+        raise OSError("The stored mask edge of a panel is gone.")
+    return labels
+
+
+def open_fill_map(folder: Path, height: int) -> FillMap:
+    """The stored gap fill in ``folder``; an ``OSError`` when it is gone or damaged."""
+    fill = _open_fill(folder, height)
+    if fill is None:
+        raise OSError("The stored gap fill of a panel is gone.")
+    return fill
 
 
 def _key(inputs: Inputs) -> str:
@@ -190,22 +206,22 @@ def _load(folder: Path, *names: str) -> Arrays | None:
     return arrays
 
 
-def _open_labels(cache: DecodeCache, name: str, size: tuple[int, int]) -> LabelMap | None:
-    arrays = _load(cache.entry(name), "labels")
+def _open_labels(folder: Path, size: tuple[int, int]) -> LabelMap | None:
+    arrays = _load(folder, "labels")
     if arrays is None or arrays["labels"].shape != (size[1], size[0]):
         return None
-    return LabelMap(cache.entry(name), arrays["labels"])
+    return LabelMap(folder, arrays["labels"])
 
 
-def _open_fill(cache: DecodeCache, name: str, height: int) -> FillMap | None:
-    arrays = _load(cache.entry(name), "starts", "columns", "values", "valid")
+def _open_fill(folder: Path, height: int) -> FillMap | None:
+    arrays = _load(folder, "starts", "columns", "values", "valid")
     if arrays is None or arrays["starts"].shape != (height + 1,):
         return None
     count = int(arrays["starts"][-1])
     if any(len(arrays[part]) < count for part in ("columns", "values", "valid")):
         return None
     return FillMap(
-        cache.entry(name),
+        folder,
         np.array(arrays["starts"]),
         arrays["columns"],
         arrays["values"],

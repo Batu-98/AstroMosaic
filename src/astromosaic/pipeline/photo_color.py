@@ -158,6 +158,10 @@ class PhotoTileSource:
         return self._source.header
 
     @property
+    def color(self) -> PhotoColor:
+        return self._color
+
+    @property
     def coarse(self) -> PanelSource:
         """This decode of the wrapped source's ``coarse`` view, when it has one."""
         inner = getattr(self._source, "coarse", self._source)

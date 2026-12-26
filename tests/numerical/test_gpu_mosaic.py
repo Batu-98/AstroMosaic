@@ -6,6 +6,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
+from threading import Event, Timer
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Literal
 
@@ -1080,3 +1081,250 @@ def test_overlays_are_drawn_over_the_gpu_picture_without_a_close_view(
         viewport.close()
         viewport.release_opengl()
         viewport.deleteLater()
+
+
+class _Native:
+    """Level-0 pixels as a scene names them; the test decides when and whether a read works."""
+
+    factor = 1
+
+    def __init__(self, panel: GpuPanel) -> None:
+        self.pixels, self.valid = panel.finer[0].pixels, panel.finer[0].valid
+        self.size = (self.valid.shape[1], self.valid.shape[0])
+        self.channels = 3 if self.pixels.ndim == 3 else 1
+        self.gate = Event()
+        self.gate.set()
+        self.error: Exception | None = None
+        self.reads: list[Region] = []
+
+    def read(self, region: Region) -> tuple[NDArray[np.float32], NDArray[np.bool_]]:
+        self.gate.wait(30)
+        self.reads.append(region)
+        if self.error is not None:
+            raise self.error
+        return self.pixels[region.slices].copy(), self.valid[region.slices].copy()
+
+
+def _native_scene() -> tuple[Region, list[GpuPanel], list[GpuPanel], list[_Native]]:
+    """Panels with a base level of 4, a stored level of 2 and native pixels, and the truth."""
+    _, region, _, paged, direct = _paged_scene(4)
+    natives = [_Native(panel) for panel in paged]
+    panels = []
+    for panel, native in zip(paged, natives, strict=True):
+        half = GpuLevel(2, native.pixels[::2, ::2].copy(), native.valid[::2, ::2].copy())
+        panels.append(replace(panel, finer=(half,), native=native))  # type: ignore[arg-type]
+    return region, panels, direct, natives
+
+
+@pytest.fixture
+def small(compositor: GpuMosaicCompositor) -> Iterator[GpuMosaicCompositor]:
+    compositor.make_current()
+    opened = GpuMosaicCompositor(compositor.context, page_size=64)
+    yield opened
+    opened.release()
+
+
+def _settle(
+    compositor: GpuMosaicCompositor, size: tuple[int, int], *view: tuple[float, float]
+) -> NDArray[np.float32]:
+    deadline = monotonic() + 30
+    while True:
+        drawn = compositor.render(size, *view)
+        if compositor.complete:
+            return drawn
+        assert monotonic() < deadline
+        sleep(0.001)
+
+
+def test_close_views_draw_native_pixels(small: GpuMosaicCompositor) -> None:
+    region, panels, direct, natives = _native_scene()
+    size = (region.width, region.height)
+    small.set_panels(direct)
+    reference = small.render(size, (0.0, 0.0))
+    small.set_panels(panels)
+    np.testing.assert_array_equal(_settle(small, size, (0.0, 0.0)), reference)
+    assert small.drawn_factors == (1, 1) and all(native.reads for native in natives)
+    # Two source pixels per screen pixel need no native pixels.
+    _settle(small, (size[0] // 2, size[1] // 2), (0.5, 0.5), (2.0, 2.0))
+    assert small.drawn_factors == (2, 2)
+
+
+def test_waiting_panels_show_their_finest_complete_level(small: GpuMosaicCompositor) -> None:
+    region, panels, _, natives = _native_scene()
+    size = (region.width, region.height)
+    small.set_panels(panels)
+    for native in natives:
+        native.gate.clear()
+    _settle(small, (size[0] // 2, size[1] // 2), (0.5, 0.5), (2.0, 2.0))
+    small.render(size, (0.0, 0.0))
+    assert not small.complete and small.drawn_factors == (2, 2)  # not the base level of 4
+    assert small.waiting  # only the loader can bring the next page: no need to draw again
+    ready = Event()
+    small.page_ready = ready.set
+    for native in natives:
+        native.gate.set()
+    assert ready.wait(30)
+    _settle(small, size, (0.0, 0.0))
+    assert small.drawn_factors == (1, 1)
+
+
+def test_an_unreadable_native_page_turns_off_that_panels_level_only(
+    small: GpuMosaicCompositor,
+) -> None:
+    region, panels, _, natives = _native_scene()
+    size = (region.width, region.height)
+    small.set_panels(panels)
+    assert small.native_complete
+    natives[0].error = OSError("the file is gone")
+    _settle(small, size, (0.0, 0.0))
+    assert small.drawn_factors == (2, 1) and not small.native_complete
+    reads = len(natives[0].reads)
+    _settle(small, size, (1.0, 0.0))
+    assert len(natives[0].reads) == reads  # not tried again for every frame
+
+
+def test_a_level_that_does_not_fit_gives_way_to_the_next(small: GpuMosaicCompositor) -> None:
+    region, panels, _, natives = _native_scene()
+    size = (region.width, region.height)
+    small.set_panels(panels)
+    base = small.texture_bytes
+    pixels = sum(panel.finer[0].valid.size for panel in panels)
+    small.texture_budget = base + int(pixels * 13 * 1.5)  # level 2 fits, native does not
+    _settle(small, size, (0.0, 0.0))
+    assert small.drawn_factors == (2, 2) and small.texture_bytes <= small.texture_budget
+    assert not any(native.reads for native in natives)
+    _settle(small, (64, 64), (0.0, 0.0))  # a smaller part of the picture fits
+    assert set(small.drawn_factors) == {1}
+
+
+def test_pages_of_a_view_left_behind_do_not_hold_the_queue(
+    small: GpuMosaicCompositor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.ui import gpu_mosaic
+
+    monkeypatch.setattr(gpu_mosaic, "MAX_PENDING_PAGES", 1)
+    _, panels, _, natives = _native_scene()
+    natives[0].gate.clear()
+    Timer(0.2, natives[0].gate.set).start()  # the read is still running when the view moves
+    small.set_panels(panels[:1])
+    small.render((48, 48), (120.0, 80.0))
+    assert not small.complete
+    _settle(small, (48, 48), (220.0, 170.0))
+    assert small.drawn_factors == (1,)
+
+
+# --- one image path and the separate tone step in the viewport ------------------------------
+
+
+@pytest.fixture
+def close_view(
+    compositor: GpuMosaicCompositor, tmp_path: Path
+) -> Iterator[tuple[SkyViewport, OpenGLPreview, DisplayFrame]]:
+    """A viewport with a small layered scene, fitted; its output is far finer than the frame."""
+    from composition_scene import scene_project
+
+    from astromosaic.core.job import JobContext
+    from astromosaic.display import normalize_preview
+    from astromosaic.storage.project import preview_project_layer
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    if not isinstance(QGuiApplication.instance(), QApplication):
+        pytest.skip("Widgets need a QApplication.")
+    preview = preview_project_layer(
+        scene_project(tmp_path), "composition", JobContext(), adaptive_edge=128, gpu_scene=True
+    )
+    frame = normalize_preview(preview)
+    assert frame.gpu_scene is not None
+    viewport = SkyViewport(use_gpu=True)
+    viewport.resize(500, 400)
+    screens = QGuiApplication.screens()
+    if len(screens) > 1:
+        viewport.move(screens[1].availableGeometry().topLeft())
+    try:
+        viewport.show()
+        viewport.set_frame(frame)
+        gl = viewport.gpu_view
+        assert gl is not None
+        yield viewport, gl, frame
+    finally:
+        viewport.close()
+        viewport.release_opengl()
+        viewport.deleteLater()
+
+
+def _painted(gl: OpenGLPreview) -> GpuMosaicCompositor:
+    """Paint until every page of the view is drawn."""
+    deadline = monotonic() + 30
+    while True:
+        gl.grabFramebuffer()
+        compositor = gl._compositor
+        assert compositor is not None and monotonic() < deadline
+        if compositor.complete:
+            QApplication.processEvents()
+            return compositor
+        QApplication.processEvents()
+        sleep(0.002)
+
+
+def test_a_close_view_draws_native_pixels_without_a_cpu_patch(
+    close_view: tuple[SkyViewport, OpenGLPreview, DisplayFrame],
+) -> None:
+    viewport, gl, _ = close_view
+    viewport.actual_size()
+    assert viewport.is_close_view() and viewport.visible_detail() is None
+    assert set(_painted(gl).drawn_factors) == {1}
+    assert viewport.is_close_view() and viewport.visible_detail() is None
+    assert "native samples" in viewport._backend.text()
+    viewport.set_frame(None)
+    assert not viewport.is_close_view()
+
+
+def test_failed_native_pages_bring_the_cpu_patch_back(
+    close_view: tuple[SkyViewport, OpenGLPreview, DisplayFrame],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astromosaic.pipeline.native_pixels import NativePixels
+
+    def gone(*_: object) -> None:
+        raise OSError("the file is gone")
+
+    monkeypatch.setattr(NativePixels, "read", gone)
+    viewport, gl, _ = close_view
+    viewport.actual_size()
+    changes: list[bool] = []
+    viewport.view_changed.connect(lambda: changes.append(True))
+    compositor = _painted(gl)
+    assert gl.scene_active and 1 not in compositor.drawn_factors
+    assert changes and viewport.visible_detail() is not None
+
+
+def test_a_stretch_change_runs_only_the_tone_step(
+    close_view: tuple[SkyViewport, OpenGLPreview, DisplayFrame],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    viewport, gl, _ = close_view
+    viewport.tone_box.setCurrentIndex(1)
+    viewport.actual_size()
+    compositor = _painted(gl)
+    before = gl.grabFramebuffer()
+    draws: list[bool] = []
+    draw = compositor.accumulate
+
+    def counted(*args: object, **kwargs: object) -> None:
+        draws.append(True)
+        draw(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(compositor, "accumulate", counted)
+    viewport.midtones.setValue(max(5, viewport.midtones.value() // 2))
+    stretched = gl.grabFramebuffer()
+    assert stretched != before and not draws
+    gl._blended = None  # draw the same view from the start
+    assert gl.grabFramebuffer() == stretched and draws
+    draws.clear()
+    viewport.set_layer_view("sky")
+    gl.grabFramebuffer()
+    assert draws
+    draws.clear()
+    viewport.fit()
+    gl.grabFramebuffer()
+    assert draws

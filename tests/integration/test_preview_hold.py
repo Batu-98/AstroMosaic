@@ -53,6 +53,8 @@ class _Gl(QWidget):
     scene_active = True
     scene_detail: GpuDetail | None = None
     scene_reason = ""
+    native_ready = False
+    native_drawn = False
     gpu_resources = None
 
     def __init__(self) -> None:

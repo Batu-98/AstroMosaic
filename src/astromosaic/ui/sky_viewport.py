@@ -1113,18 +1113,29 @@ class SkyViewport(QWidget):
     def resolution_scale(self) -> int:
         return int(self.resolution_box.currentData())
 
-    def visible_detail(self) -> Region | None:
+    def is_close_view(self) -> bool:
+        """Whether the view shows more than the overview frame holds."""
         frame = self._frame
         if (
             frame is None or frame.size == frame.output_size
             or frame.tone_levels is None or self._held is not None
         ):
+            return False
+        physical_zoom = (
+            self.image_rect().width() * self.canvas.devicePixelRatioF() / frame.output_size[0]
+        )
+        return physical_zoom >= 0.55 and (self._zoom > 1.0 or physical_zoom >= 0.99999)
+
+    def visible_detail(self) -> Region | None:
+        """The output window that a close view needs from the CPU; None when the GPU scene
+        draws native pixels itself."""
+        frame, gl = self._frame, self._gl
+        if frame is None or not self.is_close_view():
+            return None
+        if gl is not None and self.canvas is gl and gl.native_ready:
             return None
         image = self.image_rect()
         size = frame.output_size
-        physical_zoom = image.width() * self.canvas.devicePixelRatioF() / size[0]
-        if physical_zoom < 0.55 or (self._zoom <= 1.0 and physical_zoom < 0.99999):
-            return None
         visible = image.intersected(QRectF(self.canvas.rect()))
         if visible.isEmpty():
             return None
@@ -1265,6 +1276,7 @@ class SkyViewport(QWidget):
         gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
         gl.scene_lost.connect(self._scene_lost, Qt.ConnectionType.QueuedConnection)
         gl.resources_changed.connect(self._update_readout, Qt.ConnectionType.QueuedConnection)
+        gl.native_lost.connect(self.view_changed, Qt.ConnectionType.QueuedConnection)
         self._configure_canvas(gl)
 
     def _select_canvas(self) -> None:
@@ -1305,6 +1317,8 @@ class SkyViewport(QWidget):
             source = "Overview"
         resources = None
         if self.canvas is self._gl and self._gl is not None and frame.gpu_scene is not None:
+            if self._gl.scene_active and self._gl.native_drawn:
+                source = "Overview + native samples"
             source = source.replace("Overview", "GPU mosaic")
             resources = self._gl.gpu_resources
         if resources is None:

@@ -3808,7 +3808,7 @@ class ProjectWindow(QMainWindow):
             self.live_preview_action.isChecked()
             and self._preview_state.crop is None
             and overview.selection.layer == "sky"
-            and self.viewport.visible_detail() is None
+            and not self.viewport.is_close_view()
             and overview.overview_edge
             and abs(edge - overview.overview_edge) >= 256
         ):
@@ -3832,7 +3832,7 @@ class ProjectWindow(QMainWindow):
         if (
             overview is None
             or self._preview_state.crop is not None
-            or self.viewport.visible_detail() is not None
+            or self.viewport.is_close_view()
             or abs(edge - overview.overview_edge) < 256
         ):
             return

@@ -98,10 +98,11 @@ def degree_ticks(
     coords, angles = coords[valid], angles[valid]
     order = np.argsort(angles)
     coords, angles = coords[order], angles[order]
-    ticks = []
-    for value in pixel_ticks(float(angles[0]), float(angles[-1]), step):
-        ticks.append((float(np.interp(value, angles, coords)), round(float(value), 6)))
-    return ticks
+    values = pixel_ticks(float(angles[0]), float(angles[-1]), step)
+    places = np.interp(values, angles, coords)
+    return [
+        (place, round(value, 6)) for place, value in zip(places.tolist(), values.tolist(), strict=True)
+    ]
 
 
 def horizon_line(spec: RenderSpec, level: SkyPose) -> NDArray[np.float64]:

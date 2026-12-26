@@ -93,6 +93,7 @@ from astromosaic.pipeline.horizon_gap import (
     GapModel,
     fit_gap_model,
 )
+from astromosaic.pipeline.native_pixels import MaskedView, NativePixels
 from astromosaic.pipeline.panel_content import PanelContent, panel_content
 from astromosaic.pipeline.panel_steps import mask_inputs, pixels_inputs
 from astromosaic.pipeline.photo_color import PhotoTileSource, raw_settings
@@ -335,6 +336,8 @@ class _Panel:
     reader: object | None = None  # the file reader ``source`` and ``plain`` share; one lock
     # Where the masked source can return valid pixels; a tile out of its reach is not read.
     reach: ContentReach | None = None
+    # The pixels of ``source`` before the photo decode, for the viewer to read by itself.
+    native: NativePixels | None = None
 
 
 def reprojected_grid(
@@ -1612,6 +1615,7 @@ def _open_sky_mosaic(
             context.check_cancelled()
             detail = ""
             rms_arcsec = None
+            masked = None
             try:
                 sky_mask = sky_masks.get(index)
                 source: PanelSource
@@ -1625,11 +1629,15 @@ def _open_sky_mosaic(
                             raw, content, fitted[index], gap_band_px, spec.working_bytes, refiner,
                             reads, fill=finished.fill,
                         )
+                        masked = MaskedView.of(
+                            content, SKY, refiner, finished, fitted[index], gap_band_px
+                        )
                     else:
                         label = SKY if isinstance(sky_mask, SourceMask) else FOREGROUND
                         source = select_content(
                             raw, content, label, spec.working_bytes, refiner, reads
                         )
+                        masked = MaskedView.of(content, label, refiner, finished)
                 else:
                     raster = enhanced.get(index)
                     source = inputs.enter_context(
@@ -1682,6 +1690,22 @@ def _open_sky_mosaic(
                 reach=getattr(source, "content_reach", None),
                 enhancement=enhanced[index].record if index in enhanced else None,
             )
+            if index not in raws or masked is not None:
+                panel = replace(
+                    panel,
+                    native=NativePixels(
+                        path,
+                        descriptor.fingerprint,
+                        (descriptor.width, descriptor.height),
+                        3 if descriptor.channel_layout == "rgb" else 1,
+                        visual_allowed,
+                        enhanced.get(index),
+                        raw_white_balance,
+                        sky_mask if masked is None else None,
+                        ground_masks.get(index) if masked is None else None,
+                        masked,
+                    ),
+                )
             if isinstance(source, GapFilledSource):
                 panel = replace(
                     panel,
@@ -2493,7 +2517,7 @@ def _gpu_scene(
         spacing = _source_spacing(grid)
         if spacing is None:
             continue
-        # The scene holds reduced levels only; native detail comes from the CPU detail job.
+        # The resident level is a reduced one; close views page in native pixels on top.
         level = source.level_for(spacing) or (source.levels[0] if source.levels else None)
         if level is None:
             return None
@@ -2522,6 +2546,7 @@ def _gpu_scene(
                 feather=panel.feather,
                 layer=layer,
                 cache_key=source.key,
+                native=panel.native.with_color(source.original) if panel.native else None,
             )
         )
     return GpuScene(raster, mosaic.size, tuple(panels), mosaic.target) if panels else None

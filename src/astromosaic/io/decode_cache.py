@@ -123,6 +123,11 @@ class CachedPanelSource:
         return self._source.header
 
     @property
+    def original(self) -> PanelSource:
+        """The source that full-resolution tiles come from."""
+        return self._source
+
+    @property
     def lock_key(self) -> object:
         """The reader that full-resolution reads share with other wrappers of the file."""
         return getattr(self._source, "lock_key", self._source)
