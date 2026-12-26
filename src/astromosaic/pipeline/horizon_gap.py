@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 from astropy.io.fits import Header
@@ -33,6 +33,7 @@ from astromosaic.core.masks import (
     EDGE_REFINE_MARK,
     FOREGROUND,
     SKY,
+    UNCLASSIFIED,
     ContentReach,
     SourceMask,
     grid_cells,
@@ -253,6 +254,22 @@ def _support(sky: NDArray[np.bool_], rows: tuple[int, int], columns: tuple[int, 
     )
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class GapFill:
+    """What the fill changes in one region of a panel's plain sky, one entry per pixel."""
+
+    row: NDArray[np.int64]  # in the region
+    column: NDArray[np.int64]
+    values: NDArray[np.floating]  # (n,) or (n, channels)
+    valid: NDArray[np.bool_]  # False for trimmed sky that the fill does not reach
+
+
+class FinishedFill(Protocol):
+    """A panel's fill, computed before for the whole panel (``pipeline.panel_content``)."""
+
+    def within(self, region: Region) -> GapFill: ...
+
+
 class GapFilledSource:
     """A *Sky + Ground* panel's sky pixels, extended ``band_px`` rows below their lower edge."""
 
@@ -265,12 +282,15 @@ class GapFilledSource:
         max_tile_bytes: int,
         refiner: LabelRefiner | None = None,
         reads: SharedReads | None = None,
+        *,
+        fill: FinishedFill | None = None,
     ) -> None:
         panel = source.descriptor
         if mask.source_size != (panel.width, panel.height):
             raise ValueError("The saved content mask does not match the source dimensions.")
         self._reads = reads if reads is not None else SharedReads(source, mask, refiner)
         self._band = band_px if model is not None else 0
+        self._finished = fill if self._band > 0 else None
         provenance: tuple[str, ...] = ("project-sky-mask",)
         if refiner is not None:
             provenance += (EDGE_REFINE_MARK,)
@@ -332,13 +352,18 @@ class GapFilledSource:
     @property
     def content_reach(self) -> ContentReach:
         """The sky cells, plus the fill's reach below them and the refiner's halo."""
-        return ContentReach(self._mask, SKY, self._margin)
+        halo = self._refiner.halo if self._refiner is not None else 0
+        return ContentReach(self._mask, SKY, halo + self.fill_margin)
 
     @property
     def _margin(self) -> int:
         """Source pixels read around a tile: the edge refiner's halo, or the fill's reach."""
-        halo = self._refiner.halo if self._refiner is not None else 0
-        return halo + (self._reach + _SMOOTH_HALO + 2 * _EDGE_TRIM + 1 if self._band > 0 else 0)
+        return self._reads.halo + (self.fill_margin if self._finished is None else 0)
+
+    @property
+    def fill_margin(self) -> int:
+        """Source pixels around a tile that the fill depends on."""
+        return self._reach + _SMOOTH_HALO + 2 * _EDGE_TRIM + 1 if self._band > 0 else 0
 
     @property
     def _reach(self) -> int:
@@ -358,10 +383,9 @@ class GapFilledSource:
         reach = actual.with_halo(panel.width, panel.height, self._margin)
         # The fill uses every label of the read, so a filled view always reads the file; the
         # plain view reads only its core labels and may take them from a shared window.
-        tile, labels = self._reads.read(reach, fresh=self._band > 0)
+        computed = self._band > 0 and self._finished is None
+        tile, labels = self._reads.read(reach, fresh=computed)
         sky = tile.valid & (labels == SKY)
-        if self._band > 0:
-            sky = _trimmed(sky, labels == FOREGROUND)
         inner = (
             slice(actual.y - reach.y, actual.y - reach.y + actual.height),
             slice(actual.x - reach.x, actual.x - reach.x + actual.width),
@@ -369,15 +393,70 @@ class GapFilledSource:
         own = tile.pixels[inner]
         valid = sky[inner].copy()
         pixels = np.where(valid[..., None] if own.ndim == 3 else valid, own, own.dtype.type(np.nan))
-        if self._band > 0 and self._model is not None:
-            found = self._fill_pixels(tile.valid, sky, inner)
-            if found is not None:
-                row, column, near_y, near_x = found
-                values = self._fill(tile.pixels, sky, near_y, near_x, row, column, reach)
-                row, column = row - inner[0].start, column - inner[1].start
-                pixels[row, column] = values
-                valid[row, column] = True
+        fill = None
+        if self._finished is not None:
+            fill = self._finished.within(actual)
+        elif computed:
+            fill = self._computed_fill(tile, sky, labels, inner, reach)
+        if fill is not None and fill.row.size:
+            pixels[fill.row, fill.column] = fill.values
+            valid[fill.row, fill.column] = fill.valid
         return Tile(actual, pixels, valid)
+
+    def fills(self, region: Region) -> bool:
+        """Whether the fill or the trim beside the ground can change a pixel of ``region``."""
+        margin = self.content_reach.margin
+        return (
+            self._band > 0
+            and self._mask.touches(SKY, region, margin)
+            and any(self._mask.touches(label, region, margin) for label in (FOREGROUND, UNCLASSIFIED))
+        )
+
+    def fill_within(self, region: Region) -> GapFill:
+        """The fill of ``region``, computed from the file; reads the margin around it."""
+        panel = self.descriptor
+        reach = region.with_halo(panel.width, panel.height, self._margin)
+        tile, labels = self._reads.read(reach, fresh=True)
+        inner = (
+            slice(region.y - reach.y, region.y - reach.y + region.height),
+            slice(region.x - reach.x, region.x - reach.x + region.width),
+        )
+        sky = tile.valid & (labels == SKY)
+        return self._computed_fill(tile, sky, labels, inner, reach)
+
+    def _computed_fill(
+        self,
+        tile: Tile,
+        plain: NDArray[np.bool_],
+        labels: NDArray[np.uint8],
+        inner: tuple[slice, slice],
+        reach: Region,
+    ) -> GapFill:
+        """The fill pixels of the inner part of a read, and its trimmed sky without a fill."""
+        channels = tile.pixels.shape[2:]
+        sky = _trimmed(plain, labels == FOREGROUND)
+        lost = plain[inner] & ~sky[inner]
+        none = np.zeros(0, dtype=np.int64)
+        row = column = none
+        values = np.zeros((0, *channels), dtype=tile.pixels.dtype)
+        found = self._fill_pixels(tile.valid, sky, inner)
+        if found is not None:
+            row, column, near_y, near_x = found
+            values = np.asarray(
+                self._fill(tile.pixels, sky, near_y, near_x, row, column, reach)
+            )
+            row, column = row - inner[0].start, column - inner[1].start
+            lost[row, column] = False
+        lost_row, lost_column = np.nonzero(lost)
+        empty = np.full((lost_row.size, *channels), np.nan, dtype=tile.pixels.dtype)
+        return GapFill(
+            np.concatenate((row, lost_row)),
+            np.concatenate((column, lost_column)),
+            np.concatenate((values, empty)),
+            np.concatenate(
+                (np.ones(row.size, dtype=np.bool_), np.zeros(lost_row.size, dtype=np.bool_))
+            ),
+        )
 
     def _fill_pixels(
         self, readable: NDArray[np.bool_], sky: NDArray[np.bool_], inner: tuple[slice, slice]

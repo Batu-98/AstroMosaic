@@ -52,6 +52,7 @@ from astromosaic.io import (
     TIFF_SUFFIXES,
     XISF_SUFFIX,
     PanelSource,
+    SharedReads,
     SkyMask,
     develop_raw_panels,
     open_panel,
@@ -92,6 +93,7 @@ from astromosaic.pipeline.horizon_gap import (
     GapModel,
     fit_gap_model,
 )
+from astromosaic.pipeline.panel_content import PanelContent, panel_content
 from astromosaic.pipeline.panel_steps import mask_inputs, pixels_inputs
 from astromosaic.pipeline.photo_color import PhotoTileSource, raw_settings
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport
@@ -719,6 +721,47 @@ def _refine_panels(
     return refined
 
 
+def _finished_contents(
+    raws: Mapping[int, PanelSource],
+    masks: Mapping[int, tuple[SourceMask, EdgeRefiner | None]],
+    models: Mapping[int, GapModel | None],
+    pixels: Mapping[int, Inputs],
+    gap_band_px: int,
+    working_bytes: int,
+    context: JobContext,
+) -> dict[int, PanelContent]:
+    """The finished labels and gap fill of the masked panels, several panels at a time.
+
+    A panel that does not fit its share of the budget keeps computing its tiles.
+    """
+    cache = default_decode_cache()
+    if cache is None or not masks or not _KEEP_PANEL_CONTENT:
+        return {}
+
+    def finish(index: int) -> PanelContent:
+        mask, refiner = masks[index]
+        try:
+            return panel_content(
+                cache, raws[index], mask, refiner, models.get(index), gap_band_px, pixels[index],
+                share, context,
+            )
+        except ValueError:
+            return PanelContent()
+
+    # A strip of a build: a few hundred rows and the margin around them, for every worker.
+    strip_bytes = max(
+        select_content(raws[index], mask, SKY, working_bytes, refiner).tile_bytes(
+            Region(0, 0, raws[index].descriptor.width, min(256, raws[index].descriptor.height))
+        )
+        for index, (mask, refiner) in masks.items()
+    )
+    workers = max(1, min(cpu_workers(), len(masks), working_bytes // max(1, 2 * strip_bytes)))
+    share = working_bytes // workers
+    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-panel-content") as pool:
+        return dict(zip(masks, pool.map(finish, masks), strict=True))
+
+
+_KEEP_PANEL_CONTENT = True  # tests switch it off to compare against computing every tile
 _SKIP_UNREACHED_PANELS = True  # tests switch it off to compare against reading every panel
 
 
@@ -1557,6 +1600,17 @@ def _open_sky_mosaic(
             raws, gap_masks, pixels, gap_band_px, spec.working_bytes, context
         )
         refined = _refine_panels(raws, edge_masks, pixels, spec.working_bytes, context)
+        contents: Mapping[int, PanelContent] = {}
+        if read_pixels:
+            contents = _finished_contents(
+                raws,
+                {index: refined.get(index) or (gap_masks[index], None) for index in raws},
+                fitted,
+                pixels,
+                gap_band_px,
+                spec.working_bytes,
+                context,
+            )
         panels = []
         for index, (path, weight) in enumerate(zip(paths, weights, strict=True)):
             context.check_cancelled()
@@ -1568,13 +1622,18 @@ def _open_sky_mosaic(
                 if index in raws:
                     raw = raws[index]
                     content, refiner = refined.get(index) or (gap_masks[index], None)
+                    finished = contents.get(index, PanelContent())
+                    reads = SharedReads(raw, content, refiner, finished.labels)
                     if index in gap_masks:
                         source = GapFilledSource(
-                            raw, content, fitted[index], gap_band_px, spec.working_bytes, refiner
+                            raw, content, fitted[index], gap_band_px, spec.working_bytes, refiner,
+                            reads, fill=finished.fill,
                         )
                     else:
                         label = SKY if isinstance(sky_mask, SourceMask) else FOREGROUND
-                        source = select_content(raw, content, label, spec.working_bytes, refiner)
+                        source = select_content(
+                            raw, content, label, spec.working_bytes, refiner, reads
+                        )
                 else:
                     raster = enhanced.get(index)
                     source = inputs.enter_context(
