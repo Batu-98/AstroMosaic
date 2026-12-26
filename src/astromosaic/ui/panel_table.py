@@ -595,6 +595,8 @@ class PanelTable(QTableView):
             height = max(height, PREVIEW_SIZE[1] + 4)
         if self.verticalHeader().defaultSectionSize() != height:
             self.verticalHeader().setDefaultSectionSize(height)
+            # Qt keeps the old scroll range here, so rows below the view could not be reached.
+            self.updateGeometries()
             self.updateGeometry()
 
     def _resize_for_font(self) -> None:

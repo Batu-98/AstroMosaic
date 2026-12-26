@@ -4284,3 +4284,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** The owner agreed to close stage 4. [ADR-0050](docs/adr/0050-no-gpu-compute-for-export.md) is accepted, R12 is complete and Q-082 is resolved. Only records changed.
 - **Open:** Q-081 stays open until the owner has tried pan and zoom in 0.5.0b8. The older betas in `dist/` and the branch `q-081-preview-speed` wait for the owner.
 - **Next:** Owner: try 0.5.0b8.
+
+### 2026-12-26 - Panel list without a vertical scroll bar
+
+- **Reported by the owner (0.5.0b8):** The panel list of `data/panaroma1/panaroma1.astromosaic` shows no vertical scroll bar, and its panels are *Sky (manual)* instead of having automatic masks.
+- **Cause of the scroll bar:** The rows grow when the first picture arrives, and Qt kept the scroll range of the low rows. Panels below the view could not be reached until the window or the list changed its size. The defect came with the thumbnails (`16bab0a`), not with the acceleration.
+- **Changed:** The panel table updates its geometry when the row height changes. New test `test_panel_list_scrolls_after_thumbnails_make_the_rows_taller`, which failed before the change.
+- **Cause of the roles:** No defect. The project was saved on 2026-12-03 in *Simple* mode, with the role *Sky* set by hand on all 23 panels and without masks. Such panels keep no automatic mask. Six of its frames, added to a new project as NEF and as TIFF, all got *Sky + Ground* and an automatic mask.
+- **Checked:** Table and status column tests (10 passed), ruff. The full suite was not run.
+- **Open:** *Role > Automatic* works on one panel at a time, so changing 23 panels takes 23 steps. 0.5.0b8 does not have the scroll bar change; until the next beta, change the height of the window.
+- **Next:** Owner: decide when to build the next beta.

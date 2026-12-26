@@ -351,3 +351,39 @@ def test_solve_failed_status_tooltip_shows_detail(
         assert table.cell(1, "Status").data(Qt.ItemDataRole.ToolTipRole) == "Waiting to solve"
     finally:
         table.deleteLater()
+
+
+def test_panel_list_scrolls_after_thumbnails_make_the_rows_taller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows that fitted as text must stay reachable once the pictures arrive, without a resize."""
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from astromosaic.pipeline.mask_preview import PREVIEW_SIZE
+    from astromosaic.ui.panel_table import PanelTable, panel_row
+
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    source = tmp_path / "science.fits"
+    fits.writeto(source, np.ones((8, 12), dtype=np.float32))
+    row = panel_row(ProjectPanel(FileReference.capture(source)), None, None, None)
+    table = PanelTable()
+    try:
+        table.properties.refresh([row] * 10)
+        table.resize(1200, 10 * table.rowHeight(0) + 100)
+        table.show()
+        app.processEvents()
+        assert table.verticalScrollBar().maximum() == 0
+        width, height = PREVIEW_SIZE
+        table.properties.set_preview(0, (bytes(4 * width * height), width, height))
+        app.processEvents()
+        assert table.verticalHeader().length() > table.viewport().height()
+        assert table.verticalScrollBar().isVisible()
+        table.verticalScrollBar().setValue(table.verticalScrollBar().maximum())
+        assert table.visualRect(table.cell(9, "Panel")).bottom() <= table.viewport().height()
+    finally:
+        table.close()
+        table.deleteLater()
