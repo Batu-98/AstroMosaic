@@ -16,16 +16,17 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-082 - Acceleration infrastructure for preview, Align and export
 
-- **Status / priority:** Open / P2
+- **Status / priority:** Resolved / P2
 - **Opened / updated:** 2026-12-25 / 2026-12-26
 - **Affected phase:** Possible new stages; the export decision of 2026-11-29 and [ADR-0039](docs/adr/0039-gpu-mosaic-viewer.md).
 - **Impact and evidence:** The owner wants a larger infrastructure update for the preview, Align and export instead of single fixes, with OpenCL and `wgpu` compared. The [report](docs/acceleration-infrastructure-report.md) holds the measurements, three approaches and the comparison. The benefit of GPU compute for Align and export is not proven.
 - **Owner requirement (2026-12-25):** On a PC that does not support the acceleration, the program keeps working on the CPU without interruption.
 - **Current assumption:** The owner chose approach B on 2026-12-25: saved results and separate processes, then the viewer, then Align, then GPU compute only if it passes a measured gate.
 - **Owner decision (2026-12-26):** Where the user looks must not change the data. The ground tone is fitted once on a fixed sampling grid and saved, instead of on the current view. Ground gains, and exports with them, may differ slightly from earlier versions.
-- **State (2026-12-26):** Stages 1 to 3 of [R12](docs/core_base_update.md#r12--acceleration-infrastructure) are implemented and merged into the local `main` ([ADR-0048](docs/adr/0048-saved-steps-and-preview-worker.md), [ADR-0049](docs/adr/0049-align-in-processes.md)). Stage 4 misses its gate before any GPU work and is closed as a proposal ([ADR-0050](docs/adr/0050-no-gpu-compute-for-export.md)). [Results](progression.md#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
-- **Next action / responsibility:** Owner: try the beta and agree to close stage 4. Later, if exports are too slow: the lead measures reading on the CPU first, that is RAW conversion, mask refinement and gap fill.
+- **State (2026-12-26):** Stages 1 to 3 of [R12](docs/core_base_update.md#r12--acceleration-infrastructure) are implemented and merged into the local `main` ([ADR-0048](docs/adr/0048-saved-steps-and-preview-worker.md), [ADR-0049](docs/adr/0049-align-in-processes.md)). Stage 4 misses its gate before any GPU work and is closed ([ADR-0050](docs/adr/0050-no-gpu-compute-for-export.md)). [Results](progression.md#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
+- **Next action / responsibility:** None. If exports are too slow later, the lead measures reading on the CPU first, that is RAW conversion, mask refinement and gap fill.
 - **Closure condition:** The stages are in the main plan, or the owner drops the update.
+- **Resolution (2026-12-26):** Stages 1 to 3 are in the plan and in the local `main`. The owner agreed to close stage 4 without GPU compute: even a GPU that costs no time makes the export only about 1.4 times faster, and the gate is 1.5.
 
 ### Q-081 - Zooming and panning the preview is slow
 

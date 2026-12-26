@@ -1,7 +1,7 @@
 # Acceleration Infrastructure Report
 
 - **Date:** 2026-12-25
-- **Status:** The owner chose approach B on 2026-12-25. The limits and the test plan in Section 7 are proposals. Nothing is implemented.
+- **Status:** The owner chose approach B on 2026-12-25. Stages 1 to 3 are implemented and merged into the local `main`. The owner closed stage 4 without GPU compute on 2026-12-26 ([ADR-0050](adr/0050-no-gpu-compute-for-export.md)). Section 7 keeps the limits and the test plan as they were proposed. [Results](#results-of-stages-2-to-4-2026-12-26)
 - **Scope (owner, 2026-12-25):** Preview, Align and export.
 - **Topic:** [Q-082](../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export). It follows from the slow preview in [Q-081](../questions_open_topics.md#q-081---zooming-and-panning-the-preview-is-slow).
 

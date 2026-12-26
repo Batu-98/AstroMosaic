@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-26
-- **Acceleration stages 2 to 4 (2026-12-26)** Merged into the local `main` with stage 1 (`2335bd7`), not pushed. Local beta 0.5.0b8 is built from the same code. [Beta entry](#2026-12-26---local-beta-050b8) Align of `panaroma1` with the star catalog takes 70 s instead of 200 s, a second one 50 s. Without a GPU the *Composition* overview takes 14 s instead of about 257 s. Pan and zoom hold 33 ms in both projections and layers. Stage 4 is closed without GPU compute, if the owner agrees. [Entry](#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
+- **Acceleration stages 2 to 4 (2026-12-26)** Merged into the local `main` with stage 1 (`2335bd7`), not pushed. Local beta 0.5.0b8 is built from the same code. [Beta entry](#2026-12-26---local-beta-050b8) Align of `panaroma1` with the star catalog takes 70 s instead of 200 s, a second one 50 s. Without a GPU the *Composition* overview takes 14 s instead of about 257 s. Pan and zoom hold 33 ms in both projections and layers. Stage 4 is closed without GPU compute (owner decision). [Entry](#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
 - **Acceleration stage 1 (2026-12-26)** All tasks are done and merged into the local `main` with stages 2 to 4, not pushed. Local beta 0.5.0b7 was built from stage 1 alone. [Beta entry](#2026-12-26---local-beta-050b7) Turning the sky on `panaroma1` takes 8.6 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
 - **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b4, b5 and b6. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
@@ -4278,3 +4278,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** `main` had no commits of its own since the branch started, and the merged tree is identical to the branch. Source, tests, packaging and lock file are identical to `690029812ae176ea6e7013b1af6c46f4a33914ff`, where the full suite passed and from which 0.5.0b8 is built. The tests were not run again.
 - **Open:** The owner has not yet confirmed that stage 4 closes without GPU compute, tried 0.5.0b8, or decided about the older betas in `dist/` and the branch `q-081-preview-speed`, which holds two commits that are not in `main`.
 - **Next:** Owner: try 0.5.0b8 and decide the open points.
+
+### 2026-12-26 - Stage 4 closed without GPU compute (Q-082)
+
+- **Changed:** The owner agreed to close stage 4. [ADR-0050](docs/adr/0050-no-gpu-compute-for-export.md) is accepted, R12 is complete and Q-082 is resolved. Only records changed.
+- **Open:** Q-081 stays open until the owner has tried pan and zoom in 0.5.0b8. The older betas in `dist/` and the branch `q-081-preview-speed` wait for the owner.
+- **Next:** Owner: try 0.5.0b8.

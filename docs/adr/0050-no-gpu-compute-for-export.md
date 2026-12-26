@@ -1,7 +1,7 @@
 # ADR-0050 Export stays on the CPU
 
 - **Date** 2026-12-26
-- **Status** Proposed; waits for the owner's approval. [Q-082](../../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)
+- **Status** Accepted by the owner on 2026-12-26. [Q-082](../../questions_open_topics.md#q-082---acceleration-infrastructure-for-preview-align-and-export)
 
 ## Context
 
