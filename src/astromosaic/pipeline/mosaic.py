@@ -52,6 +52,7 @@ from astromosaic.io import (
     TIFF_SUFFIXES,
     XISF_SUFFIX,
     PanelSource,
+    SharedReads,
     SkyMask,
     develop_raw_panels,
     open_panel,
@@ -92,6 +93,8 @@ from astromosaic.pipeline.horizon_gap import (
     GapModel,
     fit_gap_model,
 )
+from astromosaic.pipeline.native_pixels import MaskedView, NativePixels
+from astromosaic.pipeline.panel_content import PanelContent, panel_content
 from astromosaic.pipeline.panel_steps import mask_inputs, pixels_inputs
 from astromosaic.pipeline.photo_color import PhotoTileSource, raw_settings
 from astromosaic.pipeline.photo_fit import PhotoPanel, PhotoReport
@@ -115,7 +118,7 @@ from astromosaic.pipeline.tonal_fit import (
 )
 from astromosaic.resampling import (
     SamplingWindow,
-    sample_panel,
+    sample_parts,
     source_window,
     supported,
 )
@@ -240,8 +243,10 @@ class LayerReport:
     ground_panels: int
     left_out: tuple[int, ...] = ()  # project panel indices of other sky frames
     fallback_groups: tuple[int, ...] = ()
-    max_gap_px: int = 0  # tallest contiguous gap fill run in one raster column, output pixels
-    filled_px: int = 0  # output pixels the sky layer's gap fill supplies (previews scale)
+    # Tallest contiguous gap fill run in one raster column, and the output pixels that the
+    # sky layer's gap fill supplies (previews scale); None when a renderer cannot tell.
+    max_gap_px: int | None = 0
+    filled_px: int | None = 0
     gap_fit_fallback: int = 0  # sky panels whose gap fill copies the nearest row (too few samples)
 
 
@@ -333,6 +338,8 @@ class _Panel:
     reader: object | None = None  # the file reader ``source`` and ``plain`` share; one lock
     # Where the masked source can return valid pixels; a tile out of its reach is not read.
     reach: ContentReach | None = None
+    # The pixels of ``source`` before the photo decode, for the viewer to read by itself.
+    native: NativePixels | None = None
 
 
 def reprojected_grid(
@@ -719,6 +726,48 @@ def _refine_panels(
     return refined
 
 
+def _finished_contents(
+    raws: Mapping[int, PanelSource],
+    masks: Mapping[int, tuple[SourceMask, EdgeRefiner | None]],
+    models: Mapping[int, GapModel | None],
+    pixels: Mapping[int, Inputs],
+    gap_band_px: int,
+    working_bytes: int,
+    context: JobContext,
+) -> dict[int, PanelContent]:
+    """The finished labels and gap fill of the masked panels, several panels at a time.
+
+    A panel that does not fit its share of the budget keeps computing its tiles.
+    """
+    cache = default_decode_cache()
+    if cache is None or not masks or not _KEEP_PANEL_CONTENT:
+        return {}
+
+    def finish(index: int) -> PanelContent:
+        mask, refiner = masks[index]
+        try:
+            return panel_content(
+                cache, raws[index], mask, refiner, models.get(index), gap_band_px, pixels[index],
+                share, context,
+            )
+        except ValueError:
+            return PanelContent()
+
+    # A strip of a build: a few hundred rows and the margin around them, for every worker.
+    strip_bytes = max(
+        select_content(raws[index], mask, SKY, working_bytes, refiner).tile_bytes(
+            Region(0, 0, raws[index].descriptor.width, min(256, raws[index].descriptor.height))
+        )
+        for index, (mask, refiner) in masks.items()
+    )
+    workers = max(1, min(cpu_workers(), len(masks), working_bytes // max(1, 2 * strip_bytes)))
+    share = working_bytes // workers
+    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-panel-content") as pool:
+        return dict(zip(masks, pool.map(finish, masks), strict=True))
+
+
+_CHUNK_PIXELS = 1 << 15  # output pixels blended at a time; their arrays fit the CPU cache
+_KEEP_PANEL_CONTENT = True  # tests switch it off to compare against computing every tile
 _SKIP_UNREACHED_PANELS = True  # tests switch it off to compare against reading every panel
 
 
@@ -768,7 +817,7 @@ def _try_tile[P: _RasterPanel](
         if _SKIP_UNREACHED_PANELS and reach is not None and not reach.touches(window.region):
             continue  # its mask gives no valid pixel in this window
         try:
-            sampled = None
+            section, points = None, window
             level = _pyramid_level(panel.source, window, px, py)
             if level is not None:
                 reduced = _reduced_window(level, px, py, usable)
@@ -776,51 +825,46 @@ def _try_tile[P: _RasterPanel](
                     continue
                 if not budget.reserve(output_bytes + level.tile_bytes(reduced.region)):
                     return None
-                section = level.read(reduced.region)
-                read_s, mark = read_s + perf_counter() - mark, perf_counter()
-                sampled = (
-                    (supported(section, reduced, visual=visual), None)
-                    if coverage_only
-                    else sample_panel(section, reduced, visual=visual)
-                )
-                del section
-            if sampled is None:
+                section, points = level.read(reduced.region), reduced
+            if section is None:
                 reserved_bytes = output_bytes + panel.source.tile_bytes(window.region)
                 if not budget.reserve(reserved_bytes):
                     return None
                 with _read_lock(panel.source, getattr(panel, "reader", None)):
-                    tile = panel.source.read_tile(window.region)
-                read_s, mark = read_s + perf_counter() - mark, perf_counter()
-                sampled = (
-                    (supported(tile, window, visual=visual), None)
-                    if coverage_only
-                    else sample_panel(tile, window, visual=visual)
-                )
-                del tile
+                    section = panel.source.read_tile(window.region)
+            read_s, mark = read_s + perf_counter() - mark, perf_counter()
+            parts: Iterable[tuple[NDArray[np.intp], NDArray[np.floating] | None]] = (
+                [(supported(section, points, visual=visual), None)]
+                if coverage_only
+                else sample_parts(section, points, visual=visual, size=_CHUNK_PIXELS)
+            )
         except (OSError, ValueError) as error:
             raise ValueError(f"{panel.name}: {error}") from error
-        sample_s, mark = sample_s + perf_counter() - mark, perf_counter()
-        indices, values = sampled
-        if values is not None and correction is not None:
-            correction.apply(values, px[indices], py[indices], descriptor.width, descriptor.height)
+        del section
+        for indices, values in parts:
+            sample_s, mark = sample_s + perf_counter() - mark, perf_counter()
+            x, y = px[indices], py[indices]
+            if values is not None and correction is not None:
+                correction.apply(values, x, y, descriptor.width, descriptor.height)
 
-        weight: float | NDArray[np.float64] = panel.weight
-        if panel.feather > 0:
-            weight = panel.weight * feather_weight(
-                px[indices], py[indices], descriptor.width, descriptor.height, panel.feather
-            )
-        # Scale at each pixel so both very large and very small finite weights remain usable.
-        scale = np.maximum(weight_scale[indices], weight)
-        previous = (weight_scale[indices] / scale).astype(numerator.dtype)
-        current = (weight / scale).astype(numerator.dtype)
-        if values is not None:
-            numerator[indices] = (
-                numerator[indices] * previous[:, None]
-                + values.reshape(indices.size, channels) * current[:, None]
-            )
-        denominator[indices] = denominator[indices] * previous + current
-        weight_scale[indices] = scale
-        blend_s += perf_counter() - mark
+            weight: float | NDArray[np.float64] = panel.weight
+            if panel.feather > 0:
+                weight = panel.weight * feather_weight(
+                    x, y, descriptor.width, descriptor.height, panel.feather
+                )
+            # Scale at each pixel so both very large and very small finite weights stay usable.
+            before = weight_scale[indices]
+            scale = np.maximum(before, weight)
+            previous = (before / scale).astype(numerator.dtype)
+            current = (weight / scale).astype(numerator.dtype)
+            if values is not None:
+                numerator[indices] = (
+                    numerator[indices] * previous[:, None]
+                    + values.reshape(indices.size, channels) * current[:, None]
+                )
+            denominator[indices] = denominator[indices] * previous + current
+            weight_scale[indices] = scale
+            blend_s, mark = blend_s + perf_counter() - mark, perf_counter()
 
     started = perf_counter()
     valid = denominator > 0
@@ -939,7 +983,7 @@ def _decoded_panels(
         plain = cached[1] if len(cached) > 1 else None
         result.append(replace(panel, source=cached[0], plain=plain))
     try:
-        cache.trim(frozenset(keys))
+        cache.trim_changed(frozenset(keys))
     except OSError:
         pass  # trimming is best effort; the next job retries it
     return result
@@ -1557,24 +1601,45 @@ def _open_sky_mosaic(
             raws, gap_masks, pixels, gap_band_px, spec.working_bytes, context
         )
         refined = _refine_panels(raws, edge_masks, pixels, spec.working_bytes, context)
+        contents: Mapping[int, PanelContent] = {}
+        if read_pixels:
+            contents = _finished_contents(
+                raws,
+                {index: refined.get(index) or (gap_masks[index], None) for index in raws},
+                fitted,
+                pixels,
+                gap_band_px,
+                spec.working_bytes,
+                context,
+            )
         panels = []
         for index, (path, weight) in enumerate(zip(paths, weights, strict=True)):
             context.check_cancelled()
             detail = ""
             rms_arcsec = None
+            masked = None
             try:
                 sky_mask = sky_masks.get(index)
                 source: PanelSource
                 if index in raws:
                     raw = raws[index]
                     content, refiner = refined.get(index) or (gap_masks[index], None)
+                    finished = contents.get(index, PanelContent())
+                    reads = SharedReads(raw, content, refiner, finished.labels)
                     if index in gap_masks:
                         source = GapFilledSource(
-                            raw, content, fitted[index], gap_band_px, spec.working_bytes, refiner
+                            raw, content, fitted[index], gap_band_px, spec.working_bytes, refiner,
+                            reads, fill=finished.fill,
+                        )
+                        masked = MaskedView.of(
+                            content, SKY, refiner, finished, fitted[index], gap_band_px
                         )
                     else:
                         label = SKY if isinstance(sky_mask, SourceMask) else FOREGROUND
-                        source = select_content(raw, content, label, spec.working_bytes, refiner)
+                        source = select_content(
+                            raw, content, label, spec.working_bytes, refiner, reads
+                        )
+                        masked = MaskedView.of(content, label, refiner, finished)
                 else:
                     raster = enhanced.get(index)
                     source = inputs.enter_context(
@@ -1627,6 +1692,22 @@ def _open_sky_mosaic(
                 reach=getattr(source, "content_reach", None),
                 enhancement=enhanced[index].record if index in enhanced else None,
             )
+            if index not in raws or masked is not None:
+                panel = replace(
+                    panel,
+                    native=NativePixels(
+                        path,
+                        descriptor.fingerprint,
+                        (descriptor.width, descriptor.height),
+                        3 if descriptor.channel_layout == "rgb" else 1,
+                        visual_allowed,
+                        enhanced.get(index),
+                        raw_white_balance,
+                        sky_mask if masked is None else None,
+                        ground_masks.get(index) if masked is None else None,
+                        masked,
+                    ),
+                )
             if isinstance(source, GapFilledSource):
                 panel = replace(
                     panel,
@@ -2055,20 +2136,34 @@ class _GapRuns:
         self._end[columns] = region.y + region.height
 
 
+class _TileSupply(Protocol):
+    """Another source for the tiles of a raster (``scene_render.SceneTiles``)."""
+
+    backend: str
+
+    def tiles(
+        self, width: int, height: int, budget: _WorkingBudget, context: JobContext,
+        *, profile: _ProfileTotals,
+    ) -> Iterator[_RenderedTile]: ...
+
+
 def _write_raster(
     mosaic: _RasterPlan,
     destination: Path,
     context: JobContext,
     *,
     photo: PhotoExport | None = None,
+    supply: _TileSupply | None = None,
 ) -> MosaicResult:
+    """Write every tile of ``mosaic``; ``supply`` delivers them in the renderer's place."""
     width, height = mosaic.size
     total = width * height
     layers = mosaic.seam_width is not None
     max_bytes = mosaic.spec.max_output_bytes
     budget = _WorkingBudget(mosaic.spec.working_bytes)
     covered = completed = tiles = rejected = common = 0
-    gaps = _GapRuns(Region(0, 0, width, height)) if mosaic.layers is not None else None
+    counts_gaps = mosaic.layers is not None and supply is None
+    gaps = _GapRuns(Region(0, 0, width, height)) if counts_gaps else None
     context.check_cancelled()
     format_name = _output_format(destination)
     if format_name == "TIFF":
@@ -2112,7 +2207,12 @@ def _write_raster(
         )
     profile = _ProfileTotals()
     with writer_context as writer:
-        for rendered in mosaic.tiles(width, height, budget, context, export=True, profile=profile):
+        rendered_tiles = (
+            mosaic.tiles(width, height, budget, context, export=True, profile=profile)
+            if supply is None
+            else supply.tiles(width, height, budget, context, profile=profile)
+        )
+        for rendered in rendered_tiles:
             profile.add(rendered)
             started = perf_counter()
             if photo is not None:
@@ -2142,14 +2242,19 @@ def _write_raster(
         tiles,
         mosaic.peak_reserved_bytes(budget.peak),
         rejected,
+        backend="cpu" if supply is None else supply.backend,
         refinement=mosaic.refinement,
         common_pixels=common if layers else None,
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
         layers=(
-            replace(mosaic.layers, max_gap_px=gaps.tallest, filled_px=gaps.filled)
-            if mosaic.layers is not None and gaps is not None
+            replace(
+                mosaic.layers,
+                max_gap_px=gaps.tallest if gaps is not None else None,
+                filled_px=gaps.filled if gaps is not None else None,
+            )
+            if mosaic.layers is not None
             else None
         ),
     )
@@ -2438,7 +2543,7 @@ def _gpu_scene(
         spacing = _source_spacing(grid)
         if spacing is None:
             continue
-        # The scene holds reduced levels only; native detail comes from the CPU detail job.
+        # The resident level is a reduced one; close views page in native pixels on top.
         level = source.level_for(spacing) or (source.levels[0] if source.levels else None)
         if level is None:
             return None
@@ -2467,6 +2572,7 @@ def _gpu_scene(
                 feather=panel.feather,
                 layer=layer,
                 cache_key=source.key,
+                native=panel.native.with_color(source.original) if panel.native else None,
             )
         )
     return GpuScene(raster, mosaic.size, tuple(panels), mosaic.target) if panels else None

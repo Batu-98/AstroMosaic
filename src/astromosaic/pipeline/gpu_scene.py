@@ -17,6 +17,7 @@ from astromosaic.geometry.node_grid import MISSING_LIMIT, PanelNodeGrid
 from astromosaic.geometry.warp import WARP_NODE_SPACING
 from astromosaic.io.decode_cache import load_levels
 from astromosaic.photometry import PanelCorrection
+from astromosaic.pipeline.native_pixels import NativePixels
 
 # Upper bound for the level textures of one scene until page residency lands.
 DEFAULT_SCENE_BYTES = 1024**3
@@ -33,6 +34,21 @@ class GpuLevel:
     factor: int
     pixels: NDArray[np.float32]
     valid: NDArray[np.bool_]
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """Width and height in level pixels."""
+        return self.valid.shape[1], self.valid.shape[0]
+
+    @property
+    def channels(self) -> int:
+        return 3 if self.pixels.ndim == 3 else 1
+
+    def read(self, region: Region) -> tuple[NDArray[np.float32], NDArray[np.bool_]]:
+        return (
+            np.asarray(self.pixels[region.slices], dtype=np.float32),
+            np.asarray(self.valid[region.slices], dtype=np.bool_),
+        )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -70,6 +86,12 @@ class GpuPanel:
     feather: float = 0.0  # source pixels; see `pipeline.feather`
     layer: int = 0  # 0 sky, 1 ground (a Sky + Ground project's two layers)
     cache_key: str = ""  # the decode cache entry that holds the levels
+    native: NativePixels | None = None  # level 0, read from the source file; None without it
+
+    @property
+    def levels(self) -> tuple[GpuLevel | NativePixels, ...]:
+        """Every level below the resident one, finest first; native pixels when it has them."""
+        return self.finer if self.native is None else (self.native, *self.finer)
 
     @property
     def nbytes(self) -> int:

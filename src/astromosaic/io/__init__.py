@@ -84,16 +84,29 @@ class SharedReads:
     refines the file once. A view uses only the labels at least the refiner's halo inside
     its read (or at the image border), which do not depend on the window they come from.
     Outside ``window()`` every read goes to the file.
+
+    ``finished`` gives the refined labels of any region, computed before for the whole panel
+    (``pipeline.panel_content``); the labels then need no pixels around the tile.
     """
 
     def __init__(
-        self, source: PanelSource, mask: SourceMask, refiner: LabelRefiner | None
+        self,
+        source: PanelSource,
+        mask: SourceMask,
+        refiner: LabelRefiner | None,
+        finished: Callable[[Region], NDArray[np.uint8]] | None = None,
     ) -> None:
         self._source = source
         self._mask = mask
         self._refiner = refiner
+        self._finished = finished if refiner is not None else None
         self._keep = False
         self._last: tuple[Region, Tile, NDArray[np.uint8]] | None = None
+
+    @property
+    def halo(self) -> int:
+        """Pixels around a tile that its labels need."""
+        return self._refiner.halo if self._refiner is not None and self._finished is None else 0
 
     @contextmanager
     def window(self) -> Iterator[None]:
@@ -117,9 +130,12 @@ class SharedReads:
                 rows, columns
             ]
         tile = self._source.read_tile(region)
-        labels = self._mask.read_labels(region)
-        if self._refiner is not None:
-            labels = self._refiner.refine(tile.pixels, tile.valid, labels)
+        if self._finished is not None:
+            labels = self._finished(region)
+        else:
+            labels = self._mask.read_labels(region)
+            if self._refiner is not None:
+                labels = self._refiner.refine(tile.pixels, tile.valid, labels)
         if self._keep:
             for array in (tile.pixels, tile.valid, labels):
                 array.flags.writeable = False  # served to several views; none may change it
@@ -189,7 +205,7 @@ class _ContentSelectedSource:
         return clipped_samples(self._source, region)
 
     def tile_bytes(self, region: Region) -> int:
-        halo = self._refiner.halo if self._refiner is not None else 0
+        halo = self._reads.halo
         grown = Region(region.x, region.y, region.width + 2 * halo, region.height + 2 * halo)
         per_pixel = 2 if self._refiner is None else 6
         mask_bytes = per_pixel * grown.width * grown.height + 32 * (grown.width + grown.height)
@@ -199,7 +215,7 @@ class _ContentSelectedSource:
         actual = region.with_halo(self.descriptor.width, self.descriptor.height, halo)
         if self.tile_bytes(actual) > self._max_tile_bytes:
             raise ValueError("The content-selected tile exceeds the configured byte budget.")
-        halo = self._refiner.halo if self._refiner is not None else 0
+        halo = self._reads.halo
         grown = actual.with_halo(self.descriptor.width, self.descriptor.height, halo)
         wide, labels = self._reads.read(grown)
         rows = slice(actual.y - grown.y, actual.y - grown.y + actual.height)

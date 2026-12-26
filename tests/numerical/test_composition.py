@@ -396,3 +396,39 @@ def test_gap_fit_that_misses_its_share_refits_with_the_whole_budget(
         full.append(sky.spec.working_bytes)
     with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, _):
         assert sky.panels
+
+
+def test_finished_panel_content_keeps_the_picture_and_reads_less(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astromosaic.core.step_counts import step_counts
+    from astromosaic.pipeline import mosaic
+
+    project = scene_project(tmp_path, drift_deg=DRIFT_DEG)
+    band = gap_band_px(_placement(project), LENS.focal_px)
+    views: tuple[LayerView, ...] = ("composite", "sky", "ground", "alpha")
+
+    def render() -> tuple[dict[LayerView, FloatArray], NDArray[np.uint8], int]:
+        with _prepared(project, gap_band_px=band, refine_edges=True) as (sky, ground):
+            images = {v: _assemble(layered_raster(sky, ground, view=v))[0] for v in views}
+            _, codes = _codes(layered_raster(sky, ground))
+            panels = (*sky.panels, *ground.panels)
+            wide = sum(panel.source.tile_bytes(Region(0, 0, 32, 32)) for panel in panels)
+        return images, codes, wide
+
+    monkeypatch.setattr(mosaic, "_KEEP_PANEL_CONTENT", False)
+    computed, computed_codes, computed_bytes = render()
+    monkeypatch.setattr(mosaic, "_KEEP_PANEL_CONTENT", True)
+    before = step_counts()
+    finished, finished_codes, finished_bytes = render()
+    steps = step_counts().since(before)
+    assert steps.of("panel-labels", "computed") and steps.of("panel-fill", "computed")
+    for view in views:
+        assert np.array_equal(np.isnan(computed[view]), np.isnan(finished[view])), view
+        assert np.nanmax(np.abs(computed[view] - finished[view])) < 1e-6 * SKY_LEVEL, view
+    assert np.array_equal(computed_codes, finished_codes)
+    assert finished_bytes < computed_bytes / 4
+    before = step_counts()
+    render()
+    again = step_counts().since(before)
+    assert not again.of("panel-labels", "computed") and not again.of("panel-fill", "computed")

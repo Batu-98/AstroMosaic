@@ -122,6 +122,7 @@ from astromosaic.pipeline.mosaic import SkyPreflight as SkyPreflight
 from astromosaic.pipeline.photo_preparation import SkyRenderIntent
 from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.rulers import Guide
+from astromosaic.pipeline.scene_render import SceneRenderer, SceneTiles, checked_tiles
 from astromosaic.pipeline.tonal_fit import TonalSettings
 
 _TAN_SCHEMA_VERSION = 4
@@ -1424,6 +1425,7 @@ def _write_composition_pair(
     context: JobContext,
     *,
     photo: PhotoExport | None = None,
+    supply: SceneTiles | None = None,
 ) -> MosaicResult:
     """Write the composition and its alpha mask so that either both appear or neither.
 
@@ -1437,7 +1439,7 @@ def _write_composition_pair(
             result = _write_raster(composite, staged, context)
         else:
             resolved = _resolve_photo(composite, photo, context)
-            result = _write_raster(composite, staged, context, photo=resolved)
+            result = _write_raster(composite, staged, context, photo=resolved, supply=supply)
         _write_raster(alpha, alpha_destination, context)
         written = alpha_destination.stat()
         try:
@@ -1463,11 +1465,13 @@ def render_project_composition_photo(
     tone: PhotoTone | None,
     layer: Layer = "composition",
     alpha_destination: Path | None = None,
+    renderer: SceneRenderer | None = None,
 ) -> MosaicResult:
     """Render the Sky + Ground composition (or its ground layer) of sRGB photo panels.
 
     ``alpha_destination`` also writes the linear ground blend weight of the composition;
-    both files appear together or neither does.
+    both files appear together or neither does. ``renderer`` may draw the picture's tiles
+    when it agrees with the CPU on this project; the result's ``backend`` tells.
     """
     if project.workflow != "sky-ground" or layer not in ("composition", "ground"):
         raise ValueError("A photo composition needs a Sky + Ground project.")
@@ -1480,17 +1484,28 @@ def render_project_composition_photo(
         raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
         # A photo TIFF holds the picture only; the contribution raster is not written.
         raster = replace(raster, seam_width=None)
-        if alpha_destination is not None:
-            return _write_composition_pair(
-                raster,
-                _layer_plan(sky, ground_set, ground, "alpha"),
-                destination,
-                alpha_destination,
-                context,
-                photo=PhotoExport(tone),
-            )
         photo = _resolve_photo(raster, PhotoExport(tone), context)
-        return _write_raster(raster, destination, context, photo=photo)
+        supply = None
+        if renderer is not None:
+            view: LayerView = "ground" if layer == "ground" else "composite"
+            supply = checked_tiles(raster, sky, ground_set, renderer, view, photo.tone, context)
+        if supply is not None:
+            raster = replace(raster, header=supply.header)
+        try:
+            if alpha_destination is not None:
+                return _write_composition_pair(
+                    raster,
+                    _layer_plan(sky, ground_set, ground, "alpha"),
+                    destination,
+                    alpha_destination,
+                    context,
+                    photo=photo,
+                    supply=supply,
+                )
+            return _write_raster(raster, destination, context, photo=photo, supply=supply)
+        finally:
+            if supply is not None:
+                supply.close()
 
 
 def inspect_project_export(

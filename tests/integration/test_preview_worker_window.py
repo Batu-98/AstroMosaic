@@ -6,6 +6,7 @@ import ctypes
 import os
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Any, cast
@@ -289,3 +290,59 @@ def test_calibration_request_still_opens(
     job.finished.connect(lambda: finished.append(job))
     _idle(window)
     assert finished and finished[0].calibration_requirement == "filter"
+
+
+def test_a_cpu_close_view_fills_with_tiles_and_keeps_them(
+    make_window: Callable[[], ProjectWindow],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    windows: list[Region] = []
+    perform = PreviewDetailJob.perform
+
+    def recorded(job: PreviewDetailJob, context: JobContext) -> Any:
+        windows.append(job.window)
+        return perform(job, context)
+
+    monkeypatch.setattr(PreviewDetailJob, "perform", recorded)
+    project = scene_project(tmp_path)
+    width, height = project.render.size
+    render = replace(
+        project.render, size=(8 * width, 8 * height), scale_arcsec=project.render.scale_arcsec / 8
+    )
+    window = make_window()
+    window.resize(1500, 1000)
+    window.show()
+    _load_composition(window, replace(project, render=render))
+    window.preview_button.click()
+    _idle(window)
+    view = window.viewport
+    assert view.frame is not None and view.frame.size != view.frame.output_size
+
+    def settled() -> bool:
+        return (
+            window._detail_job is None
+            and not window._detail_timer.isActive()
+            and view.visible_detail() is None
+        )
+
+    view.actual_size()
+    until(settled)
+    visible = view._visible_output()
+    assert visible is not None and view.details
+    covered = sum(tile.width * tile.height for tile in view.details)
+    assert covered >= visible.width * visible.height
+    assert "native samples" in view._backend.text()
+
+    asked = len(windows)
+    view.midtones.setValue(view.midtones.value() + 5)
+    view.fit()
+    until(settled)
+    assert "native samples" not in view._backend.text()
+    view.actual_size()
+    until(settled)
+    assert len(windows) == asked  # the tiles were still in memory
+
+    window.preview_button.click()
+    _idle(window)
+    assert not view.is_close_view() or view._visible_output() is not None

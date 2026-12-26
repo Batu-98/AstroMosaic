@@ -183,6 +183,18 @@ def main(argv: list[str] | None = None) -> int:
             sign = 1 if goal > physical() else -1
             measure(label, paints, [lambda: view._zoom_at(sign, center)] * max(1, steps))
 
+        def stretch(label: str) -> None:
+            tone = view.tone_box.currentIndex()
+            view.set_tone_index(0)  # the stretch slider belongs to the automatic tone
+            settle(window)
+            if view.midtones.isEnabled():
+                start = view.midtones.value()
+                values = [start + 1 + i % 20 for i in range(30)]
+                measure(label, paints, [lambda v=v: view.midtones.setValue(v) for v in values])
+                view.midtones.setValue(start)
+            view.set_tone_index(tone)
+            settle(window)
+
         view.fit()
         settle(window)
         pan(f"{prefix} pan fitted")
@@ -193,23 +205,14 @@ def main(argv: list[str] | None = None) -> int:
         settle(window)
         pan(f"{prefix} pan 1:1, settled")
         settle(window)
+        stretch(f"{prefix} stretch at 1:1")
         zoom(f"{prefix} zoom in to 4:1", 4.0)
         settle(window)
         pan(f"{prefix} pan 4:1, settled")
         zoom(f"{prefix} zoom out", 0.2)
         view.fit()
         settle(window)
-        view.set_tone_index(0)  # the stretch slider belongs to the automatic tone
-        settle(window)
-        if view.midtones.isEnabled():
-            start = view.midtones.value()
-            values = [start + 1 + i % 20 for i in range(30)]
-            measure(
-                f"{prefix} stretch",
-                paints,
-                [lambda v=v: view.midtones.setValue(v) for v in values],
-            )
-            view.midtones.setValue(start)
+        stretch(f"{prefix} stretch")
 
     try:
         for projection in args.projections.split(","):

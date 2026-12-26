@@ -1,7 +1,7 @@
 """Share pan, zoom, and stretch controls across the two preview surfaces."""
 
 from dataclasses import dataclass
-from math import ceil, floor, sqrt
+from math import ceil, floor
 from pathlib import Path
 from typing import Literal
 
@@ -57,10 +57,10 @@ from astromosaic.display import (
     MAX_MIDTONES,
     MIN_MIDTONES,
     DisplayFrame,
+    TonedPicture,
     highlight_overlap,
     overlap_layer,
     photo_needs_stretch,
-    stretch_rgba,
 )
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.outline import DetectorOutline
@@ -69,7 +69,7 @@ from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.framing import SkyPose
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
 from astromosaic.pipeline.ground_drag import GroundDrag
-from astromosaic.pipeline.mosaic import MAX_DETAIL_PIXELS, MAX_OVERVIEW_EDGE, RenderSpec
+from astromosaic.pipeline.mosaic import MAX_OVERVIEW_EDGE, RenderSpec
 from astromosaic.pipeline.rulers import (
     Guide,
     GuideAxis,
@@ -81,6 +81,7 @@ from astromosaic.pipeline.rulers import (
 )
 from astromosaic.pipeline.sky_drag import DragMode, SkyDrag, pose_text
 from astromosaic.ui.appearance import ResponsiveRow
+from astromosaic.ui.detail_tiles import DetailTiles
 from astromosaic.ui.gpu_mosaic import DEFAULT_VRAM_SHARE, GpuResources
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
@@ -136,6 +137,7 @@ class _RasterPreview(QWidget):
         super().__init__()
         self._view = view
         self._image = QImage()
+        self._toned: tuple[DisplayFrame, TonedPicture] | None = None
         self.hint = QLabel("Choose Build Preview to see the mosaic.")
         self.hint.setTextFormat(Qt.TextFormat.PlainText)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -151,7 +153,15 @@ class _RasterPreview(QWidget):
     ) -> None:
         self._image = QImage()
         if frame is not None:
-            self._image = _display_image(frame, midtones, preserve_tone)
+            if self._toned is None or self._toned[0] is not frame:
+                self._toned = frame, TonedPicture(frame)
+            pixels = self._toned[1].rgba(midtones, preserve_tone=preserve_tone)
+            width, height = frame.size
+            self._image = QImage(
+                pixels.data, width, height, width * 4, QImage.Format.Format_RGBA8888
+            ).copy()
+        else:
+            self._toned = None
         self.hint.setVisible(frame is None)
         self.update()
 
@@ -170,18 +180,6 @@ class _RasterPreview(QWidget):
                 self._view.paint_overlay(painter)
         finally:
             painter.end()
-
-
-def _display_image(
-    frame: DisplayFrame, midtones: float, preserve_tone: bool, *, highlight_common: bool = False
-) -> QImage:
-    pixels = stretch_rgba(
-        frame, midtones, preserve_tone=preserve_tone, highlight_common=highlight_common
-    )
-    width, height = frame.size
-    return QImage(
-        pixels.data, width, height, width * 4, QImage.Format.Format_RGBA8888
-    ).copy()
 
 
 @dataclass(frozen=True)
@@ -228,8 +226,7 @@ class SkyViewport(QWidget):
         self._crop: Region | None = None
         self._editing_crop = False
         self._crop_drag: CropDrag | None = None
-        self._detail: tuple[Region, DisplayFrame] | None = None
-        self._detail_image = QImage()
+        self._detail = DetailTiles()
         self._outline_paths: dict[Path, QPainterPath] = {}
         self._selected_outline: Path | None = None
         self._outlines_visible = False
@@ -668,8 +665,9 @@ class SkyViewport(QWidget):
         return self._crop
 
     @property
-    def detail(self) -> Region | None:
-        return self._detail[0] if self._detail is not None else None
+    def details(self) -> tuple[Region, ...]:
+        """The native tiles in memory, in output pixels."""
+        return self._detail.regions
 
     def set_crop(self, crop: Region | None, *, editing: bool = False) -> None:
         self._crop, self._editing_crop = crop, editing
@@ -1091,13 +1089,12 @@ class SkyViewport(QWidget):
             # A detail job started before the drag shows the old view or ground; drawn over the
             # live GPU scene it would hide the drag. The drag's release rebuilds the preview.
             return
-        self._detail = region, frame
+        self._detail.add(region, frame)
         self._update_readout()
         self._update_display()
 
     def clear_detail(self) -> None:
-        self._detail = None
-        self._detail_image = QImage()
+        self._detail.clear()
         self._update_readout()
         self.canvas.update()
 
@@ -1113,37 +1110,45 @@ class SkyViewport(QWidget):
     def resolution_scale(self) -> int:
         return int(self.resolution_box.currentData())
 
-    def visible_detail(self) -> Region | None:
+    def is_close_view(self) -> bool:
+        """Whether the view shows more than the overview frame holds."""
         frame = self._frame
         if (
             frame is None or frame.size == frame.output_size
             or frame.tone_levels is None or self._held is not None
         ):
-            return None
-        image = self.image_rect()
-        size = frame.output_size
-        physical_zoom = image.width() * self.canvas.devicePixelRatioF() / size[0]
-        if physical_zoom < 0.55 or (self._zoom <= 1.0 and physical_zoom < 0.99999):
-            return None
-        visible = image.intersected(QRectF(self.canvas.rect()))
-        if visible.isEmpty():
-            return None
-        start = output_point(visible.topLeft(), image, size)
-        end = output_point(visible.bottomRight(), image, size)
-        left, top = max(0, floor(start.x())), max(0, floor(start.y()))
-        right, bottom = min(size[0], ceil(end.x())), min(size[1], ceil(end.y()))
-        width, height = right - left, bottom - top
-        if width * height <= MAX_DETAIL_PIXELS:
-            return Region(left, top, width, height)
-        ratio = sqrt(MAX_DETAIL_PIXELS / (width * height))
-        bounded_width = max(1, int(width * ratio))
-        bounded_height = max(1, min(MAX_DETAIL_PIXELS // bounded_width, int(height * ratio)))
-        return Region(
-            left + (width - bounded_width) // 2,
-            top + (height - bounded_height) // 2,
-            bounded_width,
-            bounded_height,
+            return False
+        physical_zoom = (
+            self.image_rect().width() * self.canvas.devicePixelRatioF() / frame.output_size[0]
         )
+        return physical_zoom >= 0.55 and (self._zoom > 1.0 or physical_zoom >= 0.99999)
+
+    def visible_detail(self) -> Region | None:
+        """The next output window that a close view needs from the CPU, or None."""
+        visible = self._detail_view()
+        if visible is None or self._frame is None or self.dragging:
+            return None
+        return self._detail.next_window(visible, self._frame.output_size)
+
+    def wants_detail(self, window: Region) -> bool:
+        """Whether the view still lacks native pixels of ``window``."""
+        visible = self._detail_view()
+        return (
+            visible is not None and self._frame is not None
+            and self._detail.wants(window, visible, self._frame.output_size)
+        )
+
+    @property
+    def draws_native_pixels(self) -> bool:
+        """Whether the GPU scene draws close views itself, without tiles from the CPU."""
+        gl = self._gl
+        return gl is not None and self.canvas is gl and gl.native_ready
+
+    def _detail_view(self) -> Region | None:
+        """The visible output pixels when the CPU's native tiles show in them."""
+        if not self.is_close_view() or self.draws_native_pixels:
+            return None
+        return self._visible_output()
 
     def _visible_output(self) -> Region | None:
         """Output pixels under the visible part of the canvas."""
@@ -1214,8 +1219,12 @@ class SkyViewport(QWidget):
             self._ground_analytic = False
         self._frame = highlight_overlap(frame) if frame is not None and highlight_common else frame
         self._highlight_common = highlight_common
+        if (
+            frame is None or previous is None or frame.output_size != previous.output_size
+            or frame.tone_levels is not previous.tone_levels
+        ):
+            self.clear_detail()  # its tiles were normalized with the earlier picture's levels
         if frame is None or previous is None or frame.output_size != previous.output_size:
-            self.clear_detail()
             self.fit()
         self._surface.setFocusPolicy(
             Qt.FocusPolicy.StrongFocus if frame is not None else Qt.FocusPolicy.NoFocus
@@ -1265,6 +1274,7 @@ class SkyViewport(QWidget):
         gl.failed.connect(self._fallback, Qt.ConnectionType.QueuedConnection)
         gl.scene_lost.connect(self._scene_lost, Qt.ConnectionType.QueuedConnection)
         gl.resources_changed.connect(self._update_readout, Qt.ConnectionType.QueuedConnection)
+        gl.native_lost.connect(self.view_changed, Qt.ConnectionType.QueuedConnection)
         self._configure_canvas(gl)
 
     def _select_canvas(self) -> None:
@@ -1297,14 +1307,14 @@ class SkyViewport(QWidget):
         self._zoom_readout.setToolTip("Device pixels per output pixel, expressed as a percentage.")
         if frame.size == frame.output_size:
             source = "Native samples"
-        elif self._detail is not None and screen_rect(
-            self._detail[0], self.image_rect(), frame.output_size
-        ).intersects(QRectF(self.canvas.rect())):
+        elif (visible := self._detail_view()) is not None and self._detail.shows(visible):
             source = "Overview + native samples"
         else:
             source = "Overview"
         resources = None
         if self.canvas is self._gl and self._gl is not None and frame.gpu_scene is not None:
+            if self._gl.scene_active and self._gl.native_drawn:
+                source = "Overview + native samples"
             source = source.replace("Overview", "GPU mosaic")
             resources = self._gl.gpu_resources
         if resources is None:
@@ -1393,10 +1403,6 @@ class SkyViewport(QWidget):
         self.midtones.setEnabled(frame is not None and not preserve)
         self.display_controls_changed.emit()
         midtones = self.midtones.value() / 100
-        if self._detail is not None:
-            self._detail_image = _display_image(
-                self._detail[1], midtones, preserve, highlight_common=self._highlight_common
-            )
         self._overlap_image = QImage()
         if (
             self._highlight_common
@@ -1418,7 +1424,6 @@ class SkyViewport(QWidget):
         self._drag = None
         self._press = None
         self.canvas.unsetCursor()
-        self.clear_detail()
         self.canvas.update()
         self.view_changed.emit()
 
@@ -1632,7 +1637,7 @@ class SkyViewport(QWidget):
     def _paint_gl_overlay(self) -> None:
         if (
             self._crop is not None
-            or self._detail is not None
+            or bool(self._detail.regions)
             or self._outlines_visible
             or self.grid_box.isChecked()
             or self.horizon_box.isChecked()
@@ -1662,10 +1667,14 @@ class SkyViewport(QWidget):
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawImage(image, self._overlap_image)
             painter.restore()
-        if self._detail is not None and not self._detail_image.isNull():
-            rect = screen_rect(self._detail[0], image, size)
-            painter.fillRect(rect, QColor(*BACKGROUND_RGB))
-            painter.drawImage(rect, self._detail_image)
+        if (visible := self._detail_view()) is not None:
+            preserve = self._frame.photo_levels is not None and self.tone_box.currentIndex() == 1
+            for region, tile in self._detail.images(
+                visible, self.midtones.value() / 100, preserve, self._highlight_common
+            ):
+                rect = screen_rect(region, image, size)
+                painter.fillRect(rect, QColor(*BACKGROUND_RGB))
+                painter.drawImage(rect, tile)
         self._paint_guides(painter, image)
         # Detector outlines belong to the preview grid, not to a dragged view.
         if (

@@ -126,6 +126,21 @@ def ground_pairs(prepared: _PreparedMosaic, context: JobContext) -> list[GroundP
     return pairs
 
 
+def _for_sampling(prepared: _PreparedMosaic) -> _PreparedMosaic:
+    """The set as a preview reads it, so that an export gets the ground tone that was shown.
+
+    The sampling grid is much coarser than the panels. An export's single full-resolution
+    pixels carry their noise into the gains of dark channels; the averaged levels do not.
+    """
+    panels = [
+        replace(panel, source=panel.source.with_pyramid())
+        if isinstance(panel.source, CachedPanelSource)
+        else panel
+        for panel in prepared.panels
+    ]
+    return replace(prepared, panels=panels, preview=True, visual_only=True)
+
+
 def _key(prepared: _PreparedMosaic, anchors: Sequence[bool]) -> object:
     return (
         prepared.channels,
@@ -232,6 +247,7 @@ def fit_ground_tone(
     The last fit is reused for the same inputs, and that of cached panels also after a restart.
     """
     global _cached
+    prepared = _for_sampling(prepared)
     key = _key(prepared, anchors)
     with _cache_lock:
         if _cached is not None and _cached[0] == key:

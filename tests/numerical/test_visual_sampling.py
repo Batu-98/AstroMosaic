@@ -5,7 +5,13 @@ import pytest
 
 from astromosaic import resampling
 from astromosaic.core import Region, Tile
-from astromosaic.resampling import sample, sample_panel, sample_visual, source_window
+from astromosaic.resampling import (
+    sample,
+    sample_panel,
+    sample_parts,
+    sample_visual,
+    source_window,
+)
 
 # OpenCV rounds positions to 1/32 source pixel, a shift of at most 1/64 per axis.
 _POSITION_ERROR = 1 / 64
@@ -88,3 +94,24 @@ def test_visual_sampling_does_not_change_the_tile_and_falls_back(
     )
     np.testing.assert_array_equal(fallback_indices, reference_indices)
     np.testing.assert_array_equal(fallback, reference)
+
+
+def test_sampling_in_parts_equals_sampling_at_once() -> None:
+    rng = np.random.default_rng(5)
+    pixels = rng.normal(1.0, 0.2, (60, 70, 3)).astype(np.float32)
+    valid = rng.random((60, 70)) > 0.02
+    x, y = rng.uniform(-2, 71, 4000), rng.uniform(-2, 61, 4000)
+    window = source_window(x, y, np.ones(4000, dtype=np.bool_), 70, 60)
+    assert window is not None
+    region = window.region
+    tile = Tile(region, pixels[region.slices], valid[region.slices])
+    for visual in (False, True):
+        whole = sample_panel(Tile(region, tile.pixels.copy(), tile.valid), window, visual=visual)
+        parts = list(
+            sample_parts(
+                Tile(region, tile.pixels.copy(), tile.valid), window, visual=visual, size=333
+            )
+        )
+        assert len(parts) == -(-(window.indices.size) // 333)
+        assert np.array_equal(np.concatenate([indices for indices, _ in parts]), whole[0])
+        assert np.array_equal(np.concatenate([values for _, values in parts]), whole[1])

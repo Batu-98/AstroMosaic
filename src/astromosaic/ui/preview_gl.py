@@ -141,6 +141,8 @@ class OpenGLPreview(QOpenGLWidget):
     failed = Signal(str)
     scene_lost = Signal(str)  # the layered scene failed; the CPU frame is shown instead
     resources_changed = Signal()  # the GPU scene's resident textures changed
+    native_lost = Signal()  # a panel's native pixels could not be read for a close view
+    _page_ready = Signal()  # from a loader thread: a page of the scene is read
 
     def __init__(
         self, image_rect: Callable[[], QRectF], paint_overlay: Callable[[], None] | None = None
@@ -178,6 +180,10 @@ class OpenGLPreview(QOpenGLWidget):
         self.measure_frames = False  # finish each frame so the timings include GPU work
         self._resources: GpuResources | None = None
         self._vram_share = DEFAULT_VRAM_SHARE
+        # What the accumulation target holds, once complete; the same view needs no new blend.
+        self._blended: tuple[tuple[object, ...], tuple[object, ...]] | None = None
+        self.native_drawn = False  # the last frame showed native pixels
+        self._page_ready.connect(self.update)
 
     @property
     def scene_active(self) -> bool:
@@ -189,6 +195,17 @@ class OpenGLPreview(QOpenGLWidget):
             and frame.gpu_scene is self._scene
             and not self._scene_failed
         )
+
+    @property
+    def native_ready(self) -> bool:
+        """Whether close views of the shown frame come from native pixels in every panel."""
+        frame = self._frame
+        scene = frame.gpu_scene if frame is not None else None
+        if scene is None or self._scene_failed:
+            return False
+        if scene is self._scene and self._compositor is not None:
+            return self._compositor.native_complete
+        return all(panel.native is not None for panel in scene.panels)
 
     @property
     def scene_detail(self) -> GpuDetail | None:
@@ -407,6 +424,7 @@ class OpenGLPreview(QOpenGLWidget):
         try:
             if self._compositor is None:
                 self._compositor = GpuMosaicCompositor(self.context(), vram_share=self._vram_share)
+                self._compositor.page_ready = self._page_ready.emit
                 resolve = self._resolve = QOpenGLShaderProgram()
                 shader = QOpenGLShader.ShaderTypeBit
                 if not (
@@ -418,6 +436,7 @@ class OpenGLPreview(QOpenGLWidget):
             if scene is not self._scene:
                 started = perf_counter()
                 self._scene = None
+                self._blended = None
                 self._compositor.set_panels(scene.panels)
                 self._scene = scene
                 self.scene_upload_seconds = perf_counter() - started
@@ -442,6 +461,8 @@ class OpenGLPreview(QOpenGLWidget):
             self._compositor = None
         self._resolve = None
         self._accumulation = None
+        self._blended = None
+        self.native_drawn = False
         self._scene = None
         self._resources = None
 
@@ -457,6 +478,7 @@ class OpenGLPreview(QOpenGLWidget):
             target = self._accumulation
             if target is None or (target.width(), target.height()) != device:
                 self._accumulation = None
+                self._blended = None
                 target = self._accumulation = accumulation_target(device)
             analytic = self._analytic
             if analytic is not None and analytic[0] is not scene:
@@ -479,24 +501,18 @@ class OpenGLPreview(QOpenGLWidget):
             detail = self.scene_detail if analytic is None else None
             if compositor.detail is not detail:
                 compositor.set_detail(detail)
-            if not target.bind():
-                raise GpuMosaicUnavailable("OpenGL could not bind the accumulation target.")
-            functions.glViewport(0, 0, *device)
-            functions.glClearColor(0.0, 0.0, 0.0, 0.0)
-            functions.glClear(_GL_COLOR_BUFFER_BIT)
             origin, step = view_mapping(rect, scene.raster_size, device, ratio)
-            if compositor.layered:
-                # The blend edge is ``alpha_sigma`` output pixels, drawn in framebuffer pixels.
-                output_per_pixel = abs(step[0]) * scene.raster_scale[0]
-                compositor.blend_layers(
-                    device, origin, step, target,
-                    view=self._layer_view,
-                    alpha_sigma=scene.alpha_sigma / max(output_per_pixel, 1e-9),
-                )
-            else:
-                compositor.accumulate(device, origin, step)
-            if not compositor.complete:
-                self.update()  # finer pages are still loading; refine on the next frame
+            setup = (detail, analytic, adjust)
+            view = (self._layer_view, origin, step, compositor.texture_budget)
+            done = self._blended
+            if (
+                done is None
+                or done[1] != view
+                or any(old is not new for old, new in zip(done[0], setup, strict=True))
+            ):
+                self._blend_scene(compositor, scene, target, device, origin, step)
+                if compositor.complete:
+                    self._blended = setup, view
         except GpuMosaicUnavailable as error:
             functions.glBindFramebuffer(_GL_FRAMEBUFFER, self.defaultFramebufferObject())
             self._disable_scene(str(error))
@@ -522,6 +538,43 @@ class OpenGLPreview(QOpenGLWidget):
         functions.glBindTexture(_GL_TEXTURE_2D, 0)
         resolve.release()
         return True
+
+    def _blend_scene(
+        self,
+        compositor: GpuMosaicCompositor,
+        scene: GpuScene,
+        target: QOpenGLFramebufferObject,
+        device: tuple[int, int],
+        origin: tuple[float, float],
+        step: tuple[float, float],
+    ) -> None:
+        """Draw the panels into ``target``; the tone step then needs only this picture."""
+        self._blended = None
+        native = compositor.native_complete
+        if not target.bind():
+            raise GpuMosaicUnavailable("OpenGL could not bind the accumulation target.")
+        functions = self.context().functions()
+        functions.glViewport(0, 0, *device)
+        functions.glClearColor(0.0, 0.0, 0.0, 0.0)
+        functions.glClear(_GL_COLOR_BUFFER_BIT)
+        if compositor.layered:
+            # The blend edge is ``alpha_sigma`` output pixels, drawn in framebuffer pixels.
+            output_per_pixel = abs(step[0]) * scene.raster_scale[0]
+            compositor.blend_layers(
+                device, origin, step, target,
+                view=self._layer_view,
+                alpha_sigma=scene.alpha_sigma / max(output_per_pixel, 1e-9),
+            )
+        else:
+            compositor.accumulate(device, origin, step)
+        if not compositor.complete and not compositor.waiting:
+            self.update()  # a page can be uploaded now; a page being read reports itself
+        drawn = 1 in compositor.drawn_factors
+        if drawn != self.native_drawn:
+            self.native_drawn = drawn
+            self.resources_changed.emit()
+        if native and not compositor.native_complete:
+            self.native_lost.emit()
 
     def _fail(self, reason: str) -> None:
         self._failed = True

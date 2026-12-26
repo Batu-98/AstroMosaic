@@ -8,7 +8,8 @@ It needs a current OpenGL 3.3 core context; failures raise `GpuMosaicUnavailable
 so callers can use the CPU preview.
 """
 
-from collections.abc import Callable, Iterator, Sequence
+import logging
+from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -31,6 +32,7 @@ from PySide6.QtOpenGL import (
 from scipy.spatial.transform import Rotation
 from shiboken6 import VoidPtr, isValid
 
+from astromosaic.core import Region
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.geometry.node_grid import MISSING, MISSING_LIMIT, PanelNodeGrid
@@ -38,6 +40,7 @@ from astromosaic.photometry import PanelCorrection, TonalTerms
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.feather import FEATHER_FLOOR
 from astromosaic.pipeline.gpu_scene import ALPHA_SIGMA_PX, GpuDetail, GpuLevel, GpuPanel
+from astromosaic.pipeline.native_pixels import NativePixels
 from astromosaic.ui.analytic_glsl import ANALYTIC_GLSL, set_analytic_uniforms
 
 __all__ = [
@@ -229,7 +232,9 @@ float skyAt(vec2 source) {{
 
 bool sourcePixel(vec2 raster, out vec2 source) {{
     vec2 global = raster + vec2(phase);
-    ivec2 cell = ivec2(floor(global / float(spacing)));
+    // The output begins half a raster pixel before index 0; the first cell reaches there.
+    vec2 within = max(raster, vec2(0.0)) + vec2(phase);
+    ivec2 cell = ivec2(floor(within / float(spacing)));
     ivec2 local = cell - firstCell;
     if (any(lessThan(local, ivec2(0))) || any(greaterThanEqual(local, textureSize(cells, 0)))) {{
         return false;
@@ -252,7 +257,7 @@ bool sourcePixel(vec2 raster, out vec2 source) {{
         }}
         return true;
     }}
-    ivec2 offset = ivec2(floor(global)) - cell * spacing;
+    ivec2 offset = ivec2(floor(within)) - cell * spacing;
     int slot = state - 1;
     ivec2 atlas = ivec2(slot % atlasColumns, slot / atlasColumns) * spacing + offset;
     source = texelFetch(overrides, atlas, 0).rg;
@@ -376,7 +381,10 @@ class GpuMosaicUnavailable(RuntimeError):
     """The GPU compositor cannot run here; use the CPU preview."""
 
 
+_LOG = logging.getLogger(__name__)
+
 PAGE_SIZE = 2048  # level pixels per page side
+NATIVE_PAGE_SIZE = 1024  # native pages are developed on demand, about 35 ms each at this size
 DEFAULT_TEXTURE_BUDGET = 1024**3  # when the driver does not report its video memory
 DEFAULT_VRAM_SHARE = 0.9  # share of the dedicated video memory the textures may hold
 VRAM_SHARE_RANGE = (0.1, 0.95)
@@ -391,7 +399,7 @@ _GL_TEXTURE_FREE_MEMORY_ATI = 0x87FC  # kB, first of four values
 
 
 @dataclass(frozen=True, slots=True)
-class _Prepared:
+class PreparedPage:
     """Page samples ready for upload: invalid pixels zeroed and an 8-bit validity mask."""
 
     image: NDArray[np.float32]
@@ -399,20 +407,33 @@ class _Prepared:
     owned: tuple[int, int, int, int]
     level_size: tuple[int, int]
 
+    @property
+    def nbytes(self) -> int:
+        return self.image.nbytes + self.mask.nbytes
 
-def _prepare_page(
-    pixels: NDArray[np.float32], valid: NDArray[np.bool_], owned: tuple[int, int, int, int]
-) -> _Prepared:
-    """Read one page and its halo from a (memory-mapped) level; safe off the GUI thread."""
-    height, width = valid.shape
+
+@dataclass(frozen=True, slots=True)
+class NativePage:
+    """One page of a panel's native pixels; pages of different panels never compare equal."""
+
+    level: NativePixels
+    owned: tuple[int, int, int, int]
+
+    @property
+    def nbytes(self) -> int:
+        return _page_bytes(self.level, self.owned)
+
+
+def prepare_page(level: GpuLevel | NativePixels, owned: tuple[int, int, int, int]) -> PreparedPage:
+    """Read one page and its halo from a level; safe off the GUI thread."""
+    width, height = level.size
     x0, y0, x1, y1 = owned
-    rows, columns = slice(y0, min(y1 + 1, height)), slice(x0, min(x1 + 1, width))
-    mask = np.asarray(valid[rows, columns], dtype=np.bool_)
-    data = np.asarray(pixels[rows, columns], dtype=np.float32)
+    region = Region(x0, y0, min(x1 + 1, width) - x0, min(y1 + 1, height) - y0)
+    data, mask = level.read(region)
     if data.ndim == 3 and data.shape[-1] != 3:
         raise ValueError("GPU mosaic panels must have one or three channels.")
     image = np.where(mask if data.ndim == 2 else mask[..., None], data, np.float32(0))
-    return _Prepared(image, mask.astype(np.uint8) * 255, owned, (width, height))
+    return PreparedPage(image, mask.astype(np.uint8) * 255, owned, (width, height))
 
 
 @dataclass(slots=True)
@@ -459,10 +480,7 @@ class _Geometry:
     grid: PanelNodeGrid
     textures: tuple[QOpenGLTexture, QOpenGLTexture, QOpenGLTexture]
     atlas_columns: int
-
-    @property
-    def nbytes(self) -> int:
-        return sum(_texture_bytes(texture) for texture in self.textures)
+    nbytes: int
 
     def destroy(self) -> None:
         for texture in self.textures:
@@ -522,16 +540,17 @@ class _Resident:
     geometry: _Geometry
     base: _Page
     lattice: _Lattice
-    pages: dict[tuple[int, int, int], _Page] = field(default_factory=dict)  # level, col, row
-    pending: dict[tuple[int, int, int], Future[_Prepared]] = field(default_factory=dict)
+    pages: dict[tuple[int, int, int], _Page] = field(default_factory=dict)  # factor, col, row
+    pending: dict[tuple[int, int, int], Future[PreparedPage]] = field(default_factory=dict)
     detail: _Geometry | None = None  # finer grid inside the compositor's detail window
     sky: QOpenGLTexture | None = None  # the tonal terms' open-sky weight
+    sky_bytes: int = 0
+    native_failed: bool = False  # a native page could not be read; its stored levels serve
 
     @property
     def nbytes(self) -> int:
         geometry = self.geometry.nbytes + (self.detail.nbytes if self.detail else 0)
-        geometry += _texture_bytes(self.sky) if self.sky is not None else 0
-        return geometry + self.base.nbytes + sum(page.nbytes for page in self.pages.values())
+        return self.sky_bytes + geometry + self.base.nbytes + sum(page.nbytes for page in self.pages.values())
 
     def drop_detail(self) -> None:
         if self.detail is not None:
@@ -547,9 +566,12 @@ class _Resident:
         for page in self.pages.values():
             page.destroy()
         self.pages.clear()
-        for future in self.pending.values():
-            future.cancel()
-        self.pending.clear()
+        self.drop_pending(frozenset())
+
+    def drop_pending(self, wanted: Set[tuple[int, int, int]]) -> None:
+        """Give up page reads that no view waits for any more, so others can start."""
+        for key in [key for key in self.pending if key not in wanted]:
+            self.pending.pop(key).cancel()
 
 
 _BYTES_PER_TEXEL = {
@@ -617,6 +639,27 @@ class _Frame:
     started: float
     uploads: int = 0
     complete: bool = True
+    ready: bool = False  # a page is read but not uploaded yet
+
+
+type _PageKey = tuple[int, int, int]  # factor, column, row
+
+
+@dataclass(frozen=True, slots=True)
+class _Wanted:
+    """The level one panel's visible part should show, and its pages in drawing order."""
+
+    level: GpuLevel | NativePixels
+    pages: dict[_PageKey, tuple[tuple[int, int, int, int], tuple[int, int, int, int] | None]]
+    """Owned level pixels and framebuffer scissor per page."""
+
+    @property
+    def nbytes(self) -> int:
+        return sum(_page_bytes(self.level, owned) for owned, _ in self.pages.values())
+
+
+def _page_bytes(level: GpuLevel | NativePixels, owned: tuple[int, int, int, int]) -> int:
+    return (owned[2] - owned[0] + 1) * (owned[3] - owned[1] + 1) * (4 * level.channels + 1)
 
 
 class GpuMosaicCompositor:
@@ -624,9 +667,11 @@ class GpuMosaicCompositor:
 
     Each panel keeps its node grid and base level resident. When one framebuffer pixel
     covers fewer source pixels than the base level factor, the compositor pages in the
-    visible pages of the coarsest finer level that still resolves the view, within a
-    texture budget, evicting the least recently drawn pages first. Until all of a panel's
-    pages are resident it draws from its base level, so the view refines progressively.
+    visible pages of the coarsest finer level that still resolves the view, native pixels
+    included, within a texture budget, evicting the least recently drawn pages first. When
+    the pages of a view do not fit, every panel shows the next coarser level. Until all of
+    a panel's pages are resident it draws from its finest complete level, so the view
+    refines progressively.
 
     Create, use and release it with the same OpenGL context current.
     """
@@ -674,6 +719,7 @@ class GpuMosaicCompositor:
             and smooth.link()
         ):
             raise GpuMosaicUnavailable(f"GPU blend edge shader build failed. {smooth.log()}")
+        self._locations: dict[bytes, int] = {}
         self._vao = QOpenGLVertexArrayObject()
         if not self._vao.create():
             raise GpuMosaicUnavailable("OpenGL could not create the mosaic vertex array.")
@@ -688,7 +734,12 @@ class GpuMosaicCompositor:
             tuple[tuple[int, int], tuple[QOpenGLFramebufferObject, ...]] | None
         ) = None
         self.complete = True  # the last color accumulate drew every wanted page
-        self.drawn_factors: tuple[int, ...] = ()  # level factor per drawn panel, last call
+        self.waiting = False  # it is incomplete, and only `page_ready` can change that
+        # Called on a loader thread when a page is read, so the viewer can draw again.
+        self.page_ready: Callable[[], object] | None = None
+        self._plan: tuple[object, list[_Wanted | None], list[_Visible | None]] | None = None
+        # Level factor per drawn panel of the last picture; a layered one lists the sky first.
+        self.drawn_factors: tuple[int, ...] = ()
         self.page_uploads = 0
         self._loader: ThreadPoolExecutor | None = None
 
@@ -769,9 +820,11 @@ class GpuMosaicCompositor:
         for resident in self._panels:
             resident.destroy()
         self._panels.clear()
+        self._plan = None
         self._detail = None
 
     def release(self) -> None:
+        self.page_ready = None
         self.clear()
         self._layer_fbos = None
         if self._loader is not None:
@@ -815,7 +868,7 @@ class GpuMosaicCompositor:
             raise GpuMosaicUnavailable(f"OpenGL mosaic upload failed (0x{error:04x}).")
         return texture
 
-    def _page(self, prepared: _Prepared, factor: int) -> _Page:
+    def _page(self, prepared: PreparedPage, factor: int) -> _Page:
         kind = QOpenGLTexture.TextureFormat
         pixel = QOpenGLTexture.PixelFormat
         number = QOpenGLTexture.PixelType
@@ -855,15 +908,14 @@ class GpuMosaicCompositor:
                 texture.destroy()
             raise
         nodes, cells, overrides = textures
-        return _Geometry(grid, (nodes, cells, overrides), columns)
+        nbytes = sum(_texture_bytes(texture) for texture in textures)
+        return _Geometry(grid, (nodes, cells, overrides), columns, nbytes)
 
     def _upload(self, panel: GpuPanel) -> _Resident:
         geometry = self._geometry(panel.grid)
         try:
-            height, width = panel.valid.shape
-            base = self._page(
-                _prepare_page(panel.pixels, panel.valid, (0, 0, width, height)), panel.factor
-            )
+            level = GpuLevel(panel.factor, panel.pixels, panel.valid)
+            base = self._page(prepare_page(level, (0, 0, *level.size)), panel.factor)
         except GpuMosaicUnavailable:
             geometry.destroy()
             raise
@@ -881,7 +933,10 @@ class GpuMosaicCompositor:
                 geometry.destroy()
                 base.destroy()
                 raise
-        return _Resident(panel, geometry, base, _Lattice.of(panel.grid), sky=sky)
+        return _Resident(
+            panel, geometry, base, _Lattice.of(panel.grid),
+            sky=sky, sky_bytes=_texture_bytes(sky) if sky is not None else 0,
+        )
 
     @property
     def ground_adjust(self) -> tuple[NDArray[np.float64], float] | None:
@@ -980,6 +1035,15 @@ class GpuMosaicCompositor:
             top = max((self._panels[i].panel.weight for i in chosen), default=1.0) or 1.0
             analytic = self._analytic is not None
             clip = None if analytic else self._detail_clip(size, view_origin, view_step)
+            paged = mode == "color" and not analytic
+            plan, visibles = (
+                self._page_plan(size, view_origin, view_step) if paged else ([], [])
+            )
+            for item, entry in zip(self._panels, plan, strict=False):
+                # Before any page is loaded: making room must not drop a page of this view.
+                for key in entry.pages if entry is not None else ():
+                    if (planned := item.pages.get(key)) is not None:
+                        planned.used = frame.number
             for index in chosen:
                 resident = self._panels[index]
                 if analytic:
@@ -995,44 +1059,33 @@ class GpuMosaicCompositor:
                 draws: list[tuple[_Page, tuple[int, int, int, int] | None]] = [
                     (resident.base, scissor)
                 ]
-                wanted = (
-                    self._wanted_level(resident.panel, view_step)
-                    if mode == "color" and not analytic
-                    else None
-                )
+                wanted = plan[index] if paged else None
                 if wanted is not None:
-                    visible = self._visible(resident, size, view_origin, view_step)
+                    visible = visibles[index]
                     if visible is None:
                         continue
-                    pages = self._pages(resident, wanted, visible, frame)
+                    pages = self._pages(resident, wanted, frame)
+                    if pages is None:
+                        pages = self._resident_level(resident, wanted.level, visible, frame)
                     if pages is not None:
                         draws = pages
-                for page, scissor in draws:
-                    if scissor is None:
-                        continue
-                    gl.glScissor(*scissor)
-                    if clip is None or resident.detail is None:
-                        self._draw(
-                            resident, resident.geometry, page, view_origin, view_step, mode, top, 0
-                        )
-                        continue
+                if clip is None or resident.detail is None:
+                    self._draw(
+                        resident, resident.geometry, draws, view_origin, view_step, mode, top, 0
+                    )
+                else:
                     detail_origin, detail_step, inside = clip
                     self._draw(
-                        resident, resident.geometry, page, view_origin, view_step, mode, top, -1
+                        resident, resident.geometry, draws, view_origin, view_step, mode, top, -1
                     )
-                    both = _intersect(scissor, inside)
-                    if both is not None:
-                        gl.glScissor(*both)
-                        self._draw(
-                            resident,
-                            resident.detail,
-                            page,
-                            detail_origin,
-                            detail_step,
-                            mode,
-                            top,
-                            1,
-                        )
+                    close = [
+                        (page, _intersect(scissor, inside))
+                        for page, scissor in draws
+                        if scissor is not None
+                    ]
+                    self._draw(
+                        resident, resident.detail, close, detail_origin, detail_step, mode, top, 1
+                    )
                 if draws:  # no pages means the detector itself is off screen
                     factors.append(draws[0][0].factor)
             self._vao.release()
@@ -1042,6 +1095,7 @@ class GpuMosaicCompositor:
             gl.glDisable(_GL_SCISSOR_TEST)
         if mode == "color":
             self.complete = frame.complete
+            self.waiting = not frame.complete and not frame.ready
             self.drawn_factors = tuple(factors)
             self._make_room(0)
         error = gl.glGetError()
@@ -1079,20 +1133,132 @@ class GpuMosaicCompositor:
         )
         return detail_origin, detail_step, inside
 
+    @property
+    def native_complete(self) -> bool:
+        """Whether close views show native pixels in every panel, without a failed read."""
+        return bool(self._panels) and all(
+            item.panel.native is not None and not item.native_failed for item in self._panels
+        )
+
+    def _levels(self, resident: _Resident) -> tuple[GpuLevel | NativePixels, ...]:
+        """The usable levels below the base, finest first."""
+        panel = resident.panel
+        return panel.finer if resident.native_failed else panel.levels
+
+    def _page_plan(
+        self,
+        size: tuple[int, int],
+        origin: tuple[float, float],
+        step: tuple[float, float],
+    ) -> tuple[list[_Wanted | None], list[_Visible | None]]:
+        """The level and pages of every panel for a view, all within the texture budget.
+
+        The plan covers every panel, whichever ones a call draws, so the two layers of a
+        scene share one budget. The same view keeps its plan.
+        """
+        failed = tuple(item.native_failed for item in self._panels)
+        key = (size, origin, step, self.texture_budget, failed, self._detail)
+        if self._plan is not None and self._plan[0] == key:
+            return self._plan[1], self._plan[2]
+        fixed = sum(
+            item.nbytes - sum(page.nbytes for page in item.pages.values())
+            for item in self._panels
+        )
+        visibles: list[_Visible | None] = []
+        for item in self._panels:
+            on_screen = self._panel_scissor(item.panel, size, origin, step) is not None
+            wants = self._wanted_level(item, step, 1) is not None
+            visibles.append(
+                self._visible(item, size, origin, step) if on_screen and wants else None
+            )
+        finest = 1
+        while True:
+            plan: list[_Wanted | None] = []
+            for item, visible in zip(self._panels, visibles, strict=True):
+                level = self._wanted_level(item, step, finest)
+                if level is None:
+                    plan.append(None)
+                elif visible is None:
+                    plan.append(_Wanted(level, {}))
+                else:
+                    plan.append(self._wanted_pages(level, visible, size))
+            chosen = [wanted for wanted in plan if wanted is not None]
+            total = fixed + sum(wanted.nbytes for wanted in chosen)
+            if total <= self.texture_budget or not chosen:
+                break
+            finest = min(wanted.level.factor for wanted in chosen) + 1
+        for item, entry in zip(self._panels, plan, strict=True):
+            item.drop_pending(entry.pages.keys() if entry is not None else frozenset())
+        self._plan = (key, plan, visibles)
+        return plan, visibles
+
+    def missing_native_pages(
+        self, size: tuple[int, int], origin: tuple[float, float], step: tuple[float, float]
+    ) -> list[NativePage]:
+        """Native pages of a view that are not in video memory; changes nothing."""
+        missing = []
+        for item in self._panels:
+            level = item.panel.native
+            if level is None or self._panel_scissor(item.panel, size, origin, step) is None:
+                continue
+            visible = self._visible(item, size, origin, step)
+            if visible is not None:
+                pages = self._wanted_pages(level, visible, size).pages
+                missing += [
+                    NativePage(level, owned) for key, (owned, _) in pages.items()
+                    if key not in item.pages
+                ]
+        return missing
+
+    def load_native_pages(
+        self,
+        size: tuple[int, int],
+        origin: tuple[float, float],
+        step: tuple[float, float],
+        read: Callable[[NativePixels, tuple[int, int, int, int]], PreparedPage],
+    ) -> None:
+        """Put every native page of a view into video memory now, for one complete render."""
+        self._frames += 1
+        plan, _ = self._page_plan(size, origin, step)
+        wanted = [
+            (item, item.panel.native, entry)
+            for item, entry in zip(self._panels, plan, strict=True)
+            if entry is not None and entry.level is item.panel.native
+        ]
+        for item, _, entry in wanted:
+            for key in entry.pages:
+                if key in item.pages:
+                    item.pages[key].used = self._frames
+        for item, level, entry in wanted:
+            assert level is not None
+            for key, (owned, _) in entry.pages.items():
+                if key in item.pages:
+                    continue
+                if not self._make_room(_page_bytes(level, owned)):
+                    raise GpuMosaicUnavailable("The view does not fit into video memory.")
+                page = item.pages[key] = self._page(read(level, owned), level.factor)
+                page.used = self._frames
+                self.page_uploads += 1
+
     def _wanted_level(
-        self, panel: GpuPanel, view_step: tuple[float, float]
-    ) -> tuple[int, GpuLevel] | None:
-        """The coarsest finer level not coarser than one framebuffer pixel, or None for base."""
-        if not panel.finer or panel.source_spacing <= 0:
+        self, resident: _Resident, view_step: tuple[float, float], finest: int
+    ) -> GpuLevel | NativePixels | None:
+        """The coarsest finer level not coarser than one framebuffer pixel, or None for base.
+
+        Levels with a factor below ``finest`` are left out.
+        """
+        panel = resident.panel
+        if panel.source_spacing <= 0:
             return None
         spacing = panel.source_spacing * max(abs(view_step[0]), abs(view_step[1]))
-        if spacing >= panel.factor:
+        levels = [level for level in self._levels(resident) if level.factor >= finest]
+        if spacing >= panel.factor or not levels:
             return None
-        chosen = 0
-        for index, level in enumerate(panel.finer):
+        chosen = levels[0]
+        for level in levels:
             if level.factor <= spacing:
-                chosen = index
-        return chosen, panel.finer[chosen]
+                chosen = level
+        return chosen
 
     def _visible(
         self,
@@ -1166,17 +1332,15 @@ class GpuMosaicCompositor:
         ys = (np.array([region.y - 0.5, region.y + region.height - 0.5]) - origin[1]) / step[1]
         return _scissor(xs, ys, size, margin=1.0)
 
-    def _pages(
-        self,
-        resident: _Resident,
-        wanted: tuple[int, GpuLevel],
-        visible: _Visible,
-        frame: _Frame,
-    ) -> list[tuple[_Page, tuple[int, int, int, int] | None]] | None:
-        """Visible pages of ``wanted`` with their scissors, or None until all are resident."""
-        index, level = wanted
-        factor, size = level.factor, self.page_size
-        height, width = level.valid.shape
+    def _wanted_pages(
+        self, level: GpuLevel | NativePixels, visible: _Visible, frame_size: tuple[int, int]
+    ) -> _Wanted:
+        """The pages of ``level`` under the visible part of a panel, with their scissors."""
+        factor = level.factor
+        size = self.page_size
+        if not isinstance(level, GpuLevel):
+            size = min(size, NATIVE_PAGE_SIZE)
+        width, height = level.size
         level_xy = (visible.source - 0.5 * (factor - 1)) / factor
         margin = visible.step / factor + 2
         page_x = np.floor(level_xy[:, 0] / size).astype(np.int64)
@@ -1189,86 +1353,127 @@ class GpuMosaicCompositor:
             max(0, floor((level_xy[:, 1].min() - margin) / size)),
             min(floor((level_xy[:, 1].max() + margin) / size), (height - 1) // size) + 1,
         )
-        result: list[tuple[_Page, tuple[int, int, int, int] | None]] = []
-        ready = True
+        pages = {}
         for row in rows:
             for column in columns:
-                key = (index, column, row)
-                page = resident.pages.get(key)
-                if page is None:
-                    page = self._load_page(resident, key, level, frame)
-                    if page is None:
-                        ready = False
-                        continue
-                    resident.pages[key] = page
-                page.used = frame.number
                 near = (np.abs(page_x - column) <= 1) & (np.abs(page_y - row) <= 1)
                 scissor = None
                 if near.any():
                     scissor = _scissor(
                         visible.pixels[near, 0],
                         visible.pixels[near, 1],
-                        frame.size,
+                        frame_size,
                         margin=visible.screen_step + 1,
                     )
-                result.append((page, scissor))
+                owned = (
+                    column * size,
+                    row * size,
+                    min((column + 1) * size, width),
+                    min((row + 1) * size, height),
+                )
+                pages[factor, column, row] = (owned, scissor)
+        return _Wanted(level, pages)
+
+    def _pages(
+        self, resident: _Resident, wanted: _Wanted, frame: _Frame, *, load: bool = True
+    ) -> list[tuple[_Page, tuple[int, int, int, int] | None]] | None:
+        """The planned pages with their scissors, or None until all are resident."""
+        result: list[tuple[_Page, tuple[int, int, int, int] | None]] = []
+        ready = True
+        for key, (owned, scissor) in wanted.pages.items():
+            page = resident.pages.get(key)
+            if page is None and load:
+                page = self._load_page(resident, key, wanted.level, owned, frame)
+                if page is not None:
+                    resident.pages[key] = page
+            if page is None:
+                ready = False
+                continue
+            page.used = frame.number
+            result.append((page, scissor))
         return result if ready else None
+
+    def _resident_level(
+        self,
+        resident: _Resident,
+        wanted: GpuLevel | NativePixels,
+        visible: _Visible,
+        frame: _Frame,
+    ) -> list[tuple[_Page, tuple[int, int, int, int] | None]] | None:
+        """The finest level coarser than ``wanted`` whose pages are all resident already."""
+        for level in self._levels(resident):
+            if level.factor > wanted.factor and any(
+                key[0] == level.factor for key in resident.pages
+            ):
+                coarser = self._wanted_pages(level, visible, frame.size)
+                pages = self._pages(resident, coarser, frame, load=False)
+                if pages is not None:
+                    return pages
+        return None
 
     def _load_page(
         self,
         resident: _Resident,
-        key: tuple[int, int, int],
-        level: GpuLevel,
+        key: _PageKey,
+        level: GpuLevel | NativePixels,
+        owned: tuple[int, int, int, int],
         frame: _Frame,
     ) -> _Page | None:
         """Upload a page prepared off the GUI thread, or start preparing it.
 
         A loader thread reads and masks pages; this thread only uploads them, within
         `UPLOAD_SECONDS` per call after the first. Waiting pages leave the frame incomplete.
-        A page that cannot fit the texture budget keeps the panel on its base level without
-        asking for another frame.
+        A native page that cannot be read turns that level off for
+        its panel: the file may be gone, and the stored levels still show it.
         """
-        _, column, row = key
-        size = self.page_size
-        height, width = level.valid.shape
-        owned = (
-            column * size,
-            row * size,
-            min((column + 1) * size, width),
-            min((row + 1) * size, height),
-        )
-        channels = 3 if level.pixels.ndim == 3 else 1
-        estimate = (owned[2] - owned[0] + 1) * (owned[3] - owned[1] + 1) * (4 * channels + 1)
+        estimate = _page_bytes(level, owned)
         future = resident.pending.get(key)
         if future is None:
+            if resident.native_failed and level is resident.panel.native:
+                return None
             if not self._make_room(estimate):
+                # The plan fits, so only stand-in levels drawn in this frame are in the way.
+                frame.complete, frame.ready = False, True
                 return None
             if sum(len(item.pending) for item in self._panels) < MAX_PENDING_PAGES:
                 if self._loader is None:
                     self._loader = ThreadPoolExecutor(
                         max_workers=LOADER_THREADS, thread_name_prefix="gpu-mosaic-pages"
                     )
-                resident.pending[key] = self._loader.submit(
-                    _prepare_page, level.pixels, level.valid, owned
-                )
+                future = resident.pending[key] = self._loader.submit(prepare_page, level, owned)
+                future.add_done_callback(self._note_page)
             frame.complete = False
             return None
-        if not future.done() or (frame.uploads and perf_counter() - frame.started > UPLOAD_SECONDS):
+        if not future.done():
             frame.complete = False
+            return None
+        if frame.uploads and perf_counter() - frame.started > UPLOAD_SECONDS:
+            frame.complete, frame.ready = False, True
             return None
         del resident.pending[key]
         try:
             prepared = future.result()
-        except (OSError, ValueError) as error:
-            raise GpuMosaicUnavailable(
-                f"A finer preview level could not be read. {error}"
-            ) from error
+        except Exception as error:  # a file reader may raise anything for a damaged file
+            if level is not resident.panel.native:
+                raise GpuMosaicUnavailable(
+                    f"A finer preview level could not be read. {error}"
+                ) from error
+            _LOG.warning("A panel's native pixels could not be read. %s", error)
+            resident.native_failed = True
+            frame.complete, frame.ready = False, True
+            return None
         if not self._make_room(estimate):
+            frame.complete, frame.ready = False, True
             return None
         page = self._page(prepared, level.factor)
         frame.uploads += 1
         self.page_uploads += 1
         return page
+
+    def _note_page(self, future: Future[PreparedPage]) -> None:
+        ready = self.page_ready
+        if ready is not None and not future.cancelled():
+            ready()
 
     def _make_room(self, nbytes: int) -> bool:
         """Evict the least recently drawn pages not used this frame until ``nbytes`` fit."""
@@ -1341,6 +1546,13 @@ class GpuMosaicCompositor:
             fbo.release()
             del fbo
 
+    def context_is_lost(self) -> bool:
+        """True after a driver reset, when a readback may hold zeros without any error.
+
+        Qt asks the driver in every ``makeCurrent`` of a context with reset notification.
+        """
+        return self.surface is not None and not self._context.makeCurrent(self.surface)
+
     @property
     def layered(self) -> bool:
         """Whether the panels hold a ground layer (a Sky + Ground scene)."""
@@ -1376,9 +1588,11 @@ class GpuMosaicCompositor:
         """
         width, height = size
         gl = self._gl
+        waiting = True
         wanted = set(range(len(self._panels))) if panels is None else set(panels)
         *layers, row_coverage = self._layer_targets(size)
         complete = True
+        factors: tuple[int, ...] = ()
         for layer, fbo in enumerate(layers):
             chosen = [
                 i for i, item in enumerate(self._panels)
@@ -1394,9 +1608,12 @@ class GpuMosaicCompositor:
                     self.accumulate(size, view_origin, view_step, panels=chosen)
                 if not refine or self.complete or not chosen:
                     break
-            complete = complete and (self.complete or not chosen)
+            if chosen and not self.complete:
+                complete, waiting = False, waiting and self.waiting
+            factors += self.drawn_factors if chosen else ()
             fbo.release()
-        self.complete = complete
+        self.complete, self.waiting = complete, not complete and waiting
+        self.drawn_factors = factors
         sigma = max(float(alpha_sigma), 1e-3)
         radius = int(_ALPHA_TRUNCATE * sigma + 0.5)
         smoothed = view in ("composite", "alpha")
@@ -1493,27 +1710,35 @@ class GpuMosaicCompositor:
         self,
         resident: _Resident,
         geometry: _Geometry,
-        page: _Page,
+        pages: Sequence[tuple[_Page, tuple[int, int, int, int] | None]],
         view_origin: tuple[float, float],
         view_step: tuple[float, float],
         mode: str,
         top_weight: float,
         clip_mode: int,
     ) -> None:
+        """Draw one panel's pages of one level inside their scissors.
+
+        The panel's values are set once; a page changes only its textures and its place, as
+        a close view draws dozens of pages and each value set costs time on the GUI thread.
+        """
+        shown = [(page, scissor) for page, scissor in pages if scissor is not None]
+        if not shown:
+            return
         gl, program, panel = self._gl, self._program, resident.panel
-        grid = geometry.grid
-        textures: tuple[QOpenGLTexture, ...] = (*geometry.textures, page.image, page.validity)
+        grid, location = geometry.grid, self._location
+        first = shown[0][0]
+        textures: tuple[QOpenGLTexture, ...] = (*geometry.textures, first.image, first.validity)
         names: tuple[bytes, ...] = (b"nodes", b"cells", b"overrides", b"image", b"validity")
         if resident.sky is not None:
             textures, names = (*textures, resident.sky), (*names, b"skyWeight")
         for unit, (name, texture) in enumerate(zip(names, textures, strict=True)):
             texture.bind(unit)
-            gl.glUniform1i(program.uniformLocation(name), unit)
+            gl.glUniform1i(location(name), unit)
         correction = panel.correction or PanelCorrection()
         adjust = self._ground_adjust if panel.layer == 1 else None
         if adjust is not None:
             correction = correction.scaled(adjust[1])
-        location = program.uniformLocation
         gl.glUniform1i(location(b"spacing"), grid.spacing)
         gl.glUniform2i(location(b"phase"), *grid.phase)
         gl.glUniform2i(location(b"firstCell"), *grid.first_cell)
@@ -1521,10 +1746,8 @@ class GpuMosaicCompositor:
         gl.glUniform1i(location(b"clipMode"), clip_mode)
         gl.glUniform2f(location(b"viewOrigin"), *view_origin)
         gl.glUniform2f(location(b"viewStep"), *view_step)
-        gl.glUniform1f(location(b"factor"), float(page.factor))
-        gl.glUniform2i(location(b"levelSize"), *page.level_size)
-        gl.glUniform2i(location(b"pageOrigin"), *page.origin)
-        gl.glUniform4i(location(b"owned"), *page.owned)
+        gl.glUniform1f(location(b"factor"), float(first.factor))
+        gl.glUniform2i(location(b"levelSize"), *first.level_size)
         gl.glUniform2f(location(b"sourceSize"), *(float(v) for v in panel.source_size))
         gl.glUniform1f(location(b"weight"), panel.weight / top_weight)
         gl.glUniform1f(location(b"feather"), panel.feather)
@@ -1550,9 +1773,24 @@ class GpuMosaicCompositor:
             set_analytic_uniforms(gl, program, frame, model)
         else:
             gl.glUniform1i(location(b"analytic"), 0)
-        gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
+        origin, owned = location(b"pageOrigin"), location(b"owned")
+        for page, scissor in shown:
+            page.image.bind(3)
+            page.validity.bind(4)
+            gl.glUniform2i(origin, *page.origin)
+            gl.glUniform4i(owned, *page.owned)
+            gl.glScissor(*scissor)
+            gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
+        textures = (*textures[:3], shown[-1][0].image, shown[-1][0].validity, *textures[5:])
         for unit, texture in enumerate(textures):
             texture.release(unit)
+
+    def _location(self, name: bytes) -> int:
+        """The place of a mosaic shader value; asking the driver every time is slow."""
+        place = self._locations.get(name)
+        if place is None:
+            place = self._locations[name] = self._program.uniformLocation(name)
+        return place
 
 
 def _panel_camera(panel: GpuPanel) -> CameraGeometry | None:
@@ -1570,23 +1808,36 @@ def accumulation_target(size: tuple[int, int]) -> QOpenGLFramebufferObject:
     return fbo
 
 
-@contextmanager
-def offscreen_compositor() -> Iterator[GpuMosaicCompositor]:
-    """Open a compositor on a private offscreen OpenGL 3.3 core context.
-
-    Needs a running QGuiApplication on a platform with OpenGL.
-    """
+def offscreen_surface() -> QOffscreenSurface:
+    """A surface for `offscreen_compositor`; Qt wants it created on the GUI thread."""
     surface_format = QSurfaceFormat()
     surface_format.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
     surface_format.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
     surface_format.setVersion(3, 3)
+    surface_format.setOption(QSurfaceFormat.FormatOption.ResetNotification)
     surface = QOffscreenSurface()
     surface.setFormat(surface_format)
     surface.create()
+    return surface
+
+
+@contextmanager
+def offscreen_compositor(
+    surface: QOffscreenSurface | None = None,
+) -> Iterator[GpuMosaicCompositor]:
+    """Open a compositor on a private offscreen OpenGL 3.3 core context.
+
+    Needs a running QGuiApplication on a platform with OpenGL. A given ``surface`` stays
+    the caller's, so another thread than the GUI's can open the context on it.
+    """
+    owned = surface is None
+    if surface is None:
+        surface = offscreen_surface()
     context = QOpenGLContext()
-    context.setFormat(surface_format)
+    context.setFormat(surface.requestedFormat())
     if not surface.isValid() or not context.create() or not context.makeCurrent(surface):
-        surface.destroy()
+        if owned:
+            surface.destroy()
         raise GpuMosaicUnavailable("No OpenGL 3.3 core context is available.")
     compositor = None
     try:
@@ -1597,4 +1848,5 @@ def offscreen_compositor() -> Iterator[GpuMosaicCompositor]:
         if compositor is not None:
             compositor.release()
         context.doneCurrent()
-        surface.destroy()
+        if owned:
+            surface.destroy()
