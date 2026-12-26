@@ -10,6 +10,7 @@ from composition_scene import scene_project
 
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext
+from astromosaic.display import normalize_preview, stretch_rgba
 from astromosaic.io import SharedReads
 from astromosaic.photometry.photo_settings import PhotoProfile
 from astromosaic.pipeline import mosaic
@@ -89,3 +90,32 @@ def test_detail_window_has_the_brightness_of_the_overview(tmp_path: Path, source
 
     shown = overview.tile.pixels[window.slices]
     np.testing.assert_allclose(detail.tile.pixels, shown, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("layer, view", [("composition", "composite"), ("composition", "sky"), ("ground", "composite")])
+@pytest.mark.parametrize("source", ["linear", "photo", "raw"])
+def test_detail_window_is_shown_in_the_colors_of_the_overview(
+    tmp_path: Path, source: str, layer: Layer, view: LayerView
+) -> None:
+    """The viewer draws the detail over the overview, so a different tone shows as a box."""
+    project = scene_project(tmp_path, photo=source == "photo", raw=source == "raw")
+    if source == "photo":  # the user's own profile for TIFFs without one
+        settings = replace(project.photo_settings, profile=PhotoProfile("srgb"))
+        project = replace(project, photo_settings=settings)
+    overview = preview_project_layer(project, layer, JobContext(), adaptive_edge=1024, view=view)
+    rows, columns = np.nonzero(overview.tile.valid)
+    height, width = overview.tile.valid.shape
+    left, top = int(np.median(columns)) - 40, int(np.median(rows)) - 40
+    window = Region(max(0, min(left, width - 80)), max(0, min(top, height - 80)), 80, 80)
+    detail = preview_project_layer(project, layer, JobContext(), window=window, view=view)
+    whole = normalize_preview(overview)
+
+    # As PreviewDetailJob does: the detail takes the black and white points of the overview.
+    patch = normalize_preview(detail, levels=whole.tone_levels)
+
+    both = overview.tile.valid[window.slices] & detail.tile.valid
+    assert both.any()
+    for preserve_tone in (False, True):
+        shown = stretch_rgba(whole, 0.25, preserve_tone=preserve_tone)[window.slices][both]
+        drawn = stretch_rgba(patch, 0.25, preserve_tone=preserve_tone)[both]
+        assert np.abs(drawn.astype(int) - shown.astype(int)).max() <= 2

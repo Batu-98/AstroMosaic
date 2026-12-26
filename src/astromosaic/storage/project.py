@@ -1356,7 +1356,7 @@ def preview_project_layer(
     with _layer_sets(project, context, photo=True, preview=True) as (sky, ground_set, ground):
         plan = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else view)
         if window is not None:
-            return _preview_detail(plan, window, context)
+            return replace(_preview_detail(plan, window, context), visual_only=sky.visual_only)
         make_scene = partial(
             _offset_scene,
             partial(

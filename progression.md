@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-26
+- **Fixes after 0.5.0b8 (2026-12-26)** On the local `main`, not in a build yet: the dark box in a close view of the layers, and the scroll bar of the panel list. [Entry](#2026-12-26---dark-box-in-a-close-view-of-the-layers)
 - **Acceleration stages 2 to 4 (2026-12-26)** Merged into the local `main` with stage 1 (`2335bd7`), not pushed. Local beta 0.5.0b8 is built from the same code. [Beta entry](#2026-12-26---local-beta-050b8) Align of `panaroma1` with the star catalog takes 70 s instead of 200 s, a second one 50 s. Without a GPU the *Composition* overview takes 14 s instead of about 257 s. Pan and zoom hold 33 ms in both projections and layers. Stage 4 is closed without GPU compute (owner decision). [Entry](#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
 - **Acceleration stage 1 (2026-12-26)** All tasks are done and merged into the local `main` with stages 2 to 4, not pushed. Local beta 0.5.0b7 was built from stage 1 alone. [Beta entry](#2026-12-26---local-beta-050b7) Turning the sky on `panaroma1` takes 8.6 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
@@ -4294,3 +4295,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** Table and status column tests (10 passed), ruff. The full suite was not run.
 - **Open:** *Role > Automatic* works on one panel at a time, so changing 23 panels takes 23 steps. 0.5.0b8 does not have the scroll bar change; until the next beta, change the height of the window.
 - **Next:** Owner: decide when to build the next beta.
+
+### 2026-12-26 - Dark box in a close view of the layers
+
+- **Reported by the owner (0.5.0b8, `tests4`, MER, *Composite*):** After zooming in and waiting, a dark rectangle covers the middle of the view.
+- **Cause:** Beyond 55 % zoom the full-resolution detail is drawn over the GPU picture. For *Composition* and *Ground* this detail did not say that it is photo data, so the viewer left out the sRGB encoding and ignored *Preserve Tone*. The pixel values were right; exports are not affected. The *Sky* layer was right. The defect is older than the acceleration stages. The test added with `2b09ba5` compared pixel values only and missed it.
+- **Changed:** The detail of a layer carries the photo flag of its overview. New test `test_detail_window_is_shown_in_the_colors_of_the_overview` compares the displayed colors for linear, photo and RAW panels in three views; without the change the photo and RAW cases fail.
+- **Checked:** A copy of `tests4` in the real OpenGL window (RTX 4070). In MER the mean color under the detail was 161/112/88 and became 91/42/28; now it is 160/110/85. MER, CAR and ZEA, sky and ground, both tones: at most 4 of 255 apart. Affected tests: 204 passed, 5 skipped, 1 failed; ruff clean. The full suite was not run.
+- **Unstable test:** `test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint` failed once while seven test runs shared the PC, before any detail is drawn. It passed in all six repeats with the change. The cause is not known.
+- **Next:** Build the next beta with both fixes when the owner agrees.
