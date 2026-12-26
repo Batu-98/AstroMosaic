@@ -19,7 +19,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Status / priority:** Open / P2
 - **Opened / updated:** 2026-12-26 / 2026-12-26
 - **Affected phase:** [R12](docs/core_base_update.md#r12--acceleration-infrastructure) stage 4, export of *Sky + Ground* photos.
-- **Impact and evidence:** The GPU draws an export of `panaroma1` in 35 s instead of 83 s. With *Preserve Tone* 0.008 % of the pixels differ by more than one 8-bit step from the CPU export, with the default stretch 0.95 % and with a strong one 2.2 %. The averages agree within 0.002 of a step in the checked areas, so there is no shift of color or brightness, only noise from pixel to pixel. Single pixels at mask edges differ strongly. [ADR-0051](docs/adr/0051-optional-gpu-export.md)
+- **Impact and evidence:** The GPU draws an export of `panaroma1` in 35 s instead of 83 s. With *Preserve Tone* 0.008 % of the pixels differ by more than one 8-bit step from the CPU export, with the default stretch 0.95 % and with a strong one 2.2 %. The averages agree within 0.002 of a step in the checked areas, so there is no shift of color or brightness, only noise from pixel to pixel. Single pixels at mask edges differ strongly. While a game used the same graphics card, the GPU export took 240 s and the CPU export 226 s (0.5.0b10), so the gain needs a free GPU. [ADR-0051](docs/adr/0051-optional-gpu-export.md)
 - **Current assumption:** The switch is off, so exports stay on the CPU.
 - **Also changed, for every export:** the ground tone of an export now equals the one of the preview. Before, they differed by up to about 15 % in red on `panaroma1`. Exports of *Sky + Ground* projects look slightly different from those of 0.5.0b9 and earlier.
 - **Next action / responsibility:** Owner: accept or refuse these differences, and decide whether the switch starts on. Lead: check an AMD or Intel GPU before support is stated.
@@ -50,7 +50,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Current assumption:** The slow preview ran on OpenGL, not on the CPU fallback (owner, 2026-12-25), so the GPU path itself is slow.
 - **After stage 2 (2026-12-26):** All 32 measured movements of `panaroma1` have a P95 of 26 ms or less: pan, zoom up to 4:1 and stretch, in *Sky* and *Composition*, in ZEA and CAR, on a window of 2593 x 1133. [Results](progression.md#2026-12-26---acceleration-stages-2-to-4-q-081-q-082)
 - **After the rest of stage 2 (2026-12-26):** 126 cases on `panaroma1` and `s4_sg`, with and without a GPU, all have a P95 within 33 ms; the slowest is 30.9 ms.
-- **Next action / responsibility:** Owner: try the pan and zoom of beta 0.5.0b8 or later. The first fixes parked on the branch `q-081-preview-speed` are not needed any more; the lead deletes the branch when the owner agrees.
+- **Next action / responsibility:** Owner: try the pan and zoom of beta 0.5.0b10. The first fixes parked on the branch `q-081-preview-speed` are not needed any more; the lead deletes the branch when the owner agrees.
 - **Closure condition:** Pan and zoom hold a P95 frame time of 33 ms or less on `panaroma1` in both layers, or the owner accepts a measured limit.
 
 ### Q-080 - Stacking support
