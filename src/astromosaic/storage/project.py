@@ -1373,8 +1373,8 @@ def preview_project_layer(
             plan,
             context,
             on_proxy,
-            # The grid that the scene's analytic drags draw through.
-            fitted_grid=sky.spec if layer == "composition" else None,
+            # For the grid and horizon lines and the scene's analytic drags.
+            fitted_grid=sky.spec,
             visual_only=sky.visual_only,
             adaptive_edge=adaptive_edge,
             resolution_scale=resolution_scale,

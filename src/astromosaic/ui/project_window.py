@@ -4175,8 +4175,9 @@ class ProjectWindow(QMainWindow):
             self.viewport.set_crop(crop, editing=draft is not None and self.job is None)
             if draft is None and overview is not None:
                 sky_grid = overview.fitted_grid or self.project.render
-        elif self.viewport.shows_layered_scene() and overview is not None:
-            sky_grid = overview.fitted_grid  # the GPU scene's grid, for panorama and ground drags
+        elif overview is not None:
+            # For the grid and horizon lines, and the panorama and ground drags of a GPU scene.
+            sky_grid = overview.fitted_grid
         level = overview.level if overview is not None else None
         if (
             overview is None

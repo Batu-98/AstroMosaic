@@ -268,3 +268,41 @@ def test_gpu_scene_preview_reports_the_same_composition_statistics(tmp_path: Pat
     assert gpu.gpu_scene is not None and 1 in gpu.gpu_scene.layers
     assert cpu.layers is not None and cpu.layers.filled_px > 0
     assert gpu.layers == cpu.layers
+
+
+@pytest.mark.parametrize("layer", ["composition", "ground"])
+def test_grid_and_horizon_show_in_the_layers_without_a_gpu_scene(  # type: ignore[no-untyped-def]
+    app, tmp_path: Path, layer: str
+) -> None:
+    from astromosaic.core.job import JobContext
+    from astromosaic.display import normalize_preview
+    from astromosaic.storage.project import preview_project_layer
+    from astromosaic.ui.preview_state import PreviewResult
+
+    window = _window(app, tmp_path)
+    try:
+        project = scene_project(tmp_path)
+        window._set_project(project, None)
+        window.layer_box.setCurrentIndex(window.layer_box.findData(layer))
+        preview = preview_project_layer(project, layer, JobContext())  # type: ignore[arg-type]
+        selection, state = window._preview_selection(), window._preview_state
+        result = PreviewResult(
+            normalize_preview(preview), visual_only=preview.visual_only,
+            fitted_grid=preview.fitted_grid, level=preview.level,
+        )
+        assert state.complete(state.start(selection), selection, result) is not None
+        window._update_preview_view()
+        viewport = window.viewport
+        window.show()
+        app.processEvents()
+        for box in (viewport.grid_box, viewport.horizon_box):
+            assert box.isEnabled()
+            viewport.canvas.grab()  # the first one can carry a pending resize
+            plain = viewport.canvas.grab().toImage()
+            box.setChecked(True)
+            assert viewport.canvas.grab().toImage() != plain, box.text()
+            box.setChecked(False)
+        assert not viewport.can_drag_sky
+    finally:
+        window._saved = window.project
+        window.close()
