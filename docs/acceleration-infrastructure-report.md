@@ -236,6 +236,25 @@ Each stage gets its own design, acceptance and release. Stage numbers for the ma
   - All rules of Section 2 pass.
 - **Acceptance:** the gate, plus a check on at least one AMD or Intel GPU before support is stated ([R10](core_base_update.md#r10--gpu-viewer-on-other-graphics-cards)).
 
+### Results of stages 2 to 4 (2026-12-26)
+
+The owner asked on 2026-12-26 to complete the remaining stages without further questions. All times come from the owner's PC. Runs beside heavy work of other programs are marked.
+
+| Measured | Before | Now |
+| --- | --- | --- |
+| **Stage 2.** Overview without a GPU, `s4_sg` (5 panels), panels read before | 186 s | 2.9 s; 0.9 s with saved steps |
+| The same with empty caches | Not measured | 33.6 s |
+| Overview without a GPU, `panaroma1` (23 RAW), panels developed | About 257 s | 13.8 s |
+| Pan and zoom with a GPU, `panaroma1`, ZEA, 2593 x 1133, slowest P95 | 47.9 ms | 33.3 ms (one of 16 movements above 33 ms) |
+| **Stage 3.** Align of `panaroma1`, sky and ground | 183 s and 207 s, both beside other work | 48.4 s |
+| The same again | As the first time | 28.0 s |
+| Align of `s4_sg`, sky and ground | 38.9 s | 20.1 s, again 8.1 s |
+| **Stage 4.** Export of `panaroma1`, 273 megapixels | 246 s | Unchanged; at best about 175 s with a GPU that costs nothing |
+
+- **Stage 2** did not need the planned tile cache. Without a GPU the slow part was reading full-size panels for an overview. The CPU picture is now the same as the one beside the GPU scene, so it differs slightly from the former CPU picture.
+- **Stage 3** met its target, set after the first measurement: 60 s the first time and 40 s again. The placements are identical to the old code on both sets. With the star catalog, as in the desktop, the whole command takes about 50 s and 33 s.
+- **Stage 4** misses the gate of 1.5 before any GPU work is done ([ADR-0050](adr/0050-no-gpu-compute-for-export.md)). Reading takes more than half of the calculation time of an export: RAW conversion, mask refinement and gap fill. A faster export has to start there, on the CPU.
+
 ### Test plan
 
 The owner asked on 2026-12-25 for a reliable test scenario that does not take long. The time limits below are goals. They are not measured yet.

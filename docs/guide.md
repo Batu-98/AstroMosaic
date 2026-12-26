@@ -60,6 +60,8 @@ Corrected masks, gap fits, edge settings, brightness solutions and the ground to
 
 The desktop prepares previews in a second process, so Task Manager shows AstroMosaic twice. If that process ends, AstroMosaic starts a new one and repeats the preview. If that fails as well, previews run in the window until you restart the program, and the status line says so. Set `ASTROMOSAIC_PREVIEW_WORKER` to `off` to always work that way.
 
+Align uses more processes while it runs, up to one for each processor core and at most eight. It keeps the stars and ground features of each panel, so a second Align measures only panels whose file, mask or enhancement changed.
+
 #### Control points and lens groups
 
 When Align leaves a sky panel unlinked or a ground panel *Ground unplaced*, select the panel and choose **More → Control Points…**. Pick the neighboring panel and the layer, then click the same star (sky) or the same ground feature in the left and the right view. Two or three sky pairs spread across the overlap are enough; ground needs at least three. The wheel zooms and a right-drag pans. Run **Align** again: the pair is linked from the points, and the Align report marks it *manual*. A point that disagrees with the others rejects the pair instead of distorting the mosaic. An automatic link always wins over control points. [Design](superpowers/specs/2026-12-09-r6b-control-points-design.md)
