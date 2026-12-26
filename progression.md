@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-26
-- **Acceleration stage 1 (2026-12-26)** All tasks are done on the local branch `acceleration-stage-1`, not merged and not pushed. Turning the sky on `panaroma1` takes 9.7 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
+- **Acceleration stage 1 (2026-12-26)** All tasks are done on the local branch `acceleration-stage-1`, not merged and not pushed. Local beta 0.5.0b7 is built from it. [Beta entry](#2026-12-26---local-beta-050b7) Turning the sky on `panaroma1` takes 9.7 s (54 s before) and is never blank, and the view no longer changes the ground brightness. [Entry](#2026-12-26---ground-tone-preview-process-and-acceptance-of-stage-1-q-081-q-082)
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
 - **Builds kept (2026-12-25)** Only the three newest versions stay in `dist/`: 0.5.0b4, b5 and b6. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. In beta 0.5.0b6. [Entry](#2026-12-25---preview-window-and-panel-pictures)
@@ -4221,3 +4221,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** `s4_sg` with OpenGL 21 of 21 and with `--cpu` 16 of 16 (977 s beside other work; the old version passed none of 13). Exports of `s4_sg` with the store off, empty and filled are equal in every pixel and in the alpha file. Package check from the source checkout with CPU and OpenGL.
 - **Not checked:** Other graphics cards. The CPU scenario with the preview process.
 - **Known limits:** Without a GPU, `panaroma1` needs about 85 s for the first picture and 111 s for the complete one. A lost process that fails twice hands its job to the window, so a crash in the calculation itself could still close the window.
+
+### 2026-12-26 - Local beta 0.5.0b7
+
+- **Built:** `dist/AstroMosaic-0.5.0b7-windows-x64/AstroMosaic.exe` (SHA-256 `E55F85B2C7B84C9F93A887A0E29A42FC5AA3B02588049F1A8FF4F74CF5043AB9`) and `dist/astromosaic-cli-0.5.0b7-windows-x64/astromosaic-cli.exe` (`5F814FE2F974C93FF7699DF0C1CF2B18DD823DE7A90ADADE0FAFEF2679A16DCC`) from a clean worktree at `687fd7b55b63f96cf156f58ac22f169f45544362`, each with `BUILD-INFO.json`. [Release notes](docs/releases/0.5.0b7.md)
+- **Checked (source):** Full suite on `e097a22` in nine parallel parts: 1505 passed, 16 skipped. The build commit adds only records, the version and the release notes. Ruff clean on `src` and `tests`; mypy shows the same 24 errors as before this stage.
+- **Checked (package):** CLI check; desktop check on CPU and OpenGL (RTX 4070), including an ended preview process. The real EXE shows the version in its title, stays open when its preview process is ended, and leaves no process after closing. `tools/preview_scenario.py` in the packaged runtime on `s4_sg`: 21 of 21 checks, and the same pictures as the source build in every step. For that run QtTest was added to a copy of the package.
+- **Not checked:** `panaroma1` in the package; a clean machine; other graphics cards. The real EXE was not operated by hand with a project.
+- **Kept:** 0.5.0b4 stays in `dist/` until the owner has tried 0.5.0b7, because it was never published.
+- **Next:** Owner: try 0.5.0b7 and decide about the merge into `main`. Then the design of stage 2, the viewer.
