@@ -66,7 +66,7 @@ Align uses more processes while it runs, up to one for each processor core and a
 
 When Align leaves a sky panel unlinked or a ground panel *Ground unplaced*, select the panel and choose **More → Control Points…**. Pick the neighboring panel and the layer, then click the same star (sky) or the same ground feature in the left and the right view. Two or three sky pairs spread across the overlap are enough; ground needs at least three. The wheel zooms and a right-drag pans. Run **Align** again: the pair is linked from the points, and the Align report marks it *manual*. A point that disagrees with the others rejects the pair instead of distorting the mosaic. An automatic link always wins over control points. [Design](superpowers/specs/2026-12-09-r6b-control-points-design.md)
 
-**More → Lens Groups…** names each panel's lens group. Panels with the same name link as one lens; an empty name keeps the automatic grouping by image size and focal length. Use it when two lenses share a sensor size and similar EXIF focal lengths, or when one lens reports different focal lengths.
+**More → Lens Groups…** names each panel's lens group. Panels with the same name link as one lens; an empty name keeps the automatic grouping by image size and focal length. Landscape and portrait frames of one lens belong to the same group. Use it when two lenses share a sensor size and similar EXIF focal lengths, or when one lens reports different focal lengths.
 
 Both editors create one undoable project edit, saved in the project (manifest version 19).
 

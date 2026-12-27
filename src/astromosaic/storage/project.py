@@ -69,7 +69,7 @@ from astromosaic.core.masks import (
 from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.core.step_counts import step_counts
 from astromosaic.geometry import read_panel_geometry
-from astromosaic.geometry.camera import PanelCamera
+from astromosaic.geometry.camera import LensIntrinsics, PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.io import PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
@@ -168,6 +168,8 @@ _COLOR_SCHEMA_VERSION = 23
 _STRETCH_SCHEMA_VERSION = 24
 # A shift of the projection center and the lines of the Straighten tool.
 _COMPOSITION_SCHEMA_VERSION = 25
+# A panel turned to the orientation of its lens group.
+_HALPHA_SCHEMA_VERSION = 26
 _MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
@@ -915,19 +917,26 @@ def _verified_ground_inputs(
         return None
     for index in indices:
         _check_reference("Source", project.panels[index].source, context)
-    lens = alignment.frames[frame].lens
+    # Landscape and portrait frames share a lens group but not the lens of their pixels.
+    group = alignment.frames[frame].lens
+    lenses = {(group.width, group.height): group}
+    for camera in sky.values():
+        lenses.setdefault((camera.intrinsics.width, camera.intrinsics.height), camera.intrinsics)
     mirrored = next(iter(sky.values())).mirrored
     anchored = alignment.frames[frame].status != "unanchored"
     panels = [project.panels[i] for i in indices]
     ground_masks: dict[int, SourceMask] = {}
-    for local, panel in enumerate(panels):
+    own_lenses: dict[int, LensIntrinsics] = {}
+    for local, (index, panel) in enumerate(zip(indices, panels, strict=True)):
         mask = panel.source_mask
         assert mask is not None
-        if mask.source_size != (lens.width, lens.height):
+        own = sky[index].intrinsics if index in sky else lenses.get(mask.source_size)
+        if own is None or mask.source_size != (own.width, own.height):
             raise ValueError(
                 f"{panel.source.path.name}: the image size differs from the aligned lens."
             )
         ground_masks[local] = mask
+        own_lenses[local] = own
     inputs: _GroundPanelInputs = {
         "paths": [panel.source.path for panel in panels],
         "weights": [panel.weight for panel in panels],
@@ -938,7 +947,9 @@ def _verified_ground_inputs(
         "filter_overrides": {},
         "refinement": None,
         "cameras": {
-            local: CameraGeometry(PanelCamera(lens, placement.rotations[index], mirrored), anchored)
+            local: CameraGeometry(
+                PanelCamera(own_lenses[local], placement.rotations[index], mirrored), anchored
+            )
             for local, index in enumerate(indices)
         },
         "ground_masks": ground_masks,
@@ -957,7 +968,7 @@ def _verified_ground_inputs(
     enhanced = _local_enhancements(project, indices, context, require_enhancement)
     if enhanced:
         inputs["enhanced"] = enhanced
-    return _GroundRender(inputs, placement, aligned, left_out, lens.focal_px, tuple(indices))
+    return _GroundRender(inputs, placement, aligned, left_out, group.focal_px, tuple(indices))
 
 
 def validate_project_sky(
@@ -1698,6 +1709,8 @@ def save_project(
         del render["shift"]
     if any(project.render.shift) or project.straighten_lines:
         schema_version = _COMPOSITION_SCHEMA_VERSION
+    if alignment is not None and alignment.has_turns:
+        schema_version = _HALPHA_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -2074,6 +2087,14 @@ def _anchor_sources(alignment: object) -> set[object]:
     }
 
 
+def _has_turns(alignment: object) -> bool:
+    """Whether a raw alignment record names turned panels; its decoder checks the rest."""
+    panels = alignment.get("panels") if isinstance(alignment, dict) else None
+    return isinstance(panels, list) and any(
+        isinstance(panel, dict) and "turns" in panel for panel in panels
+    )
+
+
 def _encode_enhancement(
     enhancement: ProjectEnhancement, excluded: Sequence[int]
 ) -> dict[str, object]:
@@ -2131,7 +2152,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _COMPOSITION_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _HALPHA_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -2163,6 +2184,8 @@ def load_project(path: Path) -> MosaicProject:
             data.get("alignment")
         ):
             raise ValueError("Star pattern anchors require project manifest version 20.")
+        if schema_version < _HALPHA_SCHEMA_VERSION and _has_turns(data.get("alignment")):
+            raise ValueError("Turned panels require project manifest version 26.")
         if "enhancement" in data and schema_version < _ENHANCEMENT_SCHEMA_VERSION:
             raise ValueError("RC Astro enhancement requires project manifest version 21.")
         enhancement, excluded = _decode_enhancement(data.get("enhancement"), len(data["panels"]))

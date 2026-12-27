@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-091 - The catalog adjustment can stop before it has converged
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** Align with a star catalog; the H-alpha blend, stage R11.2a, is tuned on such an alignment.
+- **Impact and evidence:** `catalog_adjust_frame` in `alignment/catalog_match.py` matches and adjusts twice (`_PASSES`). On the two color stacks of the Bolu set with `SHZ_3630.NEF` the second pass still matches with the widest final radius (6 px) and 3.6 to 4.1 px RMS. A third pass keeps 4,115 instead of 2,959 stars, and the residual falls from 1.27 to 1.06 px median and from 4.57 to 3.28 px P95. The residual between the panels stays the same (0.42 px). `pano16` matches with 0.84 to 1.09 px RMS after two passes, so it is probably not affected; not tested with three.
+- **Current assumption:** Repeating while the matches still grow, with an upper limit, helps such sets and leaves converged ones as they are.
+- **Next action / responsibility:** Lead: measure 2 to 5 passes on `pano16`, `panaroma1` and the Bolu sets, then choose a stop rule, before Task 4 of the [H-alpha plan](docs/superpowers/plans/2026-12-27-halpha-blend.md).
+- **Closure condition:** Another pass changes no measured set noticeably, and converged sets keep their result.
+
 ### Q-090 - Starless copies of H-alpha frames
 
 - **Status / priority:** Open / P3; one network tried, no overall gain: better on bright stars, loses nebula cores
@@ -56,16 +66,6 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Current assumption:** The first version adds H-alpha to red only. It is a picture, not a measurement.
 - **Next action / responsibility:** Owner: say after the first beta whether O III should go into green and blue. Lead: then measure it on a target rich in O III.
 - **Closure condition:** The owner declines, or a stage for O III is planned.
-
-### Q-088 - Landscape and portrait frames of one lens do not link
-
-- **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-27 / 2026-12-27
-- **Affected phase:** Align; blocks stage R11.2a of the [H-alpha design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#6-stages).
-- **Impact and evidence:** A set that mixes landscape and portrait frames of one lens falls into two lens groups, because a group needs the same width and height (`lens_groups` and `_same_group` in `alignment/graph.py`). Naming the group does not help. No star links are tried between the two, and a panel alone in its group is never placed (`place_unplaced_panels`). On the owner's Bolu set `Halpha_50mm_p1.tif` stayed unplaced, although the focal length search matched 141 catalog stars on it. A copy turned by 90° linked with 689 and 1,123 stars to the color frames.
-- **Current assumption:** The turned frame has the same lens with its center offset turned as well, so one lens can serve both. The direction of the turn matters: the wrong one raised the median residual from 0.58 to 1.04 px. *Auto masks* found no mask for the trees in the turned copy; the original frame was not tried.
-- **Next action / responsibility:** Lead: Task 1 of the [H-alpha plan](docs/superpowers/plans/2026-12-27-halpha-blend.md), after the owner's review of the plan. Until then the user can turn the file before adding it.
-- **Closure condition:** The four original Bolu frames align in one project, and sets with one orientation give the same results as before.
 
 ### Q-087 - Exports shrink panels without a filter
 
@@ -643,6 +643,17 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Closure condition** `pano16-denoise` exports as a linear sky layer with its assignment, or the owner decides the master set stays photo-only.
 
 ## Resolved Topics
+
+### Q-088 - Landscape and portrait frames of one lens do not link
+
+- **Status / priority:** Resolved / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** Align; blocks stage R11.2a of the [H-alpha design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#6-stages).
+- **Impact and evidence:** A set that mixes landscape and portrait frames of one lens falls into two lens groups, because a group needs the same width and height (`lens_groups` and `_same_group` in `alignment/graph.py`). Naming the group does not help. No star links are tried between the two, and a panel alone in its group is never placed (`place_unplaced_panels`). On the owner's Bolu set `Halpha_50mm_p1.tif` stayed unplaced, although the focal length search matched 141 catalog stars on it. A copy turned by 90° linked with 689 and 1,123 stars to the color frames.
+- **Current assumption:** The turned frame has the same lens with its center offset turned as well, so one lens can serve both. The direction of the turn matters: the wrong one raised the median residual from 0.58 to 1.04 px. *Auto masks* found no mask for the trees in the turned copy; the original frame was not tried.
+- **Closure condition:** The four original Bolu frames align in one project, and sets with one orientation give the same results as before.
+- **Resolution (2026-12-27, branch `halpha-blend`):** Align now reads the frames in the minority as if their file were turned (`turn_minority` in `alignment/graph.py`, `alignment/turns.py`), also in named groups. The solution saves the turns, and `camera()` still describes the pixels of the file. The decentering of the lens shows which way the camera was turned: with the RAW frame the right direction gives 0.37 px, the wrong one 0.88 px. The four original Bolu frames align together at 0.58 px, the two color frames with `SHZ_3630.NEF` at 0.37 px, and the report of `pano16` is unchanged. [Entry](progression.md#2026-12-27---landscape-and-portrait-frames-of-one-lens-q-088)
+- **Known limits:** The direction is tested only with at least 400 linked stars. A turned panel with fewer links, or one placed by its own solve, keeps one turn, which can cost up to twice the lens's center offset where the offset is fitted. The ground stitch still takes one image size and leaves the other orientation out.
 
 ### Q-072 - R9 RC Astro enhancement open items
 

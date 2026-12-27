@@ -305,7 +305,7 @@ def catalog_adjust_frame(
     panels = solution.frame_panels(frame)
     poses = {}
     for index in panels:
-        camera = solution.camera(index)
+        camera = solution.group_camera(index)
         assert camera is not None
         poses[index] = camera.matrix
     lens = record.lens

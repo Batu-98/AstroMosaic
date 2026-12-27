@@ -45,7 +45,7 @@ AstroMosaic would place each frame on that panorama by the stars. It would then 
 
 - **Align takes color and H-alpha panels together.** They share one lens group and one sky ([Section 6.2](#62-h-alpha-trial-2026-12-27)).
 - **Bands already separate the panels.** A panel has a *Sky band* label, and a render takes one band ([Phase 5C](../../phase-5c.md)). Two bands on one saved grid give pictures that fit pixel by pixel. A render of mixed bands is refused. Files without a `FILTER` entry, such as TIFFs from Sequator, all get the label *Unspecified*. Unless the user labels them, H-alpha and color panels would be blended as one picture.
-- **A landscape frame does not join portrait frames.** A lens group needs the same width and height (`lens_groups` in `alignment/graph.py`), also when the user names the group. A panel that is alone in its group is never placed, although the catalog search finds it. This blocks one of the two real H-alpha frames ([Q-088](../../../questions_open_topics.md#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link)).
+- **A landscape frame does not join portrait frames.** A lens group needs the same width and height (`lens_groups` in `alignment/graph.py`), also when the user names the group. A panel that is alone in its group is never placed, although the catalog search finds it. This blocks one of the two real H-alpha frames ([Q-088](../../../questions_open_topics.md#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link)). Solved on 2026-12-27 with Task 1 of the plan.
 - **The tone has more steps now.** [ADR-0054](../../adr/0054-panorama-color.md) sets the order: *Auto color*, *Neutral shadows*, levels, stretch. *Neutral shadows* removes color from dark areas, so H-alpha has to come after it.
 
 ## 3. Approaches

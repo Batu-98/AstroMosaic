@@ -58,7 +58,7 @@
   - `PanelFeatures.turns: int = 0`, `PanelPlacement.turns: int = 0`. The methods of `AlignmentSolution` that build new placements (`with_sky_panels`, `with_sky_frame`, `with_catalog_adjustment`, `from_json`) keep it. `AlignmentSolution.camera(index)` applies the turn. `SOLUTION_FORMAT = 4` is written only when a turn is not 0, and `geometry_key()` adds the turns only then.
   - `_HALPHA_SCHEMA_VERSION = 26` in `storage/project.py`, reader and writer, used here for turned solutions.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 @pytest.mark.parametrize("turns", [1, 3])
@@ -82,12 +82,13 @@ def test_one_orientation_keeps_its_solution():
     assert align(plain_project).solution.geometry_key() == KEY_BEFORE  # recorded on main
 ```
 
-- [ ] **Step 2: Run them.** `pytest tests/numerical/test_turned_frames.py -v`. Expected: import error for `turns`.
-- [ ] **Step 3: Implement.** The first panel's orientation in the majority leads the group; a tie goes to the lowest panel. Star places and the lens of a turned panel are converted right after detection, so links, adjustment and catalog matching see one orientation. Named groups follow the same rule. Every place that reads original pixels, masks or files (`anchors.py`, `anchor_solve.py`, `ground_links.py`, `ground_align.py`, control pairs, WCS sidecars) gets the camera of `turned_camera`; list them with `graphify query "PanelFeatures stars lens"` and check each one. `_verified_ground_inputs` compares the mask size with `alignment.frames[frame].lens`; it needs the lens of the panel's own camera.
-- [ ] **Step 4: Choose the direction.** Adjust with one turn; if the group fits `cx` or `cy`, adjust with three turns as well and keep the smaller median residual.
-- [ ] **Step 5: Run** the new tests and `pytest tests/numerical/test_alignment_solution.py tests/numerical/test_place_panels.py tests/numerical/test_focal_search.py tests/integration/test_desktop_align.py tests/integration/test_ground_align.py`. Expected: all pass.
-- [ ] **Step 6: Gate on real data.** Align the reference set, the two color stacks (portrait) with `SHZ_3630.NEF` (landscape). Expected: three placed panels, median at most 0.7 px. Then the four original stacks. Expected: four placed panels, median at most 0.7 px (0.575 with the turned copy). Align `pano16` on `main` and here. Expected: identical reports apart from times.
-- [ ] **Step 7: Commit** `Link landscape and portrait frames of one lens (Q-088)`.
+- [x] **Step 2: Run them.** `pytest tests/numerical/test_turned_frames.py -v`. Expected: import error for `turns`.
+- [x] **Step 3: Implement.** The first panel's orientation in the majority leads the group; a tie goes to the lowest panel. Star places and the lens of a turned panel are converted right after detection, so links, adjustment and catalog matching see one orientation. Named groups follow the same rule. Every place that reads original pixels, masks or files (`anchors.py`, `anchor_solve.py`, `ground_links.py`, `ground_align.py`, control pairs, WCS sidecars) gets the camera of `turned_camera`; list them with `graphify query "PanelFeatures stars lens"` and check each one. `_verified_ground_inputs` compares the mask size with `alignment.frames[frame].lens`; it needs the lens of the panel's own camera.
+- [x] **Step 4: Choose the direction.** Adjust with one turn; if the group fits `cx` or `cy`, adjust with three turns as well and keep the smaller median residual.
+  Done differently: the other direction is tried when the adjustment tested the lens center, not only when it kept it, because the wrong direction can hide it.
+- [x] **Step 5: Run** the new tests and `pytest tests/numerical/test_alignment_solution.py tests/numerical/test_place_panels.py tests/numerical/test_focal_search.py tests/integration/test_desktop_align.py tests/integration/test_ground_align.py`. Expected: all pass.
+- [x] **Step 6: Gate on real data.** Align the reference set, the two color stacks (portrait) with `SHZ_3630.NEF` (landscape). Expected: three placed panels, median at most 0.7 px. Then the four original stacks. Expected: four placed panels, median at most 0.7 px (0.575 with the turned copy). Align `pano16` on `main` and here. Expected: identical reports apart from times.
+- [x] **Step 7: Commit** `Link landscape and portrait frames of one lens (Q-088)`.
 
 ---
 
