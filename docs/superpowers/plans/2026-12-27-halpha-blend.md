@@ -128,7 +128,7 @@ In an unanchored frame, `render_cameras` levels the view from all panels. That s
 
 A missing or changed H-alpha file stops an export with a message that names it; the preview shows the color picture and the reason.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_marked_panel_leaves_the_color_picture(scene):          # four sky panels, panel 4 marked
@@ -168,10 +168,10 @@ def test_suggestion(name, band, expected):
     assert suggests_halpha(name, band) is expected
 ```
 
-- [ ] **Step 2: Run them.** Expected: `ProjectPanel` has no field `halpha`.
-- [ ] **Step 3: Implement** the model, its part of the manifest (version 26 of Task 1) and both caller tables.
-- [ ] **Step 4: Run** the new tests, `tests/integration/test_project.py`, `test_sky_ground_project.py`, `test_cli_flow.py` and `tests/numerical/test_project_bands.py`. Expected: all pass.
-- [ ] **Step 5: Commit** `Mark panels as H-alpha and keep them out of the color picture`.
+- [x] **Step 2: Run them.** Expected: `ProjectPanel` has no field `halpha`.
+- [x] **Step 3: Implement** the model, its part of the manifest (version 26 of Task 1) and both caller tables.
+- [x] **Step 4: Run** the new tests, `tests/integration/test_project.py`, `test_sky_ground_project.py`, `test_cli_flow.py` and `tests/numerical/test_project_bands.py`. Expected: all pass.
+- [x] **Step 5: Commit** `Mark panels as H-alpha and keep them out of the color picture`.
 
 ### Task 3: The numbers of the blend *(lead)*
 

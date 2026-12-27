@@ -43,7 +43,7 @@ class SkyFraming:
 
 def _sky_frame(project: MosaicProject) -> tuple[dict[int, PanelCamera], bool]:
     alignment = project.current_alignment()
-    indices = project.sky_indices()
+    indices = project.color_indices()
     frame = alignment.largest_frame(indices) if alignment is not None else None
     if alignment is None or frame is None:
         raise ValueError("Align the project first: its view needs a current alignment.")

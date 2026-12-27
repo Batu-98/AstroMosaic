@@ -1769,7 +1769,7 @@ class ProjectWindow(QMainWindow):
 
     def _refresh_bands(self) -> None:
         bands: dict[str, None] = {}
-        for index in self.project.sky_indices():
+        for index in self.project.color_indices():
             info = self._panel_inspection(index)
             if info is not None and info.wcs_status != "Unavailable":
                 label = self.project.panels[index].sky_band(
@@ -1802,7 +1802,7 @@ class ProjectWindow(QMainWindow):
             )
         ):
             return False
-        for index in self.project.sky_indices():
+        for index in self.project.color_indices():
             row = rows[index]
             if not row.source_linked:
                 return False
@@ -1832,7 +1832,7 @@ class ProjectWindow(QMainWindow):
         overview = self._preview_state.current(selection)
         fitted_grid = overview.fitted_grid if overview is not None else None
         frame = self._preview_state.frame
-        sky = bool(self.project.sky_indices())
+        sky = bool(self.project.color_indices())
         self.layer_box.setEnabled(idle and bool(self.project.panels))
         layered = layer == "composition" and self.project.workflow == "sky-ground"
         self.layer_view_bar.setVisible(layered)
@@ -3112,7 +3112,7 @@ class ProjectWindow(QMainWindow):
     def _settings(self) -> None:
         selected_band = self._sky_band()
         inputs = set()
-        for index in self.project.sky_indices():
+        for index in self.project.color_indices():
             inspection = self._panel_inspection(index)
             if inspection is None or inspection.descriptor is None:
                 continue
@@ -4008,7 +4008,7 @@ class ProjectWindow(QMainWindow):
         if not self._references_ready("sky", selected):
             return
         ready = False
-        for index in self.project.sky_indices():
+        for index in self.project.color_indices():
             info = self._panel_inspection(index)
             if info is None:
                 return
