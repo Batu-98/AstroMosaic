@@ -9,6 +9,7 @@ A CPU export used at most eight threads of one process. On an i5-14600K (6 perfo
 
 ## Decision
 
+- **Off until chosen.** *Settings → Partitioned CPU Export* turns the four processes on for exports from the desktop (owner, 2026-12-27). The CLI always uses one process. `JobContext.split_export` carries the choice.
 - **Shares.** The threads are the logical processors of the performance cores, or all usable ones when the cores are of one kind. The working budget can lower the number. Four processes share them, here 4 x 3. With fewer than 12 threads the export stays in one process with at most eight threads, as before. `ASTROMOSAIC_RENDER_WORKERS` still sets the number of threads.
 - **Cores.** The processes prefer the performance cores through Windows CPU sets and run at low priority. The other cores stay free for other programs.
 - **Size.** Exports below 24 megapixels stay in one process, because the start takes 1 to 1.5 s.

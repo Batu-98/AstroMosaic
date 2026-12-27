@@ -1384,7 +1384,7 @@ class _RasterPlan:
             profile.workers, profile.tile_size = workers, step
         right, bottom = bounds.x + bounds.width, bounds.y + bounds.height
         shares: tuple[int, ...] = ()
-        if export:
+        if export and context.split_export:
             small, shares = self._process_shares(bounds, limit)
             step = small if shares else step
         regions = [

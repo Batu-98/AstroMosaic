@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-27
-- **CPU export in four processes (2026-12-27)** On branch `export-processes`, not merged. A full `panaroma1` export takes 62 to 73 s instead of 79 s at best and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
+- **CPU export in four processes (2026-12-27)** On branch `export-processes`, not merged. Off by default since the setting *Partitioned CPU Export* was added. With it, a full `panaroma1` export takes 62 to 73 s instead of 79 s at best and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
 - **Photo export formats (2026-12-27)** Photos export as TIFF, PNG, JPEG or FITS with a choice of bit depth, alpha channel and JPEG quality. The FITS file holds the linear data, layers and the toned picture. Merged into the local `main` (`44a21bf`), not pushed and in no beta. [Entry](#2026-12-27---photo-export-formats)
 - **Local beta 0.5.0b10 (2026-12-26)** Built from the local `main` at `568dada`, not pushed or published. It has the faster export, the optional GPU export, and the ground tone of the preview in every *Sky + Ground* export. [Entry](#2026-12-26---local-beta-050b10)
 - **Acceleration, rest of stages 2 and 4 (2026-12-26)** Merged into the local `main` (`a76c39f`), not pushed. An export of `panaroma1` takes 83 s instead of 246 s on the CPU, and 35 s with the GPU, which is off by default. Exports of *Sky + Ground* now have the ground tone of the preview, so they change. The owner decides on the GPU export ([Q-083](questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). [Entry](#2026-12-26---acceleration-rest-of-stages-2-and-4-q-081-q-082-q-083)
@@ -4386,3 +4386,9 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked (source):** Complete exports of `panaroma1` take 62, 63, 69 and 73 s with four processes and 86 s with one (before its block size went back to the old one). Every file is byte for byte the one from before. Cancelling a real export took 0.2 s and left no process and no file. `main` with the photo export formats is merged into the branch; TIFF, PNG, JPEG and FITS photos are the same from four processes and from one (new tests). The affected tests passed on the merged code (565 passed, 9 skipped); the full suite was not run. After the last change of the block size only the export, parallel and composition tests and one real export ran again. Ruff passes and mypy has no error in the changed files.
 - **Not checked:** The packaged EXE, an export from the desktop window, and other processors.
 - **Next:** Owner: merge or not.
+
+### 2026-12-27 - Setting for the partitioned CPU export
+
+- **Changed:** Owner request. *Settings → Partitioned CPU Export* turns the four processes on; it is off by default and remembered. Exports from the CLI always use one process. The choice of performance cores stays on for every export. [ADR-0053](docs/adr/0053-export-in-processes.md)
+- **Checked:** Ruff and mypy only. The owner asked for no more tests, so the new and changed tests have not run. REVIEW
+- **Next:** Owner: merge or not. Run `test_export_processes.py` and `test_gpu_export_setting.py` before a beta.

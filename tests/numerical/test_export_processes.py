@@ -53,6 +53,9 @@ from astromosaic.storage.project import _layer_sets, render_project_composition_
 _SPEC = RenderSpec(CENTER, (15, 9), SCALE_ARCSEC, tile_size=2)
 
 
+_SPLIT = JobContext(split_export=True)
+
+
 @pytest.fixture
 def split(monkeypatch: pytest.MonkeyPatch) -> None:
     """Split every export, however small, on every computer."""
@@ -130,7 +133,7 @@ def _picture(raster: _RasterPlan, export: bool) -> tuple[list[NDArray[np.generic
     profile = _ProfileTotals()
     budget = _WorkingBudget(raster.spec.working_bytes)
     for rendered in raster.tiles(
-        width, height, budget, JobContext(), export=export, profile=profile
+        width, height, budget, _SPLIT, export=export, profile=profile
     ):
         pixels[rendered.tile.region.slices] = rendered.tile.pixels
         if rendered.contributions is not None:
@@ -159,15 +162,34 @@ def test_a_written_mosaic_equals_that_of_one_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     inputs = write_reference_panels(tmp_path)
-    shared = render_mosaic(inputs, tmp_path / "shared.fits", _SPEC, weights=WEIGHTS)
+    shared = render_mosaic(inputs, tmp_path / "shared.fits", _SPEC, weights=WEIGHTS, context=_SPLIT)
     monkeypatch.setenv(WORKERS_ENV, "1")
-    single = render_mosaic(inputs, tmp_path / "single.fits", _SPEC, weights=WEIGHTS)
+    single = render_mosaic(inputs, tmp_path / "single.fits", _SPEC, weights=WEIGHTS, context=_SPLIT)
     with fits.open(tmp_path / "shared.fits") as a, fits.open(tmp_path / "single.fits") as b:
         for number in (0, 1):
             np.testing.assert_array_equal(a[number].data, b[number].data)
     assert shared.profile is not None and shared.profile.workers == 12
     assert (shared.covered_pixels, shared.tiles) == (single.covered_pixels, single.tiles)
     assert 0 < shared.peak_reserved_bytes <= _SPEC.working_bytes
+
+
+@pytest.mark.usefixtures("split")
+def test_an_export_is_split_only_when_chosen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[int, ...]] = []
+
+    def lost(_regions: object, _render: object, _limit: int, shares: tuple[int, ...],
+             *_: object) -> Iterator[_RenderedTile]:
+        asked.append(shares)
+        raise export_processes.ProcessesLost("test")
+
+    monkeypatch.setattr(export_processes, "process_tiles", lost)
+    inputs = write_reference_panels(tmp_path)
+    render_mosaic(inputs, tmp_path / "one.fits", _SPEC, weights=WEIGHTS)
+    assert not asked
+    render_mosaic(inputs, tmp_path / "four.fits", _SPEC, weights=WEIGHTS, context=_SPLIT)
+    assert asked == [(3, 3, 3, 3)]
 
 
 @pytest.mark.usefixtures("split")
@@ -184,7 +206,7 @@ def test_a_photo_file_equals_that_of_one_process(
             monkeypatch.setenv(WORKERS_ENV, "1")
         results.append(
             render_project_composition_photo(
-                project, tmp_path / f"{name}.{suffix}", JobContext(), tone=PhotoTone(0.3)
+                project, tmp_path / f"{name}.{suffix}", _SPLIT, tone=PhotoTone(0.3)
             )
         )
     assert [r.profile.workers for r in results if r.profile] == [12, 1]
@@ -204,7 +226,9 @@ def test_a_cancelled_export_leaves_no_file_and_no_process(tmp_path: Path) -> Non
     before = set(tmp_path.iterdir())
     progress: list[int] = []
     context = JobContext(
-        is_cancelled=lambda: len(progress) >= 3, on_progress=lambda done, _: progress.append(done)
+        is_cancelled=lambda: len(progress) >= 3,
+        on_progress=lambda done, _: progress.append(done),
+        split_export=True,
     )
     with pytest.raises(MosaicCancelled):
         render_mosaic(inputs, tmp_path / "no.fits", _SPEC, weights=WEIGHTS, context=context)
