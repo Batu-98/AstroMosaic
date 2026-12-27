@@ -4568,3 +4568,10 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Independent review:** Six findings on Tasks 5 and 6. Fixed: a blended picture could be blended again, a detail tile kept its last blend when the blend was switched off, and tests for both, for the window and for tiles that cross a border. Not changed: one shared cache slot for the picture with light and the light alone, because only the export window reads the other one, which costs one repaint of 54 ms.
 - **Checked:** 10 tests of the preview, and the preview, worker, detail tile, viewport and photo color tests. The three OpenGL cases of the viewport were skipped.
 - **Next:** Task 7, the command line.
+
+### 2026-12-27: `project set-halpha` (Task 7 of R11.2a)
+
+- **New:** `project set-halpha` marks and unmarks panels and sets strength, threshold and star light, always into a copy. `project validate`, `project export-photo` and `mosaic` name the H-alpha panels and those left out, with the reason.
+- **Independent review:** One finding, fixed: `project validate --band` named a blend that the export of a single band does not have.
+- **Checked:** 12 tests of the commands and the existing flow, placement and ground offset tests of the CLI.
+- **Next:** Task 8, the desktop.

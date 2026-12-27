@@ -342,11 +342,11 @@ def test_worker_carries_the_layer(): ...               # answer equals the in-pr
 **Interfaces:**
 - Produces: `project set-halpha PATH [--panel N]... [--remove N]... [--strength P] [--threshold T] [--star-light S] -o OUTPUT [--json]`, modeled on `set-lens-group`. `project validate` and `export-photo --json` list the H-alpha panels and the ones left out with the reason.
 
-- [ ] **Step 1: Write the failing tests:** marking and unmarking panels 3 and 4; strength 101 refused with exit code 2; a panel that is both added and removed is refused; an existing output is not overwritten; the JSON of `export-photo` has `"halpha": {"panels": [3], "left_out": [{"panel": 4, "reason": "Not aligned with the color panels"}], "strength": 55}`.
-- [ ] **Step 2: Run them.** Expected: invalid choice `set-halpha`.
-- [ ] **Step 3: Implement.** No new numerical code.
-- [ ] **Step 4: Run** the new tests and `test_cli_flow.py`. Expected: all pass.
-- [ ] **Step 5: Commit** `Add project set-halpha`.
+- [x] **Step 1: Write the failing tests:** marking and unmarking panels 3 and 4; strength 101 refused with exit code 2; a panel that is both added and removed is refused; an existing output is not overwritten; the JSON of `export-photo` has `"halpha": {"panels": [3], "left_out": [{"panel": 4, "reason": "Not aligned with the color panels"}], "strength": 55}`.
+- [x] **Step 2: Run them.** Expected: invalid choice `set-halpha`.
+- [x] **Step 3: Implement.** No new numerical code.
+- [x] **Step 4: Run** the new tests and `test_cli_flow.py`. Expected: all pass.
+- [x] **Step 5: Commit** `Add project set-halpha`.
 
 ### Task 8: Desktop *(agy)*
 
