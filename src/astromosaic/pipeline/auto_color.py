@@ -37,8 +37,9 @@ NOT_ALIGNED = "Run Align again to place the panels on the star catalog"
 NOT_STANDARD = "Needs Standard brightness"
 NO_CATALOG = "Star catalog not found"
 NO_LEVELS = "The panels have no reduced copy in the image cache"
-# Brighter stars are often saturated; fainter ones drown in the noise of a single exposure.
-MAGNITUDES = (4.5, 7.5)
+# Brighter stars are often saturated, and a denoised picture shows them in another color than
+# the camera file. Fainter ones drown in the noise of a single exposure.
+MAGNITUDES = (6.5, 7.5)
 _CORE = 1  # half size of the summed square, in reduced pixels
 _RING = 3  # the background starts at this distance
 _HALF = 4
@@ -68,7 +69,8 @@ def _decode(data: Mapping[str, NDArray[Any]]) -> StarColor:
     )
 
 
-STAR_COLOR: Step[StarColor] = Step("star-color", 1, _encode, _decode)
+# 2: only stars fainter than magnitude 6.5.
+STAR_COLOR: Step[StarColor] = Step("star-color", 2, _encode, _decode)
 
 # Without a step store, every detail window of a preview would measure again.
 _lock = Lock()
