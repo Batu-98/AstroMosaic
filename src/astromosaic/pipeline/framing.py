@@ -40,6 +40,12 @@ _SEAM_WINDOW_DEG = 15
 _PANINI_MAX_LON_DEG = 150.0
 _PANINI_MAX_LAT_DEG = 75.0
 _LEVEL_SAMPLES = 9
+# A gnomonic plane reaches 90 degrees; Auto Frame changes to ZEA from here.
+_MAX_TAN_DISTANCE_DEG = 75.0
+# Within this distance of the antipode a ZEA grid has no usable direction.
+_MAX_ZEA_DISTANCE_DEG = 170.0
+_SHOWN_SAMPLES = 200  # places along each side of a shown picture
+_LEAST_LEFT_OUT = 0.005  # a smaller part outside the grid is only its edge
 # Auto Frame leaves out what a Mercator or Panini grid draws larger than this many times the
 # scale at its center. Mercator reaches 3 at a latitude of about 70 degrees.
 DEFAULT_STRETCH_LIMIT = 3.0
@@ -242,6 +248,139 @@ def _within_stretch(
     return np.ones(len(pixels), dtype=bool)
 
 
+def _panini_limit(distance: float, scale_arcsec: float) -> NDArray[np.float64]:
+    """Half the largest Panini grid; the plane diverges toward the seam and the poles."""
+    panini = PaniniPlane(distance)
+    max_lon = min(np.radians(_PANINI_MAX_LON_DEG), 0.99 * panini.max_longitude)
+    edge_x, _, _ = panini.forward(np.array([max_lon]), np.zeros(1))
+    _, edge_y, _ = panini.forward(np.zeros(1), np.radians([_PANINI_MAX_LAT_DEG]))
+    return np.floor(np.degrees([edge_x[0], edge_y[0]]) * 3600 / scale_arcsec)
+
+
+def _padded(
+    lower: NDArray[np.float64],
+    upper: NDArray[np.float64],
+    projection: SkyProjection,
+    scale_arcsec: float,
+    panini_limit: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The bounds with a small margin, inside what the projection can show."""
+    padding = 2 + 0.02 * (upper - lower)
+    lower, upper = np.floor(lower - padding), np.ceil(upper + padding)
+    if projection == "PANINI":
+        lower, upper = np.maximum(lower, -panini_limit), np.minimum(upper, panini_limit)
+    elif projection in CYLINDRICAL_PROJECTIONS:
+        # Longitudes past the seam would show the same sky twice.
+        half_turn = np.floor(180 * 3600 / scale_arcsec - 0.5)
+        lower[0], upper[0] = max(lower[0], -half_turn), min(upper[0], half_turn)
+    return lower, upper
+
+
+def _centered_size(lower: NDArray[np.float64], upper: NDArray[np.float64]) -> tuple[int, int]:
+    """The grid size around its center that holds the bounds."""
+    extent = np.maximum(-lower, upper)
+    if not np.isfinite(extent).all() or np.any(extent > MAX_FOOTPRINT_COORDINATE):
+        raise ValueError(
+            "The fitted sky grid is outside supported limits. Choose a grid in Mosaic Settings."
+        )
+    half_width, half_height = map(int, extent)
+    return 2 * half_width + 1, 2 * half_height + 1
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ShownSky:
+    """Places on the sky, spread evenly over the covered part of a picture."""
+
+    sky: SkyCoord
+
+
+@dataclass(frozen=True, slots=True)
+class GridRefit:
+    """A grid that shows again what ``grid`` leaves out of an earlier picture."""
+
+    grid: RenderSpec
+    fitted: RenderSpec
+    left_out: float  # the part of the picture that only ``fitted`` shows, from 0 to 1
+
+
+def shown_sky(grid: RenderSpec, covered: NDArray[np.bool_]) -> ShownSky | None:
+    """What a picture of ``grid`` shows; ``covered`` marks its covered pixels at any size."""
+    rows, columns = (
+        np.unique(np.linspace(0, side - 1, min(side, _SHOWN_SAMPLES)).round().astype(np.intp))
+        for side in covered.shape
+    )
+    row, column = np.nonzero(covered[np.ix_(rows, columns)])
+    if not row.size:
+        return None
+    region = grid.output_region()
+    x = (columns[column] + 0.5) * region.width / covered.shape[1] - 0.5
+    y = (rows[row] + 0.5) * region.height / covered.shape[0] - 0.5
+    sky = grid.output_geometry().forward(x, y).icrs
+    sky = sky[np.isfinite(sky.ra.deg) & np.isfinite(sky.dec.deg)]
+    return ShownSky(sky) if sky.size else None
+
+
+def refit_grid(grid: RenderSpec, shown: ShownSky) -> GridRefit | None:
+    """Fit the size of ``grid`` to ``shown`` when it leaves a part of that out.
+
+    The center, roll, scale and projection stay. As in Auto Frame, the parts that a Mercator
+    or Panini grid stretches too much do not count, and a crop frames the picture, so the
+    shift returns to zero. None when ``grid`` shows all that a fitted grid would show.
+    """
+    sky, projection = shown.sky, grid.projection
+    reach = {
+        "TAN": _MAX_TAN_DISTANCE_DEG,
+        "STG": _MAX_STG_DISTANCE_DEG,
+        "ZEA": _MAX_ZEA_DISTANCE_DEG,
+    }.get(projection)
+    if reach is not None:
+        sky = sky[sky.separation(SkyCoord(*grid.center, unit="deg", frame="icrs")).deg < reach]
+        if not sky.size:
+            return None
+    plane = sky_output_geometry(
+        grid.center,
+        (1, 1),
+        grid.scale_arcsec,
+        grid.rotation_deg,
+        Region(0, 0, 1, 1),
+        projection=projection,
+        panini_distance=grid.panini_distance,
+    )
+    pixels = plane.inverse(sky)
+    pixels = pixels[np.isfinite(pixels).all(axis=1)]
+    limit = _panini_limit(grid.panini_distance, grid.scale_arcsec)
+    if projection == "PANINI":
+        pixels = pixels[(np.abs(pixels) <= limit).all(axis=1)]
+    pixels = pixels[_within_stretch(pixels, grid, projection, grid.scale_arcsec)]
+    if not len(pixels):
+        return None
+    region = grid.output_region()
+    size = np.asarray(grid.size, np.float64)
+    places = pixels + (size - 1) / 2 + grid.shift - (region.x, region.y)
+    inside = (places >= -0.5) & (places <= np.array((region.width, region.height)) - 0.5)
+    left_out = 1 - float(inside.all(axis=1).mean())
+    if left_out < _LEAST_LEFT_OUT:
+        return None
+    lower, upper = _padded(
+        pixels.min(axis=0), pixels.max(axis=0), projection, grid.scale_arcsec, limit
+    )
+    try:
+        fitted = _centered_size(lower, upper)
+    except ValueError:
+        return None  # larger than any grid can be
+    crop = _coverage_crop(lower, upper, fitted, (0.0, 0.0))
+    return GridRefit(
+        grid,
+        replace(
+            grid,
+            size=fitted,
+            crop=None if crop == Region(0, 0, *fitted) else crop,
+            shift=(0.0, 0.0),
+        ),
+        left_out,
+    )
+
+
 def relative_frame_locks(
     spec: RenderSpec, locks: frozenset[FrameLock], *, auto_frame: bool
 ) -> frozenset[FrameLock]:
@@ -321,12 +460,7 @@ def fit_preview_grid(
             center, roll = _cylinder_frame(axis, np.concatenate(samples))
     pointing = SkyCoord(*center, unit="deg", frame="icrs")
 
-    # The Panini plane diverges toward the seam and the poles, so keep its usual field.
-    panini = PaniniPlane(spec.panini_distance)
-    max_lon = min(np.radians(_PANINI_MAX_LON_DEG), 0.99 * panini.max_longitude)
-    edge_x, _, _ = panini.forward(np.array([max_lon]), np.zeros(1))
-    _, edge_y, _ = panini.forward(np.zeros(1), np.radians([_PANINI_MAX_LAT_DEG]))
-    panini_limit = np.floor(np.degrees([edge_x[0], edge_y[0]]) * 3600 / scale_arcsec)
+    panini_limit = _panini_limit(spec.panini_distance, scale_arcsec)
 
     while True:
         retry_with_zea = False
@@ -350,7 +484,7 @@ def fit_preview_grid(
             sky = _footprint(geometry, region, edge)
             separation = sky.separation(pointing).deg
             farthest = np.max(separation)
-            if projection == "TAN" and farthest >= 75 and "projection" not in locks:
+            if projection == "TAN" and farthest >= _MAX_TAN_DISTANCE_DEG and "projection" not in locks:
                 retry_with_zea = True
                 break
             if projection == "TAN" and farthest >= 90:
@@ -369,7 +503,7 @@ def fit_preview_grid(
                 sky = sky[separation < _MAX_STG_DISTANCE_DEG]
                 if not sky.size:
                     continue
-            if projection == "ZEA" and farthest >= 170:
+            if projection == "ZEA" and farthest >= _MAX_ZEA_DISTANCE_DEG:
                 # The azimuth at the antipode is indeterminate. Enclose the whole disk.
                 radius = 2 * degrees(1) * 3600 / scale_arcsec
                 lower, upper = np.full(2, -radius), np.full(2, radius)
@@ -407,26 +541,12 @@ def fit_preview_grid(
         near_lower, near_upper = lower, upper  # nothing lies within the limit
     margin = 2 + 0.02 * (near_upper - near_lower)
     near_lower, near_upper = np.floor(near_lower - margin), np.ceil(near_upper + margin)
-    padding = 2 + 0.02 * (upper - lower)
-    lower = np.floor(lower - padding)
-    upper = np.ceil(upper + padding)
-    if projection == "PANINI":
-        lower, upper = np.maximum(lower, -panini_limit), np.minimum(upper, panini_limit)
-    elif projection in CYLINDRICAL_PROJECTIONS:
-        # Longitudes past the seam would show the same sky twice.
-        half_turn = np.floor(180 * 3600 / scale_arcsec - 0.5)
-        lower[0], upper[0] = max(lower[0], -half_turn), min(upper[0], half_turn)
+    lower, upper = _padded(lower, upper, projection, scale_arcsec, panini_limit)
     if "size" in locks or ("crop" in locks and spec.crop is not None):
         size, shift = spec.size, spec.shift
     else:
         shift = (0.0, 0.0)  # the crop already frames the panels wherever they are
-        extent = np.maximum(-lower, upper)
-        if not np.isfinite(extent).all() or np.any(extent > MAX_FOOTPRINT_COORDINATE):
-            raise ValueError(
-                "The fitted sky grid is outside supported limits. Choose a grid in Mosaic Settings."
-            )
-        half_width, half_height = map(int, extent)
-        size = (2 * half_width + 1, 2 * half_height + 1)
+        size = _centered_size(lower, upper)
     suggested = _coverage_crop(
         np.maximum(near_lower, lower), np.minimum(near_upper, upper), size, shift
     )

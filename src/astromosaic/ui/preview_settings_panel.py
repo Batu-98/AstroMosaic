@@ -33,8 +33,9 @@ from astromosaic.photometry.photo_settings import (
     BrightnessMode,
     ExposureMode,
 )
+from astromosaic.pipeline.framing import GridRefit
 from astromosaic.pipeline.mosaic import reprojected_grid
-from astromosaic.storage.project import MosaicProject
+from astromosaic.storage.project import MosaicProject, ProjectPanel
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import (
     NEUTRAL_SHADOWS_TOOLTIP,
@@ -194,6 +195,8 @@ class PreviewSettingsPanel(QFrame):
         self.setObjectName("previewInspector")
         self._project = MosaicProject()
         self._projection_keeps_grid = True
+        self._refit: GridRefit | None = None
+        self._refit_panels: tuple[ProjectPanel, ...] = ()
         self._panini_kept: tuple[float, float] = (1.0, 1.0)
         self._viewport: SkyViewport | None = None
         self._frame: DisplayFrame | None = None
@@ -330,6 +333,16 @@ class PreviewSettingsPanel(QFrame):
         proj_form.addRow("Panini distance", self.panini_distance)
         self._projection_form = proj_form
         self.projection_section.body_layout.addLayout(proj_form)
+        self.refit_note = QLabel(self.projection_section.body)
+        self.refit_note.setWordWrap(True)
+        self.refit_button = QPushButton("Fit Size", self.projection_section.body)
+        self.refit_button.setProperty("subtle", True)
+        self.refit_button.setToolTip(
+            "Change the size and crop of the grid so that it shows the whole picture again. "
+            "The center, rotation and pixel scale stay."
+        )
+        self.projection_section.body_layout.addWidget(self.refit_note)
+        self.projection_section.body_layout.addWidget(self.refit_button)
         content_layout.addWidget(self.projection_section)
 
         # Light section with ToggleSwitches
@@ -445,6 +458,7 @@ class PreviewSettingsPanel(QFrame):
         self.projection_cards.projection_selected.connect(self._projection_card_selected)
         self.projection.currentIndexChanged.connect(self._projection_changed)
         self.panini_distance.valueChanged.connect(self._projection_changed)
+        self.refit_button.clicked.connect(self._fit_size)
         self.photo_exposure.currentIndexChanged.connect(self._light_changed)
         self.photo_brightness.currentIndexChanged.connect(self._brightness_changed)
         self.photo_vignetting.toggled.connect(self._light_changed)
@@ -533,6 +547,7 @@ class PreviewSettingsPanel(QFrame):
             self.panini_distance, project.render.projection == "PANINI"
         )
         self.projection_section.set_summary(project.render.projection)
+        self._update_refit()
 
         photo = project.photo_settings
         with (
@@ -571,6 +586,37 @@ class PreviewSettingsPanel(QFrame):
         standard = self.photo_brightness.currentData() == "standard"
         self.photo_vignetting.setEnabled(standard)
         self.photo_gradient.setEnabled(standard)
+
+    def set_refit(self, refit: GridRefit | None) -> None:
+        """Offer ``refit`` while the project has the grid and panels that it was made for."""
+        self._refit, self._refit_panels = refit, self._project.panels
+        self._update_refit()
+
+    def _update_refit(self) -> None:
+        refit, project = self._refit, self._project
+        offered = (
+            refit is not None
+            and not project.auto_frame_preview
+            and refit.grid == project.render
+            and self._refit_panels == project.panels
+        )
+        if refit is not None and offered:
+            crop = refit.fitted.output_region()
+            self.refit_note.setText(
+                f"{max(1, round(100 * refit.left_out))}% of the picture is outside the grid. "
+                f"A fitted grid has {crop.width:,} × {crop.height:,} px."
+            )
+        self.refit_note.setVisible(offered)
+        self.refit_button.setVisible(offered)
+
+    def _fit_size(self) -> None:
+        refit = self._refit
+        if refit is None or refit.grid != self._project.render:
+            return
+        self.projection.setFocus()  # hiding the button would move the focus down the panel
+        self._project = replace(self._project, render=refit.fitted)
+        self._update_refit()
+        self.changed.emit(self._project)
 
     def _projection_card_selected(self, code: str) -> None:
         index = self.projection.findData(code)

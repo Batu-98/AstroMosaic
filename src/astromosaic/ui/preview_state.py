@@ -9,7 +9,7 @@ from astromosaic.core.step_counts import StepCounts
 from astromosaic.display import DisplayFrame
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.pipeline.composition import LayerView
-from astromosaic.pipeline.framing import SkyPose
+from astromosaic.pipeline.framing import GridRefit, ShownSky, SkyPose, refit_grid, shown_sky
 from astromosaic.pipeline.mosaic import LayerReport, RenderSpec
 from astromosaic.pipeline.photo_fit import PhotoReport
 from astromosaic.pipeline.tonal_fit import TonalReport
@@ -223,3 +223,65 @@ class PreviewState:
         self._overview = replace(
             overview, selection=replace(overview.selection, project=project), fitted=False
         )
+
+
+class RefitOffers:
+    """Compare a fixed grid under a new projection with the last picture before the change.
+
+    Several changes in a row, such as CAR to ZEA to STG, all compare with the first picture,
+    since the ones between may already lack a part of it.
+    """
+
+    def __init__(self) -> None:
+        # The project and grid that the picture belongs to, and what it shows. After a change
+        # they are the new ones, while the sky stays that of the picture before it.
+        self._shown: tuple[MosaicProject, RenderSpec, ShownSky] | None = None
+        self._changed = False
+
+    def clear(self) -> None:
+        self._shown = None
+
+    def picture(self, overview: PreviewOverview) -> None:
+        """Remember what a finished preview shows, except a ground layer without its sky."""
+        selection = overview.selection
+        if selection.layer == "ground" or selection.view == "ground":
+            return
+        kept = self._shown
+        if (
+            self._changed
+            and kept is not None
+            and kept[1] == overview.grid
+            and _same_view(kept[0], selection.project)
+        ):
+            return  # the new projection, which may lack a part of the picture before
+        self._changed = False
+        shown = shown_sky(overview.grid, overview.frame.rgba[..., 3] > 0)
+        self._shown = None if shown is None else (selection.project, overview.grid, shown)
+
+    def changed(self, previous: MosaicProject, project: MosaicProject) -> GridRefit | None:
+        """The offer after a projection change from ``previous`` to ``project``."""
+        shown = self._shown
+        if shown is None or previous.auto_frame_preview or project.auto_frame_preview:
+            return None
+        if _frames_itself(project):
+            return None
+        if shown[1] != previous.render or not _same_view(shown[0], project):
+            return None  # that picture had another grid, or a frame of its own
+        self._shown, self._changed = (project, project.render, shown[2]), True
+        return refit_grid(project.render, shown[2])
+
+
+def _frames_itself(project: MosaicProject) -> bool:
+    """Whether every render fits the grid, since the alignment has no place on the sky."""
+    alignment = project.current_alignment()
+    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    if alignment is None or frame is None:
+        return False
+    return alignment.frames[frame].status == "unanchored"
+
+
+def _same_view(one: MosaicProject, other: MosaicProject) -> bool:
+    """Whether both projects put the same panels at the same places on the sky."""
+    return (one.panels, one.alignment, one.ground_solution, one.workflow) == (
+        other.panels, other.alignment, other.ground_solution, other.workflow
+    )

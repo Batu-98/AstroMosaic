@@ -11,13 +11,15 @@ from time import monotonic, sleep
 import numpy as np
 import pytest
 from astropy.io import fits
+from composition_scene import scene_project
 
 from astromosaic.alignment.ground_offset import GroundOffset
+from astromosaic.alignment.solution import AnchorCheck
 from astromosaic.core import Region
 from astromosaic.geometry import tan_output_wcs
 from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
 from astromosaic.pipeline.mosaic import RenderSpec
-from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
+from astromosaic.storage.project import FileReference, Layer, MosaicProject, ProjectPanel
 
 
 def _app(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
@@ -400,3 +402,136 @@ def test_tonal_term_toggles_write_photo_settings(monkeypatch: pytest.MonkeyPatch
         assert emitted[-1].photo_settings.gradient is False
     finally:
         panel.deleteLater()
+
+
+def test_a_projection_change_offers_to_fit_a_fixed_grid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    size = (300, 90)  # 132 x 65 degrees
+    header = tan_output_wcs((10.0, 20.0), size, 3072.0, 0.0, Region(0, 0, *size)).to_header()
+    path = tmp_path / "wide.fits"
+    fits.writeto(path, np.full((size[1], size[0]), 5.0, dtype=np.float32), header)
+    panel = ProjectPanel(FileReference.capture(path))
+    render = RenderSpec((0.0, 0.0), (10, 10), 1.0, projection="CAR")
+    window = _window(app, tmp_path)
+    inspector = window.preview_settings
+
+    def choose(projection: str) -> None:
+        inspector.projection.setCurrentIndex(inspector.projection.findData(projection))
+
+    def offered() -> bool:
+        shown = not inspector.refit_button.isHidden()
+        assert shown == (not inspector.refit_note.isHidden())
+        return shown
+
+    def built() -> None:
+        _until(window, lambda: (
+            window.job is None
+            and not window._settings_preview_timer.isActive()
+            and window._preview_state.current(window._preview_selection()) is not None
+        ))
+
+    try:
+        project = MosaicProject(
+            (panel,), render=render, auto_frame_preview=True, assume_surface_brightness=True
+        )
+        window._set_project(project, None)
+        _until(window, lambda: window._inspection_job is None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Sky"))
+        window.preview_button.click()
+        built()
+        choose("MER")
+        assert not offered(), "Auto Frame fits the grid itself"
+        built()
+        choose("CAR")
+        built()
+        window.use_preview_grid_button.click()
+        fixed = window.project.render
+        assert not window.project.auto_frame_preview
+
+        # Two changes in a row compare with the picture before the first one.
+        choose("ZEA")
+        choose("STG")
+        cut = window.project.render
+        assert offered() and "outside the grid" in inspector.refit_note.text()
+        built()
+        assert offered(), "the offer stays with the finished preview"
+        inspector.photo_brightness.setCurrentIndex(
+            (inspector.photo_brightness.currentIndex() + 1) % inspector.photo_brightness.count()
+        )
+        assert offered(), "another setting does not end the offer"
+        built()
+
+        inspector.refit_button.click()
+        fitted = window.project.render
+        assert not offered() and not window.project.auto_frame_preview
+        assert (fitted.center, fitted.scale_arcsec, fitted.rotation_deg, fitted.projection) == (
+            cut.center, cut.scale_arcsec, cut.rotation_deg, "STG"
+        )
+        assert fitted.output_region().width > fixed.output_region().width
+        assert window.project.frame_locks == project.frame_locks
+        crop = fitted.output_region()
+        assert f"{crop.width:,} × {crop.height:,} px" in inspector.refit_note.text()
+        built()
+        frame = window.viewport.frame
+        assert frame is not None and frame.output_size == (crop.width, crop.height)
+        assert not frame.rgba[0, :, 3].any() and not frame.rgba[:, 0, 3].any(), "a full picture"
+
+        assert window.undo_action.text() == "&Undo Fit Grid Size"
+        window._undo()
+        assert window.project.render == cut and offered()
+        window._redo()
+        assert window.project.render == fitted and not offered()
+        choose("CAR")
+        assert not offered(), "the first projection shows it all"
+        window._undo()
+        window._undo()
+        assert offered()
+        window._set_project(MosaicProject((panel,), render=cut, auto_frame_preview=False), None)
+        assert not offered(), "another project"
+        _until(window, lambda: window._inspection_job is None)
+    finally:
+        _close(app, window)
+
+
+def test_what_the_fit_offer_compares(tmp_path: Path) -> None:
+    pytest.importorskip("PySide6")
+    from astromosaic.display import DisplayFrame
+    from astromosaic.ui.preview_state import PreviewOverview, PreviewSelection, RefitOffers
+
+    scene = scene_project(tmp_path)
+    assert scene.alignment is not None
+    anchor = AnchorCheck(0, "astap-crop", True, 0.5)
+    frames = tuple(
+        replace(frame, status="anchored", sky_rotation=(0.0, 0.0, 0.0), anchors=(anchor,))
+        for frame in scene.alignment.frames
+    )
+    placed = tuple(replace(panel, status="anchored") for panel in scene.alignment.panels)
+    render = RenderSpec((0.0, 0.0), (1501, 601), 360.0, projection="CAR")
+    fixed = replace(
+        scene, render=render, auto_frame_preview=False,
+        alignment=replace(scene.alignment, frames=frames, panels=placed),
+    )
+
+    def offered(
+        project: MosaicProject, layer: Layer = "composition", *, after: MosaicProject | None = None,
+        auto_frame: bool = False,
+    ) -> bool:
+        offers = RefitOffers()
+        frame = DisplayFrame((1501, 601), np.ones((60, 150, 4), np.float32), True)
+        selection = PreviewSelection(project, layer, None)
+        offers.picture(PreviewOverview(selection, frame, render, False, False, None, 0))
+        later = after or project
+        changed = replace(
+            later, render=replace(render, projection="STG"), auto_frame_preview=auto_frame
+        )
+        return offers.changed(later, changed) is not None
+
+    assert offered(fixed) and offered(fixed, "sky")
+    assert not offered(fixed, "ground"), "a fit to the ground alone would cut the sky"
+    assert not offered(fixed, auto_frame=True)
+    assert not offered(fixed, after=replace(fixed, panels=fixed.panels[:2]))
+    assert not offered(fixed, after=replace(fixed, render=replace(render, center=(5.0, 0.0))))
+    # Without a place on the sky, every render fits the grid by itself.
+    assert not offered(replace(fixed, alignment=scene.alignment))
