@@ -63,6 +63,13 @@ def _size_text(num_bytes: int) -> str:
     return f"{num_bytes / 1024**3:.2f} GiB"
 
 
+def _limit_text(output: "OutputFormat", needed: int, limit: int, remedy: str) -> str:
+    return (
+        f"This {output.name} export needs at least {_size_text(needed)}; "
+        f"the project's output limit is {_size_text(limit)}. Use {remedy} or a coarser scale."
+    )
+
+
 def _format_size(num_bytes: int) -> str:
     return f"~{_size_text(num_bytes)}"
 
@@ -129,7 +136,11 @@ class ExportRequest:
         oversized_items: list[tuple[OutputFormat, str]] = []
         for output in formats:
             if photo:
-                encoding = DEFAULT_PHOTO.resolve(output.name)
+                # The format is out only when its smallest encoding does not fit.
+                encoding = PhotoOptions(
+                    min(PHOTO_DEPTHS[output.name]),
+                    False if output.name in ALPHA_FORMATS else None,
+                ).resolve(output.name)
                 has_layers = self.layer == "composition" and output.name == "FITS"
                 if output.name == "JPEG":
                     try:
@@ -158,12 +169,7 @@ class ExportRequest:
                 effective_limit = limit
             if needed > effective_limit:
                 oversized_items.append(
-                    (
-                        output,
-                        f"This {output.name} export needs at least {_size_text(needed)}; "
-                        f"the project's output limit is {_size_text(effective_limit)}. "
-                        "Use a crop or a coarser scale.",
-                    )
+                    (output, _limit_text(output, needed, effective_limit, "a crop"))
                 )
         oversized = tuple(oversized_items)
         fields = [
@@ -220,6 +226,7 @@ class ExportRequest:
             width=layout.width,
             height=layout.height,
             channels=layout.channels,
+            limit=limit,
         )
 
 
@@ -235,9 +242,22 @@ class ExportDescription:
     width: int = 0
     height: int = 0
     channels: int = 3
+    limit: int | None = None  # the project's output limit
 
-    def problem(self, output: OutputFormat) -> str | None:
-        return next((reason for fmt, reason in self.oversized if fmt == output), None)
+    def problem(self, output: OutputFormat, options: PhotoOptions | None = None) -> str | None:
+        """Why ``output`` cannot be written at all, or with ``options``."""
+        reason = next((reason for fmt, reason in self.oversized if fmt == output), None)
+        if reason is not None or options is None or not self.photo or self.limit is None:
+            return reason
+        encoding = options.resolve(output.name)
+        has_layers = self.layers and output.name == "FITS"
+        needed = minimum_output_bytes(
+            output.name, self.width, self.height, 3, layers=has_layers, photo=encoding
+        )
+        limit = photo_output_limit(self.limit, encoding, layers=has_layers)
+        if needed <= limit:
+            return None
+        return _limit_text(output, needed, limit, "a lower bit depth, no alpha channel, a crop")
 
     def size_text(self, output: OutputFormat, options: PhotoOptions = DEFAULT_PHOTO) -> str:
         if self.width <= 0 or self.height <= 0:
@@ -648,7 +668,7 @@ class ExportReview(QDialog):
         return self.output.destination(Path(text))
 
     def accept(self) -> None:
-        problem = self._description.problem(self.output)
+        problem = self._description.problem(self.output, self.photo_options)
         if problem is not None:
             self._show_error(problem)
             return
@@ -707,12 +727,12 @@ class ExportReview(QDialog):
         self._sync_photo_controls()
         self._update_coverage()
         self._update_size()
-        self._clear_error()
+        self._update_export_state()
 
     def _photo_option_changed(self) -> None:
         self._update_coverage()
         self._update_size()
-        self._clear_error()
+        self._update_export_state()
 
     def _format_changed(self) -> None:
         self._sync_format_buttons()
@@ -726,7 +746,7 @@ class ExportReview(QDialog):
         self._update_export_state()
 
     def _update_export_state(self) -> None:
-        problem = self._description.problem(self.output)
+        problem = self._description.problem(self.output, self.photo_options)
         has_path = bool(self.destination_edit.text().strip())
         self._export_button.setEnabled(has_path and problem is None)
         if problem is not None:
@@ -739,7 +759,7 @@ class ExportReview(QDialog):
         self.error_label.show()
 
     def _clear_error(self) -> None:
-        problem = self._description.problem(self.output)
+        problem = self._description.problem(self.output, self.photo_options)
         if problem is not None:
             self._show_error(problem)
             return

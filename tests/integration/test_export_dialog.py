@@ -610,3 +610,37 @@ def test_remembered_photo_choices_and_jpeg_side_limit(
     finally:
         big_dialog.deleteLater()
     app.processEvents()
+
+
+def test_the_output_limit_follows_the_chosen_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A grid too large for the default TIFF still exports with fewer bytes per pixel."""
+    app = _app(monkeypatch)
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    from astromosaic.ui.export_review import FITS, JPEG, PNG, TIFF, ExportDescription, ExportReview
+
+    description = ExportDescription(
+        (("Dimensions", "1,000 x 1,000 px"),), (TIFF, PNG, JPEG, FITS), True, True,
+        layer="composition", width=1000, height=1000, limit=7_900_000,
+    )
+    dialog = ExportReview(description, None, destination=tmp_path / "wide.tiff")
+    try:
+        buttons = dialog.findChild(QDialogButtonBox)
+        assert buttons is not None and dialog.transparency_box is not None
+        export = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        assert not export.isEnabled() and "output limit" in dialog.error_label.text()
+        dialog._depth_buttons[8].click()
+        assert export.isEnabled() and not dialog.error_label.text()
+        dialog._depth_buttons[16].click()
+        assert not export.isEnabled()
+        dialog.transparency_box.setChecked(False)
+        assert export.isEnabled()
+        dialog.formats.setCurrentText("FITS")
+        assert not export.isEnabled()
+        dialog.formats.setCurrentText("PNG")
+        assert export.isEnabled()
+    finally:
+        dialog.deleteLater()
+    app.processEvents()
