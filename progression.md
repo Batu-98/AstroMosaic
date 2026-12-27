@@ -4487,6 +4487,6 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** On `pano16-denoise` the flux of 437 stars spreads by 14.4% at half the size and by 2.3% with the filter; at a quarter by 34.5% and 3.0%. New tests: the output equals the mean of a finer raster, also in the layer codes and the ground weight; one and four processes write the same file; without shrinking the file is the same byte for byte; a small memory budget; WCS of the smaller grid; the horizon keeps its place in a strong reduction. A *Sky + Ground* export of `pano16-denoise` at 50% looks right, with less grain and no single bright pixels. An export at 50% through the real window (offscreen) gave the shown size.
 - **Found and fixed while checking:** The panels were matched on the reduced grid, which changed the brightness offsets of plate-solved photos. They are matched on the full grid now. The averaged levels first moved the horizon by a third of an output pixel; masked panels take a finer level now.
 - **Time:** `panaroma1` at 25% took 168 s with native pixels and takes 21 s with the averaged levels.
-- **Suite:** SUITE_RESULT
+- **Suite:** The full suite in six parts: 1768 passed, 47 skipped, none failed. Ruff, and mypy on `src`, pass.
 - **Not checked:** A visible window on the second monitor, the stars of `panaroma1` and a packaged build.
 - **Next:** Owner: try it with the next changes. Then step 4 of the report, the fit after a projection change.
