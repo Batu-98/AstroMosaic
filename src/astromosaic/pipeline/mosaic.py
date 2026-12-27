@@ -27,7 +27,13 @@ from astromosaic.core.job import JobContext as JobContext
 from astromosaic.core.job import MosaicCancelled as MosaicCancelled
 from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask
 from astromosaic.core.raw import RawWhiteBalance
-from astromosaic.core.resources import cpu_workers, default_working_bytes, performance_workers
+from astromosaic.core.resources import (
+    cpu_workers,
+    default_working_bytes,
+    on_performance_cores,
+    performance_workers,
+    prefer_performance_cores_here,
+)
 from astromosaic.core.step_counts import StepCounts, record_step
 from astromosaic.geometry import (
     PanelGeometry,
@@ -768,7 +774,9 @@ def _finished_contents(
         return dict(zip(masks, pool.map(finish, masks), strict=True))
 
 
-_CHUNK_PIXELS = 1 << 15  # output pixels blended at a time; their arrays fit the CPU cache
+# Output pixels blended at a time: their arrays fit the CPU cache and stay below the size
+# (see `export_processes.TILE`) from which Windows maps new memory for each of them.
+_CHUNK_PIXELS = 1 << 14
 _KEEP_PANEL_CONTENT = True  # tests switch it off to compare against computing every tile
 _SKIP_UNREACHED_PANELS = True  # tests switch it off to compare against reading every panel
 
@@ -1259,11 +1267,14 @@ def _ordered_tiles(
     context: JobContext,
     scale: _Scale,
     peaks: list[int],
+    *,
+    export: bool = False,
 ) -> Iterator[_RenderedTile]:
     """Render tiles on a thread pool and yield them in submission order.
 
     At most ``workers`` tiles are queued or rendering, each within ``job_limit`` bytes.
-    Closing the iterator stops the remaining jobs before it returns.
+    Closing the iterator stops the remaining jobs before it returns. The threads of an
+    ``export`` prefer the performance cores.
     """
     stop = Event()
     is_cancelled = context.is_cancelled
@@ -1286,7 +1297,9 @@ def _ordered_tiles(
             yield rendered
 
     pending: deque[Future[list[_RenderedTile]]] = deque()
-    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-tile") as pool:
+    with ThreadPoolExecutor(
+        workers, "astromosaic-tile", prefer_performance_cores_here, (export,)
+    ) as pool:
         try:
             for region in regions:
                 pending.append(pool.submit(job, region))
@@ -1355,18 +1368,20 @@ class _RasterPlan:
         if profile is not None:
             profile.workers, profile.tile_size = workers, step
         right, bottom = bounds.x + bounds.width, bounds.y + bounds.height
+        shares: tuple[int, ...] = ()
+        if export:
+            small, shares = self._process_shares(bounds, limit)
+            step = small if shares else step
         regions = [
             Region(x, y, min(step, right - x), min(step, bottom - y))
             for y in range(bounds.y, bottom, step)
             for x in range(bounds.x, right, step)
         ]
-        if export:
-            shares = self._process_shares(bounds, limit, step)
-            if shares:
-                yield from self._shared_out(
-                    regions, shares, budget, fixed_bytes, context, profile
-                )
-                return
+        if shares:
+            if profile is not None:
+                profile.tile_size = step
+            yield from self._shared_out(regions, shares, budget, fixed_bytes, context, profile)
+            return
         if workers == 1:
             tile_budget = _WorkingBudget(limit)
             try:
@@ -1378,20 +1393,22 @@ class _RasterPlan:
         peaks: list[int] = []
         try:
             yield from _ordered_tiles(
-                regions, self.render_tile, limit // workers, workers, context, scale, peaks
+                regions, self.render_tile, limit // workers, workers, context, scale, peaks,
+                export=export,
             )
         finally:
             # At most ``workers`` jobs hold reservations at once.
             budget.reserve(fixed_bytes + sum(sorted(peaks)[-workers:]))
 
-    def _process_shares(self, bounds: Region, limit: int, step: int) -> tuple[int, ...]:
-        """The threads of each process for a large export; empty to stay in this one."""
+    def _process_shares(self, bounds: Region, limit: int) -> tuple[int, tuple[int, ...]]:
+        """The tile side and each process's threads for a large export; none to stay in this."""
         from astromosaic.pipeline import export_processes
 
         if bounds.width * bounds.height < export_processes.MIN_PIXELS:
-            return ()
+            return 0, ()
+        step = self.spec.tile_size or export_processes.TILE
         room = limit // (2 * _tile_reservation(step, self.channels))
-        return export_processes.thread_shares(min(performance_workers(), room))
+        return step, export_processes.thread_shares(min(performance_workers(), room))
 
     def _shared_out(
         self, regions: Sequence[Region], shares: tuple[int, ...], budget: _WorkingBudget,
@@ -1420,7 +1437,8 @@ class _RasterPlan:
         rest, late = regions[len(peaks) :], list[int]()
         try:
             yield from _ordered_tiles(
-                rest, self.render_tile, limit // workers, workers, context, (1.0, 1.0), late
+                rest, self.render_tile, limit // workers, workers, context, (1.0, 1.0), late,
+                export=True,
             )
         finally:
             budget.reserve(fixed_bytes + sum(sorted(late)[-workers:]))
@@ -2256,7 +2274,7 @@ def _write_raster(
             publish_check=context.check_cancelled,
         )
     profile = _ProfileTotals()
-    with writer_context as writer:
+    with on_performance_cores(supply is None), writer_context as writer:
         rendered_tiles = (
             mosaic.tiles(width, height, budget, context, export=True, profile=profile)
             if supply is None

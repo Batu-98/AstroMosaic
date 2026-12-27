@@ -3,6 +3,8 @@
 import ctypes
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 
 GIB = 1024**3
@@ -173,5 +175,38 @@ def prefer_performance_cores() -> None:
         kernel.SetProcessDefaultCpuSets(
             kernel.GetCurrentProcess(), (ctypes.c_ulong * len(sets))(*sets), len(sets)
         )
+    except (AttributeError, OSError):
+        pass
+
+
+@contextmanager
+def on_performance_cores(prefer: bool = True) -> Iterator[None]:
+    """Let the calling thread prefer the performance cores inside the block."""
+    if prefer:
+        prefer_performance_cores_here()
+    try:
+        yield
+    finally:
+        if prefer:
+            prefer_performance_cores_here(False)
+
+
+def prefer_performance_cores_here(prefer: bool = True) -> None:
+    """The same for the calling thread alone; ``prefer=False`` lifts it.
+
+    Windows gives the threads of a program in the background mostly efficiency cores, which
+    took twice as long for an export.
+    """
+    sets = performance_cpu_sets()
+    if not sets or sys.platform != "win32":
+        return
+    try:
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentThread.restype = ctypes.c_void_p
+        kernel.SetThreadSelectedCpuSets.argtypes = (
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.c_ulong,
+        )
+        ids = (ctypes.c_ulong * len(sets))(*sets) if prefer else None
+        kernel.SetThreadSelectedCpuSets(kernel.GetCurrentThread(), ids, len(sets) if prefer else 0)
     except (AttributeError, OSError):
         pass

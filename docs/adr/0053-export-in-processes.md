@@ -10,28 +10,33 @@ A CPU export used at most eight threads of one process. On an i5-14600K (6 perfo
 ## Decision
 
 - **Shares.** The threads are the logical processors of the performance cores, or all usable ones when the cores are of one kind. The working budget can lower the number. Four processes share them, here 4 x 3. With fewer than 12 threads the export stays in one process with at most eight threads, as before. `ASTROMOSAIC_RENDER_WORKERS` still sets the number of threads.
-- **Cores.** The processes prefer the performance cores through Windows CPU sets and run at low priority. The other cores stay free for the file writer and other programs.
+- **Cores.** The processes prefer the performance cores through Windows CPU sets and run at low priority. The other cores stay free for other programs.
 - **Size.** Exports below 24 megapixels stay in one process, because the start takes 1 to 1.5 s.
 - **One preparation.** The processes get the prepared panels of the caller and fit nothing again. Arrays in memory go to one shared block, mapped files are mapped again, and panel files are opened again and compared with their fingerprint. The projection is sent with its exact numbers, because astropy sends it as rounded header text, which changed pixels by up to 3e-8.
-- **Same picture.** Tile size and order do not change. The caller writes the file and reports progress and cancellation.
+- **Small arrays.** The processes use tiles of 240 pixels, and 16384 pixels are blended at a time. Windows maps and clears new memory for every array from about 508 KiB, and most arrays of a 512 pixel tile are larger. One process keeps 512 pixels, because smaller tiles made its threads slower. A tile size in the project settings still wins.
+- **One process too.** Its export threads, and the thread that writes the file, prefer the performance cores while the export runs. Windows gave them mostly efficiency cores when the program was in the background.
+- **Same picture.** The pixels do not depend on the tile size. The caller writes the file and reports progress and cancellation.
 - **One process goes on** from the next tile when the processes cannot start, memory is short or a process is lost.
 
 The code is in `pipeline/export_processes.py`.
 
 ## Measurements
 
-i5-14600K, `panaroma1` (23 RAW panels, 16294 x 16766), prepared caches, *Preserve Tone*, complete export with writing, from source, one run each:
+i5-14600K, `panaroma1` (23 RAW panels, 16294 x 16766), prepared caches, *Preserve Tone*, complete export with writing, from source, started in the background. All files have the SHA-256 `d816de3b...`.
 
-| | One process, 8 threads | Four processes, 12 threads |
-| --- | --- | --- |
-| Complete export | 79.1 s | 69.4 s |
-| File | SHA-256 `d816de3b...` | the same |
+| | Complete export |
+| --- | --- |
+| One process as before, no choice of cores | 79, 116, 135 and 180 s |
+| One process on the performance cores | 86 s |
+| Four processes, 512 pixel tiles | 69 s |
+| Four processes, 240 pixel tiles, writer not on the performance cores | 59, 64, 72, 73, 70 and 74 s |
+| Four processes, final | 62 and 63 s |
 
-On a part of the picture the tiles came 1.2 to 1.4 times faster. All processes together used about 0.7 GiB more memory than before the export; the shared block holds 10 MB.
+The spread of the old way came from the cores: in slow runs the efficiency cores were 50 to 80 % busy and the performance cores mostly 10 to 30 %. On the same part of the picture the choice of cores alone doubled the speed of one process (1.6 to 3.4 megapixels/s, two runs each).
 
-**The limit is not the number of threads.** Four threads in four processes gave 3.4 megapixels/s and twelve gave 3.9 to 4.2; a pixel then costs 2.5 times the thread time. About a third of the processor time was spent in the Windows kernel, which points to large temporary arrays that are allocated and released for every tile. This was not examined further. Using all cores instead of the performance cores gave 0 to 13 % more speed at about 1.5 times the processor load. Tiles of 256 pixels gave about 10 % in one run.
+The memory for new arrays was measured with one thread: 1330 MiB of new pages for a megapixel, and 13 % of the time in the Windows kernel. With an allocator that keeps the memory it was 68 MiB and the thread was 1.2 times faster; four processes went from 3.7 to 4.9 megapixels/s. That allocator needs undocumented NumPy interfaces, so it stayed an experiment. Smaller tiles gave 4.5 to 4.6.
 
 ## Consequences
 
 - The packaged EXE, other processors and computers with little memory were not tested.
-- Reusing the temporary arrays is the next candidate for a faster CPU export, with or without processes.
+- The GPU export is not changed.

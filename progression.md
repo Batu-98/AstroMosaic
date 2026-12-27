@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-27
-- **CPU export in four processes (2026-12-27)** On branch `export-processes`, not merged. A full `panaroma1` export takes 69 s instead of 79 s and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
+- **CPU export in four processes (2026-12-27)** On branch `export-processes`, not merged. A full `panaroma1` export takes 62 s instead of 79 to 180 s and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
 - **Local beta 0.5.0b10 (2026-12-26)** Built from the local `main` at `568dada`, not pushed or published. It has the faster export, the optional GPU export, and the ground tone of the preview in every *Sky + Ground* export. [Entry](#2026-12-26---local-beta-050b10)
 - **Acceleration, rest of stages 2 and 4 (2026-12-26)** Merged into the local `main` (`a76c39f`), not pushed. An export of `panaroma1` takes 83 s instead of 246 s on the CPU, and 35 s with the GPU, which is off by default. Exports of *Sky + Ground* now have the ground tone of the preview, so they change. The owner decides on the GPU export ([Q-083](questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). [Entry](#2026-12-26---acceleration-rest-of-stages-2-and-4-q-081-q-082-q-083)
 - **Local beta 0.5.0b9 (2026-12-26)** Built from the local `main` at `0dd5e75`, not pushed or published. It fixes four defects of 0.5.0b8: the dark box after zooming in, the broken picture without *Vignetting*, the overlays when zoomed out, and the panel list without a scroll bar. [Entry](#2026-12-26---local-beta-050b9)
@@ -4363,3 +4363,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Found:** Twelve threads are little faster than four, and about a third of the processor time is spent in the Windows kernel. The likely cause is large temporary arrays allocated for every tile; this was not examined.
 - **Not checked:** The packaged EXE, other processors, and a RAW set without a developed copy.
 - **Next:** Owner: merge or not. Then measure reused temporary arrays. The branch `photo-export-formats` of another session also changes `pipeline/mosaic.py`.
+
+### 2026-12-27 - Exports on the performance cores with less new memory
+
+- **Changed:** Owner request, on the same branch. The processes use tiles of 240 pixels and all exports blend 16384 pixels at a time, so that most arrays stay below the size from which Windows maps new memory for each. The threads of an export in one process, and the thread that writes the file, prefer the performance cores while it runs. [ADR-0053](docs/adr/0053-export-in-processes.md)
+- **Found:** The old export varied between 79 and 180 s on a quiet PC, because Windows ran it mostly on the efficiency cores when it was started in the background. The 79 s of the entry above were its best case.
+- **Checked (source):** Complete exports of `panaroma1` take 62 and 63 s with four processes and 86 s with one. Every file is byte for byte the one from before. TESTS
+- **Not checked:** The packaged EXE, an export from the desktop window, and other processors.
+- **Next:** Owner: merge or not.

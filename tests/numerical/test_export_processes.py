@@ -1,11 +1,12 @@
 """Large exports in several processes: the same pixels, errors, cancellation and fallback."""
 
+import ctypes
 import logging
 import os
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from multiprocessing import active_children
 from pathlib import Path
 
@@ -18,18 +19,26 @@ from numpy.typing import NDArray
 
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext, MosaicCancelled
-from astromosaic.core.resources import WORKERS_ENV, performance_cpu_sets, performance_workers
+from astromosaic.core.resources import (
+    WORKERS_ENV,
+    on_performance_cores,
+    performance_cpu_sets,
+    performance_workers,
+)
 from astromosaic.io import open_panel
 from astromosaic.pipeline import export_processes
-from astromosaic.pipeline.composition import layered_raster
+from astromosaic.pipeline.composition import _radius, layered_raster
 from astromosaic.pipeline.export_processes import (
     _load,
     _share,
     process_tiles,
     thread_shares,
 )
+from astromosaic.pipeline.gpu_scene import ALPHA_SIGMA_PX
 from astromosaic.pipeline.mosaic import (
+    _CHUNK_PIXELS,
     RenderSpec,
+    _ordered_tiles,
     _ProfileTotals,
     _RasterPlan,
     _RenderedTile,
@@ -58,6 +67,48 @@ def test_every_process_gets_three_threads_or_there_is_one_process(
     threads: int, shares: tuple[int, ...]
 ) -> None:
     assert thread_shares(threads) == shares
+
+
+def test_the_arrays_of_a_tile_stay_below_the_size_that_windows_maps_anew() -> None:
+    limit = 508 * 1024
+    assert (export_processes.TILE + 2 * _radius(ALPHA_SIGMA_PX)) ** 2 * 8 < limit
+    assert _CHUNK_PIXELS * 3 * 8 < limit
+
+
+def _chosen_cpu_sets() -> set[int]:
+    """The CPU sets that the calling thread prefers."""
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetCurrentThread.restype = ctypes.c_void_p
+    kernel.GetThreadSelectedCpuSets.argtypes = (
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
+    )
+    ids, count = (ctypes.c_ulong * 1024)(), ctypes.c_ulong()
+    assert kernel.GetThreadSelectedCpuSets(
+        kernel.GetCurrentThread(), ids, 1024, ctypes.byref(count)
+    )
+    return set(ids[: count.value])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="CPU sets are a Windows feature")
+def test_an_export_prefers_the_performance_cores_only_while_it_runs() -> None:
+    seen: list[set[int]] = []
+
+    def render(region: Region, *_: object) -> _RenderedTile:
+        seen.append(_chosen_cpu_sets())
+        raise ValueError("enough")
+
+    for export in (True, False):
+        with pytest.raises(ValueError, match="enough"):
+            list(
+                _ordered_tiles(
+                    [Region(0, 0, 4, 4)], render, 100, 2, JobContext(), (1.0, 1.0), [],
+                    export=export,
+                )
+            )
+    assert seen == [set(performance_cpu_sets()), set()]
+    with on_performance_cores():
+        assert _chosen_cpu_sets() == set(performance_cpu_sets())
+    assert _chosen_cpu_sets() == set()
 
 
 def test_performance_workers_follow_the_setting_and_the_cores(
@@ -90,7 +141,6 @@ def test_a_sky_and_ground_export_equals_that_of_one_process(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     project = scene_project(tmp_path)
-    project = replace(project, render=replace(project.render, tile_size=128))
     with _layer_sets(project, JobContext()) as (sky, ground, _), caplog.at_level(logging.WARNING):
         raster = layered_raster(sky, ground)
         (pixels, codes), workers = _picture(raster, export=True)
