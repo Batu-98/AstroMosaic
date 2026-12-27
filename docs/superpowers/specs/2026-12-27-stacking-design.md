@@ -1,6 +1,6 @@
 # Stack exposures before the mosaic
 
-**Status: draft, waiting for the owner's approval.** The owner chose the approach (one stack per direction, before the mosaic) on 2026-12-27. Tracked in [Q-080](../../../questions_open_topics.md#q-080---stacking-support). No product code exists yet. The numbers come from throwaway trials on the owner's frames.
+**Status: approved by the owner on 2026-12-27.** The owner chose the approach (one stack per direction, before the mosaic) and approved the design the same day. Coding has not started; the owner asked to wait with it. Tracked in [Q-080](../../../questions_open_topics.md#q-080---stacking-support). No product code exists yet. The numbers come from throwaway trials on the owner's frames.
 
 ## 1. Intent
 

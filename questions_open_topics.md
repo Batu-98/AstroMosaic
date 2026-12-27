@@ -220,7 +220,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   4. Whether stacking comes before or after Q-079.
 
   The lead then writes a design, with the method for rejecting satellites and aircraft as one of its topics.
-- **Owner decision (2026-12-27):** Stacking is the next plan. Sigma rejection is the default, many frames must be fast, the design must be light and accurate, and darks, flats and bias frames are in scope (point 3). The owner then chose one stack per direction before the mosaic (point 1). The [design](docs/superpowers/specs/2026-12-27-stacking-design.md) waits for approval; it covers tracked frames first (point 2).
+- **Owner decision (2026-12-27):** Stacking is the next plan. Sigma rejection is the default, many frames must be fast, the design must be light and accurate, and darks, flats and bias frames are in scope (point 3). The owner then chose one stack per direction before the mosaic (point 1). The [design](docs/superpowers/specs/2026-12-27-stacking-design.md) was approved on 2026-12-27; it covers tracked frames first (point 2). The owner asked not to start coding yet.
 - **Measured (2026-12-27, throwaway code, 20 threads):** 16 tracked frames of 24 MP (`SHZ_3686` to `SHZ_3701` of the Bolu set).
   - Decoding with AHD 5.0 s, warp with Lanczos 7.4 s, matching below 0.1 s, 0.18 px median and 0.53 px P95 at the worst frame. SEP star detection as called in the trial took 135 s; a detector of local maxima took 1.7 s (tried on the warped frames only).
   - Combining: mean 3.9 s, median 6.7 s, sigma with a robust start 25.3 s, not optimized. The warped frames take 2.4 GB on disk.
