@@ -18,7 +18,9 @@ The owner wants the light of H-alpha frames in the red channel of a color mosaic
 - **CPU first.** Projects with an active H-alpha layer send no scene to the GPU viewer and do not use the GPU export. A shader with the same result is later work.
 - **FITS.** The linear cube stays free of H-alpha. The layer is written as the extension `HALPHA`.
 - **Turned frames.** Align works on a landscape frame in a portrait group as if the sensor had been turned back. The solution stores the number of quarter turns, and `camera()` gives the camera of the original pixels, so no other code sees the turn.
-- **Project.** Manifest version 26, written only when a panel is marked or turned.
+- **Unequal frames.** One gain and one threshold serve the whole layer. The brightest light of the reference frame and the noise of the noisiest frame set them, so a single exposure beside a stack does not turn its noise red.
+- **Same rules in preview and export.** A frame that a photo export cannot read, for example one without a photo profile, is left out with the reason in both. Without a photo as color picture there is no layer.
+- **Project.** Manifest version 26, written when a panel is marked or turned, or when the H-alpha settings differ from the defaults.
 
 ## Alternatives
 

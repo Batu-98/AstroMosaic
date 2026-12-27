@@ -14,6 +14,8 @@ from astromosaic.core.masks import MASK_EDGE, SKY, SourceMask, bounded_grid
 from astromosaic.photometry.halpha_settings import HalphaSettings, suggests_halpha
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
+from astromosaic.pipeline.sky_ground import apply_mask_estimates
+from astromosaic.pipeline.sky_ground_mask import MaskEstimate
 from astromosaic.storage.placement import sky_cameras
 from astromosaic.storage.project import (
     FileReference,
@@ -245,3 +247,19 @@ def test_leaving_the_sky_removes_the_mark(tmp_path: Path) -> None:
     assert (out.include_sky, out.halpha) == (False, False)
     assert marked.with_sky(True) == marked
     assert not out.with_sky(True).halpha
+
+
+def test_auto_masks_keep_the_mask_of_a_marked_panel(tmp_path: Path) -> None:
+    path = tmp_path / "ha.tif"
+    path.write_bytes(b"x")
+    marked = ProjectPanel(FileReference.capture(path)).with_halpha(True)
+    mask = _sky_mask(SKY)
+    trees = MaskEstimate("mixed", mask, "auto", 0.0)
+    (found,) = apply_mask_estimates(MosaicProject((marked,)), {0: trees}).panels
+    assert (found.halpha, found.source_mask, found.mask_state) == (True, mask, "auto")
+    clear = MaskEstimate("sky-only", None, "auto", 0.0)
+    (found,) = apply_mask_estimates(MosaicProject((marked,)), {0: clear}).panels
+    assert found.source_mask is None and found.foreground_tag == "sky-only"
+    by_hand = marked.with_role("sky").with_halpha(True)  # the user says it is all sky
+    (found,) = apply_mask_estimates(MosaicProject((by_hand,)), {0: trees}).panels
+    assert found.source_mask is None

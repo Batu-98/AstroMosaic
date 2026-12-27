@@ -333,3 +333,15 @@ def test_the_window_paints_the_overlap_over_the_light(
     assert marked is not None and marked.preserved_rgba is not None
     for pixels in (marked.rgba, marked.preserved_rgba):
         assert len(np.unique(pixels[common, :3], axis=0)) == 1
+
+
+def test_only_marked_panels_ask_for_a_color_panel(
+    window: ProjectWindow, scene: MosaicProject
+) -> None:
+    marked = tuple(panel.with_halpha(True) for panel in scene.panels)
+    window._set_project(replace(scene, panels=marked), None)
+    _until(lambda: window._inspection_job is None)
+    message = "Add at least one color panel: every sky panel is marked as H-alpha."
+    assert window.grid_summary.text() == message
+    assert window.preview_settings.halpha_note.text() == message
+    assert not window.preview_button.isEnabled()

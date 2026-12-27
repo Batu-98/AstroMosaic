@@ -35,7 +35,7 @@ from astromosaic.photometry.photo_settings import (
     ExposureMode,
 )
 from astromosaic.pipeline.mosaic import reprojected_grid
-from astromosaic.storage.project import MosaicProject
+from astromosaic.storage.project import ONLY_HALPHA, MosaicProject
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import (
     NEUTRAL_SHADOWS_TOOLTIP,
@@ -671,7 +671,7 @@ class PreviewSettingsPanel(QFrame):
         self.light_section.set_summary(BRIGHTNESS_LABELS.get(photo.brightness, ""))
         if not self.halpha_fields.held:
             self.halpha_fields.set_settings(project.halpha)
-        marked = bool(project.halpha_indices())
+        marked = any(panel.halpha for panel in project.panels)
         self.halpha_section.setVisible(marked)
         if not marked:
             self.halpha_only.setChecked(False)
@@ -784,7 +784,9 @@ class PreviewSettingsPanel(QFrame):
     def _update_halpha_note(self) -> None:
         """Which panels the shown picture has its H-alpha light from, and why others lack."""
         report = self._frame.halpha_report if self._frame is not None else None
-        if report is None:
+        if not self._project.color_indices():
+            lines = [ONLY_HALPHA]
+        elif report is None:
             lines = ["Measured with the next preview."]
         else:
             lines = []

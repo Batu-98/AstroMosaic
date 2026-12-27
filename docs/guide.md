@@ -137,10 +137,10 @@ In the CLI, `project set-photo <project> -o <copy> --auto-color --temperature 20
 
 #### H-alpha frames in the red channel
 
-A mosaic can take the light of H-alpha frames into its red. The frames need three channels, for example camera RAW files or stacks taken through an H-alpha or an H-alpha and O III filter, with the lens of the color frames. Mono H-alpha frames are not supported yet.
+A mosaic can take the light of H-alpha frames into its red. The color panels must make a photo, and the H-alpha frames need three channels and a photo profile, for example camera RAW files or stacks taken through an H-alpha or an H-alpha and O III filter, with the lens of the color frames. Mono H-alpha frames are not supported yet.
 
 1. Add the H-alpha frames beside the color panels. Select each one and turn on **H-alpha** in the panel inspector. *Looks like an H-alpha frame* appears when the file or filter name says so; the program never marks a panel by itself.
-2. Run **Align**. The marked panels are aligned like the others, also when the camera was turned between landscape and portrait. They add nothing to the color picture, the ground, the brightness match or *Auto color*. A marked panel that shows trees or ground needs a sky mask.
+2. Run **Align**. The marked panels are aligned like the others, also when the camera was turned between landscape and portrait. They add nothing to the color picture, the ground, the brightness match or *Auto color*. A marked panel that shows trees or ground needs a sky mask: **Auto Sky Mask** makes one, and blurred trees at an edge may need **Edit Sky Mask**.
 3. Build the preview and set the blend in the section **H-alpha** of the preview settings.
 
 - **Strength** (0 to 100 %, at first 50) is the amount of light. At 0 the file is the same as without the H-alpha frames.

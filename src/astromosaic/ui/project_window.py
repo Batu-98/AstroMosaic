@@ -124,6 +124,7 @@ from astromosaic.pipeline.workflow import (
 from astromosaic.storage.placement import SkyFraming, sky_cameras, straighten_view
 from astromosaic.storage.project import (
     GROUND_STALE,
+    ONLY_HALPHA,
     FileReference,
     Layer,
     MosaicProject,
@@ -1947,10 +1948,16 @@ class ProjectWindow(QMainWindow):
             )
             if band is not None:
                 summary += f"  ·  {band}"
+            if not sky and self.project.halpha_indices():
+                summary = ONLY_HALPHA
         elif layered:
             # Sky + Ground: the composition needs the current ground solution, not the 2D path.
             if not sky:
-                summary = "Include sky panels to compose the sky and ground layers."
+                summary = (
+                    ONLY_HALPHA
+                    if self.project.halpha_indices()
+                    else "Include sky panels to compose the sky and ground layers."
+                )
             elif self.project.current_ground_solution() is None:
                 summary = GROUND_STALE
             else:

@@ -4597,3 +4597,18 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Held-out stars:** A fifth of the stars of the color frames was left out of Align. Between stack 2 and the H-alpha frames the offset is 0.40 to 0.47 px median and 1.4 to 1.5 px P95. Between stack 1 and them it is 0.67 to 1.03 px median and 3.6 to 4.3 px P95, above the limits of 1 and 3 px. The offset grows toward the edges of the H-alpha frame. At 100 % it leaves faint red dots beside a few stars there. Recorded as Q-092.
 - **Not checked:** The window on a real screen (only offscreen pictures), OpenGL, and a packaged build.
 - **Next:** The review of the whole branch, then a beta on the owner's word. The owner judges frame edges, stars, dust lanes, bulge and the range of *Strength*.
+
+
+### 2026-12-27: Review of the whole H-alpha branch (R11.2a)
+
+- **Review:** A fresh reviewer read all source changes and ran small checks. No critical finding, five important and six minor ones. The five and one minor were reproduced by tests and fixed; the other five are in Q-093.
+- **Fixed:**
+  - A second, noisier H-alpha frame turned its noise into red blotches. The noisiest frame now sets the threshold.
+  - A preview blended frames without a photo profile, which the export then refused. Both now leave such a frame out and give the reason.
+  - With a linear color picture the controls did nothing and claimed to work. The reason is shown now.
+  - With all panels marked the window gave no reason. It asks for a color panel now.
+  - *Auto Sky Mask* threw away the mask of a marked panel.
+  - A marked panel whose mask has no sky vanished without a word.
+- **Real data after the fixes:** The RAW reference has the same gain and noise as before. With the two H-alpha stacks the noise is 0.0016 instead of 0.0012 at the same gain, so faint light is cut a little earlier. Their export was not repeated. *Auto masks* now masks the marked stack with trees.
+- **Checked:** 113 tests of the H-alpha code, `ruff`, `mypy` on `src`, and the full suite again in 24 parts, without a failure.
+- **Next:** The owner decides on the merge and a beta.

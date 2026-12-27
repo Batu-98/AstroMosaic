@@ -104,7 +104,13 @@ from astromosaic.pipeline.enhancement import (
 from astromosaic.pipeline.framing import DEFAULT_STRETCH_LIMIT, FRAME_LOCKS, FrameLock
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_tone import apply_ground_tone, fit_ground_tone
-from astromosaic.pipeline.halpha import NEEDS_MASK, NOT_ALIGNED, HalphaInputs, HalphaReport
+from astromosaic.pipeline.halpha import (
+    NEEDS_MASK,
+    NO_SKY,
+    NOT_ALIGNED,
+    HalphaInputs,
+    HalphaReport,
+)
 from astromosaic.pipeline.mosaic import (
     LEGACY_TILE_SIZE,
     LEGACY_WORKING_BYTES,
@@ -769,9 +775,12 @@ def solve_project_panels(
                 raise SolveBudgetExceeded(outcome.error or "The job solve budget elapsed.")
 
 
+ONLY_HALPHA = "Add at least one color panel: every sky panel is marked as H-alpha."
+
+
 def _no_color_panels_error(project: MosaicProject) -> ValueError:
     if project.halpha_indices():
-        return ValueError("Add at least one color panel: every sky panel is marked as H-alpha.")
+        return ValueError(ONLY_HALPHA)
     return ValueError("Include at least one panel with sky samples in the sky layer.")
 
 
@@ -895,7 +904,8 @@ def _halpha_inputs(
     export; a preview shows the picture without that panel. A strength of 0 changes no
     pixel, so an export does without the layer, but a preview keeps it ready for the slider.
     """
-    if band is not None or not project.halpha_indices():
+    marked = [index for index, panel in enumerate(project.panels) if panel.halpha]
+    if band is not None or not marked:
         return None
     if required and project.halpha.strength == 0:
         return None
@@ -909,8 +919,11 @@ def _halpha_inputs(
             anchored = alignment.frames[frame].status != "unanchored"
     used: list[int] = []
     left_out = []
-    for index in project.halpha_indices():
+    for index in marked:
         panel, number = project.panels[index], index + 1
+        if index not in project.sky_indices():
+            left_out.append((number, NO_SKY))
+            continue
         try:
             for role, reference in panel.references():
                 _check_reference(role, reference, context)

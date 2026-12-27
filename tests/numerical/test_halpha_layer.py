@@ -32,6 +32,7 @@ from astromosaic.core.job import JobContext
 from astromosaic.core.step_counts import step_counts
 from astromosaic.io.decode_cache import CACHE_ENV
 from astromosaic.photometry import PanelCorrection
+from astromosaic.photometry.halpha import add_halpha
 from astromosaic.photometry.halpha_settings import HalphaSettings
 from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
 from astromosaic.pipeline import halpha as halpha_pipeline
@@ -53,6 +54,7 @@ from astromosaic.storage.project import (
     ProjectPanel,
     _halpha_inputs,
     _layer_sets,
+    halpha_check,
 )
 
 Layer = NDArray[np.float32]
@@ -620,3 +622,74 @@ def test_composition_carries_the_layer(tmp_path: Path) -> None:
     assert (weight[code == 2] == 0).all() and (weight[tile.ground_weight == 1] == 0).all()
     np.testing.assert_array_equal(weight[code == 1], alone.halpha[..., 1][code == 1])
     assert weight.max() > 0.9
+
+
+def test_the_noisier_frame_sets_the_noise(tmp_path: Path) -> None:
+    noises = (NOISE, 5 * NOISE)
+    project = halpha_project(tmp_path, halpha=(-5.0, 9.0), noises=noises, nebula=False)
+    with prepared(project) as mosaic:
+        _, layer = picture(mosaic)
+        assert mosaic.halpha_report is not None and mosaic.halpha_report.tone is not None
+        tone = replace(mosaic.halpha_report.tone, strength=50, threshold=1.0)
+    pixels = np.full((*layer.shape[:2], 3), 0.13, dtype=np.float32)
+    add_halpha(pixels, layer, tone, 1.0)
+    added = pixels[layer[..., 1] > 0.5][:, 0] - 0.13
+    assert np.percentile(added, 99) < 0.05  # empty sky gets no red blotches
+
+
+def _without_profile(project: MosaicProject) -> MosaicProject:
+    """Only the color panels have a photo profile, each its own."""
+    profile = PhotoProfile("linear-srgb")
+    panels = tuple(
+        item if item.halpha else replace(item, photo_profile=profile) for item in project.panels
+    )
+    photo = replace(project.photo_settings, profile=PhotoProfile())
+    return _aligned(replace(project, panels=panels, photo_settings=photo), project)
+
+
+def _aligned(changed: MosaicProject, project: MosaicProject) -> MosaicProject:
+    assert project.alignment is not None
+    key = changed.alignment_sources_key()
+    return replace(changed, alignment=replace(project.alignment, sources_key=key))
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_a_frame_without_a_photo_profile_is_named(scene: MosaicProject, preview: bool) -> None:
+    with prepared(_without_profile(scene), preview=preview) as mosaic:
+        report = mosaic.halpha_report
+        assert mosaic.halpha is None and report is not None and report.panels == ()
+        ((number, reason),) = report.left_out
+        assert number == 3 and "Assign a photo profile" in reason
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_a_float_frame_is_named(tmp_path: Path, preview: bool) -> None:
+    project = halpha_project(tmp_path)
+    path = tmp_path / "float.tif"
+    pixels = np.full((LENS.height, LENS.width, 3), 0.1, dtype=np.float32)
+    tifffile.imwrite(path, pixels, photometric="rgb")
+    panel = ProjectPanel(FileReference.capture(path)).with_role("sky").with_halpha(True)
+    changed = _aligned(replace(project, panels=(*project.panels[:2], panel)), project)
+    with prepared(changed, preview=preview) as mosaic:
+        assert mosaic.halpha is None and mosaic.halpha_report is not None
+        ((number, reason),) = mosaic.halpha_report.left_out
+    assert number == 3 and "RGB UInt16 TIFF" in reason
+
+
+def test_a_linear_color_picture_names_the_reason(scene: MosaicProject) -> None:
+    linear = replace(scene, photo_settings=replace(scene.photo_settings, profile=PhotoProfile()))
+    with prepared(_aligned(linear, scene), preview=True) as mosaic:
+        assert not mosaic.visual_only and mosaic.halpha is None
+        assert mosaic.halpha_report == HalphaReport(
+            (), ((3, "The color picture is not a photo. Assign a photo profile"),)
+        )
+
+
+def test_a_mask_without_sky_is_named(scene: MosaicProject) -> None:
+    ground = replace(scene.panels[2], source_mask=sky_mask(LENS.height))
+    changed = _aligned(replace(scene, panels=(*scene.panels[:2], ground)), scene)
+    assert changed.halpha_indices() == ()
+    report = HalphaReport((), ((3, "Its mask has no sky"),))
+    assert halpha_check(changed, JobContext()) == report
+    with prepared(changed) as mosaic:
+        assert mosaic.halpha is None and mosaic.halpha_report == report

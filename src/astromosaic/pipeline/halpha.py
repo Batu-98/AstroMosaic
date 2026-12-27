@@ -64,6 +64,7 @@ from astromosaic.pipeline.mosaic import (
     _Scale,
     _WorkingBudget,
 )
+from astromosaic.pipeline.photo_color import resolve_photo_profile
 from astromosaic.pipeline.photo_preparation import PhotoInputs
 from astromosaic.pipeline.step_store import Step, StepStore, default_step_store
 
@@ -76,6 +77,8 @@ NOT_ALIGNED = "Not aligned with the color panels"
 NEEDS_MASK = "Needs a sky mask or the role Sky"
 NEEDS_COLOR = "H-alpha needs a color frame"
 MONO_PICTURE = "The color panels have only one channel"
+NO_PHOTO = "The color picture is not a photo. Assign a photo profile"
+NO_SKY = "Its mask has no sky"
 
 _FADE_EDGE = 1024  # values on the long side of a fade map
 # The frame's diagonal on the fit grid: that of the frame itself within these limits.
@@ -724,7 +727,8 @@ def _valid_pixels(panel: _Panel, budget: int, context: JobContext) -> tuple[Mask
     return out, float(step)
 
 
-def _is_color(inputs: HalphaInputs, index: int, spec: RenderSpec) -> bool:
+def _refusal(inputs: HalphaInputs, index: int, spec: RenderSpec) -> str | None:
+    """Why the file cannot give light, by the rules of a photo export also in a preview."""
     raster = inputs.enhanced.get(index)
     with open_panel(
         inputs.paths[index],
@@ -733,7 +737,14 @@ def _is_color(inputs: HalphaInputs, index: int, spec: RenderSpec) -> bool:
         enhancement=raster.wrap if raster is not None else None,
         raw_white_balance=inputs.raw_white_balance,
     ) as source:
-        return source.descriptor.channel_layout == "rgb"
+        if source.descriptor.channel_layout != "rgb":
+            return NEEDS_COLOR
+        photo = inputs.photo_inputs
+        try:
+            resolve_photo_profile(source, photo.profiles.get(index), photo.settings.profile)
+        except (OSError, ValueError) as error:
+            return f"The file {error}"
+    return None
 
 
 def _kept(inputs: HalphaInputs, indices: Sequence[int]) -> HalphaInputs:
@@ -775,16 +786,18 @@ def attach_halpha(
             color, halpha=layer, halpha_report=report, profile_bytes=color.profile_bytes + extra
         )
 
-    mono = [
-        index
-        for index in range(len(halpha.paths))
-        if color.channels == 3 and not _is_color(halpha, index, color.spec)
-    ]
-    left_out += [(halpha.numbers[index], NEEDS_COLOR) for index in mono]
-    if color.channels != 3:
-        left_out += [(number, MONO_PICTURE) for number in halpha.numbers]
+    if color.channels != 3 or not color.visual_only:
+        reason = MONO_PICTURE if color.channels != 3 else NO_PHOTO
+        left_out += [(number, reason) for number in halpha.numbers]
         return result(None, ())
-    halpha = _kept(halpha, [i for i in range(len(halpha.paths)) if i not in mono])
+    usable = []
+    for index, number in enumerate(halpha.numbers):
+        refusal = _refusal(halpha, index, color.spec)
+        if refusal is None:
+            usable.append(index)
+        else:
+            left_out.append((number, refusal))
+    halpha = _kept(halpha, usable)
     if not halpha.paths:
         return result(None, ())
     photo = halpha.photo_inputs
@@ -861,10 +874,12 @@ def attach_halpha(
         panels.append(replace(panel, correction=correction, feather=0.0, fade=fade, footprint=None))
     first, main = lights[reference], panels[reference]
     width, height = main.source.descriptor.width, main.source.descriptor.height
+    # One threshold serves the whole layer, so the noisiest frame sets it.
+    noise = max(ratio * light.noise for light, ratio in zip(lights, ratios, strict=True))
     layer = HalphaLayer(
         replace(frames, panels=panels, footprint_bytes=0),
-        layer_gain(first.bright, first.noise),
-        first.noise,
+        layer_gain(first.bright, noise),
+        noise,
         _frame_scale(main),
         tuple(
             _sky_place(main.geometry, (width - 1) / 2 + x * width, (height - 1) / 2 + y * height)

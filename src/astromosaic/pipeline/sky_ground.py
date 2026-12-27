@@ -57,9 +57,12 @@ def is_manual_sky(panel: ProjectPanel) -> bool:
 
 
 def needs_auto_mask(panel: ProjectPanel) -> bool:
-    """True when the panel needs a mask and has none the user made or attached."""
+    """True when the panel needs a mask and has none the user made or attached.
+
+    An H-alpha panel has the role Sky, but its trees must not reach the layer either.
+    """
     return (
-        panel.role != "sky"
+        (panel.role != "sky" or (panel.halpha and panel.foreground_tag in ("mixed", "uncertain")))
         and panel.sky_mask is None
         and (panel.source_mask is None or panel.mask_state in ("auto", "review"))
     )

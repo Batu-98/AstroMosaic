@@ -76,8 +76,8 @@ def cloud(u: FloatArray, v: FloatArray) -> FloatArray:
     return np.asarray(CLOUD_LIGHT * np.exp(-distance / (2 * CLOUD_WIDTH**2)))
 
 
-def _write(path: Path, image: FloatArray, seed: int) -> None:
-    noisy = image + np.random.default_rng(seed).normal(0, NOISE, image.shape)
+def _write(path: Path, image: FloatArray, seed: int, noise: float = NOISE) -> None:
+    noisy = image + np.random.default_rng(seed).normal(0, noise, image.shape)
     levels = np.clip(np.rint(noisy * _WHITE), 0, 65535).astype(np.uint16)
     tifffile.imwrite(path, levels, photometric="rgb" if levels.ndim == 3 else "minisblack")
 
@@ -87,13 +87,17 @@ def color_frame(path: Path, yaw: float, seed: int) -> None:
     _write(path, color_light(u, v) + _stars(u, v, yaw)[..., None] * (1.0, 0.9, 0.8), seed)
 
 
-def halpha_frame(path: Path, yaw: float, seed: int, *, light: float = 1.0) -> None:
+def halpha_frame(
+    path: Path, yaw: float, seed: int, *, light: float = 1.0, noise: float = NOISE,
+    nebula: bool = True,
+) -> None:  # fmt: skip
     """A color camera behind an H-alpha filter: red has the cloud and a part of the other light."""
     u, v = _places(yaw)
     sky, stars = color_light(u, v), _stars(u, v, yaw)
     green = 0.4 * sky[..., 1] + 0.01 * np.sin(9 * u + 4 * v) + 0.1 * stars
-    red = 0.9 * green + 0.15 * sky[..., 0] + 0.2 * stars + 0.004 + cloud(u, v)
-    _write(path, light * np.stack((red, green, green), axis=-1), seed)
+    red = 0.9 * green + 0.15 * sky[..., 0] + 0.2 * stars + 0.004
+    red += nebula * cloud(u, v)
+    _write(path, light * np.stack((red, green, green), axis=-1), seed, noise)
 
 
 def sky_mask(ground_rows: int = 0) -> SourceMask:
@@ -110,6 +114,8 @@ def halpha_project(
     color: Sequence[float] = (-7.0, 7.0),
     halpha: Sequence[float] = (3.0,),
     lights: Sequence[float] | None = None,
+    noises: Sequence[float] | None = None,
+    nebula: bool = True,
 ) -> MosaicProject:
     """Color panels first, then the marked H-alpha panels, at these yaw angles in degrees."""
     paths = []
@@ -119,7 +125,8 @@ def halpha_project(
     for index, yaw in enumerate(halpha):
         paths.append(folder / f"ha{index}.tif")
         light = 1.0 if lights is None else lights[index]
-        halpha_frame(paths[-1], yaw, 40 + index, light=light)
+        noise = NOISE if noises is None else noises[index]
+        halpha_frame(paths[-1], yaw, 40 + index, light=light, noise=noise, nebula=nebula)
     panels = tuple(
         ProjectPanel(FileReference.capture(path)).with_role("sky").with_halpha(index >= len(color))
         for index, path in enumerate(paths)

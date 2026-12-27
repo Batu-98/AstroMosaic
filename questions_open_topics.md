@@ -47,6 +47,21 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility:** Owner: decide after the first beta whether red stars, mainly the bright ones, are still a problem. Lead: before any test with the output of a star remover, get its author's written permission or find terms that allow it. The option itself should take any starless file of the same size, whatever program made it.
 - **Closure condition:** The owner declines, or the option is planned with a program whose terms allow the tests.
 
+### Q-093 - Small open points of the H-alpha blend
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** The H-alpha blend, stage R11.2a, and Align of turned frames. Found by the review of the branch.
+- **Impact and evidence:**
+  1. A missing H-alpha file stops exports that never read it: linear, single-band and photo exports at 0 %. The message does not say that the file is a marked panel, and `project validate` lists it as left out.
+  2. A project keeps manifest version 26 after the last mark is removed, when its H-alpha settings differ from the defaults. Older versions then cannot open it.
+  3. The export window counts marked panels, also those that the layer leaves out.
+  4. The note in the section *H-alpha* says "Measured with the next preview." for previews of the ground or of a single band, which never have the light.
+  5. Align tries the other direction for all turned panels together. When one frame was turned left and another right, one keeps an offset of up to twice the lens's center offset.
+- **Current assumption:** None of them changes a finished picture without a message, except point 5, for which no real set is known.
+- **Next action / responsibility:** Lead: fix 1 to 4 with the next change of the H-alpha code. Measure 5 when a set with both directions is available.
+- **Closure condition:** Each point is fixed or declined by the owner.
+
 ### Q-092 - H-alpha frames drift from the color frames toward their edges
 
 - **Status / priority:** Open / P3
