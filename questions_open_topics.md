@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-084 - Output limit of very large photo exports
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** Photo export ([ADR-0052](docs/adr/0052-photo-export-formats.md)).
+- **Impact and evidence:** The output limit of a project is 2 GiB by default. `panaroma1` at full size (273 megapixels) needs 2.2 GB as the default TIFF and 6.6 GB as FITS, so the desktop refuses both. PNG (1.5 GB), JPEG, the 8-bit TIFF and the 16-bit TIFF without alpha fit. The desktop has no control for the limit; `--output-limit-mib` exists only on `project create` and `mosaic`.
+- **Current assumption:** The limit stays, with a message in the export window that names the ways around it.
+- **Next action / responsibility:** Owner: decide whether the window should offer to raise the limit, or whether free disk space is the only limit of a photo.
+- **Closure condition:** `panaroma1` exports as FITS from the desktop, or the owner keeps the limit.
+
 ### Q-083 - GPU export tolerance and default
 
 - **Status / priority:** Open / P2

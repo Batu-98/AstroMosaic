@@ -179,8 +179,8 @@ def test_band_preflight_reports_bad_membership_units_and_layout(tmp_path: Path) 
     context = JobContext()
     with pytest.raises(ValueError, match="Unknown sky band.*H-alpha, O III"):
         validate_project_sky(project, context, band="h-alpha")
-    with pytest.raises(ValueError, match="RGB mosaics require"):
-        validate_project_sky(project, context, tmp_path / "rgb.fits", band="O III")
+    rgb = validate_project_sky(project, context, tmp_path / "rgb.fits", band="O III")
+    assert rgb.channels == 3
     refined = replace(project, refinement=RefinementSpec())
     with pytest.raises(ValueError, match="Relative refinement currently requires mono panels"):
         validate_project_sky(refined, context, band="O III")

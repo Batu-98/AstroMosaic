@@ -12,6 +12,7 @@ from threading import Event, Thread
 from typing import Any, cast
 
 import fitsio
+import imagecodecs
 import numpy as np
 import tifffile
 from astropy.io import fits
@@ -274,6 +275,25 @@ def check_raw(cli: Path, cwd: Path) -> None:
     inner = (slice(4, -4), slice(4, -4))
     np.testing.assert_allclose(pixels[0][inner], expected[inner], rtol=1e-3)
     assert np.abs(pixels[1][inner] - pixels[0][inner]).max() > 0.01 * expected[inner].max()
+    check_photos(cli, cwd, manifest)
+
+
+def check_photos(cli: Path, cwd: Path, manifest: Path) -> None:
+    """The packaged codecs write the same photo in every format."""
+    photos = {}
+    for suffix in (".tif", ".png", ".jpg", ".fits"):
+        output = cwd / f"photo{suffix}"
+        choice = ("--grid", "saved", "-o", str(output), "--json")
+        run_cli(cli, cwd, "project", "export-photo", str(manifest), *choice)
+        photos[suffix] = output
+    picture = tifffile.imread(photos[".tif"])
+    np.testing.assert_array_equal(
+        imagecodecs.png_decode(photos[".png"].read_bytes()), picture
+    )
+    jpeg = imagecodecs.jpeg8_decode(photos[".jpg"].read_bytes())
+    assert np.abs(jpeg - picture[..., :3] / 257.0).mean() < 3
+    display = np.moveaxis(fitsio.read(photos[".fits"], ext="DISPLAY"), 0, -1)[::-1]
+    np.testing.assert_array_equal(display, picture[..., :3])
 
 
 def check_align(cli: Path, cwd: Path) -> None:
@@ -379,7 +399,7 @@ def check_bundle(bundle: Path) -> None:
                 report = run_cli(cli, cwd, "solve", str(xisf))
                 assert report["stage"] == "existing-wcs"
         print(
-            "Passed frozen worker spawning, camera RAW import, Align in several processes, FITS/TIFF/XISF exports, ZEA, "
+            "Passed frozen worker spawning, camera RAW import, photos as TIFF/PNG/JPEG/FITS, Align in several processes, FITS/TIFF/XISF exports, ZEA, "
             "and saved band selection."
         )
 

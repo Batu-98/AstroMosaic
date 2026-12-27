@@ -4,10 +4,15 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from shutil import disk_usage
+from typing import IO
 
+import numpy as np
 from astropy.io import fits
+from numpy.typing import NDArray
 
+from astromosaic.core import Tile
 from astromosaic.io.atomic import atomic_binary_file
+from astromosaic.io.output_format import PhotoEncoding
 from astromosaic.io.raster import RasterMosaicWriter
 
 _FITS_BLOCK_SIZE = 2880
@@ -22,11 +27,18 @@ def _padded_size(size: int) -> int:
     return ((size + _FITS_BLOCK_SIZE - 1) // _FITS_BLOCK_SIZE) * _FITS_BLOCK_SIZE
 
 
-def _image_header(header: fits.Header, width: int, height: int, bitpix: int) -> bytes:
+def _image_header(
+    header: fits.Header, width: int, height: int, bitpix: int, channels: int = 1
+) -> bytes:
     header["BITPIX"] = bitpix
-    header["NAXIS"] = 2
+    header["NAXIS"] = 2 if channels == 1 else 3
     header.set("NAXIS1", width, after="NAXIS")
     header.set("NAXIS2", height, after="NAXIS1")
+    if channels > 1:
+        header.set("NAXIS3", channels, after="NAXIS2")
+    if bitpix == 16:  # the FITS convention for unsigned 16-bit samples
+        header["BSCALE"] = 1.0
+        header["BZERO"] = 32768.0
     encoded: str = header.tostring()
     return encoded.encode("ascii")
 
@@ -54,6 +66,98 @@ def flip_rows_header(header: fits.Header, height: int) -> fits.Header:
     return flipped
 
 
+def _unsigned_codes(codes: NDArray[np.float32]) -> NDArray[np.int16]:
+    """Integer codes 0-65535 as FITS stores them, less the ``BZERO`` of 32768."""
+    return (codes - np.float32(32768)).astype(">i2")
+
+
+class FitsPhotoWriter:
+    """The tiles of a photo: first the linear one, then the same tile with its display codes."""
+
+    def __init__(
+        self, raster: RasterMosaicWriter, offsets: dict[str, int], bit_depth: int
+    ) -> None:
+        self._raster = raster
+        self._offsets = offsets
+        self._bit_depth = bit_depth
+
+    def write_linear(
+        self,
+        tile: Tile,
+        contributions: NDArray[np.uint8] | None,
+        ground_weight: NDArray[np.float32] | None,
+    ) -> None:
+        extras = {"LAYERS": contributions, "GROUND_WEIGHT": ground_weight}
+        if any((name in self._offsets) != (data is not None) for name, data in extras.items()):
+            raise ValueError("The output requires consistent layer rasters.")
+        if self._bit_depth == 32:
+            linear = np.where(tile.valid[..., None], tile.pixels, np.float32(np.nan))
+            samples = linear.astype(">f4")
+        else:
+            unit = np.where(tile.valid[..., None], tile.pixels, np.float32(0))
+            samples = _unsigned_codes(np.rint(np.clip(unit, 0, 1) * np.float32(65535)))
+        self._raster.write_samples(self._offsets["PRIMARY"], tile.region, samples)
+        self._raster.write_samples(
+            self._offsets["COVERAGE"], tile.region, tile.valid.astype(np.uint8)
+        )
+        if contributions is not None:
+            self._raster.write_samples(self._offsets["LAYERS"], tile.region, contributions)
+        if ground_weight is not None:
+            self._raster.write_samples(
+                self._offsets["GROUND_WEIGHT"], tile.region, ground_weight.astype(">f4")
+            )
+
+    def write(self, tile: Tile, contributions: NDArray[np.uint8] | None = None) -> None:
+        """Write the tile after ``encode_photo_tile`` at 16 bits."""
+        self._raster.write_samples(
+            self._offsets["DISPLAY"], tile.region, _unsigned_codes(tile.pixels)
+        )
+
+
+@contextmanager
+def _open_rasters(
+    path: Path,
+    width: int,
+    height: int,
+    rasters: list[tuple[str, fits.Header, int, int]],
+    max_output_bytes: int,
+    publish_check: Callable[[], None] | None,
+) -> Iterator[tuple[IO[bytes], dict[str, int]]]:
+    """Reserve one HDU for each (name, header, BITPIX, channels); yield their data offsets."""
+    offsets: dict[str, int] = {}
+    headers = []
+    total_size = 0
+    for name, header, bitpix, channels in rasters:
+        encoded = _image_header(header, width, height, bitpix, channels)
+        headers.append((total_size, encoded))
+        offsets[name] = total_size + len(encoded)
+        total_size = offsets[name] + _padded_size(
+            width * height * channels * abs(bitpix) // 8
+        )
+    if total_size > max_output_bytes:
+        raise ValueError("The FITS mosaic exceeds the configured output byte limit.")
+    if total_size > disk_usage(path.parent).free:
+        raise OSError("There is insufficient disk space for the FITS mosaic.")
+    with atomic_binary_file(path, publish_check=publish_check) as stream:
+        stream.truncate(total_size)  # the block padding stays zero
+        for position, encoded in headers:
+            stream.seek(position)
+            stream.write(encoded)
+        yield stream, offsets
+
+
+def _primary_header(header: fits.Header, height: int, layers: bool) -> fits.Header:
+    primary = fits.PrimaryHDU(header=flip_rows_header(header, height)).header
+    primary.set("EXTEND", True, after="NAXIS")
+    if layers:
+        primary["LAYERS"] = (True, "Layer contribution raster present")
+    return primary
+
+
+def _extension(name: str) -> fits.Header:
+    return fits.ImageHDU(name=name).header
+
+
 @contextmanager
 def open_fits_mosaic(
     path: Path,
@@ -62,55 +166,70 @@ def open_fits_mosaic(
     header: fits.Header,
     max_output_bytes: int,
     *,
+    channels: int = 1,
     layers: bool = False,
     publish_check: Callable[[], None] | None = None,
 ) -> Iterator[RasterMosaicWriter]:
-    """Publish only after all tiles are written and flushed, without replacing an existing file."""
+    """Publish only after all tiles are written and flushed, without replacing an existing file.
+
+    An RGB mosaic is a cube with one plane for each channel.
+    """
     path = path.absolute()
     validate_fits_output_suffix(path)
-
-    primary = fits.PrimaryHDU(header=flip_rows_header(header, height)).header
-    primary.set("EXTEND", True, after="NAXIS")
+    rasters = [
+        ("PRIMARY", _primary_header(header, height, layers), -32, channels),
+        ("COVERAGE", _extension("COVERAGE"), 8, 1),
+    ]
     if layers:
-        primary["LAYERS"] = (True, "Layer contribution raster present")
-    pixels_header = _image_header(primary, width, height, -32)
-    coverage_header = _image_header(fits.ImageHDU(name="COVERAGE").header, width, height, 8)
-    pixel_count = width * height
-    extension_offset = len(pixels_header) + _padded_size(4 * pixel_count)
-    coverage_offset = extension_offset + len(coverage_header)
-    total_size = coverage_offset + _padded_size(pixel_count)
-    layers_header = None
-    layers_offset = None
-    if layers:
-        layers_header = _image_header(fits.ImageHDU(name="LAYERS").header, width, height, 8)
-        layers_offset = total_size + len(layers_header)
-        total_size = layers_offset + _padded_size(pixel_count)
-    if total_size > max_output_bytes:
-        raise ValueError("The FITS mosaic exceeds the configured output byte limit.")
-    if total_size > disk_usage(path.parent).free:
-        raise OSError("There is insufficient disk space for the FITS mosaic.")
-
-    with atomic_binary_file(path, publish_check=publish_check) as stream:
-        stream.truncate(total_size)
-        stream.write(pixels_header)
-        primary_end = len(pixels_header) + 4 * pixel_count
-        stream.seek(primary_end)
-        stream.write(bytes(extension_offset - primary_end))
-        stream.seek(extension_offset)
-        stream.write(coverage_header)
-        coverage_end = coverage_offset + pixel_count
-        stream.seek(coverage_end)
-        stream.write(bytes(_padded_size(pixel_count) - pixel_count))
-        if layers_header is not None and layers_offset is not None:
-            stream.write(layers_header)
-            stream.seek(layers_offset + pixel_count)
-            stream.write(bytes(_padded_size(pixel_count) - pixel_count))
+        rasters.append(("LAYERS", _extension("LAYERS"), 8, 1))
+    with _open_rasters(
+        path, width, height, rasters, max_output_bytes, publish_check
+    ) as (stream, offsets):
         yield RasterMosaicWriter(
             stream,
             width,
-            len(pixels_header),
-            coverage_offset,
+            offsets["PRIMARY"],
+            offsets["COVERAGE"],
             ">f4",
-            layers_offset,
+            offsets.get("LAYERS"),
             bottom_up_height=height,
+            plane_pixels=width * height,
         )
+
+
+@contextmanager
+def open_fits_photo(
+    path: Path,
+    width: int,
+    height: int,
+    header: fits.Header,
+    max_output_bytes: int,
+    encoding: PhotoEncoding,
+    *,
+    layers: bool = False,
+    publish_check: Callable[[], None] | None = None,
+) -> Iterator[FitsPhotoWriter]:
+    """One file with the linear photo, its coverage and layers, and the display picture."""
+    path = path.absolute()
+    validate_fits_output_suffix(path)
+    primary = _primary_header(header, height, layers)
+    if not layers:
+        primary.remove("LAYERS", ignore_missing=True)
+    display = _extension("DISPLAY")
+    display["COLORSPC"] = ("sRGB", "Encoded picture with the chosen tone")
+    rasters = [
+        ("PRIMARY", primary, -32 if encoding.bit_depth == 32 else 16, 3),
+        ("COVERAGE", _extension("COVERAGE"), 8, 1),
+    ]
+    if layers:
+        rasters.append(("LAYERS", _extension("LAYERS"), 8, 1))
+        rasters.append(("GROUND_WEIGHT", _extension("GROUND_WEIGHT"), -32, 1))
+    rasters.append(("DISPLAY", display, 16, 3))
+    with _open_rasters(
+        path, width, height, rasters, max_output_bytes, publish_check
+    ) as (stream, offsets):
+        raster = RasterMosaicWriter(
+            stream, width, offsets["PRIMARY"], None, ">f4",
+            bottom_up_height=height, plane_pixels=width * height,
+        )
+        yield FitsPhotoWriter(raster, offsets, encoding.bit_depth)

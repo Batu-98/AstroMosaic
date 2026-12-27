@@ -212,6 +212,86 @@ def test_photo_export_of_the_composition(
     assert tifffile.imread(output).shape[:2] == (report["height"], report["width"])
 
 
+def test_photo_export_png_fits_and_option_validation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    saved = _saved(scene_project(tmp_path, photo=True), tmp_path)
+    png_out = tmp_path / "composition.png"
+    status = main(
+        [
+            "project",
+            "export-photo",
+            str(saved),
+            "-o",
+            str(png_out),
+            "--layer",
+            "composition",
+            "--bit-depth",
+            "8",
+            "--no-alpha",
+            "--panel-profile",
+            "1=srgb",
+            "--panel-profile",
+            "2=srgb",
+            "--panel-profile",
+            "3=srgb",
+            "--json",
+        ]
+    )
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    png_report = json.loads(lines[-1])
+    assert status == 0 and png_out.exists(), png_report
+    assert png_report["format"] == "PNG"
+    assert png_report["bit_depth"] == 8
+    assert png_report["alpha"] is False
+    assert "quality" not in png_report
+
+    fits_out = tmp_path / "composition.fits"
+    status = main(
+        [
+            "project",
+            "export-photo",
+            str(saved),
+            "-o",
+            str(fits_out),
+            "--layer",
+            "composition",
+            "--bit-depth",
+            "16",
+            "--panel-profile",
+            "1=srgb",
+            "--panel-profile",
+            "2=srgb",
+            "--panel-profile",
+            "3=srgb",
+            "--json",
+        ]
+    )
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    fits_report = json.loads(lines[-1])
+    assert status == 0 and fits_out.exists(), fits_report
+    assert fits_report["format"] == "FITS"
+    assert fits_report["bit_depth"] == 16
+    assert fits_report["alpha"] is False
+    assert "quality" not in fits_report
+
+    bad_tif = tmp_path / "bad.tif"
+    status = main(
+        ["project", "export-photo", str(saved), "-o", str(bad_tif), "--quality", "90", "--json"]
+    )
+    assert status != 0 and not bad_tif.exists()
+    capsys.readouterr()
+
+    bad_jpg = tmp_path / "bad.jpg"
+    status = main(
+        ["project", "export-photo", str(saved), "-o", str(bad_jpg), "--no-alpha", "--json"]
+    )
+    err_lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    err_report = json.loads(err_lines[-1])
+    assert status != 0 and not bad_jpg.exists()
+    assert "Only TIFF and PNG photos have an alpha channel." in str(err_report["message"])
+
+
 def test_export_photo_writes_the_alpha_raster(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

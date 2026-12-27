@@ -1067,3 +1067,16 @@ def test_mosaic_flow_builds_enhancement_first(
     enhance_steps = [step for step in payload["steps"] if step["step"] == "enhance"]
     assert len(enhance_steps) == 1
     assert enhance_steps[0]["built"] == [1, 2]
+
+
+def test_flow_refuses_an_unsupported_suffix_before_any_step(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    panel = _write_fits(tmp_path / "p1.fits")
+    project_path = tmp_path / "p.astromosaic"
+    assert main(["project", "create", str(panel), "-o", str(project_path)]) == 0
+
+    assert main(["mosaic", str(project_path), "-o", str(tmp_path / "out.xisf")]) != 0
+
+    assert "Photo mosaic output requires" in capsys.readouterr().err
+    assert not (tmp_path / "p.flow.astromosaic").exists()

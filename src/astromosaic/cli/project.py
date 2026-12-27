@@ -104,7 +104,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
     export = commands.add_parser("export", help="Render a saved project layer.")
     export.add_argument("path", type=Path, help="Saved .astromosaic project.")
     export.add_argument(
-        "-o", "--output", required=True, type=Path, help="A new FITS (mono), TIFF, or XISF path."
+        "-o", "--output", required=True, type=Path, help="A new FITS, TIFF, or XISF path."
     )
     export.add_argument(
         "--layer",
@@ -125,9 +125,36 @@ def add_project_commands(parser: ArgumentParser) -> None:
     )
     derived.add_argument("path", type=Path, help="Saved .astromosaic project.")
     derived.add_argument("-o", "--output", required=True, type=Path, help="A new folder.")
-    photo = commands.add_parser("export-photo", help="Render a full-resolution sRGB sky TIFF.")
+    photo = commands.add_parser(
+        "export-photo", help="Render a full-resolution sRGB photo (TIFF, PNG, JPEG, or FITS)."
+    )
     photo.add_argument("path", type=Path, help="Saved .astromosaic project.")
-    photo.add_argument("-o", "--output", required=True, type=Path, help="A new TIFF path.")
+    photo.add_argument(
+        "-o",
+        "--output",
+        required=True,
+        type=Path,
+        help="A new TIFF, PNG, JPEG, or FITS path; the suffix selects the format.",
+    )
+    photo.add_argument(
+        "--bit-depth",
+        type=int,
+        choices=(8, 16, 32),
+        default=None,
+        help="Sample bit depth; 32 is floating point (defaults: TIFF/PNG 16, JPEG 8, FITS 32).",
+    )
+    photo.add_argument(
+        "--quality",
+        type=int,
+        metavar="1-100",
+        default=None,
+        help="JPEG quality from 1 to 100 (default: 95; JPEG only).",
+    )
+    photo.add_argument(
+        "--no-alpha",
+        action="store_true",
+        help="Omit the alpha channel on TIFF or PNG; uncovered canvas becomes black.",
+    )
     photo.add_argument("--grid", choices=("auto", "saved"), help="Override the project grid mode.")
     photo.add_argument(
         "--layer",
@@ -1301,6 +1328,7 @@ def _interruptible_context() -> Iterator[JobContext]:
 
 
 def _export(arguments: Namespace, result: dict[str, object], context: JobContext) -> str:
+    from astromosaic.io.output_format import ALPHA_FORMATS, PhotoOptions, photo_format
     from astromosaic.pipeline.refinement import RefinementRejected
     from astromosaic.storage.project import (
         render_project_composition_photo,
@@ -1311,6 +1339,18 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     photo = arguments.project_command == "export-photo"
     layer = arguments.layer
     result.update(layer=layer, output=str(arguments.output))
+    photo_options = PhotoOptions()
+    encoding = None
+    if photo:
+        format_name = photo_format(arguments.output)
+        if arguments.no_alpha and format_name not in ALPHA_FORMATS:
+            raise ValueError("Only TIFF and PNG photos have an alpha channel.")
+        photo_options = PhotoOptions(
+            arguments.bit_depth,
+            False if arguments.no_alpha else None,
+            arguments.quality,
+        )
+        encoding = photo_options.resolve(format_name)
     band = arguments.band.strip() if arguments.band is not None else None
     if band is not None:
         result["band"] = band
@@ -1355,15 +1395,24 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         if arguments.grid is not None:
             project = replace(project, auto_frame_preview=arguments.grid == "auto")
         tone_choice, tone = resolve_tone(arguments)
+        assert encoding is not None
         result.update(
-            intent="photo", tone=tone_choice, grid="auto" if project.auto_frame_preview else "saved"
+            intent="photo",
+            tone=tone_choice,
+            grid="auto" if project.auto_frame_preview else "saved",
+            format=encoding.format_name,
+            bit_depth=encoding.bit_depth,
+            alpha=encoding.alpha,
+            **({"quality": encoding.quality} if encoding.quality is not None else {}),
         )
         if layer == "sky":
             if arguments.alpha_output is not None:
                 raise ValueError(
                     "An alpha output needs the composition layer of a Sky + Ground project."
                 )
-            mosaic = render_project_photo(project, arguments.output, job, tone=tone, band=band)
+            mosaic = render_project_photo(
+                project, arguments.output, job, tone=tone, band=band, options=photo_options
+            )
         elif band is not None:
             raise ValueError("A band selection requires the sky layer.")
         else:
@@ -1374,6 +1423,7 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
                 tone=tone,
                 layer=layer,
                 alpha_destination=arguments.alpha_output,
+                options=photo_options,
             )
         result.update(_mosaic_fields(mosaic))
         summary = f"Exported {layer} photo with {mosaic.width} x {mosaic.height} pixels."
