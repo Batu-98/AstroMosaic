@@ -353,7 +353,11 @@ def main(argv: list[str] | None = None, *, context: JobContext | None = None) ->
         "panels", nargs="+", type=Path, help="Linear inputs with a common channel layout."
     )
     mosaic.add_argument(
-        "-o", "--output", required=True, type=Path, help="A new FITS (mono), TIFF, or XISF path."
+        "-o",
+        "--output",
+        required=True,
+        type=Path,
+        help="A new FITS, TIFF, or XISF path (project flow also writes PNG or JPEG).",
     )
     add_render_options(mosaic, grid_required=False)
     mosaic.add_argument("--astap", type=Path, help="Local ASTAP executable for project flow.")

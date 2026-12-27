@@ -308,8 +308,8 @@ def test_tiff_cancel_releases_inputs_and_allows_retry(tmp_path: Path) -> None:
 def test_tiff_rejects_incompatible_output_and_invalid_binary_coverage(tmp_path: Path) -> None:
     sources = _write_panels(tmp_path, rgb=True)
     output = tmp_path / "output.tiff"
-    with pytest.raises(ValueError, match="RGB mosaics require TIFF"):
-        render_mosaic(sources, output.with_suffix(".fits"), SPEC)
+    with pytest.raises(ValueError, match="PNG and JPEG hold photos only"):
+        render_mosaic(sources, output.with_suffix(".png"), SPEC)
     with pytest.raises(ValueError, match="refinement currently requires mono"):
         render_mosaic(sources, output, SPEC, refinement=RefinementSpec())
     with pytest.raises(ValueError, match="output byte limit"):

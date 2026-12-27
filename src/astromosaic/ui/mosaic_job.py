@@ -27,6 +27,7 @@ from astromosaic.display import (
 from astromosaic.external.rc_astro import RcAstroUnavailable, find_executable, probe
 from astromosaic.io import open_panel
 from astromosaic.io.fits import open_fits_sky_mask
+from astromosaic.io.output_format import DEFAULT_PHOTO, PhotoOptions
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.alignment import AlignOptions, AlignResult, align_project
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
@@ -455,6 +456,7 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         band: str | None = None,
         photo_grid: RenderSpec | None = None,
         photo_tone: PhotoTone | None = None,
+        photo_options: PhotoOptions = DEFAULT_PHOTO,
         alpha_destination: Path | None = None,
         renderer: SceneRenderer | None = None,
     ) -> None:
@@ -466,6 +468,7 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         self.band = band
         self.photo_grid = photo_grid
         self.photo_tone = photo_tone
+        self.photo_options = photo_options
         self.alpha_destination = alpha_destination
 
     def perform(self, context: JobContext) -> MosaicResult:
@@ -478,6 +481,7 @@ class MosaicJob(_ProjectJob[MosaicResult]):
                 layer=self.layer,
                 alpha_destination=self.alpha_destination,
                 renderer=self.renderer,
+                options=self.photo_options,
             )
         if self.photo_grid is not None:
             return render_project_photo(
@@ -487,6 +491,7 @@ class MosaicJob(_ProjectJob[MosaicResult]):
                 band=self.band,
                 grid=self.photo_grid,
                 tone=self.photo_tone,
+                options=self.photo_options,
             )
         if self.layer == "sky" and self.band is None:
             return render_project(self.project, self.destination, context)

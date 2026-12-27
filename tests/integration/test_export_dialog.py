@@ -107,9 +107,9 @@ def test_format_change_updates_suffix(tmp_path: Path, monkeypatch: pytest.Monkey
         assert dialog.destination_edit.text() == str(tmp_path / "Orion-sky.fits")
         dialog.formats.setCurrentText("XISF")
         assert dialog.destination_edit.text() == str(tmp_path / "Orion-sky.xisf")
-        dialog.destination_edit.setText(str(tmp_path / "custom.png"))
+        dialog.destination_edit.setText(str(tmp_path / "custom.webp"))
         dialog.formats.setCurrentText("TIFF")
-        assert dialog.destination_edit.text() == str(tmp_path / "custom.png")
+        assert dialog.destination_edit.text() == str(tmp_path / "custom.webp")
     finally:
         dialog.deleteLater()
     app.processEvents()
@@ -264,9 +264,16 @@ def test_alpha_choice_in_same_dialog(tmp_path: Path, monkeypatch: pytest.MonkeyP
             dlg.accept()
             return dlg.result()
 
+        from astromosaic.io.output_format import DEFAULT_PHOTO
+
         monkeypatch.setattr(ExportReview, "exec", accept_with_alpha)
         result = window._confirm_export_review(description)
-        assert result == (TIFF, tmp_path / "confirmed.tiff", tmp_path / "confirmed-alpha.tif")
+        assert result == (
+            TIFF,
+            tmp_path / "confirmed.tiff",
+            tmp_path / "confirmed-alpha.tif",
+            DEFAULT_PHOTO,
+        )
     finally:
         window._saved = window.project
         window.close()
@@ -404,4 +411,202 @@ def test_all_formats_oversized_disables_export(
     finally:
         dialog.close()
         dialog.deleteLater()
+    app.processEvents()
+
+
+def test_photo_options_visibility_resolve_and_depth_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from astromosaic.io.output_format import PhotoOptions
+    from astromosaic.ui.export_review import (
+        FITS,
+        JPEG,
+        PNG,
+        TIFF,
+        ExportDescription,
+        ExportReview,
+    )
+
+    photo_desc = ExportDescription(
+        (("Intent", "sRGB photo"), ("Dimensions", "1,000 × 800 px")),
+        (TIFF, PNG, JPEG, FITS),
+        True,
+        False,
+        layer="sky",
+        width=1000,
+        height=800,
+        channels=3,
+    )
+    dialog = ExportReview(photo_desc, None, destination=tmp_path / "out.tiff")
+    try:
+        dialog.show()
+        assert dialog._depth_row is not None
+        assert dialog.transparency_box is not None
+        assert dialog.quality_box is not None
+        assert dialog._photo_note is not None
+
+        assert dialog._depth_row.isVisible()
+        assert dialog._depth_buttons[8].isVisible()
+        assert dialog._depth_buttons[16].isVisible()
+        assert dialog._depth_buttons[32].isVisible()
+        assert dialog.transparency_box.isVisible()
+        assert not dialog.quality_box.isVisible()
+        assert not dialog._photo_note.isVisible()
+        assert dialog.photo_options == PhotoOptions(bit_depth=16, alpha=True, quality=None)
+        assert dialog.photo_options.resolve("TIFF").bit_depth == 16
+        tiff_16_size = dialog._size_label.text()
+        assert tiff_16_size.endswith("uncompressed")
+        dialog._depth_buttons[32].click()
+        assert dialog.photo_options.resolve("TIFF").bit_depth == 32
+        assert dialog._size_label.text() != tiff_16_size
+
+        dialog.formats.setCurrentText("PNG")
+        assert dialog._depth_row.isVisible()
+        assert dialog._depth_buttons[8].isVisible()
+        assert dialog._depth_buttons[16].isVisible()
+        assert not dialog._depth_buttons[32].isVisible()
+        assert dialog.transparency_box.isVisible()
+        assert not dialog.quality_box.isVisible()
+        assert not dialog._photo_note.isVisible()
+        assert dialog._size_label.text().startswith("up to ~")
+        dialog._depth_buttons[8].click()
+        assert dialog.photo_options.resolve("PNG").bit_depth == 8
+
+        dialog.formats.setCurrentText("JPEG")
+        assert not dialog._depth_row.isVisible()
+        assert not dialog.transparency_box.isVisible()
+        assert dialog.quality_box.isVisible()
+        assert dialog._photo_note.isVisible()
+        assert dialog._photo_note.text() == "8-bit, without transparency."
+        assert dialog._size_label.text().startswith("up to ~")
+        dialog.quality_box.setValue(82)
+        assert dialog.photo_options == PhotoOptions(bit_depth=8, alpha=None, quality=82)
+        assert dialog.photo_options.resolve("JPEG").quality == 82
+
+        dialog.formats.setCurrentText("FITS")
+        assert dialog._depth_row.isVisible()
+        assert not dialog._depth_buttons[8].isVisible()
+        assert dialog._depth_buttons[16].isVisible()
+        assert dialog._depth_buttons[32].isVisible()
+        assert not dialog.transparency_box.isVisible()
+        assert not dialog.quality_box.isVisible()
+        assert dialog._photo_note.isVisible()
+        assert "clipped" not in dialog._photo_note.text()
+        assert dialog.photo_options.resolve("FITS").bit_depth == 32
+        dialog._depth_buttons[16].click()
+        assert "Values outside 0-1 are clipped." in dialog._photo_note.text()
+        assert dialog.photo_options.resolve("FITS").bit_depth == 16
+
+        dialog.formats.setCurrentText("TIFF")
+        assert dialog.photo_options.resolve("TIFF").bit_depth == 32
+        dialog.formats.setCurrentText("PNG")
+        assert dialog.photo_options.resolve("PNG").bit_depth == 8
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+    sci_desc = ExportDescription(
+        (("Intent", "Linear mosaic"),),
+        (TIFF, FITS),
+        False,
+        False,
+        layer="sky",
+    )
+    sci_dialog = ExportReview(sci_desc, None, destination=tmp_path / "sci.tiff")
+    try:
+        assert sci_dialog._depth_row is None
+        assert sci_dialog.transparency_box is None
+        assert sci_dialog.quality_box is None
+        assert sci_dialog._photo_note is None
+        assert sci_desc.size_text(TIFF) == ""
+    finally:
+        sci_dialog.deleteLater()
+    app.processEvents()
+
+
+def test_remembered_photo_choices_and_jpeg_side_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from astromosaic.io.output_format import (
+        DEFAULT_DEPTH,
+        DEFAULT_PHOTO,
+        DEFAULT_QUALITY,
+        JPEG_MAX_SIDE,
+    )
+    from astromosaic.io.output_size import check_photo_sides
+    from astromosaic.ui.export_review import (
+        FITS,
+        JPEG,
+        PNG,
+        TIFF,
+        ExportChoices,
+        ExportDescription,
+        ExportReview,
+    )
+
+    photo_desc = ExportDescription(
+        (("Intent", "sRGB photo"), ("Dimensions", "100 × 80 px")),
+        (TIFF, PNG, JPEG, FITS),
+        True,
+        False,
+        layer="sky",
+        width=100,
+        height=80,
+        channels=3,
+    )
+    saved = ExportChoices(
+        format_name="JPEG",
+        depths={"TIFF": 8, "PNG": 8, "JPEG": 8, "FITS": 16},
+        alpha=False,
+        quality=77,
+    )
+    dialog = ExportReview(photo_desc, None, destination=tmp_path / "out.tiff", remembered=saved)
+    try:
+        assert dialog.output == JPEG
+        assert dialog.destination_edit.text() == str(tmp_path / "out.jpg")
+        assert dialog.choices == saved
+    finally:
+        dialog.deleteLater()
+
+    bad = ExportChoices(
+        format_name="UNKNOWN",
+        depths={"TIFF": 12, "PNG": 32, "JPEG": 16, "FITS": 8},
+        alpha="yes",  # type: ignore[arg-type]
+        quality=999,
+    )
+    fallback = ExportReview(photo_desc, None, destination=tmp_path / "out.tiff", remembered=bad)
+    try:
+        assert fallback.output == TIFF
+        assert fallback.choices.depths["TIFF"] == DEFAULT_DEPTH["TIFF"]
+        assert fallback.choices.depths["PNG"] == DEFAULT_DEPTH["PNG"]
+        assert fallback.choices.depths["FITS"] == DEFAULT_DEPTH["FITS"]
+        assert fallback.choices.alpha is True
+        assert fallback.choices.quality == DEFAULT_QUALITY
+    finally:
+        fallback.deleteLater()
+
+    jpeg_enc = DEFAULT_PHOTO.resolve("JPEG")
+    with pytest.raises(ValueError) as exc:
+        check_photo_sides(jpeg_enc, JPEG_MAX_SIDE + 1, 100)
+    side_reason = str(exc.value)
+    big_desc = ExportDescription(
+        (("Intent", "sRGB photo"),),
+        (TIFF, PNG, JPEG, FITS),
+        True,
+        False,
+        layer="sky",
+        oversized=((JPEG, side_reason),),
+        width=JPEG_MAX_SIDE + 1,
+        height=100,
+        channels=3,
+    )
+    big_dialog = ExportReview(big_desc, None, remembered=saved)
+    try:
+        assert big_dialog.output == TIFF
+        assert not big_dialog._format_buttons[2].isEnabled()
+        assert big_dialog._format_buttons[2].toolTip() == side_reason
+    finally:
+        big_dialog.deleteLater()
     app.processEvents()
