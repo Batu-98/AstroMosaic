@@ -58,8 +58,13 @@ def _decode(data: Mapping[str, NDArray[Any]]) -> StarColor:
     gains = [float(gain) for gain in data["gains"]]
     red, blue, red_error, blue_error = (float(value) for value in data["values"])
     return StarColor(
-        (gains[0], gains[1], gains[2]) if gains else None, int(data["stars"]),
-        red, blue, red_error, blue_error, str(data["reason"]) or None,
+        (gains[0], gains[1], gains[2]) if gains else None,
+        int(data["stars"]),
+        red,
+        blue,
+        red_error,
+        blue_error,
+        str(data["reason"]) or None,
     )
 
 
@@ -98,7 +103,9 @@ def measure_star_color(
         if found is not None:
             result = found.value
         else:
-            result = _measure(panels, corrections, load_color_stars(directory, *MAGNITUDES), context)
+            result = _measure(
+                panels, corrections, load_color_stars(directory, *MAGNITUDES), context
+            )
             record_step(STAR_COLOR.name, "computed")
             store.save(STAR_COLOR, inputs, result)
     except CatalogError:
@@ -159,9 +166,7 @@ def _scale(
     return scale
 
 
-def _light(
-    level: CacheLevel, x: FloatArray, y: FloatArray
-) -> tuple[FloatArray, NDArray[np.bool_]]:
+def _light(level: CacheLevel, x: FloatArray, y: FloatArray) -> tuple[FloatArray, NDArray[np.bool_]]:
     """RGB light above the background around source points; valid only on whole windows."""
     finite = np.isfinite(x) & np.isfinite(y)
     size = max(level.width, level.height) * level.factor

@@ -146,6 +146,7 @@ def _run_mosaic(
     payload = asdict(result)
     del payload["common_pixels"]
     del payload["photo"]
+    payload.pop("star_color", None)  # panels without a project have no Auto color
     del payload["profile"]  # timings vary between runs and are not part of the JSON schema
     if result.refinement is None:
         del payload["refinement"]

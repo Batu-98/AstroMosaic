@@ -84,7 +84,9 @@ def test_the_measurement_finds_a_known_cast() -> None:
     neutral = np.array(cast.gains) * (2.0, 1.0, 0.5) / plain.gains
     np.testing.assert_allclose(neutral / neutral[1], 1.0, atol=1e-9)
     # A star seen in two panels counts once, and a wrong star does not count.
-    twice = star_color(*(np.concatenate((value, value)) for value in (flux, magnitude, color, star)))
+    twice = star_color(
+        *(np.concatenate((value, value)) for value in (flux, magnitude, color, star))
+    )
     assert twice.stars == plain.stars and twice.red_stops == pytest.approx(plain.red_stops)
     flux[::50, 0] *= 40
     assert star_color(flux, magnitude, color, star).red_stops == pytest.approx(
@@ -165,8 +167,11 @@ def panels(tmp_path_factory: pytest.TempPathFactory) -> list[Path]:
 @pytest.mark.parametrize("neutral", (False, True))
 @pytest.mark.parametrize("midtones", (0.3, None))
 def test_an_export_shows_the_color_of_the_preview(
-    panels: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    midtones: float | None, neutral: bool,
+    panels: list[Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    midtones: float | None,
+    neutral: bool,
 ) -> None:
     monkeypatch.setenv(CACHE_ENV, "off")  # sample the files, as the export does
     preview = preview_mosaic(panels, SPEC, allow_visual=True)
@@ -342,9 +347,12 @@ def test_the_command_line_saves_and_reports_the_color(
     assert cli_main(["project", "set-photo", str(source), "-o", str(chosen), *options]) == 0
     project = load_project(chosen)
     assert project.photo_settings.auto_color and project.photo_color == PhotoColor(30, -5)
-    assert cli_main(
-        ["project", "set-photo", str(chosen), "-o", str(kept), "--no-auto-color", "--tint", "0"]
-    ) == 0
+    assert (
+        cli_main(
+            ["project", "set-photo", str(chosen), "-o", str(kept), "--no-auto-color", "--tint", "0"]
+        )
+        == 0
+    )
     project = load_project(kept)
     assert not project.photo_settings.auto_color and project.photo_color == PhotoColor(30, 0)
     bad = tmp_path / "bad.astromosaic"

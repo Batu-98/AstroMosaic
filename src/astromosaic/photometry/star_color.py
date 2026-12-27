@@ -96,8 +96,12 @@ def star_color(
     gains = np.array([2.0 ** -ratios[0], 1.0, 2.0 ** -ratios[1]])
     red, green, blue = (float(gain) for gain in gains / gains.min())
     return StarColor(
-        (red, green, blue), int(numbers.size),
-        float(ratios[0]), float(ratios[1]), float(error[0]), float(error[1]),
+        (red, green, blue),
+        int(numbers.size),
+        float(ratios[0]),
+        float(ratios[1]),
+        float(error[0]),
+        float(error[1]),
     )
 
 
