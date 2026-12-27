@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from astromosaic.alignment.features import StarList
-from astromosaic.alignment.graph import PanelGraph, build_panel_graph, graph_report
+from astromosaic.alignment.graph import (
+    PanelGraph,
+    build_panel_graph,
+    graph_report,
+    reversed_turns,
+)
 from astromosaic.alignment.links import PairLink
 from astromosaic.alignment.solution import AlignmentSolution
 from astromosaic.core.job import JobContext
@@ -26,6 +31,7 @@ from astromosaic.pipeline.project_enhancement import resolve_enhancements
 from astromosaic.storage.project import MosaicProject
 
 if TYPE_CHECKING:
+    from astromosaic.alignment.bundle import AdjustedComponent
     from astromosaic.alignment.focal_search import GroupFocal
     from astromosaic.astrometry.star_catalog import StarCatalog
     from astromosaic.geometry import PanelGeometry
@@ -277,6 +283,34 @@ def _catalog_alignment(
     return solution, {"status": "done", "catalog": source, "frames": frames}
 
 
+def adjust_graph(graph: PanelGraph) -> tuple[PanelGraph, tuple[AdjustedComponent, ...]]:
+    """Adjust every linked component; turned panels get the direction that fits better.
+
+    Links fit no principal point, so they cannot tell a camera turned to the left from one
+    turned to the right. The decentering of the adjustment can. A wrong direction may also
+    hide the decentering, so the other one is tried whenever those terms were tested.
+    """
+    from astromosaic.alignment.bundle import adjust_components
+
+    def adjust(graph: PanelGraph, panels: Sequence[int]) -> AdjustedComponent:
+        stars = {item.index: item.stars for item in graph.panels if item.stars is not None}
+        return adjust_components([panels], graph.links, stars, graph.lenses)[0]
+
+    adjusted = []
+    for panels in graph.components:
+        if len(panels) < 2:
+            continue
+        component = adjust(graph, panels)
+        turned = [index for index in panels if graph.panels[index].turns]
+        if turned and component.extended_tested:
+            other_graph = reversed_turns(graph, turned)
+            other = adjust(other_graph, panels)
+            if other.p50_px < component.p50_px:
+                graph, component = other_graph, other
+        adjusted.append(component)
+    return graph, tuple(adjusted)
+
+
 def align_project(
     project: MosaicProject,
     options: AlignOptions,
@@ -312,20 +346,23 @@ def align_project(
                 graph, searches = _check_focal_lengths(
                     project, graph, options, catalog, context, pool
                 )
-    report = graph_report(graph)
-    from astromosaic.alignment.bundle import adjust_components, adjustment_report
+    from astromosaic.alignment.bundle import adjustment_report
     from astromosaic.alignment.focal_search import focal_report
     from astromosaic.alignment.solution import solution_from_adjustment
 
     if context.on_stage is not None:
         context.on_stage("Adjusting panel rotations and the lens")
+    graph, adjusted = adjust_graph(graph)
     stars = {item.index: item.stars for item in graph.panels if item.stars is not None}
-    components = [group for group in graph.components if len(group) > 1]
-    adjusted = adjust_components(components, graph.links, stars, graph.lenses)
     context.check_cancelled()
+    report = graph_report(graph)
     report["adjustment"] = adjustment_report(adjusted)
     solution = solution_from_adjustment(
-        len(project.panels), adjusted, project.alignment_sources_key(), version("astromosaic")
+        len(project.panels),
+        adjusted,
+        project.alignment_sources_key(),
+        version("astromosaic"),
+        {item.index: item.turns for item in graph.panels},
     )
     if options.anchors:
         report["star_catalog"] = catalog_status

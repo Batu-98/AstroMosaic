@@ -222,11 +222,14 @@ def _run_align(arguments: argparse.Namespace, job: JobContext) -> tuple[dict[str
         }
     if folder is not None:
         from astromosaic.alignment.features import save_star_list
+        from astromosaic.alignment.turns import turned_stars
 
         folder.mkdir(parents=True)
         for item in result.graph.panels:
             if item.stars is not None:
-                save_star_list(item.stars, folder / f"panel-{item.index + 1}.npz")
+                # The saved stars are in the pixels of the panel's file.
+                stars = turned_stars(item.stars, -item.turns)
+                save_star_list(stars, folder / f"panel-{item.index + 1}.npz")
         report["star_folder"] = str(folder)
     return {"project": str(arguments.path), "projection": arguments.projection, **report}, 0
 

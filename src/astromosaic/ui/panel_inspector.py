@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from astromosaic.astrometry.hints import PanelOptics
 from astromosaic.core.masks import PanelRole
+from astromosaic.photometry.halpha_settings import suggests_halpha
 from astromosaic.storage.project import PanelInspection, ProjectPanel
 from astromosaic.ui.appearance import theme_tokens
 from astromosaic.ui.decimal_input import axis_value, format_decimal, parse_decimal
@@ -33,6 +34,10 @@ _ROLES: tuple[tuple[PanelRole, str], ...] = (
     ("sky", "Sky"),
     ("sky-ground", "Sky + Ground"),
     ("ground", "Ground"),
+)
+_HALPHA_TOOLTIP = (
+    "The panel holds H-alpha light. It joins no sky or ground; its light goes into the red "
+    "of the color panels."
 )
 _FOCAL_TOOLTIP = "Lens focal length in mm. Clear to inherit file metadata."
 _PIXEL_TOOLTIP = "Sensor pixel pitch in µm. Clear to inherit metadata or catalog estimate."
@@ -184,6 +189,17 @@ class PanelInspector(QFrame):
         self.include_sky.setToolTip("Turn off to keep only the panel's foreground without sky alignment.")
         self.include_sky.toggled.connect(self._commit_include_sky)
         optics_form.addRow(self.include_sky)
+
+        self.halpha = ToggleSwitch("H-alpha", self.optics_section.body)
+        self.halpha.setToolTip(_HALPHA_TOOLTIP)
+        self.halpha.toggled.connect(self._commit_halpha)
+        self.halpha_hint = QLabel("Looks like an H-alpha frame", self.optics_section.body)
+        self.halpha_hint.setProperty("muted", True)
+        halpha_row = QHBoxLayout()
+        halpha_row.setSpacing(8)
+        halpha_row.addWidget(self.halpha)
+        halpha_row.addWidget(self.halpha_hint, 1)
+        optics_form.addRow(halpha_row)
 
         self.focal_edit = QLineEdit(self.optics_section.body)
         self.focal_edit.setAccessibleName("Inspector focal length (mm)")
@@ -360,6 +376,7 @@ class PanelInspector(QFrame):
         self._pixel_text = pixel_text
         with (
             QSignalBlocker(self.include_sky),
+            QSignalBlocker(self.halpha),
             QSignalBlocker(self.focal_edit),
             QSignalBlocker(self.pixel_edit),
             QSignalBlocker(self.weight_box),
@@ -367,6 +384,11 @@ class PanelInspector(QFrame):
             QSignalBlocker(self.ev_box),
         ):
             self.include_sky.setChecked(panel.include_sky)
+            self.halpha.setChecked(panel.halpha)
+            self.halpha_hint.setVisible(
+                not panel.halpha
+                and suggests_halpha(panel.source.path.name, info.filter_name if info else None)
+            )
             self.focal_edit.setText(focal_text)
             focal_placeholder = (
                 f"{format_decimal(embedded.focal_length_mm, self.locale())} (metadata)"
@@ -415,7 +437,11 @@ class PanelInspector(QFrame):
 
     def _commit_include_sky(self, checked: bool) -> None:
         if self._panel is not None:
-            self._emit_if_changed(replace(self._panel, include_sky=checked))
+            self._emit_if_changed(self._panel.with_sky(checked))
+
+    def _commit_halpha(self, checked: bool) -> None:
+        if self._panel is not None:
+            self._emit_if_changed(self._panel.with_halpha(checked))
 
     def _commit_weight(self) -> None:
         if self._panel is not None:

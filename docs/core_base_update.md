@@ -590,10 +590,11 @@ Goal added by the owner on 2026-12-25 ([Q-079](../questions_open_topics.md#q-079
 
 - **Goal:** Place frames, such as H-alpha frames, on a finished panorama by their stars, blend H-alpha into its red channel with an adjustable strength, and write layers of the panorama's size.
 - **Design:** [Frames on a finished panorama](superpowers/specs/2026-12-25-panorama-reference-design.md), approved on 2026-12-25.
-- **Scope:** R11.0 spike on real exports with a known mapping; R11.1 panoramas with a WCS; R11.2 H-alpha blend; R11.3 panoramas from other programs; R11.4 review tools; R11.5 one layered file (optional).
-- **Acceptance:** [Section 7 of the design](superpowers/specs/2026-12-25-panorama-reference-design.md#7-acceptance-and-impact), on real data only. R11.2 needs an H-alpha set with its color panorama and R11.3 a panorama from another program; neither is available yet.
+- **Scope:** R11.0 spike on real exports with a known mapping; R11.2a H-alpha blend in ordinary mosaic projects (implemented 2026-12-27 and in the local `main`, the owner's check in a beta is open, [plan](superpowers/plans/2026-12-27-halpha-blend.md)); R11.1 panoramas with a WCS; R11.2b the same blend on a finished panorama; R11.3 panoramas from other programs; R11.4 review tools; R11.5 one layered file (optional).
+- **Acceptance:** [Section 7 of the design](superpowers/specs/2026-12-25-panorama-reference-design.md#7-acceptance-and-impact), on real data only. The Bolu set of the owner (2026-12-27) serves R11.2a. It also holds a Photoshop panorama, not tried yet; R11.3 still needs a PTGui panorama.
 - **Spike R11.0 (2026-12-25):** Go. Eight of ten exports were placed from their stars alone, with the fitted projection within 0.5 px median and 0.9 px P95 of the true mapping. A wide Panini and a pole-reaching Mercator image were not solved, and no panorama from another program was available. [Result](superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25)
-- **Impact:** A new project manifest version and a new kind of output grid. Existing projects keep their results. An ADR comes with R11.1.
+- **H-alpha trial (2026-12-27):** Color and H-alpha frames of one lens align in one project. Taking each H-alpha frame's own green and the color picture's red off its red separates H-alpha better than the first formula, but some star light stays. A landscape frame has to join the portrait frames first ([Q-088](../questions_open_topics.md#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link)). [Result](superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Impact:** New project manifest versions and a new kind of output grid. Existing projects keep their results. [ADR-0056](adr/0056-halpha-layer.md) covers R11.2a; another ADR comes with R11.1.
 
 ### R12 — Acceleration infrastructure
 

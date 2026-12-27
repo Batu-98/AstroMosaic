@@ -69,7 +69,7 @@ from astromosaic.core.masks import (
 from astromosaic.core.raw import RawWhiteBalance
 from astromosaic.core.step_counts import step_counts
 from astromosaic.geometry import read_panel_geometry
-from astromosaic.geometry.camera import PanelCamera
+from astromosaic.geometry.camera import LensIntrinsics, PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.io import PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
@@ -82,6 +82,7 @@ from astromosaic.io.output_format import (
 )
 from astromosaic.io.tiff_metadata import RawOrigin
 from astromosaic.photometry import PanelCorrection
+from astromosaic.photometry.halpha_settings import HalphaSettings
 from astromosaic.photometry.photo import NEUTRAL_COLOR, PhotoColor, PhotoTone
 from astromosaic.photometry.photo_settings import (
     BrightnessMode,
@@ -103,6 +104,13 @@ from astromosaic.pipeline.enhancement import (
 from astromosaic.pipeline.framing import DEFAULT_STRETCH_LIMIT, FRAME_LOCKS, FrameLock
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_tone import apply_ground_tone, fit_ground_tone
+from astromosaic.pipeline.halpha import (
+    NEEDS_MASK,
+    NO_SKY,
+    NOT_ALIGNED,
+    HalphaInputs,
+    HalphaReport,
+)
 from astromosaic.pipeline.mosaic import (
     LEGACY_TILE_SIZE,
     LEGACY_WORKING_BYTES,
@@ -168,6 +176,8 @@ _COLOR_SCHEMA_VERSION = 23
 _STRETCH_SCHEMA_VERSION = 24
 # A shift of the projection center and the lines of the Straighten tool.
 _COMPOSITION_SCHEMA_VERSION = 25
+# A panel turned to the orientation of its lens group, and H-alpha panel marks and settings.
+_HALPHA_SCHEMA_VERSION = 26
 _MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
@@ -240,9 +250,14 @@ class ProjectPanel:
     mask_state: MaskState | None = None  # None: no automatic state (edited or legacy)
     lens_group: str | None = None  # panels with a name link only within that name (R6b)
     enhance: bool = True  # False: left out of the project's RC Astro enhancement (R9)
+    halpha: bool = False  # light through an H-alpha filter, kept out of the color picture
 
     def __post_init__(self) -> None:
         validate_lens_group(self.lens_group)
+        if not isinstance(self.halpha, bool):
+            raise ValueError("Invalid H-alpha panel mark.")
+        if self.halpha and not self.include_sky:
+            raise ValueError("An H-alpha panel must be included in the sky layer.")
         if self.mask_state is not None and self.mask_state not in _MASK_STATES:
             raise ValueError("Unknown sky mask state.")
         if self.sky_mask is not None and self.source_mask is not None:
@@ -269,9 +284,22 @@ class ProjectPanel:
     @property
     def role(self) -> PanelRole:
         """The panel's part in the Sky + Ground workflow, derived from the sky flag and tag."""
+        if self.halpha:
+            return "sky"
         if not self.include_sky:
             return "ground"
         return "sky" if self.foreground_tag in (None, "sky-only") else "sky-ground"
+
+    def with_halpha(self, marked: bool) -> "ProjectPanel":
+        if not isinstance(marked, bool):
+            raise ValueError("Invalid H-alpha panel mark.")
+        if marked:
+            return replace(self, halpha=True, include_sky=True)
+        return replace(self, halpha=False)
+
+    def with_sky(self, included: bool) -> "ProjectPanel":
+        """The panel in or out of the sky; out of it, it cannot hold H-alpha."""
+        return replace(self, include_sky=included, halpha=self.halpha and included)
 
     @property
     def role_manual(self) -> bool:
@@ -285,9 +313,9 @@ class ProjectPanel:
                 panel = replace(panel, source_mask=None, mask_state=None)
             return panel
         if role == "sky-ground":
-            return replace(self, include_sky=True, foreground_override="mixed")
+            return replace(self, include_sky=True, foreground_override="mixed", halpha=False)
         if role == "ground":
-            return replace(self, include_sky=False, foreground_override="mixed")
+            return replace(self, include_sky=False, foreground_override="mixed", halpha=False)
         raise ValueError(f"Unknown panel role: {role}")
 
     def with_automatic_role(self) -> "ProjectPanel":
@@ -310,6 +338,8 @@ class ProjectPanel:
             return self.source_mask
         if self.sky_mask is not None:
             return self.sky_mask.path
+        if self.halpha:
+            return None
         if self.foreground_tag in ("mixed", "uncertain"):
             raise ValueError(
                 f"{self.source.path.name}: Apply a sky mask or mark the panel Sky only."
@@ -351,6 +381,7 @@ class MosaicProject:
     ground_offset: GroundOffset = GroundOffset()
     control_pairs: tuple[ControlPair, ...] = ()
     enhancement: ProjectEnhancement = ProjectEnhancement()
+    halpha: HalphaSettings = HalphaSettings()
     load_notes: tuple[str, ...] = field(default=(), compare=False)
 
     def validate(self) -> None:
@@ -378,7 +409,8 @@ class MosaicProject:
         return tuple(
             (i, panel.source_mask)
             for i, panel in enumerate(self.panels)
-            if panel.source_mask is not None
+            if not panel.halpha
+            and panel.source_mask is not None
             and panel.foreground_tag != "sky-only"
             and FOREGROUND in panel.source_mask.labels
         )
@@ -455,6 +487,13 @@ class MosaicProject:
             for i, panel in enumerate(self.panels)
             if panel.include_sky and (panel.source_mask is None or SKY in panel.source_mask.labels)
         )
+
+    def color_indices(self) -> tuple[int, ...]:
+        """The sky panels that make the color picture; Align also uses the H-alpha panels."""
+        return tuple(i for i in self.sky_indices() if not self.panels[i].halpha)
+
+    def halpha_indices(self) -> tuple[int, ...]:
+        return tuple(i for i in self.sky_indices() if self.panels[i].halpha)
 
     def relink_panel(self, index: int, path: Path) -> "MosaicProject":
         panel = self.panels[index]
@@ -736,10 +775,19 @@ def solve_project_panels(
                 raise SolveBudgetExceeded(outcome.error or "The job solve budget elapsed.")
 
 
+ONLY_HALPHA = "Add at least one color panel: every sky panel is marked as H-alpha."
+
+
+def _no_color_panels_error(project: MosaicProject) -> ValueError:
+    if project.halpha_indices():
+        return ValueError(ONLY_HALPHA)
+    return ValueError("Include at least one panel with sky samples in the sky layer.")
+
+
 def project_sky_bands(project: MosaicProject, context: JobContext) -> dict[str, list[int]]:
     """Read verified sky membership in saved panel order without opening pixel windows."""
     bands: dict[str, list[int]] = {}
-    for index in project.sky_indices():
+    for index in project.color_indices():
         panel = project.panels[index]
         try:
             _check_reference("Source", panel.source, context)
@@ -753,7 +801,7 @@ def project_sky_bands(project: MosaicProject, context: JobContext) -> dict[str, 
             raise ValueError(f"Panel {index + 1} ({panel.source.path.name}): {error}") from error
         bands.setdefault(label, []).append(index)
     if not bands:
-        raise ValueError("Include at least one panel with sky samples in the sky layer.")
+        raise _no_color_panels_error(project)
     return bands
 
 
@@ -764,7 +812,9 @@ def _verified_inputs(
     sky_masks = {}
     filter_name = project.filter_name
     if band is None:
-        indices = project.sky_indices()
+        indices = project.color_indices()
+        if not indices:
+            raise _no_color_panels_error(project)
     else:
         band = band.strip()
         bands = project_sky_bands(project, context)
@@ -773,6 +823,9 @@ def _verified_inputs(
             raise ValueError(f"Unknown sky band {band!r}. Available bands are {choices}.")
         indices = tuple(bands[band])
         filter_name = band
+    if require_enhancement:
+        for index in project.halpha_indices():
+            _check_reference("Source", project.panels[index].source, context)
     cameras: dict[int, CameraGeometry] = {}
     alignment = project.current_alignment()
     frame = alignment.largest_frame(indices) if alignment is not None else None
@@ -833,6 +886,78 @@ def _verified_inputs(
     return inputs
 
 
+def halpha_check(project: MosaicProject, context: JobContext) -> HalphaReport | None:
+    """The usable H-alpha panels and the left out ones, as known without reading a picture.
+
+    None without a marked panel.
+    """
+    inputs = _halpha_inputs(project, context, required=False)
+    return HalphaReport(inputs.numbers, inputs.left_out) if inputs is not None else None
+
+
+def _halpha_inputs(
+    project: MosaicProject, context: JobContext, band: str | None = None, *, required: bool
+) -> HalphaInputs | None:
+    """The marked panels for a photo of the color panels; None without any, or for a band.
+
+    With ``required`` a missing or changed file is an error, as for the color panels of an
+    export; a preview shows the picture without that panel. A strength of 0 changes no
+    pixel, so an export does without the layer, but a preview keeps it ready for the slider.
+    """
+    marked = [index for index, panel in enumerate(project.panels) if panel.halpha]
+    if band is not None or not marked:
+        return None
+    if required and project.halpha.strength == 0:
+        return None
+    placed: dict[int, PanelCamera] = {}
+    anchored = False
+    alignment = project.current_alignment()
+    if alignment is not None:
+        frame = alignment.largest_frame(project.color_indices())
+        if frame is not None:  # as for the color panels
+            placed = alignment.render_cameras(frame)
+            anchored = alignment.frames[frame].status != "unanchored"
+    used: list[int] = []
+    left_out = []
+    for index in marked:
+        panel, number = project.panels[index], index + 1
+        if index not in project.sky_indices():
+            left_out.append((number, NO_SKY))
+            continue
+        try:
+            for role, reference in panel.references():
+                _check_reference(role, reference, context)
+        except ValueError as error:
+            if required:
+                raise ValueError(f"{panel.source.path.name}: {error}") from error
+            left_out.append((number, str(error)))
+            continue
+        if panel.sky_input() is None and panel.foreground_tag in ("mixed", "uncertain"):
+            left_out.append((number, NEEDS_MASK))
+        elif index not in placed:
+            left_out.append((number, NOT_ALIGNED))
+        else:
+            used.append(index)
+    panels = [project.panels[index] for index in used]
+    masks = {local: panel.sky_input() for local, panel in enumerate(panels)}
+    return HalphaInputs(
+        project.halpha,
+        tuple(index + 1 for index in used),
+        tuple(panel.source.path for panel in panels),
+        tuple(panel.weight for panel in panels),
+        {i: CameraGeometry(placed[index], anchored) for i, index in enumerate(used)},
+        {i: mask for i, mask in masks.items() if mask is not None},
+        PhotoInputs(
+            project.photo_settings,
+            {i: p.photo_profile for i, p in enumerate(panels) if p.photo_profile is not None},
+            {i: p.photo_ev for i, p in enumerate(panels) if p.photo_ev},
+        ),
+        _local_enhancements(project, used, context, required),
+        project.photo_settings.raw_white_balance,
+        tuple(left_out),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _GroundRender:
     """Render inputs of the ground contributors and how they were placed."""
@@ -860,10 +985,16 @@ def with_panorama_grid(previous: MosaicProject, aligned: MosaicProject) -> Mosai
     ):
         return aligned
     alignment = aligned.current_alignment()
-    frame = alignment.largest_frame(aligned.sky_indices()) if alignment is not None else None
+    color_indices = aligned.color_indices()
+    frame = alignment.largest_frame(color_indices) if alignment is not None else None
     if alignment is None or frame is None:
         return aligned
-    cameras = [camera.matrix for camera in alignment.render_cameras(frame).values()]
+    color = set(color_indices)
+    cameras = [
+        camera.matrix
+        for index, camera in alignment.render_cameras(frame).items()
+        if index in color
+    ]
     if not pans_horizon(cameras):
         return aligned
     return replace(aligned, render=replace(aligned.render, projection="MER"))
@@ -875,10 +1006,16 @@ def ground_level_frame(project: MosaicProject) -> FloatArray | None:
     The CPU render and the viewer's ground drag both use it, so a drag matches the export.
     """
     alignment = project.current_alignment()
-    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    color_indices = project.color_indices()
+    frame = alignment.largest_frame(color_indices) if alignment is not None else None
     if alignment is None or frame is None:
         return None
-    sky = alignment.render_cameras(frame)
+    color = set(color_indices)
+    sky = {
+        index: camera
+        for index, camera in alignment.render_cameras(frame).items()
+        if index in color
+    }
     return level_frame([camera.matrix for camera in sky.values()]) if sky else None
 
 
@@ -896,7 +1033,9 @@ def _verified_ground_inputs(
     frame = alignment.largest_frame(sky_indices) if alignment is not None else None
     if solution is None or alignment is None or frame is None:
         return None
-    sky = alignment.render_cameras(frame)
+    all_cameras = alignment.render_cameras(frame)
+    color = set(project.color_indices())
+    sky = {index: camera for index, camera in all_cameras.items() if index in color}
     if not sky:
         return None
     roles = {index: panel.role for index, panel in enumerate(project.panels)}
@@ -907,7 +1046,9 @@ def _verified_ground_inputs(
     candidates = [
         index
         for index in sorted(placement.rotations)
-        if (mask := project.panels[index].source_mask) is not None and FOREGROUND in mask.labels
+        if not project.panels[index].halpha
+        and (mask := project.panels[index].source_mask) is not None
+        and FOREGROUND in mask.labels
     ]
     left_out = tuple(i for i in candidates if alignment.panels[i].frame not in (None, frame))
     indices = [i for i in candidates if i not in left_out]
@@ -915,19 +1056,26 @@ def _verified_ground_inputs(
         return None
     for index in indices:
         _check_reference("Source", project.panels[index].source, context)
-    lens = alignment.frames[frame].lens
+    # Landscape and portrait frames share a lens group but not the lens of their pixels.
+    group = alignment.frames[frame].lens
+    lenses = {(group.width, group.height): group}
+    for camera in all_cameras.values():
+        lenses.setdefault((camera.intrinsics.width, camera.intrinsics.height), camera.intrinsics)
     mirrored = next(iter(sky.values())).mirrored
     anchored = alignment.frames[frame].status != "unanchored"
     panels = [project.panels[i] for i in indices]
     ground_masks: dict[int, SourceMask] = {}
-    for local, panel in enumerate(panels):
+    own_lenses: dict[int, LensIntrinsics] = {}
+    for local, (index, panel) in enumerate(zip(indices, panels, strict=True)):
         mask = panel.source_mask
         assert mask is not None
-        if mask.source_size != (lens.width, lens.height):
+        own = sky[index].intrinsics if index in sky else lenses.get(mask.source_size)
+        if own is None or mask.source_size != (own.width, own.height):
             raise ValueError(
                 f"{panel.source.path.name}: the image size differs from the aligned lens."
             )
         ground_masks[local] = mask
+        own_lenses[local] = own
     inputs: _GroundPanelInputs = {
         "paths": [panel.source.path for panel in panels],
         "weights": [panel.weight for panel in panels],
@@ -938,7 +1086,9 @@ def _verified_ground_inputs(
         "filter_overrides": {},
         "refinement": None,
         "cameras": {
-            local: CameraGeometry(PanelCamera(lens, placement.rotations[index], mirrored), anchored)
+            local: CameraGeometry(
+                PanelCamera(own_lenses[local], placement.rotations[index], mirrored), anchored
+            )
             for local, index in enumerate(indices)
         },
         "ground_masks": ground_masks,
@@ -957,7 +1107,7 @@ def _verified_ground_inputs(
     enhanced = _local_enhancements(project, indices, context, require_enhancement)
     if enhanced:
         inputs["enhanced"] = enhanced
-    return _GroundRender(inputs, placement, aligned, left_out, lens.focal_px, tuple(indices))
+    return _GroundRender(inputs, placement, aligned, left_out, group.focal_px, tuple(indices))
 
 
 def validate_project_sky(
@@ -1012,6 +1162,7 @@ def render_project_photo(
         **_verified_inputs(
             project, context, band, use_photo=True, require_enhancement=True
         ),
+        halpha=_halpha_inputs(project, context, band, required=True),
     )
 
 
@@ -1063,6 +1214,7 @@ def preview_project(
         include_outlines=allow_visual,
         gpu_scene=gpu_scene,
         **_verified_inputs(project, context, band, use_photo=allow_visual),
+        halpha=_halpha_inputs(project, context, band, required=False) if allow_visual else None,
     )
 
 
@@ -1151,9 +1303,10 @@ def _layer_sets(
     """
     # Exports refuse missing RC Astro entries; previews show those panels plain.
     required = not preview if require_enhancement is None else require_enhancement
+    color_indices = project.color_indices()
     sky_inputs = _verified_inputs(project, context, use_photo=photo, require_enhancement=required)
     ground = _verified_ground_inputs(
-        project, context, project.sky_indices(), use_photo=photo, require_enhancement=required
+        project, context, color_indices, use_photo=photo, require_enhancement=required
     )
     if ground is None:
         raise ValueError(GROUND_STALE)
@@ -1182,6 +1335,7 @@ def _layer_sets(
                     frame_locks=project.frame_locks,
                     encoding=encoding,
                     size_percent=size_percent,
+                    halpha=_halpha_inputs(project, context, required=required) if photo else None,
                     **sky_inputs,
                 )
             )
@@ -1200,7 +1354,7 @@ def _layer_sets(
         toned = _share_tone(project, sky, ground_set, ground)
         # Per-channel ground gains fitted on the ground overlaps (S5); the panels that
         # share a frame with the sky hold the level that Ground exposure sets.
-        twins = set(project.sky_indices())
+        twins = set(color_indices)
         anchors = [index in twins for index in ground.project_indices]
         if toned.panels:
             tone = fit_ground_tone(_as_aligned(toned, ground), anchors, context)
@@ -1237,11 +1391,17 @@ def _share_tone(
 ) -> _PreparedMosaic:
     """The ground set with the sky set's brightness and colour corrections on its panels."""
     alignment = project.current_alignment()
-    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    color_indices = project.color_indices()
+    frame = alignment.largest_frame(color_indices) if alignment is not None else None
     if alignment is None or frame is None:
         return ground_set
-    cameras = alignment.render_cameras(frame)
-    sky_indices = [i for i in project.sky_indices() if i in cameras]
+    color = set(color_indices)
+    cameras = {
+        index: camera
+        for index, camera in alignment.render_cameras(frame).items()
+        if index in color
+    }
+    sky_indices = [i for i in color_indices if i in cameras]
     # The sky set keeps the input order; a pair whose file name does not match is left out,
     # so a missing sky panel never lends its correction to another one.
     corrections = ground_corrections(
@@ -1521,6 +1681,11 @@ def render_project_composition_photo(
     ) as (sky, ground_set, ground):
         view: LayerView = "ground" if layer == "ground" else "composite"
         raster = _layer_plan(sky, ground_set, ground, view)
+        cpu_reason = None
+        if raster.halpha_report is not None and raster.halpha_report.panels:
+            if renderer is not None:  # not yet compared with the CPU (ADR-0056)
+                cpu_reason = "The CPU drew the picture because it contains H-alpha."
+            renderer = None
         if encoding.format_name == "FITS":
             renderer = None
         else:
@@ -1539,7 +1704,7 @@ def render_project_composition_photo(
             raster = replace(raster, header=supply.header)
         try:
             if alpha_destination is not None:
-                return _write_composition_pair(
+                result = _write_composition_pair(
                     raster,
                     averaged(_layer_plan(sky, ground_set, ground, "alpha"), samples),
                     destination,
@@ -1548,7 +1713,9 @@ def render_project_composition_photo(
                     photo=photo,
                     supply=supply,
                 )
-            return _write_raster(raster, destination, context, photo=photo, supply=supply)
+            else:
+                result = _write_raster(raster, destination, context, photo=photo, supply=supply)
+            return replace(result, cpu_reason=cpu_reason)
         finally:
             if supply is not None:
                 supply.close()
@@ -1698,6 +1865,12 @@ def save_project(
         del render["shift"]
     if any(project.render.shift) or project.straighten_lines:
         schema_version = _COMPOSITION_SCHEMA_VERSION
+    if alignment is not None and alignment.has_turns:
+        schema_version = _HALPHA_SCHEMA_VERSION
+    halpha = project.halpha
+    has_halpha = halpha != HalphaSettings() or any(panel.halpha for panel in project.panels)
+    if has_halpha:
+        schema_version = _HALPHA_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1747,6 +1920,13 @@ def save_project(
         **({
             "straighten_lines": [line.to_json() for line in project.straighten_lines]
         } if project.straighten_lines else {}),
+        **({
+            "halpha": {
+                "strength": halpha.strength,
+                "threshold": halpha.threshold,
+                "star_light": halpha.star_light,
+            }
+        } if has_halpha else {}),
         "panels": [
             {
                 "source": _encode_reference(panel.source, directory),
@@ -1765,6 +1945,7 @@ def save_project(
                 **({"photo_ev": panel.photo_ev} if panel.photo_ev else {}),
                 **({"mask_state": panel.mask_state} if panel.mask_state is not None else {}),
                 **({"lens_group": panel.lens_group} if panel.lens_group is not None else {}),
+                **({"halpha": True} if panel.halpha else {}),
                 **(
                     {"band_override": panel.band_override}
                     if schema_version >= _BAND_SCHEMA_VERSION
@@ -2028,6 +2209,11 @@ def _decode_panel(value: object, directory: Path, schema_version: int) -> Projec
     lens_group = record.get("lens_group")
     if lens_group is not None and schema_version < _CONTROL_SCHEMA_VERSION:
         raise ValueError("Lens group names require project manifest version 19.")
+    halpha = record.get("halpha", False)
+    if "halpha" in record and schema_version < _HALPHA_SCHEMA_VERSION:
+        raise ValueError("H-alpha panel marks require project manifest version 26.")
+    if not isinstance(halpha, bool):
+        raise ValueError("Invalid H-alpha panel mark.")
 
     def optical_value(key: str) -> float | None:
         value = optics.get(key)
@@ -2052,6 +2238,7 @@ def _decode_panel(value: object, directory: Path, schema_version: int) -> Projec
         _number(record.get("photo_ev", 0.0)),
         mask_state,
         lens_group,
+        halpha=halpha,
     )
 
 
@@ -2074,6 +2261,14 @@ def _anchor_sources(alignment: object) -> set[object]:
     }
 
 
+def _has_turns(alignment: object) -> bool:
+    """Whether a raw alignment record names turned panels; its decoder checks the rest."""
+    panels = alignment.get("panels") if isinstance(alignment, dict) else None
+    return isinstance(panels, list) and any(
+        isinstance(panel, dict) and "turns" in panel for panel in panels
+    )
+
+
 def _encode_enhancement(
     enhancement: ProjectEnhancement, excluded: Sequence[int]
 ) -> dict[str, object]:
@@ -2085,6 +2280,19 @@ def _encode_enhancement(
         "excluded_panels": list(excluded),
         "tools": enhancement.tools.to_json() if enhancement.tools is not None else None,
     }
+
+
+def _decode_halpha_settings(value: object) -> HalphaSettings:
+    if value is None:
+        return HalphaSettings()
+    record = _object(value)
+    if set(record) != {"strength", "threshold", "star_light"}:
+        raise ValueError("Invalid H-alpha settings.")
+    return HalphaSettings(
+        _integer(record["strength"]),
+        _number(record["threshold"]),
+        _integer(record["star_light"]),
+    )
 
 
 def _decode_enhancement(
@@ -2131,7 +2339,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _COMPOSITION_SCHEMA_VERSION:
+        if not 1 <= schema_version <= _HALPHA_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -2163,6 +2371,10 @@ def load_project(path: Path) -> MosaicProject:
             data.get("alignment")
         ):
             raise ValueError("Star pattern anchors require project manifest version 20.")
+        if schema_version < _HALPHA_SCHEMA_VERSION and _has_turns(data.get("alignment")):
+            raise ValueError("Turned panels require project manifest version 26.")
+        if "halpha" in data and schema_version < _HALPHA_SCHEMA_VERSION:
+            raise ValueError("H-alpha settings require project manifest version 26.")
         if "enhancement" in data and schema_version < _ENHANCEMENT_SCHEMA_VERSION:
             raise ValueError("RC Astro enhancement requires project manifest version 21.")
         enhancement, excluded = _decode_enhancement(data.get("enhancement"), len(data["panels"]))
@@ -2221,6 +2433,7 @@ def load_project(path: Path) -> MosaicProject:
             ground_offset=_decode_ground_offset(data.get("ground_offset")),
             control_pairs=tuple(ControlPair.from_json(item) for item in control),
             enhancement=enhancement,
+            halpha=_decode_halpha_settings(data.get("halpha")),
             load_notes=load_notes,
         )
         project.validate()

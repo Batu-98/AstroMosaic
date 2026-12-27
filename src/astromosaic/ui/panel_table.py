@@ -206,6 +206,7 @@ def panel_row(
     status: str | None = None,
     enhancement: str | None = None,
     file_statuses: Mapping[FileReference, str] | None = None,
+    halpha_left_out: str | None = None,
 ) -> PanelRow:
     references = panel.references()
     statuses = {
@@ -230,6 +231,12 @@ def panel_row(
         detail.append(
             "Enhancement missing: preview shows the plain panel until Enhance Panels runs."
         )
+    role = ROLE_LABELS[panel.role] + (" (manual)" if panel.role_manual else "")
+    if panel.halpha:
+        role = "H-alpha"
+        if halpha_left_out is not None:
+            role = "H-alpha (left out)"
+            detail.append(f"Left out of H-alpha: {halpha_left_out.rstrip('.')}.")
     result = None
     if outcome:
         result = (
@@ -267,7 +274,7 @@ def panel_row(
     values: dict[str, object] = {
         "Panel": source.path.name,
         "Status": status,
-        "Role": ROLE_LABELS[panel.role] + (" (manual)" if panel.role_manual else ""),
+        "Role": role,
         "WCS": wcs,
         "Weight": panel.weight,
         "Band": panel.sky_band(band, project_band),
@@ -399,7 +406,8 @@ class PanelTableModel(QAbstractTableModel):
             return "—" if value is None else str(value)
         if role == _Role.ToolTipRole:
             if key in ("Panel", "WCS", "Link", "Solve result") or (
-                key == "Status" and value == "Solve failed"
+                (key == "Status" and value == "Solve failed")
+                or (key == "Role" and value == "H-alpha (left out)")
             ):
                 return row.detail
             if key in (_PIXEL_SIZE, _FOCAL_LENGTH, "Band"):
@@ -458,7 +466,7 @@ class PanelTableModel(QAbstractTableModel):
         panel, key = self.rows[index.row()].panel, COLUMNS[index.column()]
         try:
             if key == "Sky" and role == _Role.CheckStateRole:
-                updated = replace(panel, include_sky=Qt.CheckState(value) == Qt.CheckState.Checked)
+                updated = panel.with_sky(Qt.CheckState(value) == Qt.CheckState.Checked)
             elif key in _EDITABLE and role == _Role.EditRole:
                 entered = str(value).strip()
                 if entered == self.data(index, _Role.EditRole):

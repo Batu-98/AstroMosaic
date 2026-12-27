@@ -20,7 +20,12 @@ from astromosaic.alignment.catalog_match import (
 )
 from astromosaic.alignment.features import COVERAGE_CELL, StarList, spread_selection
 from astromosaic.alignment.graph import PanelFeatures, graph_components, link_panels
-from astromosaic.alignment.solution import AlignmentSolution, solution_from_adjustment
+from astromosaic.alignment.solution import (
+    AlignmentSolution,
+    PanelPlacement,
+    SolvedFrame,
+    solution_from_adjustment,
+)
 from astromosaic.astrometry.astap_catalog import CatalogStar
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT
 from astromosaic.geometry.camera import LensIntrinsics, PanelCamera, spherical
@@ -123,6 +128,29 @@ def test_catalog_terms_fix_orientation_and_lens_of_an_anchored_frame() -> None:
     assert all(panel.catalog_kept > 300 for panel in updated.panels)
     restored = AlignmentSolution.from_json(updated.to_json(), 3)
     assert restored == updated
+
+
+def test_passes_go_on_while_the_widest_radius_limits_the_matches() -> None:
+    rng = np.random.default_rng(5)
+    sky, magnitude = _catalog(rng, 30000)
+    truth = Rotation.from_euler("yxz", [0.4, 0.3, -0.2])
+    stars = {0: _stars(rng, sky, magnitude, truth.as_matrix())}
+    # The distortion of the lens is unknown, so the first matches scatter by several pixels.
+    seed = replace(TRUE_LENS, focal_px=TRUE_LENS.focal_px * 1.003, k1=0.0)
+    x, y, z = truth.as_rotvec()
+    anchor = AnchorCheck(0, "wcs-sidecar", True, 1.0, 0.0)
+    frame = SolvedFrame(
+        0, "anchored", seed, (), 0, 0, None, None, sky_rotation=(x, y, z), anchors=(anchor,)
+    )
+    panel = PanelPlacement("anchored", 0, (0.0, 0.0, 0.0))
+    solution = AlignmentSolution(KEY, (frame,), (panel,), "0.1")
+    result = catalog_adjust_frame(solution, 0, [], stars, _query(sky, magnitude), passes=1)
+    assert result is not None
+    assert result.passes == 2
+    assert result.matches[0].matched > 1000 and result.matches[0].radius_px < 3
+    # Matches within a small radius need no further pass.
+    done = catalog_adjust_frame(solution, 0, [], stars, _query(sky, magnitude))
+    assert done is not None and done.passes == 2
 
 
 def test_a_wrong_pose_finds_no_catalog_matches() -> None:

@@ -71,12 +71,18 @@ def blend_layers(
     valid = sky_valid | ground_valid
     pixels[~valid] = np.nan
     contributions = sky_valid.astype(np.uint8) + np.uint8(2) * ground_valid.astype(np.uint8)
+    halpha = sky.halpha
+    if halpha is not None:  # the H-alpha light belongs to the sky's share of each pixel
+        halpha = halpha.copy()
+        share = np.where(ground_valid, 1.0 - alpha, np.float32(1))
+        halpha[..., 1] *= np.where(sky_valid, share, np.float32(0))
     return _RenderedTile(
         Tile(sky.tile.region, pixels, valid),
         sky.rejected_coordinates + ground.rejected_coordinates,
         contributions,
         both,
         _add_seconds(sky.seconds, ground.seconds),
+        halpha=halpha,
     )
 
 
@@ -200,4 +206,5 @@ def layered_raster(
         footprint_bytes=sky.footprint_bytes + ground.footprint_bytes,
         layers=report,
         star_color=sky.star_color if view != "alpha" else None,
+        halpha_report=sky.halpha_report if view not in ("alpha", "ground") else None,
     )

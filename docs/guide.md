@@ -12,6 +12,7 @@ AstroMosaic assembles calibrated, integrated, linear astrophotography panels int
 - Build sky mosaics on a TAN or ZEA grid and preview or export individual filter bands on the same grid.
 - Build nightscape mosaics in **Sky + Ground** mode: automatic sky masks, star links for the sky, ground links for the foreground, and one composition with a sky and a ground layer. [Sky and ground layers](core_base_update.md#sg--sky-and-ground-layers-s1s5)
 - A guided flow from **Add Panels** to export, and the same flow in one CLI command (`astromosaic mosaic <project>`). [Guided workflow](core_base_update.md#r6a--guided-workflow)
+- Blend the light of H-alpha frames into the red of a photo with an adjustable strength. [H-alpha frames](#h-alpha-frames-in-the-red-channel)
 - Manual control points recover a panel that Align leaves unlinked, and lens groups decide which panels share a lens. [Control points and lens groups](#control-points-and-lens-groups)
 - Save projects and relink moved panels. Edit sky masks and preview or export the sky, ground or composition layer.
 
@@ -66,7 +67,7 @@ Align uses more processes while it runs, up to one for each processor core and a
 
 When Align leaves a sky panel unlinked or a ground panel *Ground unplaced*, select the panel and choose **More → Control Points…**. Pick the neighboring panel and the layer, then click the same star (sky) or the same ground feature in the left and the right view. Two or three sky pairs spread across the overlap are enough; ground needs at least three. The wheel zooms and a right-drag pans. Run **Align** again: the pair is linked from the points, and the Align report marks it *manual*. A point that disagrees with the others rejects the pair instead of distorting the mosaic. An automatic link always wins over control points. [Design](superpowers/specs/2026-12-09-r6b-control-points-design.md)
 
-**More → Lens Groups…** names each panel's lens group. Panels with the same name link as one lens; an empty name keeps the automatic grouping by image size and focal length. Use it when two lenses share a sensor size and similar EXIF focal lengths, or when one lens reports different focal lengths.
+**More → Lens Groups…** names each panel's lens group. Panels with the same name link as one lens; an empty name keeps the automatic grouping by image size and focal length. Landscape and portrait frames of one lens belong to the same group. Use it when two lenses share a sensor size and similar EXIF focal lengths, or when one lens reports different focal lengths.
 
 Both editors create one undoable project edit, saved in the project (manifest version 19).
 
@@ -133,6 +134,25 @@ Color controls for photos work on the finished panorama and never on single pane
 - **Neutral shadows** (*Display & Stretch*) fades the color of areas far darker than the sky, where it is mostly noise. Like *Stretch* it belongs to the view and is not saved. It is on when the window opens. Turn it off when dark ground should keep its color.
 
 In the CLI, `project set-photo <project> -o <copy> --auto-color --temperature 20 --tint -5` saves the settings, and photo exports use them. Photo exports also use *Neutral shadows*, like the window; `--no-neutral-shadows` turns it off. Projects with *Auto color*, a temperature or a tint need the next version after 0.5.0b10 (manifest version 23).
+
+#### H-alpha frames in the red channel
+
+A mosaic can take the light of H-alpha frames into its red. The color panels must make a photo, and the H-alpha frames need three channels and a photo profile, for example camera RAW files or stacks taken through an H-alpha or an H-alpha and O III filter, with the lens of the color frames. Mono H-alpha frames are not supported yet.
+
+1. Add the H-alpha frames beside the color panels. Select each one and turn on **H-alpha** in the panel inspector. *Looks like an H-alpha frame* appears when the file or filter name says so; the program never marks a panel by itself.
+2. Run **Align**. The marked panels are aligned like the others, also when the camera was turned between landscape and portrait. They add nothing to the color picture, the ground, the brightness match or *Auto color*. A marked panel that shows trees or ground needs a sky mask: **Auto Sky Mask** makes one, and blurred trees at an edge may need **Edit Sky Mask**.
+3. Build the preview and set the blend in the section **H-alpha** of the preview settings.
+
+- **Strength** (0 to 100 %, at first 50) is the amount of light. At 0 the file is the same as without the H-alpha frames.
+- **Noise threshold** (0 to 5) leaves out light that is fainter than this many times the noise. Raise it when empty sky turns red.
+- **Star light** (-100 to 100 %) corrects how much starlight is taken off the H-alpha frames. Raise it when stars keep red halos, lower it when they show dark rings. It starts a new preview; the other two follow at once.
+- **Show H-alpha only** shows the added light in gray. It is for viewing and never reaches a file.
+
+Green, blue and the ground stay as they are. The light is made for pictures, not for measurements: a faint rest of starlight can stay in the brightest parts of the Milky Way. A panel that cannot be used is left out, and the *Role* column, the section and the messages give the reason. A photo saved as FITS holds the light in the extension `HALPHA`, and its linear data stay free of it. These projects use the CPU for the picture in the window and for exports. Marked and turned panels need manifest version 26, so older versions cannot open such a project. [ADR-0056](adr/0056-halpha-layer.md)
+
+In the CLI, `project set-halpha <project> --panel 3 --strength 60 -o <copy>` marks a panel and sets the blend (`--remove`, `--threshold`, `--star-light`). `project validate` and `project export-photo` name the H-alpha panels and the ones left out.
+
+#### Photo formats
 
 Choose the photo format in the export window, or by the file suffix with `astromosaic project export-photo`:
 

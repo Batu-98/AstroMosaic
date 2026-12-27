@@ -523,6 +523,8 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         renderer.close()
         if self.result is None:
             return None
+        if self.result.cpu_reason is not None:
+            return self.result.cpu_reason
         return {
             "gpu": f"The picture was drawn on the GPU with {renderer.name}.",
             "gpu+cpu": "The picture was drawn on the GPU until it failed, then on the CPU.",

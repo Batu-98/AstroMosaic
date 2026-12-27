@@ -23,14 +23,17 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from astromosaic.alignment.anchors import ANCHOR_SOURCES, AnchorCheck, FrameAnchoring
+from astromosaic.alignment.turns import turned_camera
 from astromosaic.geometry.camera import LENS_PROJECTIONS, LensIntrinsics, PanelCamera
 
 if TYPE_CHECKING:
     # The bundle adjustment imports SciPy's optimizer, which loading a project does not need.
     from astromosaic.alignment.bundle import AdjustedComponent, LensTerm
 
-# 2 adds the frame's sky rotation and anchor checks; 3 adds catalog match summaries.
-SOLUTION_FORMAT = 3
+# 2 adds the frame's sky rotation and anchor checks; 3 adds catalog match summaries;
+# 4 adds the panels' quarter turns and is written only when a panel has one.
+SOLUTION_FORMAT = 4
+_FORMAT_WITHOUT_TURNS = 3
 type FrameStatus = Literal["anchored", "unanchored"]
 type PanelStatus = Literal["anchored", "linked", "unanchored", "unplaced"]
 _FRAME_STATUSES = ("anchored", "unanchored")
@@ -89,7 +92,10 @@ class SolvedFrame:
 
 @dataclass(frozen=True, slots=True)
 class PanelPlacement:
-    """Placement of one project panel; the rotation takes its camera rays into its frame."""
+    """Placement of one project panel; the rotation takes its camera rays into its frame.
+
+    The rotation and the frame's lens describe the panel's file after ``turns`` quarter turns.
+    """
 
     status: PanelStatus
     frame: int | None = None
@@ -98,10 +104,13 @@ class PanelPlacement:
     p95_px: float | None = None
     catalog_kept: int = 0  # kept catalog matches of the panel
     catalog_p95_px: float | None = None
+    turns: int = 0  # counterclockwise, from the file to the orientation of the lens group
 
     def __post_init__(self) -> None:
         if self.status not in _PANEL_STATUSES:
             raise ValueError("Unknown panel placement status.")
+        if self.turns not in (0, 1, 2, 3) or (self.turns and self.status == "unplaced"):
+            raise ValueError("Invalid panel turn.")
         if self.catalog_kept < 0 or not _finite(self.catalog_p95_px):
             raise ValueError("Invalid panel catalog summary.")
         if self.catalog_kept and self.status not in ("anchored", "linked"):
@@ -173,12 +182,17 @@ class AlignmentSolution:
         )
 
     def with_sky_panels(
-        self, frame: int, poses: Mapping[int, np.ndarray], checks: Sequence[AnchorCheck]
+        self,
+        frame: int,
+        poses: Mapping[int, np.ndarray],
+        checks: Sequence[AnchorCheck],
+        turns: Mapping[int, int] | None = None,
     ) -> AlignmentSolution:
         """The solution with unplaced panels added to an anchored frame.
 
         ``poses`` take each panel's camera rays into the frame; ``checks`` are the
-        accepted solves of the panels themselves, which no star link supports.
+        accepted solves of the panels themselves, which no star link supports. ``turns``
+        are the quarter turns of the panels the poses are given for.
         """
         if self.frames[frame].status != "anchored":
             raise ValueError("Only an anchored frame can take panels placed on the sky.")
@@ -189,7 +203,9 @@ class AlignmentSolution:
         frames[frame] = replace(frames[frame], anchors=(*kept, *checks))
         panels = list(self.panels)
         for index, pose in poses.items():
-            panels[index] = PanelPlacement("anchored", frame, _rotation_vector(pose))
+            panels[index] = PanelPlacement(
+                "anchored", frame, _rotation_vector(pose), turns=(turns or {}).get(index, 0)
+            )
         return AlignmentSolution(
             self.sources_key, tuple(frames), tuple(panels), self.application_version
         )
@@ -200,6 +216,7 @@ class AlignmentSolution:
         rotations: Mapping[int, np.ndarray],
         checks: Sequence[AnchorCheck],
         frame_number: int | None = None,
+        turns: Mapping[int, int] | None = None,
     ) -> AlignmentSolution:
         """The solution with an anchored frame of panels solved one by one.
 
@@ -231,7 +248,12 @@ class AlignmentSolution:
         for index, rotation in rotations.items():
             if panels[index].frame not in (None, frame_number):
                 raise ValueError("A panel of another frame cannot join this frame.")
-            panels[index] = PanelPlacement("anchored", number, _rotation_vector(sky.T @ rotation))
+            panels[index] = PanelPlacement(
+                "anchored",
+                number,
+                _rotation_vector(sky.T @ rotation),
+                turns=(turns or {}).get(index, 0),
+            )
         frames = list(self.frames)
         frames[number : number + 1] = [frame]
         return AlignmentSolution(
@@ -289,6 +311,7 @@ class AlignmentSolution:
                 finite(panel_p95),
                 panel_kept,
                 finite(catalog_p95) if panel_kept else None,
+                self.panels[index].turns,
             )
         return AlignmentSolution(
             self.sources_key, tuple(frames), tuple(panels), self.application_version
@@ -307,14 +330,22 @@ class AlignmentSolution:
                 for frame in self.frames
                 for lens in (frame.lens,)
             ],
-            [[panel.frame, _floats(panel.rotation_vector)] for panel in self.panels],
+            [
+                [panel.frame, _floats(panel.rotation_vector), *([panel.turns] * (panel.turns > 0))]
+                for panel in self.panels
+            ],
         ]
         digest = sha256(b"astromosaic-alignment-geometry-v1\n")
         digest.update(json.dumps(geometry).encode())
         return digest.hexdigest()
 
     def camera(self, index: int) -> PanelCamera | None:
-        """The panel's camera in its frame, or None when it is unplaced."""
+        """The camera of the pixels of the panel's file in its frame, or None when unplaced."""
+        camera = self.group_camera(index)
+        return None if camera is None else turned_camera(camera, self.panels[index].turns)
+
+    def group_camera(self, index: int) -> PanelCamera | None:
+        """The panel's camera in the orientation of its lens group, as its star list is."""
         placement = self.panels[index]
         if placement.frame is None or placement.rotation_vector is None:
             return None
@@ -357,12 +388,16 @@ class AlignmentSolution:
             return None
         return counts.index(max(counts))
 
+    @property
+    def has_turns(self) -> bool:
+        return any(panel.turns for panel in self.panels)
+
     def to_json(self) -> dict[str, object]:
         def number(value: float | None) -> float | None:
             return None if value is None else float(value)
 
         return {
-            "format": SOLUTION_FORMAT,
+            "format": SOLUTION_FORMAT if self.has_turns else _FORMAT_WITHOUT_TURNS,
             "application_version": self.application_version,
             "sources_key": self.sources_key,
             "frames": [
@@ -419,6 +454,7 @@ class AlignmentSolution:
                     "p95_px": number(panel.p95_px),
                     "catalog_kept": panel.catalog_kept,
                     "catalog_p95_px": number(panel.catalog_p95_px),
+                    **({"turns": panel.turns} if panel.turns else {}),
                 }
                 for panel in self.panels
             ],
@@ -427,7 +463,7 @@ class AlignmentSolution:
     @classmethod
     def from_json(cls, value: object, panel_count: int) -> AlignmentSolution:
         data = _object(value)
-        if data["format"] not in (1, 2, SOLUTION_FORMAT):
+        if data["format"] not in (1, 2, _FORMAT_WITHOUT_TURNS, SOLUTION_FORMAT):
             raise ValueError("Unsupported alignment solution format.")
         version = data["application_version"]
         if not isinstance(version, str) or not version:
@@ -564,6 +600,7 @@ def _decode_placement(value: object) -> PanelPlacement:
         _optional_real(data["p95_px"]),
         _integer(data.get("catalog_kept", 0)),
         _optional_real(data.get("catalog_p95_px")),
+        _integer(data.get("turns", 0)),
     )
 
 
@@ -572,8 +609,12 @@ def solution_from_adjustment(
     components: Sequence[AdjustedComponent],
     sources_key: str,
     application_version: str,
+    turns: Mapping[int, int] | None = None,
 ) -> AlignmentSolution:
-    """Place the panels of every adjusted component; all others are unplaced."""
+    """Place the panels of every adjusted component; all others are unplaced.
+
+    ``turns`` are the quarter turns of the panels the poses are given for.
+    """
 
     def finite(value: float) -> float | None:
         return float(value) if np.isfinite(value) else None
@@ -605,6 +646,7 @@ def solution_from_adjustment(
                 (float(vector[0]), float(vector[1]), float(vector[2])),
                 finite(p50),
                 finite(p95),
+                turns=(turns or {}).get(panel, 0),
             )
     panels = tuple(
         placements.get(index, PanelPlacement("unplaced")) for index in range(panel_count)

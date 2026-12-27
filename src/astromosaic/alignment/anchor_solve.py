@@ -149,7 +149,7 @@ def _pattern_candidates(
             for index in panels
             if index not in solved
             and index in stars
-            and (camera := solution.camera(index)) is not None
+            and (camera := solution.group_camera(index)) is not None
             and field_deg(camera) >= PATTERN_MIN_FIELD_DEG
         ),
         key=lambda index: (-len(stars[index].x), index),
@@ -158,7 +158,7 @@ def _pattern_candidates(
         if _enough(anchoring):
             break
         context.check_cancelled()
-        camera = solution.camera(index)
+        camera = solution.group_camera(index)
         assert camera is not None
         remaining = deadline - perf_counter()
         if anchoring.rotation is None and remaining <= 1:
@@ -362,7 +362,12 @@ def collect_anchors(
                 if camera is None or index in solved:
                     continue
                 window = central_crop(camera.intrinsics)
-                count = _crop_stars(None if stars is None else stars.get(index), window)
+                group_camera = solution.group_camera(index)
+                assert group_camera is not None
+                count = _crop_stars(
+                    None if stars is None else stars.get(index),
+                    central_crop(group_camera.intrinsics),
+                )
                 if stars is None or count >= _CROP_STARS:
                     order.append((count, index, camera, window))
             order.sort(key=lambda item: (-item[0], item[1]))

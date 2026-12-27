@@ -22,6 +22,7 @@ from astromosaic.alignment.features import (
     detection_tile,
 )
 from astromosaic.alignment.links import PairLink, match_pair
+from astromosaic.alignment.turns import turn_points, turned_lens, turned_stars
 from astromosaic.astrometry.hints import read_optics
 from astromosaic.astrometry.registration import components
 from astromosaic.core.job import JobContext
@@ -53,12 +54,15 @@ FloatArray = NDArray[np.float64]
 
 @dataclass(frozen=True, slots=True)
 class PanelFeatures:
+    """A panel's stars and lens, in the pixels of its file after ``turns`` quarter turns."""
+
     index: int
     status: str  # "detected" or the reason the panel was skipped
     stars: StarList | None = None
     lens: LensIntrinsics | None = None
     seconds: float = 0.0
     focal_mm: float | None = None  # as given in the project or the file
+    turns: int = 0  # to the orientation of the lens group (see ``turn_minority``)
 
     @property
     def sky_fraction(self) -> float:
@@ -126,6 +130,76 @@ def lens_groups(
         else:
             groups.append([item])
     return groups
+
+
+def turn_minority(
+    features: Sequence[PanelFeatures], names: Mapping[int, str] | None = None
+) -> list[PanelFeatures]:
+    """Turn portrait and landscape frames of one lens to the orientation most of them have.
+
+    A tie goes to the lowest panel. Which way the camera was turned is not known yet, so
+    every turned panel gets one turn here; ``reversed_turns`` gives the other direction.
+    """
+    wide = [
+        item
+        if item.lens is None
+        else replace(
+            item,
+            lens=replace(
+                item.lens,
+                width=max(item.lens.width, item.lens.height),
+                height=min(item.lens.width, item.lens.height),
+            ),
+        )
+        for item in features
+    ]
+    originals = {item.index: item for item in features}
+    turned = dict(originals)
+    for group in lens_groups(wide, names):
+        members = [originals[item.index] for item in group]
+        portrait = [
+            item.lens is not None and item.lens.height > item.lens.width for item in members
+        ]
+        tied = 2 * sum(portrait) == len(members)
+        leading = portrait[0] if tied else 2 * sum(portrait) > len(members)
+        for item, upright in zip(members, portrait, strict=True):
+            if upright != leading:
+                assert item.stars is not None and item.lens is not None
+                turned[item.index] = replace(
+                    item,
+                    stars=turned_stars(item.stars, 1),
+                    lens=turned_lens(item.lens, -1),
+                    turns=1,
+                )
+    return [turned[item.index] for item in features]
+
+
+def reversed_turns(graph: PanelGraph, panels: Sequence[int]) -> PanelGraph:
+    """The graph with these turned panels turned the other way; the matched stars stay."""
+    chosen = set(panels)
+    half = Rotation.from_rotvec((0.0, 0.0, np.pi))
+
+    def link(item: PairLink) -> PairLink:
+        if item.rotation_vector is None or not chosen & {item.left, item.right}:
+            return item
+        between = Rotation.from_rotvec(item.rotation_vector)  # left -> right
+        if item.left in chosen:
+            between = between * half
+        if item.right in chosen:
+            between = half * between
+        x, y, z = between.as_rotvec()
+        return replace(item, rotation_vector=(float(x), float(y), float(z)))
+
+    return replace(
+        graph,
+        panels=tuple(
+            replace(item, stars=turned_stars(item.stars, 2), turns=(item.turns + 2) % 4)
+            if item.index in chosen and item.stars is not None
+            else item
+            for item in graph.panels
+        ),
+        links=tuple(link(item) for item in graph.links),
+    )
 
 
 def predicted_overlap(lens: LensIntrinsics, left_to_right: FloatArray) -> float:
@@ -290,6 +364,15 @@ def _link_pass(
     return links, skipped
 
 
+def _group_points(first: PanelFeatures, second: PanelFeatures, points: FloatArray) -> FloatArray:
+    """Control points, saved in the pixels of the files, in the orientation of the group."""
+    columns: list[FloatArray] = []
+    for item, side in ((first, points[:, :2]), (second, points[:, 2:])):
+        lens = turned_lens(cast(LensIntrinsics, item.lens), item.turns)
+        columns.extend(turn_points(side[:, 0], side[:, 1], lens.width, lens.height, item.turns))
+    return np.column_stack(columns)
+
+
 def link_panels(
     features: Sequence[PanelFeatures],
     context: JobContext,
@@ -329,7 +412,7 @@ def link_panels(
     usable = [item for item in features if item.stars is not None and item.lens is not None]
     pairs = [(first, second) for first, second in combinations(usable, 2) if grouped(first, second)]
     manual = {
-        (first.index, second.index): points
+        (first.index, second.index): _group_points(first, second, points)
         for first, second in pairs
         if (points := pair_points(control_pairs, "sky", first.index, second.index)).size
     }
@@ -560,17 +643,19 @@ def build_panel_graph(
             context.on_progress(index + 1, len(project.panels))
     detected = perf_counter()
 
+    names = {
+        index: panel.lens_group
+        for index, panel in enumerate(project.panels)
+        if panel.lens_group is not None
+    }
+    features = turn_minority(features, names)
     links, skipped, lenses = link_panels(
         features,
         context,
         all_pairs=all_pairs,
         on_stage=on_stage,
         control_pairs=project.control_pairs,
-        lens_groups={
-            index: panel.lens_group
-            for index, panel in enumerate(project.panels)
-            if panel.lens_group is not None
-        },
+        lens_groups=names,
         pool=pool,
     )
     return PanelGraph(
@@ -675,6 +760,7 @@ def graph_report(graph: PanelGraph) -> dict[str, object]:
                 if item.index in graph.lenses
                 else None,
                 "seconds": rounded(item.seconds, 2),
+                **({"turns": item.turns} if item.turns else {}),
             }
             for item in graph.panels
         ],

@@ -19,7 +19,7 @@ Use this file for concise development history and handoff state. Detailed techni
 - **Beta 0.5.0b6 (2026-12-25)** Published with the preview window, panel picture, focal length and Renew Automatic Masks changes. [Entry](#2026-12-25---beta-050b6-published)
 - **Builds kept (2026-12-26)** Only the three newest versions stay in `dist/`: 0.5.0b8, b9 and b10. Older ones, old branches and build worktrees were deleted. [Entry](#2026-12-25---old-builds-and-branches-removed)
 - **Preview window and panel pictures (2026-12-25)** The window no longer closes and reopens at the first GPU preview, and every panel of a reopened project gets its picture. In beta 0.5.0b6. [Entry](#2026-12-25---preview-window-and-panel-pictures)
-- **Finished panorama as a reference, and stacking (2026-12-25)** The owner approved the design for placing frames on a finished panorama and blending H-alpha into it, stage R11. The spike R11.0 supports the approach: eight of ten exports were placed from their stars alone ([entry](#2026-12-25---panorama-spike-r110-q-079)). R11.1 is next ([Q-079](questions_open_topics.md#q-079---align-frames-to-a-finished-panorama)). Stacking is recorded as a direction ([Q-080](questions_open_topics.md#q-080---stacking-support)). No code. [Entry](#2026-12-25---starligner-review-and-panorama-reference-draft-q-079-q-080)
+- **Finished panorama as a reference, and stacking (2026-12-25)** The owner approved the design for placing frames on a finished panorama and blending H-alpha into it, stage R11. The spike R11.0 supports the approach: eight of ten exports were placed from their stars alone ([entry](#2026-12-25---panorama-spike-r110-q-079)). The H-alpha part was revised on 2026-12-27 after a trial on a real set. The owner approved it as the next stage, first in ordinary mosaic projects, with its [plan](#2026-12-27---plan-for-the-h-alpha-blend-q-079-q-088-q-089). It is implemented, measured on real data and merged into the local `main` (2026-12-27), not pushed and in no beta. The star limit is missed against one of the color stacks ([Q-092](questions_open_topics.md#q-092---h-alpha-frames-drift-from-the-color-frames-toward-their-edges)), and files of the desktop and the CLI differ slightly through the shadow level. Not merged and in no beta ([entry](#2026-12-27-acceptance-of-the-h-alpha-blend-task-9-of-r112a)). Stacking is recorded as a direction ([Q-080](questions_open_topics.md#q-080---stacking-support)). [Entry](#2026-12-25---starligner-review-and-panorama-reference-draft-q-079-q-080)
 - **Wrong focal lengths and unlinked panels (Q-071 items 4 and 6, 2026-12-25)** Align corrects a wrong focal length from the stars and places wide sky panels that no star link reaches. In beta 0.5.0b6. [Entry](#2026-12-25---wrong-focal-lengths-and-unlinked-panels-q-071)
 - **Small open items (2026-12-25)** Q-041, Q-042, Q-057 and the catalog folder of Q-071 are done and merged into `main` locally; the BXT default is measured on `pano16` (Q-072). [Entry](#2026-12-25---small-open-items-q-041-q-042-q-057-q-071)
 - **Ghosted trees (Q-078, 2026-12-24)** *Sky + Ground* now works on `panaroma1` and shows single trees without sky patches above them; merged into `main` and in beta 0.5.0b5. [Entry](#2026-12-24---ghosted-trees-on-panaroma1-q-078), [patches](#2026-12-24---sky-patches-above-the-crowns-q-078)
@@ -4516,3 +4516,164 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Suite:** The full suite in six parts: 1810 passed, 47 skipped, none failed. Ruff, and mypy on `src`, pass.
 - **Not checked:** A visible window on the second monitor and a packaged build. The names are the lead's proposal.
 - **Next:** Owner: judge the names, and try steps 4.2 to 4.6 together. The classic cylindrical projection and the optional items wait for the owner's decision.
+
+### 2026-12-27 - H-alpha design checked on a real set (Q-079, Q-088)
+
+- **Changed:** Revised the H-alpha part of the [panorama reference design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md) on branch `halpha-blend`, at the owner's request, and brought its findings up to date with the export formats, the panorama color and the preview process. Opened Q-088. No product code.
+- **Measured:** With throwaway scripts on the owner's Bolu set (two color and two H-alpha stacks, 50 mm): all four frames align in one ordinary project, once the landscape frame is turned by 90°. Taking each frame's own green and the color picture's red off its red leaves less noise, lens falloff and star light than the first formula. The bulge still turns slightly pink. A mask on the stars cuts holes into the nebulae. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Proposed:** The H-alpha blend comes first in ordinary mosaic projects (R11.2a), before the finished panorama.
+- **Checked:** Links and headings of the changed documents. No application tests, because no code changed.
+- **Not checked:** The Photoshop panorama of the set, full resolution, *Sky + Ground*, held-out stars, and a second set. The pictures were judged by the lead session only.
+- **Next:** Owner: judge the comparison pictures (`.tooling/wt-halpha/output/halpha/`, local) and decide on the order. Lead: then the ADR and the plan.
+
+### 2026-12-27 - Plan for the H-alpha blend (Q-079, Q-088, Q-089)
+
+- **Decided:** The owner approved the H-alpha blend in ordinary mosaic projects (R11.2a) as the next stage.
+- **Changed:** Wrote [ADR-0056](docs/adr/0056-halpha-layer.md) and the [implementation plan](docs/superpowers/plans/2026-12-27-halpha-blend.md) with nine tasks, on branch `halpha-blend`. The design now says what happens to the stars. Opened Q-089. No product code.
+- **Measured:** With throwaway scripts at full resolution on two fields of the Bolu set. A star step that acts only where the color picture has a star halves the scatter of the star light in frame 1 and keeps almost all nebula light. A RAW frame through the same filter, supplied by the owner, linked with the H-alpha stack at 0.14 px median and works with the same formula. The filter is a duoband for H-alpha and O III, so taking the frame's own green off costs up to a quarter of the nebula red. The fit gives other numbers on a crop, so it has to use the whole frame. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Checked:** Links and headings of the changed documents. No application tests, because no code changed.
+- **Not checked:** Mono H-alpha, a target rich in O III, *Sky + Ground*, held-out stars and a second set.
+- **Approved (2026-12-27):** The owner approved the plan and chose the camera RAW H-alpha frame `SHZ_3630.NEF` as the reference for gates and tuning; the stacks are the second case. `main` with the photo downsizing was merged into the branch first.
+- **Next:** Lead: Task 1, turned frames.
+- **Starless frames (Q-090):** The owner asked about removing stars from the H-alpha frame with StarNet2 first. Recorded as a later option. Its license forbids using its output to develop or test other software, so no comparison was made. The MIT-licensed network of Starrem2k13 was tried instead: better on bright stars, not on normal ones, and it takes 35-74% of the added H-alpha layer at M20 and M17 (less in the frame itself). The planned star step stays.
+
+### 2026-12-27 - Landscape and portrait frames of one lens (Q-088)
+
+- **Changed:** Task 1 of the [H-alpha plan](docs/superpowers/plans/2026-12-27-halpha-blend.md), on branch `halpha-blend`. Frames in the minority orientation of a lens group are turned after star detection, so links, adjustment and catalog matching see one image size. The other direction of the turn is tried when the lens center can be tested, and the smaller median residual wins. The solution saves the turns (format 4, manifest version 26, only when a panel is turned). Sidecars, crops, masks, control points, ground and rendering keep the pixels of the file. The Align report names a turned panel.
+- **Measured on the Bolu set:** Before, `SHZ_3630.NEF` and `Halpha_50mm_p1.tif` stayed unplaced. Now the two color stacks and the RAW frame give three placed panels at 0.37 px median (0.88 with the other direction), after catalog matching 0.42 px; the four stacks give four placed panels at 0.58 px, after catalog matching 0.63 px. The catalog residual with the RAW frame is larger than for the color stacks alone (median 1.27 against 0.91 px, P95 4.6 against 2.9 px), mostly outside the frame center. The two passes of the catalog adjustment had not converged: with three passes it keeps 4,115 instead of 2,959 stars and P95 falls to 3.3 px. Opened Q-091 for this, because a change would touch every project. The report of `pano16` is identical apart from times.
+- **Checked:** The detected stars of the real frames, in the pixels of the files, meet through the saved cameras within 0.36 to 1.0 px median for every pair that overlaps well. Rendered on one grid (3,000 px at 24 arcsec/px), 2,632 stars of the RAW frame lie within 2 output pixels of the color picture, 0.50 px median. New tests in `tests/numerical/test_turned_frames.py` (24). The independent review found no fault in the code and asked for tests of anchoring and `--save-stars` on a turned panel; both were added, and they fail when the lines they cover are broken. 152 tests of alignment, anchors, ground, RAW and composition pass, and 226 of project files, CLI, bands and exports (2 skipped).
+- **Not checked:** The full suite (planned for Task 9), the desktop window, and ASTAP crops on a turned panel. The ground stitch still takes one image size.
+- **Next:** Lead: Task 2, marking panels as H-alpha. Q-091 before anything is tuned on the RAW frame (Task 4).
+
+### 2026-12-27 - Panels marked as H-alpha
+
+- **Changed:** Task 2 of the [H-alpha plan](docs/superpowers/plans/2026-12-27-halpha-blend.md). A panel can be marked as H-alpha (`ProjectPanel.halpha`). Align and plate solving still use it; the color picture, the ground layer, the bands and the automatic frame do not. The project keeps *Strength*, *Noise threshold* and *Star light* (`HalphaSettings`), and a manifest of version 26 stores them only when needed. `suggests_halpha` reads the mark from file and filter names. Nothing in the window or the CLI sets the mark yet, and nothing is blended.
+- **Behavior:** Marking puts the panel into the sky, and giving it a ground role removes the mark. An export stops when an H-alpha file is missing or changed. A project with only marked panels asks for a color panel.
+- **Checked:** An export with a marked panel is identical, in pixels and tone levels, to the same project rendered for its color band. New tests in `tests/integration/test_halpha_project.py`; 165 tests of projects, bands, ground, placement and Align in the window pass. The independent review found two weak tests, which were made stricter.
+- **Next:** Lead: Q-091, then the numbers of the blend (Task 3).
+
+### 2026-12-27 - More passes of the catalog adjustment where it had not converged (Q-091)
+
+- **Changed:** The catalog adjustment of Align still matches and adjusts twice, and now goes on, up to four times, while a panel matches with the widest final radius (6 px). That radius means that the projection is still off by several pixels and that stars are missing.
+- **Measured:** Color stacks with `SHZ_3630.NEF`: three passes, 4,115 instead of 2,959 stars, 1.06 px median (was 1.27) and 3.28 px P95 (was 4.57). A trace of the passes showed that panel positions still move by up to 3.2 px in the third pass and 1.0 px in a fourth, which the rule does not run. The reports of `pano16` and of the four Bolu stacks are identical apart from times. `panaroma1` converges in two passes: its largest radius is 3.0 px and a third pass moves nothing.
+- **Cost:** The extra pass runs only on such sets. Aligning the reference set takes about 60 s.
+- **Checked:** A new test in `tests/numerical/test_catalog_match.py`; 62 tests of catalog matching, anchors, placement and turned frames pass.
+- **Next:** Lead: the numbers of the blend (Task 3). The blend is tuned on this alignment.
+
+### 2026-12-27: The numbers of the H-alpha blend (Task 3 of R11.2a)
+
+- **New:** `photometry/halpha.py` with the fit of the other light, the brightness ratio of two frames, the star step, the smoothing, the gain and the formula that adds the light to red. It has no caller yet, so projects do not change.
+- **Changed against the trial:** the clipping of the fit follows the median of the sky. Without that a bright nebula shifted the first fit and normal sky was thrown out: green came out as 0.82 instead of 0.90 in the test.
+- **Independent review:** five findings, all confirmed and fixed. Red could pass the white level by one rounding step, the star step read masked pixels as zero sky at the corners of a mask, places outside the frame stopped the fit, a layer without gain could give missing pixels, and one test was too weak.
+- **Checked:** 23 new tests, `ruff` and `mypy`. The star step takes about 0.5 s for a tile of 1,050 × 1,050 pixels.
+- **Next:** Task 4, the layer as a tiled render.
+
+### 2026-12-27: The H-alpha layer as a tiled render (Task 4 of R11.2a)
+
+- **New:** `pipeline/halpha.py`. The marked panels are placed on the grid of the color picture, freed of the other light, matched with each other, freed of star light, smoothed and handed on beside each tile as light and weight. Nothing adds the layer to a picture yet. Panels that cannot be used are left out with a reason.
+- **Behavior:** Only photo renders and visual previews prepare the layer. Green, blue and the ground keep their pixels. Where the edges of two H-alpha frames overlap, their fades add up to at most 1. The star step measures its scatter in windows at fixed places, without the horizon gap fill, and saves it. The fit uses a reduced frame whose size follows the memory limit.
+- **Measured on the Bolu set:** With `SHZ_3630.NEF`: 1.376 times the green light and 0.139 times the red of the color picture are taken off, noise 0.0033, gain 10.9, prepared in 4.9 s. With the two H-alpha stacks: noise 0.0012, gain 20.4, prepared in 8.4 s.
+- **Independent review:** Two rounds. The first found seven faults, all confirmed and fixed; the worst was a star step that ignored the memory limit of a tile and saved a wrong result. The second approved the code; its one small finding is fixed as well.
+- **Checked:** 38 tests of the layer and 25 of its numbers, `ruff`, and 158 related tests of composition, downsizing, projects and exports (1 skipped, because the `pano16` set is not in the data folder).
+- **Known:** The bright bulge of the Milky Way keeps a faint rest of light in the layer of the RAW frame.
+- **Next:** Task 5, the blend in photo exports.
+
+### 2026-12-27: H-alpha in photo exports (Task 5 of R11.2a)
+
+- **New:** A photo export blends the H-alpha layer into red after the color gains and *Neutral shadows* and before the levels. A FITS photo keeps its linear picture free of it and stores light and weight in the extension `HALPHA`. The headers hold `HASTREN`, `HATHRESH` and `HAPANELS`.
+- **Behavior:** Such an export runs on the CPU and gives the reason. The levels are measured without H-alpha. At strength 0 nothing of the layer is prepared.
+- **Independent review:** Two findings about tests, both confirmed and fixed: the size estimate with the light had no test, and two type errors in the new tests. `mypy` had been run on `src` only; it now reports none in the files of this work, and 33 older ones in other tests.
+- **Checked:** 14 tests of the export, 21 of the output size, and the photo format, photo correction, panorama color and export process tests.
+- **Next:** Task 6, the blend in the preview.
+
+### 2026-12-27: H-alpha in the preview (Task 6 of R11.2a)
+
+- **New:** The preview carries light and weight beside its pixels. The window blends them with the same function as the export, so a new strength or threshold repaints and starts no job. *Show H-alpha only* shows the light in gray and never reaches a file.
+- **Behavior:** Projects with an active layer use the CPU picture. A reduced preview averages the light by its weight. The overlap highlight is painted over the light.
+- **Independent review:** Six findings on Tasks 5 and 6. Fixed: a blended picture could be blended again, a detail tile kept its last blend when the blend was switched off, and tests for both, for the window and for tiles that cross a border. Not changed: one shared cache slot for the picture with light and the light alone, because only the export window reads the other one, which costs one repaint of 54 ms.
+- **Checked:** 10 tests of the preview, and the preview, worker, detail tile, viewport and photo color tests. The three OpenGL cases of the viewport were skipped.
+- **Next:** Task 7, the command line.
+
+### 2026-12-27: `project set-halpha` (Task 7 of R11.2a)
+
+- **New:** `project set-halpha` marks and unmarks panels and sets strength, threshold and star light, always into a copy. `project validate`, `project export-photo` and `mosaic` name the H-alpha panels and those left out, with the reason.
+- **Independent review:** One finding, fixed: `project validate --band` named a blend that the export of a single band does not have.
+- **Checked:** 12 tests of the commands and the existing flow, placement and ground offset tests of the CLI.
+- **Next:** Task 8, the desktop.
+
+### 2026-12-27: H-alpha controls in the desktop (Task 8 of R11.2a)
+
+- **New:** The switch *H-alpha* in the panel inspector, the role `H-alpha` or `H-alpha (left out)` in the panel list, and the section *H-alpha* in the preview settings with *Strength*, *Noise threshold*, *Star light* and *Show H-alpha only*. The export window names strength and panels.
+- **Behavior:** A drag of *Strength* or *Noise threshold* repaints, and its end is one undo step. *Star light* starts a new preview. Marked panels that the last preview left out are named with the reason.
+- **Independent review:** Six findings, all confirmed and fixed. The worst: taking a marked panel out of the sky raised an error; the mark is now removed. The gray view and the list of left out panels also survived the opening of another project.
+- **Checked:** 13 tests of the window, breaking the code on purpose in 21 places (20 are noticed by the tests; the last one changes only transparent pixels), and the panel list, preview settings, export window, project history and photo color tests.
+- **Next:** Task 9, acceptance on real data.
+
+### 2026-12-27: Acceptance of the H-alpha blend (Task 9 of R11.2a)
+
+- **Tests:** The full suite passes in 24 parts, run seven at a time. The skipped tests need OpenGL or data that is not in the data folder.
+- **RAW reference** (two color stacks and `SHZ_3630.NEF`, 9,398 x 8,442 px): M8, M16 and M17 turn red, stars stay white, ground and horizon do not change. At 0 % the file has the pixels and levels of `main`. Green, blue and alpha are equal at 100 %, and red is never lower.
+- **Four stacks:** The same, except one pixel of 79 million whose red is lower by 1 of 65,535 codes through rounding of the sRGB curve. Without masks the trees in the H-alpha stacks add light at the horizon. With masks it is gone and the fade has no step (at most 0.04 from pixel to pixel). *Auto masks* finds the trees in one H-alpha stack and misses the blurred ones at the edge of the other; that mask was drawn.
+- **Time and memory:** The RAW export takes 48.8 s and 0.64 GiB with H-alpha, 22.5 s and 0.37 GiB without. The stacks take 52.3 s and 0.81 GiB, against 21.2 s and 0.34 GiB. The preview takes 1.9 s against 0.7 s, 8.7 s the first time, and a new strength 54 ms.
+- **Overview against full size:** The mean light differs by 1 %. In empty sky it adds 0.35 of 255 codes in the file and 0.11 in the overview.
+- **Smoothing:** 2.5 frame pixels stay. The same crop at 1.0 shows less faint nebula and more grain.
+- **Desktop against CLI:** The files differ by at most 32 of 65,535 codes, in all three colors. The level of *Neutral shadows* is measured on two previews of different size (0.1846 and 0.1842). With equal levels the files are identical, as the tests check.
+- **Other sets:** `pano16` and `panaroma1` give the same alignment report as `main`. Exports at 40 % have the same pixels; the headers differ only in the seconds of the tonal solve.
+- **Held-out stars:** A fifth of the stars of the color frames was left out of Align. Between stack 2 and the H-alpha frames the offset is 0.40 to 0.47 px median and 1.4 to 1.5 px P95. Between stack 1 and them it is 0.67 to 1.03 px median and 3.6 to 4.3 px P95, above the limits of 1 and 3 px. The offset grows toward the edges of the H-alpha frame. At 100 % it leaves faint red dots beside a few stars there. Recorded as Q-092.
+- **Not checked:** The window on a real screen (only offscreen pictures), OpenGL, and a packaged build.
+- **Next:** The review of the whole branch, then a beta on the owner's word. The owner judges frame edges, stars, dust lanes, bulge and the range of *Strength*.
+
+
+### 2026-12-27: Review of the whole H-alpha branch (R11.2a)
+
+- **Review:** A fresh reviewer read all source changes and ran small checks. No critical finding, five important and six minor ones. The five and one minor were reproduced by tests and fixed; the other five are in Q-093.
+- **Fixed:**
+  - A second, noisier H-alpha frame turned its noise into red blotches. The noisiest frame now sets the threshold.
+  - A preview blended frames without a photo profile, which the export then refused. Both now leave such a frame out and give the reason.
+  - With a linear color picture the controls did nothing and claimed to work. The reason is shown now.
+  - With all panels marked the window gave no reason. It asks for a color panel now.
+  - *Auto Sky Mask* threw away the mask of a marked panel.
+  - A marked panel whose mask has no sky vanished without a word.
+- **Real data after the fixes:** The RAW reference has the same gain and noise as before. With the two H-alpha stacks the noise is 0.0016 instead of 0.0012 at the same gain, so faint light is cut a little earlier. Their export was not repeated. *Auto masks* now masks the marked stack with trees.
+- **Corrections to the acceptance entry:**
+  - Two criteria of the plan are not met as written: the held-out stars against stack 1 (Q-092), and the same file from desktop and CLI (up to 32 of 65,535 codes apart with *Neutral shadows*).
+  - Stack 2 and the second H-alpha stack shared only 2 check stars, so that pair could not be measured.
+  - The RAW reference had not been checked with a mask. The NEF shows blurred branches at its left edge, which *Auto masks* misses. In a 1600 px preview without a mask they add no visible light: the 99th percentile is 1% of the way to white at 50 %. With a drawn mask the area is left out and the fade has no step (at most 0.021).
+- **Merge with `main`:** `main` got the grid fit and the projection names meanwhile. Text conflicts are in this file and in the imports and constants of `preview_settings_panel.py`. One place merges without a conflict but needs a change: `_frames_itself` in `ui/preview_state.py` picks the sky frame from `sky_indices()`, which includes H-alpha panels. It has to use `color_indices()`, with a test.
+- **Checked:** 113 tests of the H-alpha code, `ruff`, `mypy` on `src`, and the full suite again in 24 parts, without a failure.
+- **Next:** The owner decides on the merge and a beta.
+
+
+### 2026-12-27: List of later improvements for the H-alpha blend (Q-094)
+
+- **Requested:** The owner asked for a comparison with the usual PixInsight methods, and then to keep the possible improvements as later work.
+- **Added:** [Q-094](questions_open_topics.md#q-094---later-improvements-of-the-h-alpha-blend) with nine points in a suggested order. Documentation only, no code changed and no test run.
+- **Next:** The owner chooses after the beta.
+
+
+### 2026-12-27: H-alpha trial on `pano_003`, and measurements for stacking (Q-080, Q-095)
+
+- **Requested:** A trial of the H-alpha blend on the owner's folder `pano_003`, then stacking as the next plan.
+- **H-alpha trial:** Four single camera RAW frames, one color and one H-alpha frame for each of two directions. All were linked and anchored; the two frames of one direction agree within 0.38 px median and 1.1 px P95. Exports of 8,797 x 6,752 px took 39 s with H-alpha and 14 s without. Green, blue and alpha are equal and red is never lower. M8, M16, M17 and Sh2-54 turn red and Sh2-27 is faint. Stars at three places at full size show no red dots.
+- **Found:** *Auto color* leaves the sky green (Q-095). `project set-halpha` prints "mask none" for a marked panel that has its mask; only the text is wrong. Align is very slow with many frames of one direction.
+- **Stacking:** Measurements and the owner's decision are in [Q-080](questions_open_topics.md#q-080---stacking-support). No product code was written.
+- **Next:** The owner chooses the approach, then the design document.
+
+
+### 2026-12-27: Stacking design written (Q-080)
+
+- **Requested:** The owner chose one stack per direction before the mosaic (approach A).
+- **Changed:** [Design](docs/superpowers/specs/2026-12-27-stacking-design.md) with calibration on the sensor mosaic, registration to one frame, a sigma rejection that works from 3 frames, a FITS stack file that opens like camera RAW, and acceptance on two real sets.
+- **Checked:** Throwaway trials on 16 Rho frames with masters and 16 Bolu frames. The first form of the rejection cut star peaks; the design uses a corrected one. It took 41 and 52 s for 16 frames. With 3 frames a faint rest of a bright trail can stay. Not measured: 84 frames, the comparison with PixInsight, and the noise that the masters add.
+- **Approved:** The owner approved the design on 2026-12-27 and asked not to start coding yet.
+- **Next:** The merge of `halpha-blend`, then the implementation plan. Coding waits for the owner's word.
+
+
+### 2026-12-27: Merge of the H-alpha blend
+
+- **Requested:** The owner approved the stacking design, asked to wait with its code, and asked for the merge.
+- **Merged:** `main` with the grid fit and the projection names into `halpha-blend` (`617de28`), then the branch into the local `main`. Not pushed and in no beta.
+- **Fixed in the merge:** The offer to fit a grid after a projection change now follows the frame of the color panels. Before, marked H-alpha panels in another frame could suppress it. A test failed before the change and passes after it.
+- **Checked:** The full suite in 24 parts at `617de28`: 1974 passed, 47 skipped, none failed. Ruff on `src` and `tests`, and mypy on `src`, pass.
+- **Not checked:** A visible window on the second monitor, OpenGL and a packaged build.
+- **Next:** Owner: push and a beta to judge the H-alpha blend. Lead: the implementation plan for stacking (Q-080), without code until the owner's word.

@@ -31,14 +31,22 @@ class PreviewSelection:
     view: LayerView = "composite"  # a Sky + Ground preview aid; exports never read it
 
     def __eq__(self, other: object) -> bool:
-        """Whether both have the same preview. The view applies the photo color to it, so an
-        export takes that color from the current selection, never from an equal earlier one."""
+        """Whether both have the same preview. The view applies the photo color and the strength
+        and threshold of H-alpha to it, so an export takes them from the current selection,
+        never from an equal earlier one."""
         if not isinstance(other, PreviewSelection):
             return NotImplemented
         if (self.layer, self.band, self.view) != (other.layer, other.band, other.view):
             return False
-        return self.project == other.project or self.project == replace(
-            other.project, photo_color=self.project.photo_color
+        mine = self.project
+        return mine == other.project or mine == replace(
+            other.project,
+            photo_color=mine.photo_color,
+            halpha=replace(
+                other.project.halpha,
+                strength=mine.halpha.strength,
+                threshold=mine.halpha.threshold,
+            ),
         )
 
     __hash__ = None  # type: ignore[assignment]
@@ -296,7 +304,7 @@ def _frames_itself(project: MosaicProject) -> bool:
     if any(project.render.shift):
         return False
     alignment = project.current_alignment()
-    frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
+    frame = alignment.largest_frame(project.color_indices()) if alignment is not None else None
     if alignment is None or frame is None:
         return False
     return alignment.frames[frame].status == "unanchored"

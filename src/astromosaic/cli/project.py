@@ -7,7 +7,7 @@ import logging
 import signal
 import sys
 import warnings
-from argparse import ArgumentParser, BooleanOptionalAction, Namespace
+from argparse import ArgumentParser, ArgumentTypeError, BooleanOptionalAction, Namespace
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
@@ -33,10 +33,30 @@ if TYPE_CHECKING:
     from astromosaic.core.job import JobContext
     from astromosaic.core.masks import ForegroundTag, SourceMask
     from astromosaic.photometry.photo import PhotoTone
+    from astromosaic.pipeline.halpha import HalphaReport
     from astromosaic.pipeline.mosaic import MosaicResult
     from astromosaic.storage.project import MosaicProject
 
 _REPORT_VERSION = 1
+
+
+def _halpha_value(name: str, kind: Callable[[str], float]) -> Callable[[str], float]:
+    """The argument type of one H-alpha setting, with the range that the settings check."""
+
+    def parse(text: str) -> float:
+        from astromosaic.photometry.halpha_settings import HalphaSettings
+
+        try:
+            value = kind(text)
+        except ValueError:
+            value = float("nan")  # which no setting accepts
+        try:
+            HalphaSettings(**{name: value})  # type: ignore[arg-type]
+        except ValueError as error:
+            raise ArgumentTypeError(str(error)) from error
+        return value
+
+    return parse
 
 
 def add_project_commands(parser: ArgumentParser) -> None:
@@ -405,6 +425,29 @@ def add_project_commands(parser: ArgumentParser) -> None:
     lens_name.add_argument(
         "--auto", action="store_true", help="Return the panels to automatic grouping."
     )
+    set_halpha = commands.add_parser(
+        "set-halpha", help="Mark H-alpha panels and set their blend in a project copy (R11.2a)."
+    )
+    set_halpha.add_argument(
+        "--panel", type=int, action="append", default=[], metavar="N",
+        help="One-based number of a panel that holds H-alpha. Repeat for each panel.",
+    )
+    set_halpha.add_argument(
+        "--remove", type=int, action="append", default=[], metavar="N",
+        help="One-based number of a panel that is a color panel again. Repeat for each panel.",
+    )
+    set_halpha.add_argument(
+        "--strength", type=_halpha_value("strength", int), metavar="PERCENT",
+        help="Share of the H-alpha light added to red (0-100).",
+    )
+    set_halpha.add_argument(
+        "--threshold", type=_halpha_value("threshold", float), metavar="TIMES",
+        help="Light below this many times the noise is left out (0-5, in steps of 0.5).",
+    )
+    set_halpha.add_argument(
+        "--star-light", type=_halpha_value("star_light", int), metavar="PERCENT",
+        help="Remove less (below 0) or more (above 0) starlight than measured (-100 to 100).",
+    )
     control = commands.add_parser(
         "control-points", help="List the control points and lens groups of a saved project."
     )
@@ -417,6 +460,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         set_placement,
         set_points,
         set_lens,
+        set_halpha,
     ):
         command.add_argument("path", type=Path, help="Saved .astromosaic project.")
         command.add_argument("-o", "--output", required=True, type=Path, help="A new project path.")
@@ -439,6 +483,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         set_placement,
         set_points,
         set_lens,
+        set_halpha,
         control,
         set_enhancement,
         enhance,
@@ -1200,6 +1245,54 @@ def _lens_groups(
     return project, f"Set {len(set(arguments.panel))} panel(s) to {target}. Run Align to use it."
 
 
+def _halpha_copy(
+    project: MosaicProject, arguments: Namespace, result: dict[str, object]
+) -> tuple[MosaicProject, str]:
+    marked, unmarked = set(arguments.panel), set(arguments.remove)
+    if any(not 1 <= number <= len(project.panels) for number in marked | unmarked):
+        raise ValueError("The panel number is outside the project.")
+    if both := sorted(marked & unmarked):
+        raise ValueError(f"Panel {both[0]} is both marked and unmarked.")
+    changes = {
+        name: value
+        for name in ("strength", "threshold", "star_light")
+        if (value := getattr(arguments, name)) is not None
+    }
+    if not (marked or unmarked or changes):
+        raise ValueError("Name a panel or a setting to change.")
+    panels = tuple(
+        panel.with_halpha(number in marked) if number in marked | unmarked else panel
+        for number, panel in enumerate(project.panels, start=1)
+    )
+    project = replace(project, panels=panels, halpha=replace(project.halpha, **changes))
+    numbers = [index + 1 for index in project.halpha_indices()]
+    result["halpha"] = {"panels": numbers, **asdict(project.halpha)}
+    names = ", ".join(map(str, numbers)) or "none"
+    return project, f"H-alpha panels: {names}. Strength {project.halpha.strength}%."
+
+
+def _halpha_fields(report: HalphaReport, strength: int) -> dict[str, object]:
+    return {
+        "panels": list(report.panels),
+        "left_out": [{"panel": number, "reason": reason} for number, reason in report.left_out],
+        "strength": strength,
+    }
+
+
+def _halpha_lines(report: HalphaReport | None, strength: int) -> list[str]:
+    if report is None:
+        return []
+    lines = []
+    if report.panels:
+        names = ", ".join(map(str, report.panels))
+        lines.append(f"H-alpha: panel {names} at strength {strength}%.")
+    lines += [
+        f"Left out of H-alpha: panel {number} ({reason.rstrip('.')})."
+        for number, reason in report.left_out
+    ]
+    return lines
+
+
 def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobContext) -> str:
     """Save the working mode, panel roles or automatic sky masks in a project copy."""
     from typing import cast
@@ -1239,6 +1332,8 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
         project, message = _control_points(project, arguments, result)
     elif action == "set-lens-group":
         project, message = _lens_groups(project, arguments, result)
+    elif action == "set-halpha":
+        project, message = _halpha_copy(project, arguments, result)
     elif action == "set-mode":
         project = replace(project, workflow=arguments.mode)
         message = f"Set the working mode to {arguments.mode}."
@@ -1413,13 +1508,18 @@ def _render_progress_event(done: int, total: int) -> None:
     _write_event("progress", stage="render", completed_pixels=done, total_pixels=total)
 
 
-def _mosaic_fields(mosaic: MosaicResult) -> dict[str, object]:
+def _mosaic_fields(mosaic: MosaicResult, project: MosaicProject) -> dict[str, object]:
     fields = asdict(mosaic)
     del fields["profile"]  # timings vary between runs and are not part of the JSON schema
     if fields["star_color"] is None:
         del fields["star_color"]  # only with Auto color
     if fields["samples"] == 1:
         del fields["samples"]  # only with averaged pixels
+    if fields["cpu_reason"] is None:
+        del fields["cpu_reason"]  # only when an offered renderer was not used
+    del fields["halpha"]
+    if mosaic.halpha is not None:  # only with H-alpha panels in the photo
+        fields["halpha"] = _halpha_fields(mosaic.halpha, project.halpha.strength)
     return fields
 
 
@@ -1564,12 +1664,13 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
                 alpha_destination=arguments.alpha_output,
                 options=photo_options,
             )
-        result.update(_mosaic_fields(mosaic))
+        result.update(_mosaic_fields(mosaic, project))
         summary = f"Exported {layer} photo with {mosaic.width} x {mosaic.height} pixels."
         photo_lines = mosaic.photo.lines() if mosaic.photo is not None else []
         tonal_lines = mosaic.tonal.lines() if mosaic.tonal is not None else []
         if mosaic.star_color is not None:
             tonal_lines.append(mosaic.star_color.line())
+        tonal_lines += _halpha_lines(mosaic.halpha, project.halpha.strength)
         return "\n".join([summary, *_layer_lines(mosaic), *photo_lines, *tonal_lines])
     try:
         mosaic = render_project_layer(
@@ -1583,7 +1684,7 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
     except RefinementRejected as error:
         result["refinement"] = asdict(error.report)
         raise
-    result.update(_mosaic_fields(mosaic))
+    result.update(_mosaic_fields(mosaic, project))
     del result["photo"]
     label = f"sky band {band!r}" if band is not None else f"{arguments.layer} layer"
     summary = f"Exported {label} with {mosaic.width} x {mosaic.height} pixels."
@@ -1689,7 +1790,7 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                     f"{label} ({len(indices)} panels)" for label, indices in bands.items()
                 )
             elif action == "validate":
-                from astromosaic.storage.project import validate_project_sky
+                from astromosaic.storage.project import halpha_check, validate_project_sky
 
                 job.check_cancelled()
                 project = _load_project(path, result)
@@ -1708,6 +1809,11 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 message = (
                     f"Validated {sky.panels} sky panel(s) for {sky.width} x {sky.height} pixels."
                 )
+                marked = halpha_check(project, job) if band is None else None
+                if marked is not None:
+                    result["halpha"] = _halpha_fields(marked, project.halpha.strength)
+                    lines = _halpha_lines(marked, project.halpha.strength)
+                    message = "\n".join([message, *lines])
             elif action == "export-wcs":
                 message = _export_wcs(arguments, result, job)
             elif action == "set-photo":
@@ -1726,6 +1832,7 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 "set-view",
                 "set-control-points",
                 "set-lens-group",
+                "set-halpha",
             }:
                 message = _sky_ground_copy(arguments, result, job)
             elif action == "control-points":

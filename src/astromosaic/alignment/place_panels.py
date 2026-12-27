@@ -38,6 +38,7 @@ from astromosaic.alignment.features import StarList
 from astromosaic.alignment.graph import PanelFeatures, PanelGraph, lens_groups
 from astromosaic.alignment.pattern_anchor import pattern_anchor
 from astromosaic.alignment.solution import AlignmentSolution
+from astromosaic.alignment.turns import turned_camera
 from astromosaic.astrometry.star_catalog import StarCatalog
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext
 from astromosaic.geometry import PanelGeometry
@@ -62,13 +63,21 @@ def _solve(
     deadline: float,
     run: PlacementRun,
     context: JobContext,
+    turns: int = 0,
 ) -> AnchorCandidate | None:
-    """The panel's camera-to-sky rotation from its sidecar or its star pattern."""
+    """The panel's camera-to-sky rotation from its sidecar or its star pattern.
+
+    ``lens`` and ``stars`` are in the orientation of the lens group; the sidecar describes
+    the file, which takes ``turns`` quarter turns to get there.
+    """
     camera = PanelCamera(lens, (0.0, 0.0, 0.0))
     if sidecar is not None:
         begin = perf_counter()
         try:
-            found = anchor_candidate(index, camera, sidecar, "wcs-sidecar", central_crop(lens))
+            # Without a rotation of its own, the file's camera gives the rotation of the group's.
+            own = turned_camera(camera, turns)
+            window = central_crop(own.intrinsics)
+            found = anchor_candidate(index, own, sidecar, "wcs-sidecar", window)
             limit = fit_limit_px(found.source)
             problem = (
                 None
@@ -137,6 +146,7 @@ def place_unplaced_panels(
     run = PlacementRun()
     deadline = perf_counter() + budget_seconds
     known = lenses or {}
+    turns = {item.index: item.turns for item in graph.panels}
 
     def solve(items: Sequence[PanelFeatures], lens: LensIntrinsics) -> list[AnchorCandidate]:
         found = []
@@ -153,6 +163,7 @@ def place_unplaced_panels(
                 deadline,
                 run,
                 context,
+                item.turns,
             )
             if candidate is not None:
                 found.append(candidate)
@@ -185,7 +196,7 @@ def place_unplaced_panels(
             poses = {
                 item.panel: np.asarray(to_frame @ item.rotation, dtype=np.float64) for item in found
             }
-            solution = solution.with_sky_panels(target, poses, _checks(found))
+            solution = solution.with_sky_panels(target, poses, _checks(found), turns)
         else:
             # A frame whose lens the links fitted badly stays unanchored; with the lens the
             # catalog verified, its panels can solve one by one.
@@ -202,7 +213,7 @@ def place_unplaced_panels(
             if len(found) < 2 or not inside <= panels:
                 continue
             solution = solution.with_sky_frame(
-                lens, {item.panel: item.rotation for item in found}, _checks(found), weak
+                lens, {item.panel: item.rotation for item in found}, _checks(found), weak, turns
             )
         run.placed.extend(item.panel for item in found)
     return solution, run

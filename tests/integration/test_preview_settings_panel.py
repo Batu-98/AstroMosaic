@@ -543,6 +543,16 @@ def test_what_the_fit_offer_compares(tmp_path: Path) -> None:
     loose = replace(fixed, alignment=scene.alignment)
     assert not offered(loose)
     # Except with a shift, which belongs to the size of its grid.
+    # The frame of the color panels decides, also when more H-alpha panels lie in another one.
+    apart = replace(
+        scene.alignment,
+        frames=(frames[0], replace(scene.alignment.frames[0], reference=1)),
+        panels=(placed[0], *(replace(p, frame=1) for p in scene.alignment.panels[1:])),
+    )
+    marked = (fixed.panels[0], *(panel.with_halpha(True) for panel in fixed.panels[1:]))
+    assert offered(
+        replace(fixed, panels=marked, alignment=apart, ground_solution=None), "sky"
+    )
     render = replace(render, shift=(20.0, 0.0))
     assert offered(replace(loose, render=render))
 

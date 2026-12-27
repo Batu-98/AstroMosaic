@@ -57,6 +57,7 @@ CATALOG_STAR_RATIO = 1.5
 _CONE_LIMIT_DEG = 10.0  # query_astap_cone limit
 _CONE_STEP_DEG = 13.0  # starting cell size of the cone grid
 _PASSES = 2
+_MAX_PASSES = 4  # while the widest final radius still limits the matches
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,7 +298,9 @@ def catalog_adjust_frame(
     """Match the catalog in every panel of an anchored frame and adjust the frame with it.
 
     Returns None when no panel has verified catalog matches; the frame then keeps
-    its anchor-only orientation.
+    its anchor-only orientation. More than ``passes`` follow while a panel matches with the
+    widest final radius: its projection is then still off by several pixels, and the stars
+    beyond that radius would be missing.
     """
     record = solution.frames[frame]
     if record.sky_rotation is None:
@@ -305,7 +308,7 @@ def catalog_adjust_frame(
     panels = solution.frame_panels(frame)
     poses = {}
     for index in panels:
-        camera = solution.camera(index)
+        camera = solution.group_camera(index)
         assert camera is not None
         poses[index] = camera.matrix
     lens = record.lens
@@ -313,7 +316,8 @@ def catalog_adjust_frame(
     catalogs: dict[int, PanelCatalog] = {}
     component: AdjustedComponent | None = None
     results: list[PanelCatalogMatch] = []
-    for number in range(passes):
+    number = 0
+    while True:
         results = []
         for index in panels:
             context.check_cancelled()
@@ -358,8 +362,11 @@ def catalog_adjust_frame(
         poses = dict(component.poses)
         lens = component.lens
         sky = component.sky_rotation
-    assert component is not None
-    return FrameCatalogResult(component, tuple(results), catalogs, passes)
+        number += 1
+        limited = any(item.accepted and item.radius_px >= _FINAL_RADIUS_PX[1] for item in results)
+        if number >= (_MAX_PASSES if limited else passes):
+            break
+    return FrameCatalogResult(component, tuple(results), catalogs, number)
 
 
 def astap_catalog_query(

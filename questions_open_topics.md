@@ -14,6 +14,93 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-090 - Starless copies of H-alpha frames
+
+- **Status / priority:** Open / P3; one network tried, no overall gain: better on bright stars, loses nebula cores
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** The H-alpha blend, stage R11.2a or after it.
+- **Impact and evidence:** The owner asked whether the stars could be removed from the H-alpha frame with a program such as StarNet2 before the blend. By reasoning (one network was then measured, see below):
+  - It should leave fewer red stars than the planned star step.
+  - It does not replace the fit. Sky glow, lens falloff and the unresolved star light of the bulge and M24 stay in a starless frame.
+  - Align needs the stars, so the original frame has to stay in the project and the starless file can only be a second source for the light.
+  - The color red in the formula still has stars. Taken off a starless frame it would leave dark holes, so it has to be starless or smoothed too.
+  - A star remover can take small bright knots of a nebula for stars.
+- **License:** The StarNet2 agreement (revision 2026-09-07) lets other applications run the installed CLI as a separate process, if they name it, show its terms and get the user's acceptance. It forbids bundling. Section 5 also forbids using the program or its output to develop, test or improve other software. The lead ran it once on a copy of an H-alpha frame before reading this, then deleted the output without measuring or viewing it. StarXTerminator of the RC Astro CLI is not licensed on the owner's workstation, and its terms were not checked for this use.
+- **DeepStarRemoval (read on 2026-12-27, not installed or tried):** A free [PixInsight process](https://www.deepskycolors.com/pixinsight/deepstarremoval/) by Deep Sky Colors. It takes linear and stretched data, color and mono, and writes the starless picture and the stars. It has an option for more tile overlap and repairs dark or gray fills around large stars. The page gives no software license, so neither a permission nor a ban on tests was found; the site's general terms limit commercial and competing use. The same tool is part of [DSPX](https://www.deepskycolors.com/apps/dspx/), a separate paid program in beta (US$39.95, 30-day trial) that can run Python scripts without a window. Its pages say nothing about being called by other software.
+- **starreduction and Starrem2k13 (code read on 2026-12-27):** The owner named [starreduction](https://github.com/code2k13/starreduction), which is archived; its author points to [Starrem2k13](https://github.com/code2k13/starrem2k13). Both have the MIT license, which allows tests, changes and redistribution with the notice. The programs themselves do not fit: they reduce every channel to 8 bits, resize each tile several times, which softens it, and join tiles of 512 px without overlap. One 8-bit step at the sky level of the owner's frame is about 0.0007 in linear light, as large as the noise of the trial and a seventh of the brightness of Sh2-27. The model was trained on three base images. The model file of Starrem2k13 is a 2.6 MB ONNX network that takes float values, so it can be run without these losses.
+- **Trial of the Starrem2k13 network (2026-12-27, throwaway code, float values, tiles with 64 px overlap):** On the author's own sample the result agrees with the author's output (correlation 0.999 on one tile). On the two trial fields of the Bolu set at 24 arcsec/px the red and green of the H-alpha frame and the red of the color picture were all made starless; `k` and `g` stayed as fitted before. Star residue is the share of a star's H-alpha frame light that is left in the layer (90% of the stars are within the value). Empty sky measured the same way gives 0.53 to 0.57 in frame 1 and 0.45 to 0.48 in frame 2, so the normal stars of frame 1 are a tie. Nebula light is the mean of the layer over the surroundings, as a share of the layer without a star step.
+
+  | | No step | Planned star step | Network, normal tones | Network, tones x0.6 |
+  | --- | --- | --- | --- | --- |
+  | Frame 1, 7,706 normal stars | 1.51 | 0.84 | 0.82 | 0.86 |
+  | Frame 1, 753 bright stars | 1.85 | 0.70 | 0.32 | 0.38 |
+  | Frame 2, 2,606 normal stars | 0.79 | 0.57 | 0.80 | 0.76 |
+  | Frame 2, 132 bright stars | 0.85 | 0.14 | 0.06 | 0.04 |
+  | M8 light | 1 | 1.02 | 0.99 | 1.11 |
+  | M20 light | 1 | 0.98 | 0.26 | 0.60 |
+  | M17 light | 1 | 0.99 | 0.43 | 0.65 |
+  | M16 light | 1 | 0.99 | 0.78 | 1.03 |
+  | Sh2-27 light (frame 2, field 54% covered) | 1 | 0.94 | 1.08 | 1.10 |
+
+  The network is better on bright stars only. It dims the bright cores of M20 and M17, and how much depends on the tones it is given; x0.6 was the best of five tones tried on these same nebulae, not an optimum. The loss in the layer is larger than in the frame: the red alone keeps a median of 0.43 (M20) and 0.60 (M17) with normal tones, and 0.93 and 0.92 with x0.6. The layer also takes off `k` times the green, here with the `k` of 1.30 from the crop fit; with the 0.93 of the whole frame the loss is probably smaller. With the color red left as it is, dark holes appear at the stars, as expected (median residue -0.46 and -0.24). One plain core of the processor needs about 1 s for a tile of 512 px, and six processes together are about twice as fast. This says nothing about StarNet2 or other networks.
+- **Current assumption:** The first version uses the planned star step, which needs no other program. A starless copy that the user makes comes later as an option.
+- **Next action / responsibility:** Owner: decide after the first beta whether red stars, mainly the bright ones, are still a problem. Lead: before any test with the output of a star remover, get its author's written permission or find terms that allow it. The option itself should take any starless file of the same size, whatever program made it.
+- **Closure condition:** The owner declines, or the option is planned with a program whose terms allow the tests.
+
+### Q-094 - Later improvements of the H-alpha blend
+
+- **Status / priority:** Deferred / P2; the owner asked on 2026-12-27 to keep this list. Revisit after the owner has judged the first beta with the blend.
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** After stage R11.2a. Nothing here is approved for implementation.
+- **Impact and evidence:** A comparison with the usual ways in PixInsight showed what those can do and this blend cannot. It rests on published pages and general knowledge; the same data were not processed in PixInsight. In the order that the lead suggests:
+  1. **Sharper match of the stars.** A small lens correction of its own for H-alpha frames, against the faint red dots near their edges ([Q-092](#q-092---h-alpha-frames-drift-from-the-color-frames-toward-their-edges)).
+  2. **Less loss of nebula red with a duoband filter.** The green of the frame also holds O III, and taking it off costs M8 and M17 up to a quarter of their red on a test field. Idea: take the share of green from starlight only, or leave the green out where a nebula is found. The same work can give O III to green and blue ([Q-089](#q-089---o-iii-light-of-a-duoband-filter)).
+  3. **Mono H-alpha frames.** They are refused today. The design has a formula for them (color red, with a radial falloff added to the plane). A real mono frame is needed for the test.
+  4. **Second estimate of the starlight share.** PixInsight users often take the factor from the stars, this blend takes it from the whole sky. Measuring both on the same frame would show a wrong fit and could set *Star light* better.
+  5. **Starless copy as a second source.** The user makes it with a program of their choice ([Q-090](#q-090---starless-copies-of-h-alpha-frames)).
+  6. **H-alpha as brightness.** An optional share for the lightness of the nebulae, not only for red. Risk: it changes the color of stars and of the Milky Way, so it needs a trial first.
+  7. **A little H-alpha in blue.** Hydrogen also shines in H-beta, so a small share in blue gives a pink instead of a pure red. Optional, 0 % by default.
+  8. **Blurred trees at the frame edge.** *Auto Sky Mask* misses them on both kinds of H-alpha frames of the Bolu set.
+  9. **GPU.** A shader with the same result, for smooth panning and faster exports. Today these projects use the CPU.
+- **Current assumption:** The present blend is good enough for wide Milky Way panoramas. Green and blue stay untouched by default in every later version.
+- **Next action / responsibility:** Owner: judge the beta and choose from the list. Lead: then measure the chosen point on real data before a plan. A comparison with a PixInsight result of the same frames would help with points 1, 2 and 4; the owner would have to agree to it.
+- **Closure condition:** Each point is planned in a stage of its own or declined by the owner.
+
+### Q-093 - Small open points of the H-alpha blend
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** The H-alpha blend, stage R11.2a, and Align of turned frames. Found by the review of the branch.
+- **Impact and evidence:**
+  1. A missing H-alpha file stops exports that never read it: linear, single-band and photo exports at 0 %. The message does not say that the file is a marked panel, and `project validate` lists it as left out.
+  2. A project keeps manifest version 26 after the last mark is removed, when its H-alpha settings differ from the defaults. Older versions then cannot open it.
+  3. The export window counts marked panels, also those that the layer leaves out.
+  4. The note in the section *H-alpha* says "Measured with the next preview." for previews of the ground or of a single band, which never have the light.
+  5. Align tries the other direction for all turned panels together. When one frame was turned left and another right, one keeps an offset of up to twice the lens's center offset.
+- **Current assumption:** None of them changes a finished picture without a message, except point 5, for which no real set is known.
+- **Next action / responsibility:** Lead: fix 1 to 4 with the next change of the H-alpha code. Measure 5 when a set with both directions is available.
+- **Closure condition:** Each point is fixed or declined by the owner.
+
+### Q-092 - H-alpha frames drift from the color frames toward their edges
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** The H-alpha blend, stage R11.2a, and Align of frames taken through a filter.
+- **Impact and evidence:** Stars left out of Align show an offset between stack 1 of the Bolu set and its H-alpha frames of 0.67 to 1.03 px median and 3.6 to 4.3 px P95. The limits are 1 and 3 px. It is near zero in the middle and grows to 4 px at the lower and right edges of the RAW frame. The two color stacks agree with each other within 1.1 to 1.2 px P95. At 100 % a few stars there get faint red dots. [Entry](progression.md#2026-12-27-acceptance-of-the-h-alpha-blend-task-9-of-r112a)
+- **Current assumption:** All frames share one lens model. Light through a narrow red filter is imaged slightly differently, and refraction near the horizon may add to it. Neither was separated.
+- **Next action / responsibility:** Owner: say in the beta whether the dots disturb. Lead: if so, measure a small lens correction of its own for H-alpha frames.
+- **Closure condition:** The held-out stars are within the limits, or the owner accepts the present result.
+
+### Q-089 - O III light of a duoband filter
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** The H-alpha blend, stage R11.2a, and a possible later stage.
+- **Impact and evidence:** The owner's filter passes H-alpha and O III. The blend uses the green of the filtered frame only to take other light off its red, so O III is not used, and nebulae lose some red: up to a quarter in M8 and M17 and an eighth in M16 and M20 on a test field, probably less with the fit on the whole frame. How much of that green is O III was not separated. [Measurement](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Current assumption:** The first version adds H-alpha to red only. It is a picture, not a measurement.
+- **Next action / responsibility:** Owner: say after the first beta whether O III should go into green and blue. Lead: then measure it on a target rich in O III.
+- **Closure condition:** The owner declines, or a stage for O III is planned.
+
 ### Q-087 - Exports shrink panels without a filter
 
 - **Status / priority:** Open, waits for the owner's check / P3
@@ -35,6 +122,24 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Current assumption:** One limit on the local stretch against the grid center can replace the fixed angles of both grids. [Effect of a limit](docs/projection-report.md#32-effect-of-a-limit-on-the-stretch)
 - **Next action / responsibility:** Owner: judge the new frames in the next beta. Still to run: a native-size export and the GPU preview with these grids.
 - **Closure condition:** Auto Frame of `pano16` and `panaroma1` in MER and PANINI gives a grid without strongly stretched or mostly empty areas.
+
+### Q-095 - Auto color leaves a bright sky green
+
+- **Status / priority:** Open / P2; reported by the owner's word on 2026-12-27
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected workflow:** *Auto color* in previews and photo exports ([Q-085](#q-085---color-of-the-whole-panorama), [ADR-0054](docs/adr/0054-panorama-color.md)). Not caused by the H-alpha blend; the picture without H-alpha shows it too.
+- **Impact and evidence:** Two color frames of the Bolu set (`SHZ_3694.NEF` and `SHZ_3673.NEF`, 60 s, f/2.8, ISO 3200, Nikon Z6 II) under a bright sky. *Auto color* used 924 stars, called the picture 0.61 stop too red and 0.10 stop too blue, and set gains of 1.00, 1.52 and 1.42. The estimated errors are below 0.02 stop. The sky then looks yellow-green. Its median values, each divided by green:
+
+  | Part of the picture | Auto color off: red, blue | Auto color on: red, blue |
+  | --- | --- | --- |
+  | Top | 1.41, 0.77 | 0.93, 0.72 |
+  | Middle | 1.41, 0.74 | 0.93, 0.69 |
+  | Low | 1.47, 0.70 | 0.97, 0.65 |
+
+  With *Auto color* on, *Tint* at +25 and +40 did not remove the green in the preview. The trial pictures therefore use *Auto color* off, *Temperature* -70 and *Tint* +10, chosen by eye.
+- **Current assumption:** The gains fit the stars, and the color that is left belongs to the sky itself: airglow and artificial light. *Auto color* only multiplies, so it cannot take off a colored background. Not proven: the star colors after the gains were not checked, and neither were the color matrix of the camera and other frames of the set.
+- **Next action / responsibility:** Lead: check the stars after the gains against the catalog, then try to take a neutral background off before or together with the gains, on this set, `pano16` and `panaroma1`. The red light on the trees of `panaroma1` and faint nebulae must stay. Owner: say whether the sky should become neutral gray or keep a part of its color.
+- **Closure condition:** *Auto color* gives a sky without a green cast on the three sets, or the owner accepts a separate control for it.
 
 ### Q-085 - Color of the whole panorama
 
@@ -115,16 +220,29 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   4. Whether stacking comes before or after Q-079.
 
   The lead then writes a design, with the method for rejecting satellites and aircraft as one of its topics.
+- **Owner decision (2026-12-27):** Stacking is the next plan. Sigma rejection is the default, many frames must be fast, the design must be light and accurate, and darks, flats and bias frames are in scope (point 3). The owner then chose one stack per direction before the mosaic (point 1). The [design](docs/superpowers/specs/2026-12-27-stacking-design.md) was approved on 2026-12-27; it covers tracked frames first (point 2). The owner asked not to start coding yet.
+- **Measured (2026-12-27, throwaway code, 20 threads):** 16 tracked frames of 24 MP (`SHZ_3686` to `SHZ_3701` of the Bolu set).
+  - Decoding with AHD 5.0 s, warp with Lanczos 7.4 s, matching below 0.1 s, 0.18 px median and 0.53 px P95 at the worst frame. SEP star detection as called in the trial took 135 s; a detector of local maxima took 1.7 s (tried on the warped frames only).
+  - Combining: mean 3.9 s, median 6.7 s, sigma with a robust start 25.3 s, not optimized. The warped frames take 2.4 GB on disk.
+  - The trail of a satellite in `SHZ_3689` stands 859 above the sky in the mean, 35 with sigma and 53 in the median (noise of one frame about 410). Star peaks keep their brightness with sigma (median ratio 1.000, 5th percentile 1.000).
+  - **Few frames:** the usual test against mean and standard deviation cannot reach 3 sigma with 10 frames or fewer, because a single outlier is at most (N-1)/sqrt(N) sigma away. With 8 frames it left the trail as the mean does (1,604). A limit around the median with the known noise of a frame left 138 with 3 frames and 46 with 8.
+  - **Correction (same day):** the known noise alone also cuts sharp stars. On the calibrated Rho set the peaks fell to 0.83 (16 frames) and 0.70 (3 frames) of the mean at the 5th percentile. The earlier star check used another form of the rule and did not show it. An allowance of half the local range of a guide picture keeps them at 1.00, with the trail at 49 (16 frames) and 204 (3 frames).
+  - One offset per frame does not match the sky of the Rho set: its slope changed by about 230 counts between corners in two hours. The design uses a fitted smooth surface, which also stays clean beside moving trees.
+  - The chosen method, alone, from RAW to the written picture: 41 s for 16 calibrated Rho frames, 52 s for 16 Bolu frames without masters. The goal in the design is 45 s for 16 and 4 min for 84 frames; the latter is an estimate.
+  - The detector of Align takes 8.1 s for one 24 MP frame.
+  - Today's Align as a replacement is too slow: 4 frames took under a minute, 12 were not done after 12 minutes and 28 not after 18, when they were stopped. The reason was not looked for.
+- **Test data:** The owner's Rho Ophiuchi folder of 2026-06-11 has 84 lights, 7 darks (60 s), 15 flats (1/60 s) and 15 bias frames, all at ISO 3200, and a master of the same lights made in PixInsight for comparison.
 - **Closure condition:** An approved design with a stage in the plan, or the owner drops the idea.
 
 ### Q-079 - Align frames to a finished panorama
 
 - **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-25 / 2026-12-25
+- **Opened / updated:** 2026-12-25 / 2026-12-27
 - **Affected phase:** Stage [R11](docs/core_base_update.md#r11--finished-panorama-as-a-reference).
 - **Impact and evidence:** AstroMosaic cannot place a frame, such as an H-alpha frame, on a panorama made by another program. Starligner sells this as its main feature. [Review](docs/starligner-review.md) The code also has two limits for such frames: star detection reads only the green channel of RGB files, and PNG, JPG and 8-bit TIFF are not accepted.
 - **Current assumption:** The owner approved the [design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md) on 2026-12-25. It starts by finding the panorama's place on the sky with the star catalog, then placing the frames with the existing Align. The spike R11.0 supports it: eight of ten exports of `pano16` and `panaroma1` were placed from their stars alone, with the fitted projection within 0.5 px median and 0.9 px P95 of the true mapping; a wide Panini and a pole-reaching Mercator image were not solved. A panorama from another program is untested. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25) On 2026-12-25 the owner added a goal: H-alpha is blended into the panorama's red channel with an adjustable percentage ([Section 5.5](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#55-h-alpha-blend)).
-- **Next action / responsibility:** Lead: plan R11.1 (panoramas with a WCS) once the owner agrees, with an ADR. Owner: supply one H-alpha set with its color panorama (for R11.2) and a PTGui panorama of `pano16` or `panaroma1` (for R11.3).
+- **H-alpha set (2026-12-27):** The owner supplied color and H-alpha frames of one lens. They align in one ordinary project, and a trial blend works. The owner approved the H-alpha blend in ordinary projects as the first step (R11.2a). It takes each frame's own green and the color picture's red off its red. Some star light stays, most visibly in the bulge. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Next action / responsibility:** The H-alpha blend in ordinary projects (R11.2a) is in the local `main` since 2026-12-27 and not in a beta yet. [Entry](progression.md#2026-12-27-acceptance-of-the-h-alpha-blend-task-9-of-r112a) Owner: judge it in a beta, and supply a PTGui panorama of `pano16` or `panaroma1` (for R11.3). Lead: then plan R11.1, panoramas with a WCS.
 - **Closure condition:** R11 meets its acceptance in a packaged beta, or the owner drops the idea.
 
 ### Q-078 - Ghosted trees on panaroma1
@@ -589,6 +707,26 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Closure condition** `pano16-denoise` exports as a linear sky layer with its assignment, or the owner decides the master set stays photo-only.
 
 ## Resolved Topics
+
+### Q-091 - The catalog adjustment can stop before it has converged
+
+- **Status / priority:** Resolved / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** Align with a star catalog; the H-alpha blend, stage R11.2a, is tuned on such an alignment.
+- **Impact and evidence:** `catalog_adjust_frame` in `alignment/catalog_match.py` matches and adjusts twice (`_PASSES`). On the two color stacks of the Bolu set with `SHZ_3630.NEF` the second pass still matches with the widest final radius (6 px) and 3.6 to 4.1 px RMS. A third pass keeps 4,115 instead of 2,959 stars, and the residual falls from 1.27 to 1.06 px median and from 4.57 to 3.28 px P95. The residual between the panels stays the same (0.42 px). `pano16` matches with 0.84 to 1.09 px RMS after two passes, so it is probably not affected; not tested with three.
+- **Closure condition:** Another pass changes no measured set noticeably, and converged sets keep their result.
+- **Resolution (2026-12-27, branch `halpha-blend`):** Passes go on, up to four, while an accepted panel matches with the widest final radius. The reference set takes three passes, now with 1.06 px median and 3.28 px P95. `pano16`, `panaroma1` and the four Bolu stacks stay at two passes, because their radii are below 4.2 px. [Entry](progression.md#2026-12-27---more-passes-of-the-catalog-adjustment-where-it-had-not-converged-q-091)
+
+### Q-088 - Landscape and portrait frames of one lens do not link
+
+- **Status / priority:** Resolved / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** Align; blocks stage R11.2a of the [H-alpha design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#6-stages).
+- **Impact and evidence:** A set that mixes landscape and portrait frames of one lens falls into two lens groups, because a group needs the same width and height (`lens_groups` and `_same_group` in `alignment/graph.py`). Naming the group does not help. No star links are tried between the two, and a panel alone in its group is never placed (`place_unplaced_panels`). On the owner's Bolu set `Halpha_50mm_p1.tif` stayed unplaced, although the focal length search matched 141 catalog stars on it. A copy turned by 90° linked with 689 and 1,123 stars to the color frames.
+- **Current assumption:** The turned frame has the same lens with its center offset turned as well, so one lens can serve both. The direction of the turn matters: the wrong one raised the median residual from 0.58 to 1.04 px. *Auto masks* found no mask for the trees in the turned copy; the original frame was not tried.
+- **Closure condition:** The four original Bolu frames align in one project, and sets with one orientation give the same results as before.
+- **Resolution (2026-12-27, branch `halpha-blend`):** Align now reads the frames in the minority as if their file were turned (`turn_minority` in `alignment/graph.py`, `alignment/turns.py`), also in named groups. The solution saves the turns, and `camera()` still describes the pixels of the file. The decentering of the lens shows which way the camera was turned: with the RAW frame the right direction gives 0.37 px, the wrong one 0.88 px. The four original Bolu frames align together at 0.58 px, the two color frames with `SHZ_3630.NEF` at 0.37 px, and the report of `pano16` is unchanged. [Entry](progression.md#2026-12-27---landscape-and-portrait-frames-of-one-lens-q-088)
+- **Known limits:** The direction is tested only with at least 400 linked stars. A turned panel with fewer links, or one placed by its own solve, keeps one turn, which can cost up to twice the lens's center offset where the offset is fitted. The ground stitch still takes one image size and leaves the other orientation out.
 
 ### Q-072 - R9 RC Astro enhancement open items
 
