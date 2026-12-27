@@ -1,5 +1,6 @@
 """Render an ICRS sky mosaic with bounded, parallel tile workers and an ordered writer."""
 
+import logging
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -26,7 +27,7 @@ from astromosaic.core.job import JobContext as JobContext
 from astromosaic.core.job import MosaicCancelled as MosaicCancelled
 from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask
 from astromosaic.core.raw import RawWhiteBalance
-from astromosaic.core.resources import cpu_workers, default_working_bytes
+from astromosaic.core.resources import cpu_workers, default_working_bytes, performance_workers
 from astromosaic.core.step_counts import StepCounts, record_step
 from astromosaic.geometry import (
     PanelGeometry,
@@ -132,6 +133,7 @@ LEGACY_TILE_SIZE = 128
 LEGACY_WORKING_BYTES = 64 * MIB
 DEFAULT_SKY_BAND = "Unspecified"
 # Include live WCS/frame and inverse-iteration arrays, blend buffers, and endian conversion.
+_log = logging.getLogger(__name__)
 _OUTPUT_BYTES_PER_PIXEL = 1024
 _TILE_FIXED_BYTES = 64 * 1024
 _FOOTPRINT_BYTES_PER_PANEL = 256
@@ -1353,11 +1355,18 @@ class _RasterPlan:
         if profile is not None:
             profile.workers, profile.tile_size = workers, step
         right, bottom = bounds.x + bounds.width, bounds.y + bounds.height
-        regions = (
+        regions = [
             Region(x, y, min(step, right - x), min(step, bottom - y))
             for y in range(bounds.y, bottom, step)
             for x in range(bounds.x, right, step)
-        )
+        ]
+        if export:
+            shares = self._process_shares(bounds, limit, step)
+            if shares:
+                yield from self._shared_out(
+                    regions, shares, budget, fixed_bytes, context, profile
+                )
+                return
         if workers == 1:
             tile_budget = _WorkingBudget(limit)
             try:
@@ -1374,6 +1383,47 @@ class _RasterPlan:
         finally:
             # At most ``workers`` jobs hold reservations at once.
             budget.reserve(fixed_bytes + sum(sorted(peaks)[-workers:]))
+
+    def _process_shares(self, bounds: Region, limit: int, step: int) -> tuple[int, ...]:
+        """The threads of each process for a large export; empty to stay in this one."""
+        from astromosaic.pipeline import export_processes
+
+        if bounds.width * bounds.height < export_processes.MIN_PIXELS:
+            return ()
+        room = limit // (2 * _tile_reservation(step, self.channels))
+        return export_processes.thread_shares(min(performance_workers(), room))
+
+    def _shared_out(
+        self, regions: Sequence[Region], shares: tuple[int, ...], budget: _WorkingBudget,
+        fixed_bytes: int, context: JobContext, profile: _ProfileTotals | None,
+    ) -> Iterator[_RenderedTile]:
+        """The tiles of ``regions`` from several processes; threads finish after a failure."""
+        from astromosaic.pipeline.export_processes import ProcessesLost, process_tiles
+
+        limit = budget.limit - fixed_bytes
+        workers = sum(shares)
+        peaks: list[int] = []
+        if profile is not None:
+            profile.workers = workers
+        try:
+            yield from process_tiles(
+                regions, self.render_tile, limit // workers, shares, context, peaks
+            )
+            return
+        except ProcessesLost as error:
+            _log.warning("One process renders the export or its rest: %s.", error)
+        finally:
+            budget.reserve(fixed_bytes + sum(sorted(peaks)[-workers:]))
+        workers = min(cpu_workers(), workers)
+        if profile is not None:
+            profile.workers = workers
+        rest, late = regions[len(peaks) :], list[int]()
+        try:
+            yield from _ordered_tiles(
+                rest, self.render_tile, limit // workers, workers, context, (1.0, 1.0), late
+            )
+        finally:
+            budget.reserve(fixed_bytes + sum(sorted(late)[-workers:]))
 
 
 @dataclass(frozen=True, slots=True)

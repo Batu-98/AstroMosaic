@@ -77,3 +77,101 @@ def lower_process_priority() -> None:
             os.nice(5)
     except (AttributeError, OSError):
         pass
+
+
+def available_memory_bytes() -> int | None:
+    """Return the physical memory that is free now, or ``None`` when it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            status = _MemoryStatus()
+            status.length = ctypes.sizeof(_MemoryStatus)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            return int(status.available_physical)
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_AVPHYS_PAGES"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+class _CpuSet(ctypes.Structure):
+    """SYSTEM_CPU_SET_INFORMATION of Windows, for one logical processor."""
+
+    _fields_ = [
+        ("size", ctypes.c_uint32),
+        ("type", ctypes.c_uint32),
+        ("id", ctypes.c_uint32),
+        ("group", ctypes.c_uint16),
+        ("logical_processor", ctypes.c_uint8),
+        ("core", ctypes.c_uint8),
+        ("last_level_cache", ctypes.c_uint8),
+        ("numa_node", ctypes.c_uint8),
+        ("efficiency_class", ctypes.c_uint8),
+        ("flags", ctypes.c_uint8),
+        ("scheduling_class", ctypes.c_uint32),
+        ("allocation_tag", ctypes.c_uint64),
+    ]
+
+
+@cache
+def performance_cpu_sets() -> tuple[int, ...]:
+    """The CPU set IDs of the logical processors on performance cores.
+
+    Empty when all cores are of one kind and when Windows does not tell.
+    """
+    if sys.platform != "win32":
+        return ()
+    try:
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        query = kernel.GetSystemCpuSetInformation
+        query.argtypes = (
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p,
+            ctypes.c_ulong,
+        )
+        process, length = kernel.GetCurrentProcess(), ctypes.c_ulong()
+        query(None, 0, ctypes.byref(length), process, 0)
+        buffer = ctypes.create_string_buffer(length.value)
+        if not length.value or not query(buffer, length, ctypes.byref(length), process, 0):
+            return ()
+    except (AttributeError, OSError):
+        return ()
+    found, offset = [], 0
+    while offset + ctypes.sizeof(_CpuSet) <= length.value:
+        entry = _CpuSet.from_buffer_copy(buffer, offset)
+        if entry.size < ctypes.sizeof(_CpuSet):
+            return ()
+        if entry.type == 0:  # CpuSetInformation
+            found.append((entry.efficiency_class, entry.id))
+        offset += entry.size
+    kinds = {kind for kind, _ in found}
+    return tuple(number for kind, number in found if kind == max(kinds)) if len(kinds) > 1 else ()
+
+
+def performance_workers() -> int:
+    """The thread limit of work that scales past `cpu_workers`.
+
+    That is ``ASTROMOSAIC_RENDER_WORKERS``, else the logical processors of the performance
+    cores, or all usable ones when the cores are of one kind.
+    """
+    if os.environ.get(WORKERS_ENV, "").strip():
+        return cpu_workers()
+    usable = os.process_cpu_count() or 1
+    return min(usable, len(performance_cpu_sets()) or usable)
+
+
+def prefer_performance_cores() -> None:
+    """Keep this process on the performance cores, if there are any; a failure changes nothing."""
+    sets = performance_cpu_sets()
+    if not sets or sys.platform != "win32":
+        return
+    try:
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetProcessDefaultCpuSets.argtypes = (
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.c_ulong,
+        )
+        kernel.SetProcessDefaultCpuSets(
+            kernel.GetCurrentProcess(), (ctypes.c_ulong * len(sets))(*sets), len(sets)
+        )
+    except (AttributeError, OSError):
+        pass
