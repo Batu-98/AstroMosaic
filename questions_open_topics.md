@@ -220,12 +220,15 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   4. Whether stacking comes before or after Q-079.
 
   The lead then writes a design, with the method for rejecting satellites and aircraft as one of its topics.
-- **Owner decision (2026-12-27):** Stacking is the next plan. Sigma rejection is the default, many frames must be fast, the design must be light and accurate, and darks, flats and bias frames are in scope (point 3). Points 1 and 2 are open; the lead proposes one stack per direction before the mosaic, tracked frames first.
+- **Owner decision (2026-12-27):** Stacking is the next plan. Sigma rejection is the default, many frames must be fast, the design must be light and accurate, and darks, flats and bias frames are in scope (point 3). The owner then chose one stack per direction before the mosaic (point 1). The [design](docs/superpowers/specs/2026-12-27-stacking-design.md) waits for approval; it covers tracked frames first (point 2).
 - **Measured (2026-12-27, throwaway code, 20 threads):** 16 tracked frames of 24 MP (`SHZ_3686` to `SHZ_3701` of the Bolu set).
   - Decoding with AHD 5.0 s, warp with Lanczos 7.4 s, matching below 0.1 s, 0.18 px median and 0.53 px P95 at the worst frame. SEP star detection as called in the trial took 135 s; a detector of local maxima took 1.7 s (tried on the warped frames only).
   - Combining: mean 3.9 s, median 6.7 s, sigma with a robust start 25.3 s, not optimized. The warped frames take 2.4 GB on disk.
   - The trail of a satellite in `SHZ_3689` stands 859 above the sky in the mean, 35 with sigma and 53 in the median (noise of one frame about 410). Star peaks keep their brightness with sigma (median ratio 1.000, 5th percentile 1.000).
   - **Few frames:** the usual test against mean and standard deviation cannot reach 3 sigma with 10 frames or fewer, because a single outlier is at most (N-1)/sqrt(N) sigma away. With 8 frames it left the trail as the mean does (1,604). A limit around the median with the known noise of a frame left 138 with 3 frames and 46 with 8.
+  - **Correction (same day):** the known noise alone also cuts sharp stars. On the calibrated Rho set the peaks fell to 0.83 (16 frames) and 0.70 (3 frames) of the mean at the 5th percentile. The earlier star check used another form of the rule and did not show it. An allowance of half the local range of a guide picture keeps them at 1.00, with the trail at 49 (16 frames) and 204 (3 frames).
+  - One offset per frame does not match the sky of the Rho set: its slope changed by up to 125 counts between corners in two hours. The design uses a smooth offset.
+  - The detector of Align takes 8.1 s for one 24 MP frame.
   - Today's Align as a replacement is too slow: 4 frames took under a minute, 12 were not done after 12 minutes and 28 not after 18, when they were stopped. The reason was not looked for.
 - **Test data:** The owner's Rho Ophiuchi folder of 2026-06-11 has 84 lights, 7 darks (60 s), 15 flats (1/60 s) and 15 bias frames, all at ISO 3200, and a master of the same lights made in PixInsight for comparison.
 - **Closure condition:** An approved design with a stage in the plan, or the owner drops the idea.

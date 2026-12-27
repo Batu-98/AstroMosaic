@@ -4633,3 +4633,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Found:** *Auto color* leaves the sky green (Q-095). `project set-halpha` prints "mask none" for a marked panel that has its mask; only the text is wrong. Align is very slow with many frames of one direction.
 - **Stacking:** Measurements and the owner's decision are in [Q-080](questions_open_topics.md#q-080---stacking-support). No product code was written.
 - **Next:** The owner chooses the approach, then the design document.
+
+
+### 2026-12-27: Stacking design written (Q-080)
+
+- **Requested:** The owner chose one stack per direction before the mosaic (approach A).
+- **Changed:** [Design](docs/superpowers/specs/2026-12-27-stacking-design.md) with calibration on the sensor mosaic, registration to one frame, a sigma rejection that works from 3 frames, a FITS stack file that opens like camera RAW, and acceptance on two real sets.
+- **Checked:** Throwaway trials on 16 Rho frames with masters and 16 Bolu frames. The first form of the rejection cut star peaks; the design uses a corrected one. Not measured: 84 frames, the comparison with PixInsight, and the noise that the masters add.
+- **Next:** The owner approves the design. Then the implementation plan, on a new branch after the merge of `halpha-blend`.
