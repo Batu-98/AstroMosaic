@@ -154,9 +154,9 @@ Measured in the real window from a fixed CAR grid at the panels' own scale, with
 | --- | --- | --- | --- |
 | `pano16-denoise`, *Sky + Ground*, to STG | 26% | 21,585 × 10,723 | 26,883 × 10,862 |
 | `pano16-denoise`, *Sky + Ground*, to Panini 1 | 17% | 21,585 × 10,723 | 26,922 × 7,294 |
-| `panaroma1`, sky, to STG | 57% | 37,823 × 19,083 | 97,979 × 69,534 |
+| `panaroma1`, *Sky + Ground*, to STG | 53% | 37,823 × 19,083 | 141,699 × 70,407 |
 
-The last grid has 6,813 megapixels, because STG grows fast far from the center and the scale stays. The offer shows the size, so that the user can choose another projection or scale.
+The last grid has 9,977 megapixels, because STG grows fast far from the center and the scale stays. The offer shows the size, so that the user can choose another projection or scale.
 
 ### 4.5 Add the classic cylindrical projection
 
