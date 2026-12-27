@@ -100,8 +100,8 @@ def test_projection_change_rebuilds_after_pause(
         window._set_project(MosaicProject((panel,), auto_frame_preview=True), None)
         _until(window, lambda: window._inspection_job is None)
         window.navigation.setCurrentRow(1)
-        box = window.preview_settings.projection
-        box.setCurrentIndex(box.findData("CAR"))
+        cards = window.preview_settings.projection_cards
+        cards._picked("CAR")
         QTest.qWait(50)
         assert previews == []
         QTest.qWait(450)
@@ -123,8 +123,8 @@ def test_fixed_grid_keeps_center_and_scale(tmp_path: Path, monkeypatch: pytest.M
     try:
         window._set_project(MosaicProject((panel,), render=spec, auto_frame_preview=False), None)
         _until(window, lambda: window._inspection_job is None)
-        box = window.preview_settings.projection
-        box.setCurrentIndex(box.findData("CAR"))
+        cards = window.preview_settings.projection_cards
+        cards._picked("CAR")
         updated = window.project
         assert not updated.auto_frame_preview
         assert updated.render.projection == "CAR"
@@ -151,8 +151,8 @@ def test_preference_off_turns_auto_frame_on(
         window.preview_settings.set_projection_keeps_grid(False)
         window._set_project(MosaicProject((panel,), render=spec, auto_frame_preview=False), None)
         _until(window, lambda: window._inspection_job is None)
-        box = window.preview_settings.projection
-        box.setCurrentIndex(box.findData("ZEA"))
+        cards = window.preview_settings.projection_cards
+        cards._picked("ZEA")
         assert window.project.render.projection == "ZEA"
         assert window.project.auto_frame_preview is True
     finally:
@@ -169,8 +169,8 @@ def test_auto_frame_on_keeps_auto_frame(tmp_path: Path, monkeypatch: pytest.Monk
     try:
         window._set_project(MosaicProject((panel,), auto_frame_preview=True), None)
         _until(window, lambda: window._inspection_job is None)
-        box = window.preview_settings.projection
-        box.setCurrentIndex(box.findData("PANINI"))
+        cards = window.preview_settings.projection_cards
+        cards._picked("PANINI")
         assert window.project.render.projection == "PANINI"
         assert window.project.auto_frame_preview is True
         assert window.preview_settings.panini_distance.isVisibleTo(window.preview_settings)
@@ -298,7 +298,7 @@ def test_rapid_changes_start_one_preview(tmp_path: Path, monkeypatch: pytest.Mon
         QTest.qWait(100)
         ps.photo_brightness.setCurrentIndex(ps.photo_brightness.findData("off"))
         QTest.qWait(100)
-        ps.projection.setCurrentIndex(ps.projection.findData("CAR"))
+        ps.projection_cards._picked("CAR")
         assert previews == []
         QTest.qWait(500)
         assert previews == [1]
@@ -418,7 +418,7 @@ def test_a_projection_change_offers_to_fit_a_fixed_grid(
     inspector = window.preview_settings
 
     def choose(projection: str) -> None:
-        inspector.projection.setCurrentIndex(inspector.projection.findData(projection))
+        inspector.projection_cards._picked(projection)
 
     def offered() -> bool:
         shown = not inspector.refit_button.isHidden()
@@ -545,3 +545,56 @@ def test_what_the_fit_offer_compares(tmp_path: Path) -> None:
     # Except with a shift, which belongs to the size of its grid.
     render = replace(render, shift=(20.0, 0.0))
     assert offered(replace(loose, render=render))
+
+
+def test_the_panel_suggests_a_projection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _app(monkeypatch)
+    from astromosaic.pipeline.framing import SkyField
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
+
+    panel = PreviewSettingsPanel()
+    changes: list[MosaicProject] = []
+    panel.changed.connect(changes.append)
+    fixed = MosaicProject(
+        render=RenderSpec((0.0, 0.0), (400, 200), 720.0, crop=Region(10, 10, 100, 100)),
+        auto_frame_preview=False,
+    )
+    try:
+        panel.set_project(fixed)
+        assert panel.field_note.isHidden(), "nothing is known before a preview"
+        panel.set_field(SkyField(234.0, 62.0, 100.0, True, False))
+        text = panel.field_note.text()
+        assert "234° × 62°" in text and "Suggested: Panorama (MER)." in text
+        assert "Natural cannot show" in text
+        panel.projection_cards._picked("TAN")
+        assert not changes, "the chosen card again must not drop the crop"
+        panel.projection_cards._picked("PANINI")
+        assert "beyond the middle 218°" in panel.field_note.text()
+        panel.projection_cards._picked("MER")
+        assert panel.field_note.text().endswith("Panorama (MER) suits it.")
+        assert [change.render.projection for change in changes] == ["PANINI", "MER"]
+        panel.set_field(SkyField(360.0, 96.0, 97.0, True, True))
+        assert "Suggested: Dome (ZEA)." in panel.field_note.text()
+        added = ProjectPanel(FileReference.capture(_write_wcs_fits(tmp_path / "sky.fits")))
+        panel.set_project(replace(changes[-1], panels=(added,)))
+        assert panel.field_note.isHidden(), "other panels"
+    finally:
+        panel.deleteLater()
+
+
+def test_a_preview_measures_the_field(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(monkeypatch)
+    panel = ProjectPanel(FileReference.capture(_write_wcs_fits(tmp_path / "sky.fits")))
+    window = _window(app, tmp_path)
+    inspector = window.preview_settings
+    try:
+        window._set_project(MosaicProject((panel,), assume_surface_brightness=True), None)
+        _until(window, lambda: window._inspection_job is None)
+        window.layer_box.setCurrentIndex(window.layer_box.findText("Sky"))
+        window.preview_button.click()
+        _until(window, lambda: window.job is None and not inspector.field_note.isHidden())
+        assert inspector.field_note.text().endswith("Natural (TAN) suits it.")
+        window._set_project(MosaicProject(), None)
+        assert inspector.field_note.isHidden()
+    finally:
+        _close(app, window)

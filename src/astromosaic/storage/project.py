@@ -1414,7 +1414,7 @@ def preview_project_layer(
             resolution_scale=resolution_scale,
             make_scene=make_scene if gpu_scene and layer == "composition" else None,
         )
-        return replace(frame, level=sky.level)
+        return replace(frame, level=sky.level, field=sky.field)
 
 
 def render_project_layer(

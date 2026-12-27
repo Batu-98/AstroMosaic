@@ -587,6 +587,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
             suggested_crop=preview.suggested_crop,
             suggested_rotation=preview.suggested_rotation,
             level=preview.level,
+            field=preview.field,
             photo=preview.photo,
             overview_edge=self.adaptive_edge or 0,
             tonal=preview.tonal,

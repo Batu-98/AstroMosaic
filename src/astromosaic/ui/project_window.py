@@ -2224,6 +2224,7 @@ class ProjectWindow(QMainWindow):
         self._clear_preview(keep=False)
         self._refit_offers.clear()
         self.preview_settings.set_refit(None)
+        self.preview_settings.set_field(None)
         self.viewport.reset_tone_choice()
         self._solved_panels = ()
         self._solve_outcomes.clear()
@@ -3650,7 +3651,7 @@ class ProjectWindow(QMainWindow):
             summary += f" Ground not aligned: {job.ground_error}"
         aligned = with_panorama_grid(self.project, aligned)
         if aligned.render.projection != self.project.render.projection:
-            summary += " Panned panels: the grid uses Mercator (MER) to keep the horizon level."
+            summary += " Panned panels: the grid uses Panorama (MER) to keep the horizon level."
         self._commit_project(aligned, "Align Sky Panels")
         self._refresh(self.panels.currentIndex().row())
         self._advance_workflow()
@@ -5022,6 +5023,7 @@ class ProjectWindow(QMainWindow):
             return
 
         self._refit_offers.picture(overview)
+        self.preview_settings.set_field(overview.field)
         self.preview_title.setText("Visual Preview" if overview.visual_only else "Preview")
         self._update_preview_view()
         self._layer_controls()

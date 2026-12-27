@@ -9,7 +9,14 @@ from astromosaic.core.step_counts import StepCounts
 from astromosaic.display import DisplayFrame
 from astromosaic.geometry.outline import DetectorOutline
 from astromosaic.pipeline.composition import LayerView
-from astromosaic.pipeline.framing import GridRefit, ShownSky, SkyPose, refit_grid, shown_sky
+from astromosaic.pipeline.framing import (
+    GridRefit,
+    ShownSky,
+    SkyField,
+    SkyPose,
+    refit_grid,
+    shown_sky,
+)
 from astromosaic.pipeline.mosaic import LayerReport, RenderSpec
 from astromosaic.pipeline.photo_fit import PhotoReport
 from astromosaic.pipeline.tonal_fit import TonalReport
@@ -52,6 +59,7 @@ class PreviewResult:
     suggested_crop: Region | None = None
     suggested_rotation: float | None = None
     level: SkyPose | None = None
+    field: SkyField | None = None
     photo: PhotoReport | None = None
     overview_edge: int = 0
     tonal: TonalReport | None = None
@@ -71,6 +79,7 @@ class PreviewOverview:
     overview_edge: int
     outlines: tuple[DetectorOutline, ...] = ()
     level: SkyPose | None = None
+    field: SkyField | None = None
 
     @property
     def fitted_grid(self) -> RenderSpec | None:
@@ -197,6 +206,7 @@ class PreviewState:
             result.overview_edge,
             result.outlines,
             result.level,
+            result.field,
         )
         return self._overview
 

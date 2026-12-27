@@ -40,8 +40,11 @@ _SEAM_WINDOW_DEG = 15
 _PANINI_MAX_LON_DEG = 150.0
 _PANINI_MAX_LAT_DEG = 75.0
 _LEVEL_SAMPLES = 9
+_FULL_TURN_GAP_DEG = 15.0
+# A gnomonic picture is drawn 1.7 times larger here than at its center.
+_MAX_NATURAL_RADIUS_DEG = 40.0
 # A gnomonic plane reaches 90 degrees; Auto Frame changes to ZEA from here.
-_MAX_TAN_DISTANCE_DEG = 75.0
+MAX_TAN_DISTANCE_DEG = 75.0
 # Within this distance of the antipode a ZEA grid has no usable direction.
 _MAX_ZEA_DISTANCE_DEG = 170.0
 _SHOWN_SAMPLES = 200  # places along each side of a shown picture
@@ -207,6 +210,96 @@ def level_pose(
     return SkyPose(_center(direction), 0.0)
 
 
+@dataclass(frozen=True, slots=True)
+class SkyField:
+    """How much of the sky the panels cover, measured around the axis they were panned about."""
+
+    width_deg: float
+    height_deg: float
+    radius_deg: float  # from the middle of the panels to their farthest corner
+    row: bool  # panned along the horizon, so that a cylinder keeps it level
+    overhead: bool  # the axis itself, the zenith of a level row, is covered
+
+
+def measure_field(
+    panels: Sequence[tuple[Path, SkyGeometry, Region]], context: JobContext
+) -> SkyField | None:
+    """The size of the panorama, or None without a usable footprint."""
+    samples, axes = [], []
+    for _, geometry, region in panels:
+        context.check_cancelled()
+        sky = _footprint(geometry, region, _LEVEL_SAMPLES)
+        if sky.size:
+            samples.append(np.asarray(sky.cartesian.xyz.value, dtype=np.float64).T)
+        if (found := _detector_axes(geometry, region)) is not None:
+            axes.append(found)
+    if not samples:
+        return None
+    points = np.concatenate(samples)
+    middle = sum(part.mean(axis=0) for part in samples)
+    norm = np.linalg.norm(middle)
+    # Panels all around the sky have no middle; every direction is as far as another.
+    radius = (
+        180.0 if norm <= 1e-6 * len(samples)
+        else float(np.degrees(np.arccos(np.clip(points @ (middle / norm), -1, 1)).max()))
+    )
+    axis = None
+    if axes and len(axes) == len(panels):
+        views, x_axes, y_axes = (np.array(column) for column in zip(*axes, strict=True))
+        axis = _pan_axis(views, x_axes, y_axes)
+        down = y_axes.sum(axis=0)
+        if axis is not None and abs(axis @ down) < np.cos(np.radians(45)) * np.linalg.norm(down):
+            axis = None  # tilted up and down; a cylinder would lay the picture on its side
+    if axis is None:
+        return SkyField(min(2 * radius, 360.0), min(2 * radius, 180.0), radius, False, False)
+    helper = np.eye(3)[int(np.argmin(np.abs(axis)))]
+    east = np.cross(axis, helper)
+    east /= np.linalg.norm(east)
+    turns = np.sort(np.degrees(np.arctan2(points @ np.cross(axis, east), points @ east)))
+    gap = float(np.diff(turns, append=turns[0] + 360).max())
+    heights = np.degrees(np.arcsin(np.clip(points @ axis, -1, 1)))
+    top, bottom = float(heights.max()), float(heights.min())
+    overhead = False
+    for sign in (1, -1):
+        pole = SkyCoord(*_center(sign * axis), unit="deg", frame="icrs").reshape((1,))
+        if any(_covers(geometry, region, pole) for _, geometry, region in panels):
+            overhead = True
+            top, bottom = (90.0, bottom) if sign > 0 else (top, -90.0)
+    # The samples of a full turn lie a part of a panel apart, which is no gap in it.
+    width = 360.0 if gap < _FULL_TURN_GAP_DEG else 360.0 - gap
+    return SkyField(width, top - bottom, radius, True, overhead)
+
+
+def _covers(geometry: SkyGeometry, region: Region, place: SkyCoord) -> bool:
+    """Whether the panel shows ``place``; a flat model may also map the sky behind it."""
+    pixels = geometry.inverse(place)
+    if not np.isfinite(pixels).all():
+        return False
+    x, y = pixels[0]
+    if not (region.x <= x < region.x + region.width and region.y <= y < region.y + region.height):
+        return False
+    return bool(geometry.forward(pixels[:, 0], pixels[:, 1]).icrs.separation(place).deg[0] < 1)
+
+
+def recommend_projection(field: SkyField) -> SkyProjection:
+    """The projection that suits a panorama of this size best."""
+    if field.radius_deg <= _MAX_NATURAL_RADIUS_DEG:
+        return "TAN"
+    if field.row and not field.overhead:
+        return "MER"
+    return "ZEA"
+
+
+def panini_width(distance: float, stretch_limit: float) -> float:
+    """Degrees along the horizon that a Panini grid shows within the stretch limit."""
+    plane = PaniniPlane(distance)
+    half = min(np.radians(_PANINI_MAX_LON_DEG), 0.99 * plane.max_longitude)
+    longitudes = np.linspace(0, half, 301)
+    x, y, _ = plane.forward(longitudes, np.zeros_like(longitudes))
+    shown = longitudes[plane.stretch(x, y) <= stretch_limit]
+    return float(2 * np.degrees(shown.max()))
+
+
 def _rotation_extents(
     points: NDArray[np.float64], lower: NDArray[np.float64], upper: NDArray[np.float64]
 ) -> None:
@@ -329,7 +422,7 @@ def refit_grid(grid: RenderSpec, shown: ShownSky) -> GridRefit | None:
     """
     sky, projection = shown.sky, grid.projection
     reach = {
-        "TAN": _MAX_TAN_DISTANCE_DEG,
+        "TAN": MAX_TAN_DISTANCE_DEG,
         "STG": _MAX_STG_DISTANCE_DEG,
         "ZEA": _MAX_ZEA_DISTANCE_DEG,
     }.get(projection)
@@ -484,7 +577,7 @@ def fit_preview_grid(
             sky = _footprint(geometry, region, edge)
             separation = sky.separation(pointing).deg
             farthest = np.max(separation)
-            if projection == "TAN" and farthest >= _MAX_TAN_DISTANCE_DEG and "projection" not in locks:
+            if projection == "TAN" and farthest >= MAX_TAN_DISTANCE_DEG and "projection" not in locks:
                 retry_with_zea = True
                 break
             if projection == "TAN" and farthest >= 90:

@@ -256,22 +256,30 @@ class ThemeSwitch(QAbstractButton):
 class _ProjectionTile(QToolButton):
     """Single mini schematic projection card painted with characteristic grid curvature."""
 
-    def __init__(self, code: SkyProjection, title: str, tip: str, parent: QWidget) -> None:
+    def __init__(self, choice: ProjectionChoice, parent: QWidget) -> None:
         super().__init__(parent)
-        self.code = code
-        self.setText(title)
-        self.setToolTip(tip)
-        self.setAccessibleName(f"{title} projection")
+        self.code = choice.code
+        self._label = choice.label
+        self._suggested = False
+        self.setText(choice.name)
+        self.setToolTip(f"{choice.label}\n{choice.description}")
+        self.setAccessibleName(f"{choice.label} projection")
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumSize(50, 48)
+        self.setMinimumSize(50, 60)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
+    def set_suggested(self, suggested: bool) -> None:
+        self._suggested = suggested
+        note = ", suggested" if suggested else ""
+        self.setAccessibleName(f"{self._label} projection{note}")
+        self.update()
+
     def sizeHint(self) -> QSize:
-        return QSize(56, 48)
+        return QSize(56, 60)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(50, 48)
+        return QSize(50, 60)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         del event
@@ -367,10 +375,23 @@ class _ProjectionTile(QToolButton):
             painter.setFont(small)
             painter.setPen(text_color)
             painter.drawText(
-                QRectF(rect.left() + 2, rect.bottom() - 17, rect.width() - 4, 15),
+                QRectF(rect.left() + 1, rect.bottom() - 30, rect.width() - 2, 15),
                 Qt.AlignmentFlag.AlignCenter,
                 self.text(),
             )
+            if self.text().upper() != self.code:
+                small.setBold(False)
+                painter.setFont(small)
+                painter.setPen(QColor(tokens.text_muted) if not checked else text_color)
+                painter.drawText(
+                    QRectF(rect.left() + 1, rect.bottom() - 17, rect.width() - 2, 15),
+                    Qt.AlignmentFlag.AlignCenter,
+                    self.code,
+                )
+            if self._suggested:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(tokens.accent))
+                painter.drawEllipse(QPointF(rect.right() - 6, rect.top() + 6), 2.6, 2.6)
         finally:
             painter.end()
 
@@ -378,55 +399,55 @@ class _ProjectionTile(QToolButton):
 @dataclass(frozen=True)
 class ProjectionChoice:
     code: SkyProjection
-    short_label: str
-    combo_label: str
+    name: str  # in plain words, for the card
     description: str
+
+    @property
+    def label(self) -> str:
+        """The name with the code that files and the command line use."""
+        return self.name if self.name.upper() == self.code else f"{self.name} ({self.code})"
 
 
 SKY_PROJECTION_CHOICES: tuple[ProjectionChoice, ...] = (
     ProjectionChoice(
-        "TAN",
-        "TAN",
-        "TAN (Gnomonic)",
-        "Gnomonic — straight star lines, ideal for narrow & medium fields.",
+        "TAN", "Natural",
+        "Gnomonic, like a normal lens: straight lines stay straight. For narrow and medium "
+        "fields; the edges of a wide one are stretched.",
     ),
     ProjectionChoice(
-        "ZEA",
-        "ZEA",
-        "ZEA (Zenithal equal area)",
-        "Zenithal Equal Area — preserves sky area on wide fields.",
+        "ZEA", "Dome",
+        "Zenithal equal area: a round view of a wide sky, also overhead. Every part of the sky "
+        "keeps its area.",
     ),
     ProjectionChoice(
-        "STG",
-        "STG",
-        "STG (Stereographic)",
-        "Stereographic — preserves local shapes and constellations.",
+        "STG", "Fisheye",
+        "Stereographic: a round view that keeps the shapes of constellations and draws the "
+        "edge larger.",
     ),
     ProjectionChoice(
-        "CAR",
-        "CAR",
-        "CAR (Equirectangular)",
-        "Equirectangular — wide cylindrical panorama grid.",
+        "CAR", "Flat map",
+        "Equirectangular: a level map up to 360°, with the same height for every degree.",
     ),
     ProjectionChoice(
-        "CEA",
-        "CEA",
-        "CEA (Cylindrical equal area)",
-        "Cylindrical Equal Area — compresses vertical poles.",
+        "CEA", "Equal area",
+        "Cylindrical equal area: a level map up to 360° that keeps areas and flattens the sky "
+        "high above the horizon.",
     ),
     ProjectionChoice(
-        "MER",
-        "MER",
-        "MER (Mercator)",
-        "Mercator — keeps verticals and angles along the horizon.",
+        "MER", "Panorama",
+        "Mercator: a level horizon up to 360° with natural shapes. The sky high above the "
+        "horizon is drawn larger.",
     ),
     ProjectionChoice(
-        "PANINI",
-        "Panini",
-        "Panini (no FITS WCS)",
-        "Panini — wide nightscapes with natural verticals (no FITS WCS).",
+        "PANINI", "Panini",
+        "General Panini: a wide scene with upright verticals, not for 360°. Exports have no "
+        "FITS sky coordinates.",
     ),
 )
+
+
+def projection_choice(code: SkyProjection) -> ProjectionChoice:
+    return next(choice for choice in SKY_PROJECTION_CHOICES if choice.code == code)
 
 
 class ProjectionCardPicker(QWidget):
@@ -441,7 +462,7 @@ class ProjectionCardPicker(QWidget):
         grid.setSpacing(4)
         self._tiles: dict[SkyProjection, _ProjectionTile] = {}
         for index, choice in enumerate(SKY_PROJECTION_CHOICES):
-            tile = _ProjectionTile(choice.code, choice.short_label, choice.description, self)
+            tile = _ProjectionTile(choice, self)
             tile.clicked.connect(lambda _checked=False, c=choice.code: self._picked(c))
             self._tiles[choice.code] = tile
             grid.addWidget(tile, index // 4, index % 4)
@@ -450,6 +471,18 @@ class ProjectionCardPicker(QWidget):
     def _picked(self, code: SkyProjection) -> None:
         self.set_projection(code)
         self.projection_selected.emit(code)
+
+    @property
+    def projection(self) -> SkyProjection:
+        return next(code for code, tile in self._tiles.items() if tile.isChecked())
+
+    def focus_projection(self) -> None:
+        self._tiles[self.projection].setFocus()
+
+    def set_suggested(self, code: SkyProjection | None) -> None:
+        """Mark the card of the projection that suits the panorama."""
+        for key, tile in self._tiles.items():
+            tile.set_suggested(key == code)
 
     def set_projection(self, code: SkyProjection) -> None:
         for key, tile in self._tiles.items():

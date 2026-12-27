@@ -123,10 +123,10 @@ def test_empty_state_stepper_and_preview_inspector(
             window.navigation.visualItemRect(window.navigation.item(1)).left()
             >= window.navigation.visualItemRect(window.navigation.item(0)).right()
         )
-        assert window.preview_settings.projection_section.summary_badge.text() == "TAN"
+        assert window.preview_settings.projection_section.summary_badge.text() == "Natural"
         window.preview_settings.projection_cards._picked("CAR")
         assert window.project.render.projection == "CAR"
-        assert window.preview_settings.projection_section.summary_badge.text() == "CAR"
+        assert window.preview_settings.projection_section.summary_badge.text() == "Flat map"
         assert window.preview_settings.display_section.isVisibleTo(window.preview_settings)
         assert window.viewport.floating_bar.isVisibleTo(window.viewport)
         assert not window.viewport._display_bar.isVisibleTo(window.viewport)
