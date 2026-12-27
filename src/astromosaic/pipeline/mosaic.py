@@ -2281,6 +2281,17 @@ def _photo_header(header: fits.Header, encoding: PhotoEncoding) -> fits.Header:
     return changed
 
 
+@contextmanager
+def _closed_after(tiles: Iterator[_RenderedTile]) -> Iterator[Iterator[_RenderedTile]]:
+    """Close ``tiles`` at the end, so that its threads and processes stop before an error leaves."""
+    try:
+        yield tiles
+    finally:
+        close = getattr(tiles, "close", None)
+        if close is not None:
+            close()
+
+
 def _write_raster(
     mosaic: _RasterPlan,
     destination: Path,
@@ -2301,12 +2312,16 @@ def _write_raster(
     encoding = photo.options.resolve(photo_format(destination)) if photo is not None else None
     writer_context = _open_writer(mosaic, destination, encoding, layers, context.check_cancelled)
     profile = _ProfileTotals()
-    with on_performance_cores(supply is None), writer_context as writer:
-        rendered_tiles = (
-            mosaic.tiles(width, height, budget, context, export=True, profile=profile)
-            if supply is None
-            else supply.tiles(width, height, budget, context, profile=profile)
-        )
+    source = (
+        mosaic.tiles(width, height, budget, context, export=True, profile=profile)
+        if supply is None
+        else supply.tiles(width, height, budget, context, profile=profile)
+    )
+    with (
+        on_performance_cores(supply is None),
+        writer_context as writer,
+        _closed_after(source) as rendered_tiles,
+    ):
         for rendered in rendered_tiles:
             profile.add(rendered)
             started = perf_counter()

@@ -3,6 +3,7 @@
 import ctypes
 import logging
 import os
+import pickle
 import sys
 import threading
 from collections.abc import Iterator
@@ -14,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy.io import fits
+from astropy.wcs import WCS
 from composition_scene import scene_project
 from mosaic_reference import CENTER, SCALE_ARCSEC, WEIGHTS, write_reference_panels
 from numpy.typing import NDArray
@@ -34,6 +36,7 @@ from astromosaic.pipeline.composition import _radius, layered_raster
 from astromosaic.pipeline.export_processes import (
     _load,
     _share,
+    _wcs_numbers,
     process_tiles,
     thread_shares,
 )
@@ -135,6 +138,7 @@ def _picture(raster: _RasterPlan, export: bool) -> tuple[list[NDArray[np.generic
     for rendered in raster.tiles(
         width, height, budget, _SPLIT, export=export, profile=profile
     ):
+        assert np.isnan(pixels[rendered.tile.region.slices]).all(), "a tile came twice"
         pixels[rendered.tile.region.slices] = rendered.tile.pixels
         if rendered.contributions is not None:
             codes[rendered.tile.region.slices] = rendered.contributions
@@ -159,7 +163,7 @@ def test_a_sky_and_ground_export_equals_that_of_one_process(
 
 @pytest.mark.usefixtures("split")
 def test_a_written_mosaic_equals_that_of_one_process(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     inputs = write_reference_panels(tmp_path)
     shared = render_mosaic(inputs, tmp_path / "shared.fits", _SPEC, weights=WEIGHTS, context=_SPLIT)
@@ -169,6 +173,7 @@ def test_a_written_mosaic_equals_that_of_one_process(
         for number in (0, 1):
             np.testing.assert_array_equal(a[number].data, b[number].data)
     assert shared.profile is not None and shared.profile.workers == 12
+    assert "One process renders" not in caplog.text
     assert (shared.covered_pixels, shared.tiles) == (single.covered_pixels, single.tiles)
     assert 0 < shared.peak_reserved_bytes <= _SPEC.working_bytes
 
@@ -188,6 +193,10 @@ def test_an_export_is_split_only_when_chosen(
     inputs = write_reference_panels(tmp_path)
     render_mosaic(inputs, tmp_path / "one.fits", _SPEC, weights=WEIGHTS)
     assert not asked
+    with monkeypatch.context() as patch:
+        patch.setattr(export_processes, "MIN_PIXELS", 10**9)
+        render_mosaic(inputs, tmp_path / "small.fits", _SPEC, weights=WEIGHTS, context=_SPLIT)
+    assert not asked
     render_mosaic(inputs, tmp_path / "four.fits", _SPEC, weights=WEIGHTS, context=_SPLIT)
     assert asked == [(3, 3, 3, 3)]
 
@@ -195,7 +204,7 @@ def test_an_export_is_split_only_when_chosen(
 @pytest.mark.usefixtures("split")
 @pytest.mark.parametrize("suffix", ["tif", "png", "jpg", "fits"])
 def test_a_photo_file_equals_that_of_one_process(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, suffix: str
 ) -> None:
     project = replace(
         scene_project(tmp_path, photo=True), photo_settings=PhotoSettings(PhotoProfile("srgb"))
@@ -210,6 +219,7 @@ def test_a_photo_file_equals_that_of_one_process(
             )
         )
     assert [r.profile.workers for r in results if r.profile] == [12, 1]
+    assert "One process renders" not in caplog.text
     shared, single = (tmp_path / f"{name}.{suffix}" for name in ("shared", "single"))
     if suffix != "fits":
         assert shared.read_bytes() == single.read_bytes()
@@ -221,7 +231,9 @@ def test_a_photo_file_equals_that_of_one_process(
 
 
 @pytest.mark.usefixtures("split")
-def test_a_cancelled_export_leaves_no_file_and_no_process(tmp_path: Path) -> None:
+def test_a_cancelled_export_leaves_no_file_and_no_process(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     inputs = write_reference_panels(tmp_path)
     before = set(tmp_path.iterdir())
     progress: list[int] = []
@@ -234,6 +246,29 @@ def test_a_cancelled_export_leaves_no_file_and_no_process(tmp_path: Path) -> Non
         render_mosaic(inputs, tmp_path / "no.fits", _SPEC, weights=WEIGHTS, context=context)
     assert set(tmp_path.iterdir()) == before
     assert not active_children()
+    assert "One process renders" not in caplog.text
+
+
+@pytest.mark.usefixtures("split")
+def test_an_error_of_the_caller_ends_the_processes_at_once(tmp_path: Path) -> None:
+    def fail(_done: int, _total: int) -> None:
+        assert active_children()
+        raise OSError("The disk is full.")
+
+    context = JobContext(on_progress=fail, split_export=True)
+    inputs = write_reference_panels(tmp_path)
+    with pytest.raises(OSError, match="disk is full") as raised:
+        render_mosaic(inputs, tmp_path / "no.fits", _SPEC, weights=WEIGHTS, context=context)
+    assert raised.value.__traceback__ is not None  # which holds the frames of the export
+    assert not active_children()
+
+
+def test_a_projection_with_crota_is_not_sent() -> None:
+    header = fits.Header(
+        {"CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN", "CDELT1": -0.1, "CDELT2": 0.1, "CROTA2": 30.0}
+    )
+    with pytest.raises(pickle.PicklingError, match="CROTA"):
+        _wcs_numbers(WCS(header))
 
 
 # Renderers that a process can import.

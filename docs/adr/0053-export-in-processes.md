@@ -17,6 +17,7 @@ A CPU export used at most eight threads of one process. On an i5-14600K (6 perfo
 - **Small arrays.** The processes use tiles of 240 pixels, and blend 16384 pixels at a time. Windows maps and clears new memory for every array from about 508 KiB, and most arrays of a 512 pixel tile are larger. One process keeps 512 and 32768 pixels, because smaller tiles and blocks made its threads slower. A tile size in the project settings still wins.
 - **One process too.** Its export threads, and the thread that writes the file, prefer the performance cores while the export runs. Windows gave them mostly efficiency cores when the program was in the background.
 - **Same picture.** The pixels do not depend on the tile size. The caller writes the file and reports progress and cancellation.
+- **Old rotation keywords.** A panel whose projection has `CROTA` keeps the export in one process.
 - **One process goes on** from the next tile when the processes cannot start, memory is short or a process is lost.
 
 The code is in `pipeline/export_processes.py`.

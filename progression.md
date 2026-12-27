@@ -4390,5 +4390,5 @@ Copy this format into a new entry immediately above this template, preserving ch
 ### 2026-12-27 - Setting for the partitioned CPU export
 
 - **Changed:** Owner request. *Settings → Partitioned CPU Export* turns the four processes on; it is off by default and remembered. Exports from the CLI always use one process. The choice of performance cores stays on for every export. [ADR-0053](docs/adr/0053-export-in-processes.md)
-- **Checked:** Ruff and mypy only. The owner asked for no more tests, so the new and changed tests have not run. REVIEW
+- **Checked:** Ruff and mypy only. The owner asked for no more tests, so the new and changed tests have not run. The agy review of the branch (reading only) asked for changes. Fixed and not run: an error while writing now ends the processes before it leaves the export, a panel with `CROTA` keeps the export in one process, start failures close their pipes, memory is checked before the panels are shared, and the tests now notice a silent fallback. Left: an enhanced RAW panel without a decode cache is developed once although the export does not need it.
 - **Next:** Owner: merge or not. Run `test_export_processes.py` and `test_gpu_export_setting.py` before a beta.

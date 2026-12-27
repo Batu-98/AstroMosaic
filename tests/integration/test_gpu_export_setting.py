@@ -127,6 +127,8 @@ def test_the_partitioned_cpu_export_is_off_and_persists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app(monkeypatch)
+    from astromosaic.core.job import JobContext
+    from astromosaic.ui import mosaic_job
     from astromosaic.ui.mosaic_job import MosaicJob
 
     for before in (False, True, False):
@@ -142,6 +144,13 @@ def test_the_partitioned_cpu_export_is_off_and_persists(
         window.split_export_action.trigger()
         window._export_to(tmp_path / "out.tif", "sky", None)
         assert [job.split_export for job in jobs] == [before, not before]
+        seen: list[bool] = []
+        monkeypatch.setattr(
+            mosaic_job, "render_project", lambda _p, _d, c, seen=seen: seen.append(c.split_export)
+        )
+        for job in jobs:
+            job.perform(JobContext())
+        assert seen == [before, not before]
         window._preferences.sync()
         _close(window)
         app.processEvents()

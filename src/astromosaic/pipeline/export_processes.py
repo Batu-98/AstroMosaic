@@ -131,11 +131,11 @@ class _Crew:
         spawn = get_context("spawn")
         try:
             self._closing = spawn.RawValue(ctypes.c_bool, False)
-            self._block, spans = _share(render_tile)
             needed = len(shares) * _PROCESS_BYTES + sum(shares) * job_limit
             free = available_memory_bytes()
             if free is not None and free < needed:
                 raise MemoryError("too little free memory")
+            self._block, spans = _share(render_tile)
             for threads in shares:
                 ours, theirs = spawn.Pipe()
                 process = spawn.Process(
@@ -143,11 +143,19 @@ class _Crew:
                     args=(theirs, self._closing, self._block.name, spans, threads, job_limit),
                     name="astromosaic-export",
                 )
-                process.start()
-                theirs.close()
+                try:
+                    process.start()
+                except BaseException:
+                    ours.close()
+                    raise
+                finally:
+                    theirs.close()
                 self._members.append(_Member(process, ours, threads))
-        except Exception as error:  # a panel object may refuse to be sent in any way
+        except BaseException as error:
             self._end()
+            if not isinstance(error, Exception):
+                raise
+            # A panel object may refuse to be sent in any way.
             raise ProcessesLost(f"{type(error).__name__}: {error}") from error
 
     def __enter__(self) -> _Crew:
@@ -223,7 +231,10 @@ def _serve(
     try:
         render_tile = _load(block, spans)
     except Exception as error:
-        _send(connection, sending, -1, f"{type(error).__name__}: {error}")
+        try:
+            _send(connection, sending, -1, f"{type(error).__name__}: {error}")
+        except OSError:
+            pass  # another process failed first and the caller is done
         connection.close()
         return
 
@@ -376,6 +387,8 @@ def _restore[T](kind: type[T], state: dict[str, Any]) -> T:
 
 def _wcs_numbers(wcs: WCS) -> dict[str, Any]:
     """The numbers of the core projection, which astropy sends as rounded header text."""
+    if wcs.wcs.has_crota():  # an old form whose matrix is not among the numbers below
+        raise pickle.PicklingError("a projection with CROTA is not sent")
     names = ["crpix", "crval", "cdelt", "lonpole", "latpole"]
     names.append("cd" if wcs.wcs.has_cd() else "pc")
     numbers = {name: np.copy(getattr(wcs.wcs, name)) for name in names}
