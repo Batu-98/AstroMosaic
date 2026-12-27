@@ -21,7 +21,13 @@ from astromosaic.cli import main as cli_main
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
 from astromosaic.core.step_counts import step_counts
-from astromosaic.display import TonedPicture, neutral_frame, normalize_preview, stretch_rgba
+from astromosaic.display import (
+    TonedPicture,
+    neutral_frame,
+    normalize_preview,
+    normalize_tile,
+    stretch_rgba,
+)
 from astromosaic.io.decode_cache import CACHE_ENV, CacheLevel
 from astromosaic.photometry.photo import (
     NEUTRAL_COLOR,
@@ -159,6 +165,23 @@ def test_gains_come_before_the_levels(midtones: float | None) -> None:
     np.testing.assert_allclose(tile.pixels, expected, atol=1e-6)
 
 
+@pytest.mark.parametrize("color", (PhotoColor(100, -100), PhotoColor(-100, 100), NEUTRAL_COLOR))
+def test_samples_off_the_range_become_black_or_white(color: PhotoColor) -> None:
+    """The curve of the weakest channel has a pole at 2.47, which must not be reached."""
+    light = np.array((-0.5, 0.0, 1.0, 2.47, 3.0, 10.0), np.float32)
+    pixels = np.repeat(np.tile(light, 40)[None, :, None], 3, axis=2)
+    valid = np.ones(pixels.shape[:2], np.bool_)
+    expected = np.repeat(np.tile(np.where(light < 1, 0, 255), 40)[None, :, None], 3, axis=2)
+    tile = Tile(Region(0, 0, 240, 1), pixels.copy(), valid)
+    encode_photo_tile(tile, PhotoTone(None, color=color), 8)
+    np.testing.assert_array_equal(tile.pixels, expected)
+    frame = normalize_tile(Tile(Region(0, 0, 240, 1), pixels, valid), (240, 1), photo=True)
+    shown = stretch_rgba(frame, 0.5, preserve_tone=True, color=color)
+    np.testing.assert_array_equal(shown[..., :3], expected)
+    shown = TonedPicture(frame).rgba(0.5, preserve_tone=True, color=color)
+    np.testing.assert_array_equal(shown[..., :3], expected)
+
+
 @pytest.fixture(scope="module")
 def panels(tmp_path_factory: pytest.TempPathFactory) -> list[Path]:
     return write_photo_panels(tmp_path_factory.mktemp("panels"), SPEC)
@@ -277,6 +300,35 @@ def test_preview_and_exports_share_the_gains(
             assert "PHOTOGR" not in header
     np.testing.assert_array_equal(images["off"][0], images["on"][0])
     assert (images["off"][1] != images["on"][1]).any()
+
+
+@pytest.mark.parametrize("midtones", (0.3, None))
+def test_an_export_with_gains_shows_the_preview(
+    scene: tuple[MosaicProject, MosaicProject, list[int]],
+    tmp_path: Path,
+    midtones: float | None,
+) -> None:
+    """Every pixel of a native preview window against the same pixel of the export."""
+    _, on, _ = scene
+    on = replace(on, photo_color=WARM)
+    overview = preview_project_layer(on, "composition", JOB)
+    whole = normalize_preview(overview)
+    path = tmp_path / "photo.tif"
+    render_project_composition_photo(
+        on, path, JOB, tone=PhotoTone(midtones, whole.photo_levels, gains=whole.gains)
+    )
+    exported = tifffile.imread(path)
+    width, height = whole.output_size
+    assert exported.shape[:2] == (height, width)
+    region = Region(width // 2 - 150, height // 2 - 100, 300, 200)
+    native = preview_project_layer(on, "composition", JOB, window=region)
+    assert native.star_color == MEASURED and native.tile.valid.shape == (200, 300)
+    frame = normalize_tile(native.tile, native.output_size, photo=True, levels=whole.tone_levels)
+    shown = stretch_rgba(frame, midtones or 0.5, preserve_tone=midtones is None, color=WARM)
+    covered = native.tile.valid & (exported[region.slices][..., 3] > 0)
+    assert covered.sum() > 20000
+    apart = shown[covered][:, :3] - np.rint(exported[region.slices][covered][:, :3] / 257)
+    assert np.percentile(np.abs(apart), 99) <= 1
 
 
 def test_a_project_color_reaches_an_export_without_a_tone(
