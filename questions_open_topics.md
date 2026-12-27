@@ -14,6 +14,22 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-090 - Starless copies of H-alpha frames
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** The H-alpha blend, stage R11.2a or after it.
+- **Impact and evidence:** The owner asked whether the stars could be removed from the H-alpha frame with a program such as StarNet2 before the blend. By reasoning, not by measurement:
+  - It should leave fewer red stars than the planned star step.
+  - It does not replace the fit. Sky glow, lens falloff and the unresolved star light of the bulge and M24 stay in a starless frame.
+  - Align needs the stars, so the original frame has to stay in the project and the starless file can only be a second source for the light.
+  - The color red in the formula still has stars. Taken off a starless frame it would leave dark holes, so it has to be starless or smoothed too.
+  - A star remover can take small bright knots of a nebula for stars.
+- **License:** The StarNet2 agreement (revision 2026-09-07) lets other applications run the installed CLI as a separate process, if they name it, show its terms and get the user's acceptance. It forbids bundling. Section 5 also forbids using the program or its output to develop, test or improve other software. The lead ran it once on a copy of an H-alpha frame before reading this, then deleted the output without measuring or viewing it. StarXTerminator of the RC Astro CLI is not licensed on the owner's workstation, and its terms were not checked for this use.
+- **Current assumption:** The first version uses the planned star step, which needs no other program. A starless copy that the user makes comes later as an option.
+- **Next action / responsibility:** Owner: decide after the first beta whether red stars are still a problem. Lead: before any test with StarNet2 output, get the author's written permission, or use another star remover whose terms allow it.
+- **Closure condition:** The owner declines, or the option is planned with a program whose terms allow the tests.
+
 ### Q-089 - O III light of a duoband filter
 
 - **Status / priority:** Open / P3

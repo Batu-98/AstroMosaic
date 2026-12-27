@@ -4496,3 +4496,4 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** Links and headings of the changed documents. No application tests, because no code changed.
 - **Not checked:** Mono H-alpha, a target rich in O III, *Sky + Ground*, held-out stars and a second set.
 - **Next:** Owner: review the plan. Lead: then Task 1, turned frames.
+- **Starless frames (Q-090):** The owner asked about removing stars from the H-alpha frame with StarNet2 first. Recorded as a later option. Its license forbids using its output to develop or test other software, so no comparison was made.

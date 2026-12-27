@@ -33,7 +33,7 @@
 
 ## Decisions made while planning
 
-1. **Scope:** the frame needs three channels. Mono H-alpha frames are refused with a message, because there is no real one to test with. O III stays out ([Q-089](../../../questions_open_topics.md#q-089---o-iii-light-of-a-duoband-filter)).
+1. **Scope:** the frame needs three channels. Mono H-alpha frames are refused with a message, because there is no real one to test with. O III stays out ([Q-089](../../../questions_open_topics.md#q-089---o-iii-light-of-a-duoband-filter)), and so do starless copies of H-alpha frames ([Q-090](../../../questions_open_topics.md#q-090---starless-copies-of-h-alpha-frames)).
 2. **`sky_indices()`** keeps its meaning, the panels in Align. Its callers are split in Task 2.
 3. **Gain and noise** come from the reference frame, the one with the most fitted blocks, after the others were brought to its brightness. At 100 % the 99.5th percentile of its layer gets `x = 0.36`, about twice the strength the lead chose by eye in the trial. The percentile is never taken below 10 times the noise. The owner tunes this number in Task 9.
 4. **One color panel** plus H-alpha frames works. The brightness match and *Auto color* then stay unavailable, as they are today for one panel.
