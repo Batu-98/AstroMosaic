@@ -4624,3 +4624,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Requested:** The owner asked for a comparison with the usual PixInsight methods, and then to keep the possible improvements as later work.
 - **Added:** [Q-094](questions_open_topics.md#q-094---later-improvements-of-the-h-alpha-blend) with nine points in a suggested order. Documentation only, no code changed and no test run.
 - **Next:** The owner chooses after the beta.
+
+
+### 2026-12-27: H-alpha trial on `pano_003`, and measurements for stacking (Q-080, Q-095)
+
+- **Requested:** A trial of the H-alpha blend on the owner's folder `pano_003`, then stacking as the next plan.
+- **H-alpha trial:** Four single camera RAW frames, one color and one H-alpha frame for each of two directions. All were linked and anchored; the two frames of one direction agree within 0.38 px median and 1.1 px P95. Exports of 8,797 x 6,752 px took 39 s with H-alpha and 14 s without. Green, blue and alpha are equal and red is never lower. M8, M16, M17 and Sh2-54 turn red and Sh2-27 is faint. Stars at three places at full size show no red dots.
+- **Found:** *Auto color* leaves the sky green (Q-095). `project set-halpha` prints "mask none" for a marked panel that has its mask; only the text is wrong. Align is very slow with many frames of one direction.
+- **Stacking:** Measurements and the owner's decision are in [Q-080](questions_open_topics.md#q-080---stacking-support). No product code was written.
+- **Next:** The owner chooses the approach, then the design document.
