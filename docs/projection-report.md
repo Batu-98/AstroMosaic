@@ -1,7 +1,7 @@
 # Sky Projection Report
 
 - **Date:** 2026-12-27
-- **Status:** Steps 1 to 3 of the updated [order](#5-order-and-cost) are in the local `main` or on its next branch since 2026-12-27: the Auto Frame limit ([4.1](#41-limit-the-auto-frame-grid-defect-q-086), [4.7](#47-show-the-frame-limit-in-the-preview)), the composition tools ([4.2](#42-finish-the-composition-tools-r4c)) and the filter for shrinking exports ([4.3](#43-check-and-filter-shrinking-exports-q-087)). None of them is in a beta. The measurements in Section 3 describe the state before.
+- **Status:** Steps 1 to 3 of the updated [order](#5-order-and-cost) are in the local `main` since 2026-12-27: the Auto Frame limit ([4.1](#41-limit-the-auto-frame-grid-defect-q-086), [4.7](#47-show-the-frame-limit-in-the-preview)), the composition tools ([4.2](#42-finish-the-composition-tools-r4c)) and the filter for shrinking exports ([4.3](#43-check-and-filter-shrinking-exports-q-087)). None of them is in a beta. The measurements in Section 3 describe the state before.
 - **Scope:** The seven sky projections of preview and export: how they frame a panorama, how they sample it, and what is missing.
 - **Topics:** [Q-086](../questions_open_topics.md#q-086---auto-frame-makes-very-large-panini-and-mercator-grids) (size of the Auto Frame grid) and [Q-087](../questions_open_topics.md#q-087---exports-shrink-panels-without-a-filter) (shrinking exports). Related: [Q-084](../questions_open_topics.md#q-084---output-limit-of-very-large-photo-exports) and [Q-066](../questions_open_topics.md#q-066---adaptive-interface-modes-for-nightscape-vs-deep-sky-workflows).
 
