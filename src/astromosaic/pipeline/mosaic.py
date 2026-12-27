@@ -347,6 +347,8 @@ class MosaicResult:
     layers: LayerReport | None = None
     star_color: StarColor | None = None
     samples: int = 1  # averaged per output pixel and direction, with smooth downsizing
+    halpha: "HalphaReport | None" = None
+    cpu_reason: str | None = None  # why an offered renderer did not draw the picture
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,6 +384,8 @@ class PreviewFrame:
     layers: LayerReport | None = None
     steps: StepCounts = StepCounts()  # panel steps computed and reused for this preview
     star_color: StarColor | None = None
+    halpha: NDArray[np.float32] | None = None  # light and weight, which the pixels lack
+    halpha_report: "HalphaReport | None" = None
 
 
 class _RasterPanel(Protocol):
@@ -2330,6 +2334,12 @@ def _resolve_photo(raster: _RasterPlan, photo: PhotoExport, context: JobContext)
             header[name] = (gain, "Auto color gain, not in linear pixels")
     if tone is not None and raster.channels != 3:
         tone = replace(tone, color=NEUTRAL_COLOR)
+    report = raster.halpha_report
+    if report is not None and report.tone is not None:
+        tone = replace(tone or PhotoTone(None), halpha=report.tone)
+        header["HASTREN"] = (report.tone.strength, "H-alpha strength in percent")
+        header["HATHRESH"] = (report.tone.threshold, "H-alpha noise threshold, sigma")
+        header["HAPANELS"] = (",".join(map(str, report.panels)), "H-alpha panels")
     if tone is not None and not tone.color.is_neutral:
         header["PHOTOTMP"] = (tone.color.temperature, "photo temperature, -100 to 100")
         header["PHOTOTNT"] = (tone.color.tint, "photo tint, -100 to 100")
@@ -2420,7 +2430,8 @@ def _open_writer(
     width, height = mosaic.size
     max_bytes = mosaic.spec.max_output_bytes
     if encoding is not None:
-        max_bytes = photo_output_limit(max_bytes, encoding, layers=layers)
+        halpha = mosaic.halpha_report is not None and bool(mosaic.halpha_report.panels)
+        max_bytes = photo_output_limit(max_bytes, encoding, layers=layers, halpha=halpha)
     if encoding is not None and encoding.format_name in ("PNG", "JPEG"):
         from astromosaic.io.picture_export import open_picture
 
@@ -2428,7 +2439,7 @@ def _open_writer(
     if encoding is not None and encoding.format_name == "FITS":
         return open_fits_photo(
             destination, width, height, _photo_header(mosaic.header, encoding), max_bytes,
-            encoding, layers=layers, publish_check=check,
+            encoding, layers=layers, halpha=halpha, publish_check=check,
         )
     format_name = "TIFF" if encoding is not None else scientific_format(destination)
     if format_name == "TIFF":
@@ -2516,14 +2527,16 @@ def _write_raster(
         for rendered in rendered_tiles:
             profile.add(rendered)
             started = perf_counter()
+            light = rendered.halpha
             if isinstance(writer, FitsPhotoWriter):
                 writer.write_linear(
                     rendered.tile, rendered.contributions if layers else None,
                     rendered.ground_weight if layers else None,
+                    light[..., 0] * light[..., 1] if light is not None else None,
                 )
             if photo is not None and encoding is not None:
                 depth = 16 if encoding.format_name == "FITS" else encoding.bit_depth
-                encode_photo_tile(rendered.tile, photo.tone, depth)
+                encode_photo_tile(rendered.tile, photo.tone, depth, light)
             writer.write(rendered.tile, rendered.contributions if layers else None)
             profile.write_seconds += perf_counter() - started
             covered += int(np.count_nonzero(rendered.tile.valid))
@@ -2557,6 +2570,7 @@ def _write_raster(
         tonal=mosaic.tonal,
         star_color=mosaic.star_color,
         samples=mosaic.samples,
+        halpha=mosaic.halpha_report,
         layers=(
             replace(
                 mosaic.layers,
@@ -2581,7 +2595,10 @@ def _preview_frame(
 ) -> PreviewFrame:
     width, height = size
     has_layers = mosaic.seam_width is not None
-    frame_bytes = width * height * (4 * mosaic.channels + 1 + int(has_layers) + int(samples > 1))
+    has_light = mosaic.halpha_report is not None and mosaic.halpha_report.tone is not None
+    frame_bytes = width * height * (
+        4 * mosaic.channels + 1 + int(has_layers) + int(samples > 1) + 8 * int(has_light)
+    )
     budget = _WorkingBudget(mosaic.spec.working_bytes - frame_bytes)
     if budget.limit < _TILE_FIXED_BYTES:
         raise ValueError("The working byte budget cannot fit the preview and its render tiles.")
@@ -2592,6 +2609,7 @@ def _preview_frame(
     counts = np.zeros(shape, np.uint8) if samples > 1 else None
     valid = np.empty(shape, np.bool_)
     common = np.zeros(shape, np.bool_) if has_layers else None
+    light = np.zeros((*shape, 2), np.float32) if has_light else None
     origin = window or Region(0, 0, width, height)
     profile = _ProfileTotals()
     # Gap statistics count raster samples; the report converts them to output pixels.
@@ -2611,6 +2629,8 @@ def _preview_frame(
             valid[where.slices] = tile.valid
             if common is not None and rendered.common_coverage is not None:
                 common[where.slices] = rendered.common_coverage
+            if light is not None and rendered.halpha is not None:
+                light[where.slices] = rendered.halpha
         else:
             y, x = np.nonzero(tile.valid)
             bins = ((y + region.y) // samples, (x + region.x) // samples)
@@ -2618,6 +2638,10 @@ def _preview_frame(
             np.add.at(pixels, bins, tile.pixels[y, x])
             if common is not None and rendered.common_coverage is not None:
                 np.logical_or.at(common, bins, rendered.common_coverage[y, x])
+            if light is not None and rendered.halpha is not None:
+                found = rendered.halpha[y, x]
+                found[:, 0] *= found[:, 1]
+                np.add.at(light, bins, found)
             del y, x, bins
         completed += tile.region.width * tile.region.height
         del rendered, tile
@@ -2630,6 +2654,11 @@ def _preview_frame(
         where_valid = valid if mosaic.channels == 1 else valid[..., None]
         np.divide(pixels, divisor, out=pixels, where=where_valid)
         pixels[~valid] = np.nan
+        if light is not None:  # the mean light by weight, and the mean weight
+            np.divide(light[..., 0], light[..., 1], out=light[..., 0], where=light[..., 1] > 0)
+            np.divide(light[..., 1], counts, out=light[..., 1], where=valid)
+    if light is not None:
+        light.setflags(write=False)
     if mosaic.color_gains is not None:
         apply_gains(pixels, mosaic.color_gains)
     pixels.setflags(write=False)
@@ -2656,6 +2685,8 @@ def _preview_frame(
         tonal=mosaic.tonal,
         layers=layers,
         star_color=mosaic.star_color,
+        halpha=light,
+        halpha_report=mosaic.halpha_report,
     )
 
 
@@ -2832,6 +2863,8 @@ def _gpu_scene(
     """
     if not mosaic.preview or mosaic.channels not in (1, 3):
         return None
+    if mosaic.halpha is not None:
+        return None  # the viewer does not know the H-alpha layer (ADR-0056)
     if ground is not None and (
         not ground.preview or ground.channels != mosaic.channels or ground.size != mosaic.size
     ):

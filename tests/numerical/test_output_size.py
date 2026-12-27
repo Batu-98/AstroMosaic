@@ -2,6 +2,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
+from astropy.io import fits
 from astropy.wcs import WCS
 
 from astromosaic.io.fits_export import FitsPhotoWriter, open_fits_mosaic, open_fits_photo
@@ -104,3 +105,23 @@ def test_the_limit_accepts_the_same_grids_in_every_encoding(
     encoding = options.resolve(name)
     needed = minimum_output_bytes(name, 1000, 700, 3, photo=encoding, layers=layers)
     assert needed <= photo_output_limit(limit, encoding, layers=layers) <= max(limit, needed)
+
+
+def test_the_light_of_halpha_counts_toward_the_size(tmp_path: Path) -> None:
+    encoding = PhotoOptions(16).resolve("FITS")
+    path = tmp_path / "photo.fits"
+    least = minimum_output_bytes("FITS", WIDTH, HEIGHT, 3, halpha=True, photo=encoding)
+    plain = minimum_output_bytes("FITS", WIDTH, HEIGHT, 3, photo=encoding)
+    assert least == plain + 4 * WIDTH * HEIGHT
+    with (
+        pytest.raises(ValueError, match="output byte limit"),
+        open_fits_photo(path, WIDTH, HEIGHT, fits.Header(), least - 1, encoding, halpha=True),
+    ):
+        pass
+    with open_fits_photo(
+        path, WIDTH, HEIGHT, fits.Header(), least + 64 * 1024, encoding, halpha=True
+    ):
+        pass
+    assert least < path.stat().st_size <= least + 64 * 1024
+    limit = photo_output_limit(1000, encoding, halpha=True)
+    assert limit == 1000 * least // (8 * WIDTH * HEIGHT) > photo_output_limit(1000, encoding)

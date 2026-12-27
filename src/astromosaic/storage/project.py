@@ -104,7 +104,7 @@ from astromosaic.pipeline.enhancement import (
 from astromosaic.pipeline.framing import DEFAULT_STRETCH_LIMIT, FRAME_LOCKS, FrameLock
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_tone import apply_ground_tone, fit_ground_tone
-from astromosaic.pipeline.halpha import NEEDS_MASK, NOT_ALIGNED, HalphaInputs
+from astromosaic.pipeline.halpha import NEEDS_MASK, NOT_ALIGNED, HalphaInputs, HalphaReport
 from astromosaic.pipeline.mosaic import (
     LEGACY_TILE_SIZE,
     LEGACY_WORKING_BYTES,
@@ -290,6 +290,10 @@ class ProjectPanel:
         if marked:
             return replace(self, halpha=True, include_sky=True)
         return replace(self, halpha=False)
+
+    def with_sky(self, included: bool) -> "ProjectPanel":
+        """The panel in or out of the sky; out of it, it cannot hold H-alpha."""
+        return replace(self, include_sky=included, halpha=self.halpha and included)
 
     @property
     def role_manual(self) -> bool:
@@ -871,6 +875,15 @@ def _verified_inputs(
     if enhanced:
         inputs["enhanced"] = enhanced
     return inputs
+
+
+def halpha_check(project: MosaicProject, context: JobContext) -> HalphaReport | None:
+    """The usable H-alpha panels and the left out ones, as known without reading a picture.
+
+    None without a marked panel.
+    """
+    inputs = _halpha_inputs(project, context, required=False)
+    return HalphaReport(inputs.numbers, inputs.left_out) if inputs is not None else None
 
 
 def _halpha_inputs(
@@ -1655,6 +1668,11 @@ def render_project_composition_photo(
     ) as (sky, ground_set, ground):
         view: LayerView = "ground" if layer == "ground" else "composite"
         raster = _layer_plan(sky, ground_set, ground, view)
+        cpu_reason = None
+        if raster.halpha_report is not None and raster.halpha_report.panels:
+            if renderer is not None:  # not yet compared with the CPU (ADR-0056)
+                cpu_reason = "The CPU drew the picture because it contains H-alpha."
+            renderer = None
         if encoding.format_name == "FITS":
             renderer = None
         else:
@@ -1673,7 +1691,7 @@ def render_project_composition_photo(
             raster = replace(raster, header=supply.header)
         try:
             if alpha_destination is not None:
-                return _write_composition_pair(
+                result = _write_composition_pair(
                     raster,
                     averaged(_layer_plan(sky, ground_set, ground, "alpha"), samples),
                     destination,
@@ -1682,7 +1700,9 @@ def render_project_composition_photo(
                     photo=photo,
                     supply=supply,
                 )
-            return _write_raster(raster, destination, context, photo=photo, supply=supply)
+            else:
+                result = _write_raster(raster, destination, context, photo=photo, supply=supply)
+            return replace(result, cpu_reason=cpu_reason)
         finally:
             if supply is not None:
                 supply.close()

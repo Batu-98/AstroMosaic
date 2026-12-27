@@ -10,6 +10,7 @@ def raster_bytes(
     channels: int,
     *,
     layers: bool = False,
+    halpha: bool = False,
     photo: PhotoEncoding | None = None,
 ) -> int:
     """Uncompressed bytes of the pixel, coverage and layer rasters."""
@@ -21,8 +22,9 @@ def raster_bytes(
     sample = photo.bit_depth // 8
     if format_name == "FITS":
         # The linear picture, the coverage, the UInt16 display picture, and for a
-        # composition the layer codes and the float32 ground weight.
-        return pixels * (channels * sample + 1 + 2 * channels + 5 * int(layers))
+        # composition the layer codes and the float32 ground weight. H-alpha light is float32.
+        extras = 5 * int(layers) + 4 * int(halpha)
+        return pixels * (channels * sample + 1 + 2 * channels + extras)
     if layers:
         raise ValueError("Only a FITS photo stores the layer rasters.")
     coverage = 0 if photo.alpha or format_name != "TIFF" else 1
@@ -36,6 +38,7 @@ def minimum_output_bytes(
     channels: int,
     *,
     layers: bool = False,
+    halpha: bool = False,
     photo: PhotoEncoding | None = None,
 ) -> int:
     """The size that the file certainly exceeds.
@@ -44,17 +47,21 @@ def minimum_output_bytes(
     compressed file is not known in advance, so its minimum is zero. The writers check the
     exact size against the output limit.
     """
-    size = raster_bytes(format_name, width, height, channels, layers=layers, photo=photo)
+    size = raster_bytes(
+        format_name, width, height, channels, layers=layers, halpha=halpha, photo=photo
+    )
     return 0 if format_name in ("PNG", "JPEG") else size
 
 
-def photo_output_limit(limit: int, photo: PhotoEncoding, *, layers: bool = False) -> int:
+def photo_output_limit(
+    limit: int, photo: PhotoEncoding, *, layers: bool = False, halpha: bool = False
+) -> int:
     """The output limit of a photo whose pixels take more bytes than the default TIFF's.
 
     The project's limit guards against an unintended grid. A grid that it accepts as the
     default photo TIFF (eight bytes per pixel) is also accepted in every other encoding.
     """
-    pixel = raster_bytes(photo.format_name, 1, 1, 3, layers=layers, photo=photo)
+    pixel = raster_bytes(photo.format_name, 1, 1, 3, layers=layers, halpha=halpha, photo=photo)
     return limit * max(8, pixel) // 8
 
 

@@ -86,8 +86,10 @@ class FitsPhotoWriter:
         tile: Tile,
         contributions: NDArray[np.uint8] | None,
         ground_weight: NDArray[np.float32] | None,
+        halpha: NDArray[np.float32] | None = None,
     ) -> None:
-        extras = {"LAYERS": contributions, "GROUND_WEIGHT": ground_weight}
+        """Write the linear tile; ``halpha`` is the light that only the display picture gets."""
+        extras = {"LAYERS": contributions, "GROUND_WEIGHT": ground_weight, "HALPHA": halpha}
         if any((name in self._offsets) != (data is not None) for name, data in extras.items()):
             raise ValueError("The output requires consistent layer rasters.")
         if self._bit_depth == 32:
@@ -106,6 +108,8 @@ class FitsPhotoWriter:
             self._raster.write_samples(
                 self._offsets["GROUND_WEIGHT"], tile.region, ground_weight.astype(">f4")
             )
+        if halpha is not None:
+            self._raster.write_samples(self._offsets["HALPHA"], tile.region, halpha.astype(">f4"))
 
     def write(self, tile: Tile, contributions: NDArray[np.uint8] | None = None) -> None:
         """Write the tile after ``encode_photo_tile`` at 16 bits."""
@@ -207,9 +211,13 @@ def open_fits_photo(
     encoding: PhotoEncoding,
     *,
     layers: bool = False,
+    halpha: bool = False,
     publish_check: Callable[[], None] | None = None,
 ) -> Iterator[FitsPhotoWriter]:
-    """One file with the linear photo, its coverage and layers, and the display picture."""
+    """One file with the linear photo, its coverage and layers, and the display picture.
+
+    ``halpha`` adds the H-alpha light of the display picture, which the linear photo lacks.
+    """
     path = path.absolute()
     validate_fits_output_suffix(path)
     primary = _primary_header(header, height, layers)
@@ -224,6 +232,10 @@ def open_fits_photo(
     if layers:
         rasters.append(("LAYERS", _extension("LAYERS"), 8, 1))
         rasters.append(("GROUND_WEIGHT", _extension("GROUND_WEIGHT"), -32, 1))
+    if halpha:
+        light = _extension("HALPHA")
+        light["COMMENT"] = "Linear H-alpha light, only in DISPLAY and not in the primary image"
+        rasters.append(("HALPHA", light, -32, 1))
     rasters.append(("DISPLAY", display, 16, 3))
     with _open_rasters(
         path, width, height, rasters, max_output_bytes, publish_check

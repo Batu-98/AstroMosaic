@@ -314,7 +314,8 @@ def test_two_frames_get_one_brightness(tmp_path: Path) -> None:
         _, layer = picture(mosaic)
         row, column = _cloud_place(mosaic)
         ratios = [terms[3] for terms in _numbers(mosaic)[:2]]  # type: ignore[index]
-        assert mosaic.halpha_report == HalphaReport((3, 4), ())
+        assert mosaic.halpha_report is not None
+        assert replace(mosaic.halpha_report, tone=None) == HalphaReport((3, 4), ())
     assert max(ratios) / min(ratios) == pytest.approx(1 / 0.7, rel=0.05)
     assert min(abs(np.array(ratios) - 1)) == 0  # one frame is the reference
     expected = CLOUD_LIGHT * (1.0 if ratios[0] == 1 else 0.7)
@@ -607,7 +608,8 @@ def test_composition_carries_the_layer(tmp_path: Path) -> None:
     )
     with _layer_sets(project, JobContext(), photo=True) as (sky, ground, _):
         raster = layered_raster(sky, ground)
-        assert raster.halpha_report == HalphaReport((3,), ())
+        assert raster.halpha_report is not None
+        assert replace(raster.halpha_report, tone=None) == HalphaReport((3,), ())
         assert layered_raster(sky, ground, view="ground").halpha_report is None
         region = Region(0, 0, *sky.size)
         tile = raster.render_tile(region, (1.0, 1.0), _WorkingBudget(2**31), JobContext())

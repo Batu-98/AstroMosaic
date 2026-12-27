@@ -41,6 +41,7 @@ from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.halpha import (
     SMOOTH_REACH,
     HalphaFit,
+    HalphaTone,
     clean_stars,
     fit_frame,
     frame_ratio,
@@ -114,6 +115,7 @@ class HalphaReport:
 
     panels: tuple[int, ...]
     left_out: tuple[tuple[int, str], ...]
+    tone: HalphaTone | None = None  # with the project's settings; None without a layer
 
 
 # The correction of one frame -----------------------------------------------------------------
@@ -764,7 +766,10 @@ def attach_halpha(
     left_out = list(halpha.left_out)
 
     def result(layer: HalphaLayer | None, numbers: Sequence[int]) -> _PreparedMosaic:
-        report = HalphaReport(tuple(numbers), tuple(sorted(left_out)))
+        chosen, tone = halpha.settings, None
+        if layer is not None:
+            tone = HalphaTone(chosen.strength, chosen.threshold, layer.gain, layer.noise)
+        report = HalphaReport(tuple(numbers), tuple(sorted(left_out)), tone)
         extra = 0 if layer is None else layer.mosaic.profile_bytes
         return replace(
             color, halpha=layer, halpha_report=report, profile_bytes=color.profile_bytes + extra

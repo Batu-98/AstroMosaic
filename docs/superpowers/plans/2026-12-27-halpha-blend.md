@@ -291,7 +291,7 @@ def test_second_run_reads_the_store(): ...              # step_counts: halpha-fi
 - Consumes: `HalphaTone`, `add_halpha`, `_RenderedTile.halpha`.
 - Produces: `PhotoTone.halpha: HalphaTone | None = None`; `encode_photo_tile(tile, tone, bit_depth=16, halpha=None)`. `_colored` adds the project's strength and threshold, so the desktop and the CLI share one path.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_levels_ignore_halpha(): ...             # resolved levels equal at strength 0 and 100
@@ -302,10 +302,10 @@ def test_preserve_tone_uses_white_one(): ...           # midtones None -> red li
 def test_gpu_export_falls_back_with_a_reason(): ...    # backend "cpu", reason names H-alpha
 ```
 
-- [ ] **Step 2: Run them.** Expected: `PhotoTone` has no field `halpha`.
-- [ ] **Step 3: Implement.** The blend goes between `neutralize_shadows` and `normalize_levels`, with `white` = the white level, or 1 without levels. Header keys: `HASTREN` (percent), `HATHRESH`, `HAPANELS`.
-- [ ] **Step 4: Run** the new tests, `test_photo_formats.py`, `test_export_processes.py`, `test_photo_corrections.py` and `test_panorama_color.py`. Expected: all pass.
-- [ ] **Step 5: Commit** `Blend H-alpha into photo exports`.
+- [x] **Step 2: Run them.** Expected: `PhotoTone` has no field `halpha`.
+- [x] **Step 3: Implement.** The blend goes between `neutralize_shadows` and `normalize_levels`, with `white` = the white level, or 1 without levels. Header keys: `HASTREN` (percent), `HATHRESH`, `HAPANELS`.
+- [x] **Step 4: Run** the new tests, `test_photo_formats.py`, `test_export_processes.py`, `test_photo_corrections.py` and `test_panorama_color.py`. Expected: all pass.
+- [x] **Step 5: Commit** `Blend H-alpha into photo exports`.
 
 ### Task 6: Preview *(lead)*
 

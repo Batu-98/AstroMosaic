@@ -4552,3 +4552,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** 38 tests of the layer and 25 of its numbers, `ruff`, and 158 related tests of composition, downsizing, projects and exports (1 skipped, because the `pano16` set is not in the data folder).
 - **Known:** The bright bulge of the Milky Way keeps a faint rest of light in the layer of the RAW frame.
 - **Next:** Task 5, the blend in photo exports.
+
+### 2026-12-27: H-alpha in photo exports (Task 5 of R11.2a)
+
+- **New:** A photo export blends the H-alpha layer into red after the color gains and *Neutral shadows* and before the levels. A FITS photo keeps its linear picture free of it and stores light and weight in the extension `HALPHA`. The headers hold `HASTREN`, `HATHRESH` and `HAPANELS`.
+- **Behavior:** Such an export runs on the CPU and gives the reason. The levels are measured without H-alpha. At strength 0 nothing of the layer is prepared.
+- **Independent review:** Two findings about tests, both confirmed and fixed: the size estimate with the light had no test, and two type errors in the new tests. `mypy` had been run on `src` only; it now reports none in the files of this work, and 33 older ones in other tests.
+- **Checked:** 14 tests of the export, 21 of the output size, and the photo format, photo correction, panorama color and export process tests.
+- **Next:** Task 6, the blend in the preview.

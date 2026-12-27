@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from astromosaic.core import Tile
+from astromosaic.photometry.halpha import HalphaTone, add_halpha
 from astromosaic.photometry.star_color import Gains
 
 MIN_MIDTONES = 5
@@ -62,6 +63,7 @@ class PhotoTone:
     shadow_level: float | None = None
     gains: Gains | None = None  # of *Auto color*; the levels are measured with them
     color: PhotoColor = NEUTRAL_COLOR
+    halpha: HalphaTone | None = None  # the light added to red; the levels are measured without
 
     def __post_init__(self) -> None:
         if self.midtones is not None:
@@ -172,14 +174,22 @@ def encode_srgb(samples: NDArray[np.float32]) -> None:
     np.multiply(samples, np.float32(12.92), out=samples, where=high)
 
 
-def encode_photo_tile(tile: Tile, tone: PhotoTone | None, bit_depth: int = 16) -> None:
+def encode_photo_tile(
+    tile: Tile,
+    tone: PhotoTone | None,
+    bit_depth: int = 16,
+    halpha: NDArray[np.float32] | None = None,
+) -> None:
     """Replace the render tile with sRGB codes: integers held exactly in its float32 buffer,
-    or the unit range at 32 bits."""
+    or the unit range at 32 bits. ``halpha`` is the light and weight that ``tone`` blends."""
     pixels = tile.pixels
     if tone is not None and tone.gains is not None:
         apply_gains(pixels, tone.gains)
     if tone is not None and tone.shadow_level is not None and tone.neutral_shadows:
         neutralize_shadows(pixels, tone.shadow_level)
+    if tone is not None and tone.halpha is not None and halpha is not None:
+        curve = tone.midtones is not None and tone.levels is not None
+        add_halpha(pixels, halpha, tone.halpha, tone.levels[1] if curve and tone.levels else 1.0)
     if tone is not None and tone.midtones is not None:
         assert tone.levels is not None
         normalized = pixels.astype(np.float64)
