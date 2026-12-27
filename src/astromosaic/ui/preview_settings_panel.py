@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
 
 from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.display import DEFAULT_MIDTONES, MAX_MIDTONES, MIN_MIDTONES, DisplayFrame
-from astromosaic.geometry import SkyProjection
 from astromosaic.photometry.halpha_settings import HalphaSettings
 from astromosaic.photometry.photo import MAX_COLOR, NEUTRAL_COLOR, PhotoColor
 from astromosaic.photometry.photo_settings import (
@@ -34,27 +33,30 @@ from astromosaic.photometry.photo_settings import (
     BrightnessMode,
     ExposureMode,
 )
+from astromosaic.pipeline.framing import (
+    MAX_TAN_DISTANCE_DEG,
+    GridRefit,
+    SkyField,
+    panini_width,
+    recommend_projection,
+)
 from astromosaic.pipeline.mosaic import reprojected_grid
 from astromosaic.storage.project import ONLY_HALPHA, MosaicProject
 from astromosaic.ui.icons import ui_icon
+from astromosaic.ui.preview_state import same_view
 from astromosaic.ui.widgets import (
     NEUTRAL_SHADOWS_TOOLTIP,
-    SKY_PROJECTION_CHOICES,
     CollapsibleSection,
     ProjectionCardPicker,
     StretchHistogram,
     ToggleSwitch,
+    projection_choice,
 )
 
 if TYPE_CHECKING:
     from astromosaic.ui.sky_viewport import SkyViewport
 
 _THRESHOLD_STEP = 0.5  # of the H-alpha noise threshold
-
-_PROJECTION_TOOLTIP = (
-    "Choose how the curved sky is projected onto the flat canvas. "
-    "Panini preserves verticals on wide scenes but exports without celestial WCS."
-)
 _EXPOSURE_TOOLTIP = (
     "Match panel exposures automatically from camera metadata, or enter manual EV per panel in Panel Inspector."
 )
@@ -276,6 +278,10 @@ class PreviewSettingsPanel(QFrame):
         self.setObjectName("previewInspector")
         self._project = MosaicProject()
         self._projection_keeps_grid = True
+        self._refit: GridRefit | None = None
+        self._refit_project = self._project
+        self._field: SkyField | None = None
+        self._field_project = self._project
         self._panini_kept: tuple[float, float] = (1.0, 1.0)
         self._viewport: SkyViewport | None = None
         self._frame: DisplayFrame | None = None
@@ -388,18 +394,15 @@ class PreviewSettingsPanel(QFrame):
         )
         self.projection_cards = ProjectionCardPicker(self.projection_section.body)
         self.projection_section.body_layout.addWidget(self.projection_cards)
+        self.field_note = QLabel(self.projection_section.body)
+        self.field_note.setProperty("muted", True)
+        self.field_note.setWordWrap(True)
+        self.projection_section.body_layout.addWidget(self.field_note)
 
         proj_form = QFormLayout()
         proj_form.setContentsMargins(0, 0, 0, 0)
         proj_form.setVerticalSpacing(6)
         proj_form.setHorizontalSpacing(8)
-        self.projection = QComboBox(self.projection_section.body)
-        self.projection.setAccessibleName("Sky projection")
-        self.projection.setToolTip(_PROJECTION_TOOLTIP)
-        for proj in SKY_PROJECTION_CHOICES:
-            self.projection.addItem(proj.combo_label, proj.code)
-        proj_form.addRow("Grid", self.projection)
-
         self.panini_distance = QDoubleSpinBox(self.projection_section.body)
         self.panini_distance.setLocale(self.locale())
         self.panini_distance.setRange(0.0, 4.0)
@@ -412,6 +415,16 @@ class PreviewSettingsPanel(QFrame):
         proj_form.addRow("Panini distance", self.panini_distance)
         self._projection_form = proj_form
         self.projection_section.body_layout.addLayout(proj_form)
+        self.refit_note = QLabel(self.projection_section.body)
+        self.refit_note.setWordWrap(True)
+        self.refit_button = QPushButton("Fit Size", self.projection_section.body)
+        self.refit_button.setProperty("subtle", True)
+        self.refit_button.setToolTip(
+            "Change the size and crop of the grid so that it shows the whole picture again. "
+            "The center, rotation and pixel scale stay."
+        )
+        self.projection_section.body_layout.addWidget(self.refit_note)
+        self.projection_section.body_layout.addWidget(self.refit_button)
         content_layout.addWidget(self.projection_section)
 
         # Light section with ToggleSwitches
@@ -552,8 +565,8 @@ class PreviewSettingsPanel(QFrame):
         outer.addWidget(self._footer)
 
         self.projection_cards.projection_selected.connect(self._projection_card_selected)
-        self.projection.currentIndexChanged.connect(self._projection_changed)
         self.panini_distance.valueChanged.connect(self._projection_changed)
+        self.refit_button.clicked.connect(self._fit_size)
         self.photo_exposure.currentIndexChanged.connect(self._light_changed)
         self.photo_brightness.currentIndexChanged.connect(self._brightness_changed)
         self.photo_vignetting.toggled.connect(self._light_changed)
@@ -640,15 +653,16 @@ class PreviewSettingsPanel(QFrame):
     def set_project(self, project: MosaicProject) -> None:
         """Update all panel fields from project without emitting changed."""
         self._project = project
-        with QSignalBlocker(self.projection), QSignalBlocker(self.panini_distance):
-            self.projection.setCurrentIndex(self.projection.findData(project.render.projection))
+        with QSignalBlocker(self.panini_distance):
             self.panini_distance.setValue(project.render.panini_distance)
         self.projection_cards.set_projection(project.render.projection)
         self._panini_kept = (project.render.panini_distance, self.panini_distance.value())
         self._projection_form.setRowVisible(
             self.panini_distance, project.render.projection == "PANINI"
         )
-        self.projection_section.set_summary(project.render.projection)
+        self.projection_section.set_summary(projection_choice(project.render.projection).name)
+        self._update_refit()
+        self._update_field_note()
 
         photo = project.photo_settings
         with (
@@ -696,14 +710,71 @@ class PreviewSettingsPanel(QFrame):
         self.photo_vignetting.setEnabled(standard)
         self.photo_gradient.setEnabled(standard)
 
+    def set_refit(self, refit: GridRefit | None) -> None:
+        """Offer ``refit`` while the project has the grid and view that it was made for."""
+        self._refit, self._refit_project = refit, self._project
+        self._update_refit()
+
+    def _update_refit(self) -> None:
+        refit, project = self._refit, self._project
+        offered = (
+            refit is not None
+            and not project.auto_frame_preview
+            and refit.grid == project.render
+            and same_view(self._refit_project, project)
+        )
+        if refit is not None and offered:
+            crop = refit.fitted.output_region()
+            self.refit_note.setText(
+                f"{max(1, round(100 * refit.left_out))}% of the picture is outside the grid. "
+                f"A fitted grid has {crop.width:,} × {crop.height:,} px."
+            )
+        self.refit_note.setVisible(offered)
+        self.refit_button.setVisible(offered)
+
+    def _fit_size(self) -> None:
+        refit = self._refit
+        if refit is None or refit.grid != self._project.render:
+            return
+        self.projection_cards.focus_projection()  # hiding the button would move the focus down the panel
+        self._project = replace(self._project, render=refit.fitted)
+        self._update_refit()
+        self.changed.emit(self._project)
+
+    def set_field(self, field: SkyField | None) -> None:
+        """Suggest a projection for the panorama of the present panels."""
+        self._field, self._field_project = field, self._project
+        self._update_field_note()
+
+    def _update_field_note(self) -> None:
+        field, render = self._field, self._project.render
+        if field is None or not same_view(self._field_project, self._project):
+            self.projection_cards.set_suggested(None)
+            self.field_note.hide()
+            return
+        suggested = recommend_projection(field)
+        self.projection_cards.set_suggested(suggested)
+        text = f"The sky covers about {field.width_deg:.0f}° × {field.height_deg:.0f}°. "
+        name = projection_choice(suggested).label
+        if render.projection == suggested:
+            text += f"{name} suits it."
+        else:
+            text += f"Suggested: {name}."
+            if render.projection == "PANINI":
+                shown = panini_width(render.panini_distance, render.stretch_limit)
+                if field.width_deg > shown:
+                    text += f" Panini stretches all beyond the middle {shown:.0f}° strongly."
+            elif render.projection == "TAN" and field.radius_deg >= MAX_TAN_DISTANCE_DEG:
+                text += " Natural cannot show a field this wide."
+        self.field_note.setText(text)
+        self.field_note.show()
+
     def _projection_card_selected(self, code: str) -> None:
-        index = self.projection.findData(code)
-        if index >= 0 and index != self.projection.currentIndex():
-            self.projection.setCurrentIndex(index)
+        if code != self._project.render.projection:  # the same card again keeps the crop
+            self._projection_changed()
 
     def _projection_changed(self) -> None:
-        projection = cast(SkyProjection, self.projection.currentData())
-        self.projection_cards.set_projection(projection)
+        projection = self.projection_cards.projection
         self._projection_form.setRowVisible(self.panini_distance, projection == "PANINI")
         saved_panini, shown_panini = self._panini_kept
         typed_panini = self.panini_distance.value()
@@ -722,7 +793,8 @@ class PreviewSettingsPanel(QFrame):
 
         if updated != previous:
             self._project = updated
-            self.projection_section.set_summary(projection)
+            self.projection_section.set_summary(projection_choice(projection).name)
+            self._update_field_note()
             self.changed.emit(updated)
 
     def _brightness_changed(self) -> None:

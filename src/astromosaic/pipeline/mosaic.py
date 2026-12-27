@@ -112,9 +112,11 @@ from astromosaic.pipeline.framing import (
     MAX_STRETCH_LIMIT,
     MIN_STRETCH_LIMIT,
     FrameLock,
+    SkyField,
     SkyPose,
     fit_preview_grid,
     level_pose,
+    measure_field,
     relative_frame_locks,
 )
 from astromosaic.pipeline.gpu_scene import (
@@ -374,6 +376,7 @@ class PreviewFrame:
     suggested_crop: Region | None = None
     suggested_rotation: float | None = None
     level: SkyPose | None = None  # the panorama's level pose, for yaw, pitch and roll
+    field: SkyField | None = None  # how much sky the panels cover, for the projection choice
     tone_levels: tuple[float, float] | None = None
     shadow_level: float | None = None  # measured with ``tone_levels``
     photo: PhotoReport | None = None
@@ -1583,6 +1586,7 @@ class _PreparedMosaic:
     preview: bool = False
     tonal: TonalSolution | None = None
     level: SkyPose | None = None
+    field: SkyField | None = None  # measured for previews
     gap_band_px: int = 0  # rows the sky pixels reach below a Sky + Ground panel's boundary
     gap_fit_fallback: int = 0  # panels whose gap fill could not fit a surface
     star_color: StarColor | None = None  # None with Auto color off
@@ -2111,8 +2115,8 @@ def _prepare_mosaic(
             spec = spec.resized(size_percent)
             crop = spec.output_region()
             target = spec.output_geometry()
-        level = None
-        if cameras:
+        level = field = None
+        if cameras or intent == "preview":
             # The reference for typed yaw, pitch and roll; panels without sky do not count.
             sky_panels = []
             for index, (path, panel) in enumerate(zip(paths, panels, strict=True)):
@@ -2124,7 +2128,10 @@ def _prepare_mosaic(
                 )
                 if bounds is not None:
                     sky_panels.append((path, panel.geometry, bounds))
-            level = level_pose(sky_panels, context) if sky_panels else None
+            if cameras and sky_panels:
+                level = level_pose(sky_panels, context)
+            if intent == "preview":
+                field = measure_field(sky_panels, context)
 
         if encoding is not None:
             name = encoding.format_name
@@ -2255,7 +2262,7 @@ def _prepare_mosaic(
             framing.suggested_crop if framing is not None else None,
             framing.suggested_rotation if framing is not None else None,
             photo_preparation.profile_bytes, photo_report, preview=intent == "preview",
-            tonal=tonal_solution, level=level, gap_band_px=gap_band_px,
+            tonal=tonal_solution, level=level, field=field, gap_band_px=gap_band_px,
             gap_fit_fallback=gap_fit_fallback, star_color=color,
         )
         if halpha is not None:
@@ -3005,6 +3012,7 @@ def preview_mosaic(
             suggested_crop=mosaic.suggested_crop,
             suggested_rotation=mosaic.suggested_rotation,
             level=mosaic.level,
+            field=mosaic.field,
         )
         if not include_outlines:
             return frame

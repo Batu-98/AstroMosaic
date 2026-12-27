@@ -36,24 +36,35 @@ def test_repolish_updates_button_after_property_change(monkeypatch: pytest.Monke
         button.deleteLater()
 
 
-def test_sky_projection_choices_order_and_preview_combo(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sky_projection_choices_and_preview_cards(monkeypatch: pytest.MonkeyPatch) -> None:
     _app(monkeypatch)
+    from PySide6.QtWidgets import QToolButton
+
     from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
     from astromosaic.ui.widgets import SKY_PROJECTION_CHOICES
 
     codes = [choice.code for choice in SKY_PROJECTION_CHOICES]
-    expected_codes = ["TAN", "ZEA", "STG", "CAR", "CEA", "MER", "PANINI"]
-    assert codes == expected_codes
-    assert len(set(codes)) == len(codes)
+    assert codes == ["TAN", "ZEA", "STG", "CAR", "CEA", "MER", "PANINI"]
+    names = [choice.name for choice in SKY_PROJECTION_CHOICES]
+    assert len(set(names)) == len(names)
+    assert SKY_PROJECTION_CHOICES[0].label == "Natural (TAN)"
+    assert SKY_PROJECTION_CHOICES[-1].label == "Panini"
 
     panel = PreviewSettingsPanel()
     try:
-        combo = panel.projection
-        assert combo.count() == len(SKY_PROJECTION_CHOICES)
-        texts = [combo.itemText(i) for i in range(combo.count())]
-        data = [combo.itemData(i) for i in range(combo.count())]
-        assert texts == [choice.combo_label for choice in SKY_PROJECTION_CHOICES]
-        assert data == expected_codes
+        cards = panel.projection_cards
+        tiles = cards.findChildren(QToolButton)
+        assert [tile.text() for tile in tiles] == names
+        assert all(
+            choice.label in tile.toolTip() and choice.label in tile.accessibleName()
+            for choice, tile in zip(SKY_PROJECTION_CHOICES, tiles, strict=True)
+        )
+        tiles[5].click()
+        assert cards.projection == "MER"
+        cards.set_suggested("ZEA")
+        assert [tile.accessibleName().endswith("suggested") for tile in tiles] == [
+            code == "ZEA" for code in codes
+        ]
     finally:
         panel.deleteLater()
 

@@ -18,7 +18,7 @@ The builds are not code-signed yet. SmartScreen may show "Windows protected your
 - **Built-in wide-field star catalog:** Gaia DR4 and Hipparcos, 474,790 stars to magnitude G 10, with a four-star pattern index. Panels 8° and wider are placed on the sky in under a second each, with no ASTAP install.
 - **Sky + Ground:** automatic sky masks, star-linked sky and feature-linked ground on one camera model, ground offset and exposure, two-layer composition.
 - **Alignment you can rescue:** manual star or ground control points when an automatic link fails, and lens groups.
-- **Projections:** TAN, ZEA, stereographic, equirectangular, cylindrical, Mercator and Panini, with drag-to-rotate, rulers and guides.
+- **Projections:** TAN, ZEA, stereographic, equirectangular, cylindrical equal area, Mercator and Panini, with drag-to-rotate, rulers and guides.
 - **Seams and tone:** joint tonal correction and feathered blending.
 - **Optional RC Astro enhancement:** run BlurXTerminator and NoiseXTerminator on the panels before Align, through your own installed and licensed RC Astro command-line tool. AstroMosaic does not include it and works fully without it. [Setup](docs/guide.md#enhance-panels-with-rc-astro-optional)
 - **Science-friendly output:** float32 FITS, TIFF and XISF exports with WCS, and photos as TIFF, PNG, JPEG or FITS.
@@ -45,7 +45,7 @@ Windows 11 x64 is the tested platform.
 - **Linear Multi-Format Support:** Ingests and exports monochrome FITS, linear 16-bit and 32-bit mono/RGB TIFF, and uncompressed XISF, preserving float32 intensity values, validity masks, and world coordinate system (WCS) metadata ([FITS and TIFF workflow](docs/adr/0006-dual-fits-and-tiff-workflow.md), [XISF interchange](docs/phase-5a.md)).
 - **Astrometric Plate Solving:** Wide-field panels are matched first against the built-in catalog's four-star patterns and accepted only above a log-odds threshold against chance matches ([R8 design](docs/superpowers/specs/2026-12-12-r8-wide-field-catalog-design.md)). Narrower panels use offline blind solving via local ASTAP (`astap_cli.exe`) with automatic database resolution and polynomial distortion (SIP) correction, with fallback to local Gaia DR3 catalogs ([Phase 3.6 results](docs/phase-36-results.md)).
 - **Sky + Ground Composition:** Aligns the sky by star links and the ground by feature links on one camera sphere model, with automatic sky masks, a guided flow from import to export, manual control points for panels that do not link and lens groups ([nightscape plan](docs/core_base_update.md), [user guide](docs/guide.md)).
-- **Sky Projections & Band Separation:** Projects sky mosaics onto Tangential (TAN) or Zenithal Equal-Area (ZEA) grids, with relative star flux scaling, background gradient leveling, and band-specific multi-filter extraction ([ZEA workflow](docs/phase-5b.md), [Per-band workflow](docs/phase-5c.md)).
+- **Sky Projections & Band Separation:** Projects sky mosaics onto seven grids, from gnomonic (TAN) and zenithal equal area (ZEA) to Mercator and Panini, with relative star flux scaling, background gradient leveling, and band-specific multi-filter extraction ([ZEA workflow](docs/phase-5b.md), [Per-band workflow](docs/phase-5c.md)).
 - **Dual Presentation Surfaces:** Provides an interactive PySide6 graphical interface with GPU (OpenGL) and CPU preview modes, stretch functions, and an embedded Command Panel, alongside a standalone CLI for headless batch execution ([Guide](docs/guide.md)).
 
 ## System Design & Processing Pipeline
@@ -61,7 +61,7 @@ Windows 11 x64 is the tested platform.
   - `astrometry/`: Built-in star catalog and pattern index, local ASTAP integration, Gaia query adapters, and WCS extraction routines.
   - `cli/`: Headless CLI command structure, option parsers, and command dispatchers.
   - `core/`: Fundamental data types, project models, and coordinate definitions.
-  - `geometry/`: Astrometric projection models (TAN, ZEA), distortion calculators, and coordinate transforms.
+  - `geometry/`: Astrometric projection models, distortion calculators, and coordinate transforms.
   - `io/`: Scientific image format adapters (FITS, TIFF, XISF, camera RAW) and metadata extractors.
   - `photometry/`: Star flux measurements, background gradient estimation, and relative gain fitting.
   - `pipeline/`: Mosaic assembly engines, tile-based processors, and export builders.

@@ -190,7 +190,7 @@ from astromosaic.ui.plate_solve_settings import (
 )
 from astromosaic.ui.preview_client import PreviewClient
 from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
-from astromosaic.ui.preview_state import PreviewSelection, PreviewState
+from astromosaic.ui.preview_state import PreviewSelection, PreviewState, RefitOffers
 from astromosaic.ui.project_settings import PANEL_FILES, PanelSettings, ProjectSettings
 from astromosaic.ui.rc_astro_settings import (
     RcAstroSettings,
@@ -382,6 +382,7 @@ class ProjectWindow(QMainWindow):
         self._selected_panel: Path | None = None
         self._panel_dialog: tuple[int, PanelSettings] | None = None
         self._preview_state = PreviewState()
+        self._refit_offers = RefitOffers()
         self._line_draft: tuple[StraightenLine, ...] | None = None
         self._preview_needs_panels = True
         self._selected_sky_band: str | None = None
@@ -2267,6 +2268,9 @@ class ProjectWindow(QMainWindow):
         self._pending_preview = False
         self._live_ready = self._live_pending = False
         self._clear_preview(keep=False)
+        self._refit_offers.clear()
+        self.preview_settings.set_refit(None)
+        self.preview_settings.set_field(None)
         self.viewport.reset_tone_choice()
         self.preview_settings.halpha_only.setChecked(False)
         self._halpha_checked = None
@@ -3258,7 +3262,12 @@ class ProjectWindow(QMainWindow):
             project.render != previous.render
             or project.auto_frame_preview != previous.auto_frame_preview
         ):
-            label = "Change Projection"
+            before, after = previous.render, project.render
+            same_plane = (before.projection, before.panini_distance) == (
+                after.projection, after.panini_distance
+            )
+            fitted = same_plane and project.auto_frame_preview == previous.auto_frame_preview
+            label = "Fit Grid Size" if fitted else "Change Projection"
         elif project.photo_settings != previous.photo_settings:
             label = "Change Light Settings"
         elif project.halpha != previous.halpha:
@@ -3274,6 +3283,10 @@ class ProjectWindow(QMainWindow):
         if not self._commit_project(project, label):
             self.preview_settings.set_project(self.project)
             return
+        if project.render != previous.render:
+            refit = self._refit_offers.changed(previous, project)
+            if refit is not None:  # else an undo can show the last offer again
+                self.preview_settings.set_refit(refit)
         self._refresh(self.panels.currentIndex().row())
         self._preview_timer.stop()
         self._live_pending = False
@@ -3693,7 +3706,7 @@ class ProjectWindow(QMainWindow):
             summary += f" Ground not aligned: {job.ground_error}"
         aligned = with_panorama_grid(self.project, aligned)
         if aligned.render.projection != self.project.render.projection:
-            summary += " Panned panels: the grid uses Mercator (MER) to keep the horizon level."
+            summary += " Panned panels: the grid uses Panorama (MER) to keep the horizon level."
         self._commit_project(aligned, "Align Sky Panels")
         self._refresh(self.panels.currentIndex().row())
         self._advance_workflow()
@@ -5065,6 +5078,8 @@ class ProjectWindow(QMainWindow):
             )
             return
 
+        self._refit_offers.picture(overview)
+        self.preview_settings.set_field(overview.field)
         self.preview_title.setText("Visual Preview" if overview.visual_only else "Preview")
         self._update_preview_view()
         self._layer_controls()

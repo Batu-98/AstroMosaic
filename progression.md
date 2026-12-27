@@ -6,6 +6,8 @@ Use this file for concise development history and handoff state. Detailed techni
 
 - **Last updated:** 2026-12-27
 - **Composition tools and smaller photo exports (2026-12-27)** *Straighten*, *Shift* and `project set-view` are merged into the local `main`. The export window has *Size* and *Smooth downsizing*. Not pushed and in no beta. [Straighten](#2026-12-27---straighten-perspective-shift-and-set-view-r4c-branch-r4c-composition), [exports](#2026-12-27---size-and-smooth-downsizing-of-photo-exports-q-087)
+- **Plain projection names and a suggestion (2026-12-27)** Merged into the local `main`, not pushed and in no beta. [Entry](#2026-12-27---plain-projection-names-and-a-suggestion-branch-projection-names)
+- **Fit of a fixed grid after a projection change (2026-12-27)** Merged into the local `main`, not pushed and in no beta. [Entry](#2026-12-27---fit-a-fixed-grid-after-a-projection-change-branch-fit-grid)
 - **Color and framing of the panorama (2026-12-27)** Merged into the local `main`, not pushed and in no beta. *Auto color* is on in new projects and *Neutral shadows* in the window and the CLI; *Temperature* and *Tint* start at 0. Auto Frame limits the stretch of Mercator and Panini, and the preview shows the export frame. [Entry](#2026-12-27---color-defaults-and-the-merge-of-both-branches-q-085-q-086)
 - **CPU export in four processes (2026-12-27)** Merged into the local `main`, not pushed and in no beta. Off by default since the setting *Partitioned CPU Export* was added. With it, a full `panaroma1` export takes 62 to 73 s instead of 79 s at best and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
 - **Photo export formats (2026-12-27)** Photos export as TIFF, PNG, JPEG or FITS with a choice of bit depth, alpha channel and JPEG quality. The FITS file holds the linear data, layers and the toned picture. Merged into the local `main` (`44a21bf`), not pushed and in no beta. [Entry](#2026-12-27---photo-export-formats)
@@ -4491,6 +4493,29 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Suite:** The full suite in six parts: 1768 passed, 47 skipped, none failed. Ruff, and mypy on `src`, pass.
 - **Not checked:** A visible window on the second monitor, the stars of `panaroma1` and a packaged build.
 - **Next:** Owner: try it with the next changes. Then step 4 of the report, the fit after a projection change.
+
+### 2026-12-27 - Fit a fixed grid after a projection change (branch `fit-grid`)
+
+- **Requested:** Step 4.4 of the [projection report](docs/projection-report.md#44-fit-the-grid-after-a-projection-change).
+- **Added:** After a projection change with *Auto Frame* off, the *Projection* section offers *Fit Size* when a part of the picture is outside the grid. The rules are in `shown_sky` and `refit_grid` (`pipeline/framing.py`); `RefitOffers` (`ui/preview_state.py`) decides when to compare. The manifest does not change.
+- **Decision:** The offer compares with the covered pixels of the last picture and not with the panel frames, which the preview worker would have to open again. So it respects masks, the ground layer and a grid that shows only a part. It needs a finished preview, and takes 46 to 83 ms with the change itself.
+- **Found while checking:** An alignment without a place on the sky fits its grid in every preview, also with *Auto Frame* off. The first version claimed a loss there. It makes no offer for such projects now, unless they have a shift, which keeps the size. A fit to the *Sky* layer alone left out 2 to 7% of the *Sky + Ground* picture, so only *Composition* counts in such projects. A new Align ends an offer.
+- **Checked:** On anchored projects of both sets in the real window (offscreen, CPU): `pano16-denoise` as *Sky + Ground* to STG (26% outside) and Panini (17%), `panaroma1` to STG (53%). After the click the lost parts are back, the view is the same and no second offer appears. A photo export of a fitted `pano16-denoise` grid (STG, 10% size) covers the same part as its preview. New tests: all four wide projections, no offer without a loss, crop and shift, the stretch limit, TAN beyond 90 degrees, a chain of changes, undo and redo, and the cases without an offer.
+- **Suite:** The full suite in six parts at `3777e0e`: 1802 passed, 47 skipped, none failed. After the last corrections the 49 affected test files: 511 passed, 18 skipped. Ruff, and mypy on `src`, pass.
+- **Not checked:** A visible window on the second monitor, the GPU window, a full-size export of a fitted grid and a packaged build.
+- **Merged into the local `main` (2026-12-27).** Not pushed and in no beta.
+- **Next:** Owner: try it with the other changes. Then step 5 of the report, plain names and a recommendation.
+
+### 2026-12-27 - Plain projection names and a suggestion (branch `projection-names`)
+
+- **Requested:** Step 4.6 of the [projection report](docs/projection-report.md#46-make-the-choice-easier).
+- **Added:** Plain names on the projection cards, a line with the size of the sky and the suggested projection, a dot on its card, and warnings for Panini and TAN. `measure_field` and `recommend_projection` (`pipeline/framing.py`) hold the rules; every preview returns the measured field beside its level pose. The manifest and the CLI do not change.
+- **Removed:** The list below the cards, which chose the same thing. The chosen card again changes nothing, so it keeps the crop.
+- **Decision:** The suggestion never changes the projection. The first Align still changes the default TAN to Mercator for a level row.
+- **Checked:** Real alignments: `pano16` 234 x 62 degrees gives Mercator, `panaroma1` 360 x 96 degrees with the zenith gives ZEA. Real window, offscreen with the CPU: *Sky + Ground* of `pano16-denoise` and the sky of `panaroma1`. New tests for a row, a full turn, the zenith, a vertical row, a narrow field, the Panini width and the panel texts.
+- **Suite:** The full suite in six parts: 1810 passed, 47 skipped, none failed. Ruff, and mypy on `src`, pass.
+- **Not checked:** A visible window on the second monitor and a packaged build. The names are the lead's proposal.
+- **Next:** Owner: judge the names, and try steps 4.2 to 4.6 together. The classic cylindrical projection and the optional items wait for the owner's decision.
 
 ### 2026-12-27 - H-alpha design checked on a real set (Q-079, Q-088)
 
