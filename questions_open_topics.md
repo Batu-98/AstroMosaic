@@ -47,6 +47,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility:** Owner: decide after the first beta whether red stars, mainly the bright ones, are still a problem. Lead: before any test with the output of a star remover, get its author's written permission or find terms that allow it. The option itself should take any starless file of the same size, whatever program made it.
 - **Closure condition:** The owner declines, or the option is planned with a program whose terms allow the tests.
 
+### Q-092 - H-alpha frames drift from the color frames toward their edges
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** The H-alpha blend, stage R11.2a, and Align of frames taken through a filter.
+- **Impact and evidence:** Stars left out of Align show an offset between stack 1 of the Bolu set and its H-alpha frames of 0.67 to 1.03 px median and 3.6 to 4.3 px P95. The limits are 1 and 3 px. It is near zero in the middle and grows to 4 px at the lower and right edges of the RAW frame. The two color stacks agree with each other within 1.1 to 1.2 px P95. At 100 % a few stars there get faint red dots. [Entry](progression.md#2026-12-27-acceptance-of-the-h-alpha-blend-task-9-of-r112a)
+- **Current assumption:** All frames share one lens model. Light through a narrow red filter is imaged slightly differently, and refraction near the horizon may add to it. Neither was separated.
+- **Next action / responsibility:** Owner: say in the beta whether the dots disturb. Lead: if so, measure a small lens correction of its own for H-alpha frames.
+- **Closure condition:** The held-out stars are within the limits, or the owner accepts the present result.
+
 ### Q-089 - O III light of a duoband filter
 
 - **Status / priority:** Open / P3
@@ -168,7 +178,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Impact and evidence:** AstroMosaic cannot place a frame, such as an H-alpha frame, on a panorama made by another program. Starligner sells this as its main feature. [Review](docs/starligner-review.md) The code also has two limits for such frames: star detection reads only the green channel of RGB files, and PNG, JPG and 8-bit TIFF are not accepted.
 - **Current assumption:** The owner approved the [design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md) on 2026-12-25. It starts by finding the panorama's place on the sky with the star catalog, then placing the frames with the existing Align. The spike R11.0 supports it: eight of ten exports of `pano16` and `panaroma1` were placed from their stars alone, with the fitted projection within 0.5 px median and 0.9 px P95 of the true mapping; a wide Panini and a pole-reaching Mercator image were not solved. A panorama from another program is untested. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25) On 2026-12-25 the owner added a goal: H-alpha is blended into the panorama's red channel with an adjustable percentage ([Section 5.5](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#55-h-alpha-blend)).
 - **H-alpha set (2026-12-27):** The owner supplied color and H-alpha frames of one lens. They align in one ordinary project, and a trial blend works. The owner approved the H-alpha blend in ordinary projects as the first step (R11.2a). It takes each frame's own green and the color picture's red off its red. Some star light stays, most visibly in the bulge. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
-- **Next action / responsibility:** Owner: review the [plan of R11.2a](docs/superpowers/plans/2026-12-27-halpha-blend.md), and supply a PTGui panorama of `pano16` or `panaroma1` (for R11.3). Lead: then start with [Q-088](#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link).
+- **Next action / responsibility:** The H-alpha blend in ordinary projects (R11.2a) works on branch `halpha-blend` and is not in a beta yet. [Entry](progression.md#2026-12-27-acceptance-of-the-h-alpha-blend-task-9-of-r112a) Owner: judge it in a beta, and supply a PTGui panorama of `pano16` or `panaroma1` (for R11.3). Lead: then plan R11.1, panoramas with a WCS.
 - **Closure condition:** R11 meets its acceptance in a packaged beta, or the owner drops the idea.
 
 ### Q-078 - Ghosted trees on panaroma1

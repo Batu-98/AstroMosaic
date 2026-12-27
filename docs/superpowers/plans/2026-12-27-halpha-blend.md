@@ -369,14 +369,14 @@ def test_worker_carries_the_layer(): ...               # answer equals the in-pr
 **Files:**
 - Modify: `docs/guide.md`, `progression.md`, `questions_open_topics.md`, `docs/core_base_update.md`, the design and ADR-0056
 
-- [ ] **Step 1: Full suite** once, split into parts that run at the same time.
-- [ ] **Step 2: Real data, Bolu set.** The reference project first, the two color stacks with `SHZ_3630.NEF` marked as H-alpha, then the four original stacks with the two H-alpha stacks marked. Sky masks for the trees. In both projects:
+- [x] **Step 1: Full suite** once, split into parts that run at the same time.
+- [x] **Step 2: Real data, Bolu set.** The reference project first, the two color stacks with `SHZ_3630.NEF` marked as H-alpha, then the four original stacks with the two H-alpha stacks marked. Sky masks for the trees. In both projects:
   - all panels placed; held-out stars between color and H-alpha frames within the limits of [Section 5.3](../specs/2026-12-25-panorama-reference-design.md#53-acceptance-limits);
   - the file at 0 % has the pixels and levels of the reference of decision 6;
   - the CLI and the desktop write the same file; the preview matches it;
   - time and peak memory of preview and export, with and without H-alpha.
-- [ ] **Step 3: Other sets.** `pano16` and `panaroma1`: alignment report and export identical to `main`.
-- [ ] **Step 4: Smoothing and scale.** Compare the overview with a downsized full export for star color and red in empty sky, because the overview skips the star step below 2 px and noise is cut at zero on a finer scale. Then the same crop at 1.0 and 2.5 frame pixels, side by side for the owner.
+- [x] **Step 3: Other sets.** `pano16` and `panaroma1`: alignment report and export identical to `main`.
+- [x] **Step 4: Smoothing and scale.** Compare the overview with a downsized full export for star color and red in empty sky, because the overview skips the star step below 2 px and noise is cut at zero on a finer scale. Then the same crop at 1.0 and 2.5 frame pixels, side by side for the owner.
 - [ ] **Step 5: Beta** with the `windows-beta-handoff` skill, on the owner's word. The owner judges frame edges, stars, dust lanes, bulge and the range of *Strength*.
-- [ ] **Step 6: Records.** Close Q-088, update Q-079 and Q-089, set ADR-0056 to *Implemented*, write the guide section, append to `progression.md`.
-- [ ] **Step 7: Commit** `Record the H-alpha acceptance`.
+- [x] **Step 6: Records.** Close Q-088, update Q-079 and Q-089, set ADR-0056 to *Implemented*, write the guide section, append to `progression.md`.
+- [x] **Step 7: Commit** `Record the H-alpha acceptance`.

@@ -1,7 +1,7 @@
 # ADR-0056 H-alpha as a layer of its own, added to red after blending
 
 - **Date** 2026-12-27
-- **Status** Proposed with the [plan](../superpowers/plans/2026-12-27-halpha-blend.md). The owner approved the feature and its place in the order; the code waits for the review of the plan.
+- **Status** Implemented on branch `halpha-blend` with the [plan](../superpowers/plans/2026-12-27-halpha-blend.md); the owner's check in a beta is open.
 
 ## Context
 
@@ -30,6 +30,7 @@ The owner wants the light of H-alpha frames in the red channel of a color mosaic
 
 ## Consequences
 
+- Toward the edges of the H-alpha frames stars can lie up to 4 px beside those of a color frame ([Q-092](../../questions_open_topics.md#q-092---h-alpha-frames-drift-from-the-color-frames-toward-their-edges)).
 - H-alpha needs an alignment that holds the marked panels and the color panels in one frame. A marked panel outside it is named with the reason.
 - Panning and zooming in the window use the CPU picture for these projects, which is slower than the GPU scene.
 - Own green also holds O III and other nebula light with a duoband filter. M8 and M17 lost up to a quarter of their H-alpha red on a test field of the trial. The layer is made for pictures, not for measurements.
