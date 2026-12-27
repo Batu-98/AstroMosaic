@@ -4617,3 +4617,10 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Merge with `main`:** `main` got the grid fit and the projection names meanwhile. Text conflicts are in this file and in the imports and constants of `preview_settings_panel.py`. One place merges without a conflict but needs a change: `_frames_itself` in `ui/preview_state.py` picks the sky frame from `sky_indices()`, which includes H-alpha panels. It has to use `color_indices()`, with a test.
 - **Checked:** 113 tests of the H-alpha code, `ruff`, `mypy` on `src`, and the full suite again in 24 parts, without a failure.
 - **Next:** The owner decides on the merge and a beta.
+
+
+### 2026-12-27: List of later improvements for the H-alpha blend (Q-094)
+
+- **Requested:** The owner asked for a comparison with the usual PixInsight methods, and then to keep the possible improvements as later work.
+- **Added:** [Q-094](questions_open_topics.md#q-094---later-improvements-of-the-h-alpha-blend) with nine points in a suggested order. Documentation only, no code changed and no test run.
+- **Next:** The owner chooses after the beta.

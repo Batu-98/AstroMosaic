@@ -47,6 +47,25 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility:** Owner: decide after the first beta whether red stars, mainly the bright ones, are still a problem. Lead: before any test with the output of a star remover, get its author's written permission or find terms that allow it. The option itself should take any starless file of the same size, whatever program made it.
 - **Closure condition:** The owner declines, or the option is planned with a program whose terms allow the tests.
 
+### Q-094 - Later improvements of the H-alpha blend
+
+- **Status / priority:** Deferred / P2; the owner asked on 2026-12-27 to keep this list. Revisit after the owner has judged the first beta with the blend.
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** After stage R11.2a. Nothing here is approved for implementation.
+- **Impact and evidence:** A comparison with the usual ways in PixInsight showed what those can do and this blend cannot. It rests on published pages and general knowledge; the same data were not processed in PixInsight. In the order that the lead suggests:
+  1. **Sharper match of the stars.** A small lens correction of its own for H-alpha frames, against the faint red dots near their edges ([Q-092](#q-092---h-alpha-frames-drift-from-the-color-frames-toward-their-edges)).
+  2. **Less loss of nebula red with a duoband filter.** The green of the frame also holds O III, and taking it off costs M8 and M17 up to a quarter of their red on a test field. Idea: take the share of green from starlight only, or leave the green out where a nebula is found. The same work can give O III to green and blue ([Q-089](#q-089---o-iii-light-of-a-duoband-filter)).
+  3. **Mono H-alpha frames.** They are refused today. The design has a formula for them (color red, with a radial falloff added to the plane). A real mono frame is needed for the test.
+  4. **Second estimate of the starlight share.** PixInsight users often take the factor from the stars, this blend takes it from the whole sky. Measuring both on the same frame would show a wrong fit and could set *Star light* better.
+  5. **Starless copy as a second source.** The user makes it with a program of their choice ([Q-090](#q-090---starless-copies-of-h-alpha-frames)).
+  6. **H-alpha as brightness.** An optional share for the lightness of the nebulae, not only for red. Risk: it changes the color of stars and of the Milky Way, so it needs a trial first.
+  7. **A little H-alpha in blue.** Hydrogen also shines in H-beta, so a small share in blue gives a pink instead of a pure red. Optional, 0 % by default.
+  8. **Blurred trees at the frame edge.** *Auto Sky Mask* misses them on both kinds of H-alpha frames of the Bolu set.
+  9. **GPU.** A shader with the same result, for smooth panning and faster exports. Today these projects use the CPU.
+- **Current assumption:** The present blend is good enough for wide Milky Way panoramas. Green and blue stay untouched by default in every later version.
+- **Next action / responsibility:** Owner: judge the beta and choose from the list. Lead: then measure the chosen point on real data before a plan. A comparison with a PixInsight result of the same frames would help with points 1, 2 and 4; the owner would have to agree to it.
+- **Closure condition:** Each point is planned in a stage of its own or declined by the owner.
+
 ### Q-093 - Small open points of the H-alpha blend
 
 - **Status / priority:** Open / P3
