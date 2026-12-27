@@ -1,17 +1,17 @@
 # Sky Projection Report
 
 - **Date:** 2026-12-27
-- **Status:** Investigation. Sections [4.1](#41-limit-the-auto-frame-grid-defect-q-086) (limit 3, the owner's choice) and [4.7](#47-show-the-frame-limit-in-the-preview) are implemented since 2026-12-27; the other improvements wait for the owner ([Section 6](#6-owner-decisions)). The measurements describe the state before.
+- **Status:** Steps 1 to 3 of the updated [order](#5-order-and-cost) are in the local `main` since 2026-12-27: the Auto Frame limit ([4.1](#41-limit-the-auto-frame-grid-defect-q-086), [4.7](#47-show-the-frame-limit-in-the-preview)), the composition tools ([4.2](#42-finish-the-composition-tools-r4c)) and the filter for shrinking exports ([4.3](#43-check-and-filter-shrinking-exports-q-087)). None of them is in a beta. The measurements in Section 3 describe the state before.
 - **Scope:** The seven sky projections of preview and export: how they frame a panorama, how they sample it, and what is missing.
 - **Topics:** [Q-086](../questions_open_topics.md#q-086---auto-frame-makes-very-large-panini-and-mercator-grids) (size of the Auto Frame grid) and [Q-087](../questions_open_topics.md#q-087---exports-shrink-panels-without-a-filter) (shrinking exports). Related: [Q-084](../questions_open_topics.md#q-084---output-limit-of-very-large-photo-exports) and [Q-066](../questions_open_topics.md#q-066---adaptive-interface-modes-for-nightscape-vs-deep-sky-workflows).
 
 ## 1. Summary
 
 - No fault was found in the projection mathematics. The gaps are in framing, composition tools and sampling.
-- **Auto Frame makes grids that are far too large** in Panini, and in Mercator when the panorama reaches the zenith. Panini gives 687 megapixels for `pano16` and 4,042 for `panaroma1`. The default photo TIFF stops at 268.
-- **Two planned tools are missing:** *Straighten* and the perspective shift. The CLI has no yaw, pitch and roll for the sky.
-- **Exports shrink panels without a filter,** while the preview does filter. The effect on real stars is not yet known.
-- **Recommended order:** the Auto Frame limit, then the missing tools, then the check of shrinking exports, then new projections. A new projection touches many parts of the program, so it comes after the fixes that help all of them.
+- **Done: the size of Auto Frame.** Panini gave 687 megapixels for `pano16` and 4,042 for `panaroma1`. With a stretch limit of 3 they are 219 and 360. Mercator falls from 1,155 to 442 for `panaroma1`.
+- **Done: the missing tools.** *Straighten*, the perspective shift, and yaw, pitch and roll in the CLI.
+- **Done: shrinking exports.** An export at half the size changed the brightness of stars by 14%, at a quarter by 35%. *Smooth downsizing* brings this to 2 to 3%. The export window has it as a choice, beside the size of the picture.
+- **Next:** fit the grid after a projection change, then plain names and a recommendation, then new projections.
 
 ## 2. Today
 
@@ -22,8 +22,8 @@
 | STG | Stereographic | Wide fields and domes, true local shapes | Refuses fields from 160° off the center | Yes |
 | CAR | Equirectangular | Horizontal panoramas up to 360° | Puts the horizon level, seam in the thinnest coverage | Yes |
 | CEA | Cylindrical equal area | Equal sky area in a band | Same as CAR | Yes |
-| MER | Mercator | Horizontal panoramas, true local shapes | Same as CAR, **no latitude limit** | Yes |
-| PANINI | General Panini, eye distance 0 to 4 | Wide scenes with straight verticals | Same as CAR, up to 150° to each side or 99% of its own limit, and 75° up or down | No |
+| MER | Mercator | Horizontal panoramas, true local shapes | Same as CAR, cropped where the sky is stretched more than 3 times | Yes |
+| PANINI | General Panini, eye distance 0 to 4 | Wide scenes with straight verticals | Same as CAR, up to 150° to each side or 99% of its own limit, and 75° up or down, cropped where the sky is stretched more than 3 times | No |
 
 - The first Align changes the default TAN to Mercator when the panels were panned along the horizon. Of the two saved alignments this applies to `pano16`, not to `panaroma1`.
 - The live drag, yaw, pitch and roll fields, rulers, guides and the horizon line work in all seven.
@@ -114,19 +114,26 @@ The frames support 3 as the starting value. Limit 2 cuts the left mountain of `p
 
 ### 4.2 Finish the composition tools (R4c)
 
-These are already in the [plan](core_base_update.md#r4c--perspective-and-composition-controls) with acceptance criteria, and a search of the source found none of them:
+Done on 2026-12-27. The [plan](core_base_update.md#r4c--perspective-and-composition-controls) has the acceptance criteria and the progress.
 
-- **Straighten:** mark a tree or the horizon, and the program turns the view until the line is upright or level.
-- **Perspective shift:** move the frame up or down without tilting the view, so the horizon stays level and trees stay parallel.
-- **CLI options for yaw, pitch and roll of the sky.** The present options move the ground layer only.
-
-Size of the work: medium. The shift needs a new project manifest version.
+- **Straighten:** lines along trunks, walls or the horizon turn the view until they are upright or level.
+- **Perspective shift:** *Shift (px)* in *Mosaic Settings* moves the picture in the frame without tilting the view.
+- **CLI:** `project set-view` sets yaw, pitch, roll and shift.
+- **Open:** drag handles for the shift on the rulers, the packaged build and the owner's check.
+- **Idea from the test:** one line cannot tell a tilted view from a leaning tree. On `pano16` the trunk moved the view away from the level pose. The program could say so when the result is far from that pose. Size of the work: small.
 
 ### 4.3 Check and filter shrinking exports (Q-087)
 
 - **Cause:** The preview reads the reduced picture that fits its scale. An export always reads the original pixels with a bilinear kernel, so a smaller export can look different from its preview. Small stars may become brighter or weaker by chance.
-- **First step:** Compare a half-size export of `pano16-denoise` with an averaged full-size export. If the stars look the same, nothing needs to change.
-- **If they differ:** Offer a filter for photo exports. Scientific exports keep the float64 reference that the owner chose on 2026-11-29.
+- **Measured (2026-12-27):** Photo exports of `pano16-denoise` in ZEA, a sky area of 3200 x 2400 px, against a full-size export with 4 x 4 samples per pixel. The spread is half the distance between the 16th and the 84th percentile.
+
+  | Size | Stars | Flux without / with the filter | Peak without / with the filter |
+  | --- | --- | --- | --- |
+  | 50% | 437 | ±14.4% / ±2.3% | +15% ±11.4% / +3% ±2.8% |
+  | 25% | 157 | ±34.5% / ±3.0% | +32% ±30.9% / -4% ±4.4% |
+
+  At the automatic scale the effect is small: the flux changes by 0.6% (MER) to 1.7% (CEA), the peak by 4 to 5%.
+- **Done:** The export window of a photo has *Size*, from 5 to 100% of the grid, and *Smooth downsizing*. The CLI has `--size` and `--smooth`. The filter averages N x N samples in each output pixel, in linear light; N follows the number of source pixels under it, and a panel that shrinks by much is read from the averaged levels of the decode cache ([ADR-0055](adr/0055-smooth-downsizing.md)). It is off by default, because it takes longer and the GPU export cannot do it. Scientific exports are unchanged.
 - **Separate topic:** Bicubic and Lanczos-4 are planned but not enabled. They make the picture sharper and do not solve the shrinking.
 
 ### 4.4 Fit the grid after a projection change
@@ -170,15 +177,15 @@ Idea of the owner on 2026-12-27. The preview already has *Panel Outlines*, which
 
 ## 5. Order and cost
 
-| Step | Work | Size | Depends on |
+| Step | Work | Size | State |
 | --- | --- | --- | --- |
-| 1 | Auto Frame limit (4.1) and its frame in the preview (4.7) | Small to medium | The owner's limit |
-| 2 | Fit after a projection change (4.4) | Small | Step 1 |
-| 3 | Straighten, perspective shift, CLI (4.2) | Medium | - |
-| 4 | Comparison of a shrunken export (4.3) | Small; a filter would be medium | - |
-| 5 | Classic cylindrical (4.5) | Medium | Step 1 |
-| 6 | Names and recommendation (4.6) | Small | Better after step 5 |
-| 7 | Optional items (4.8) | Medium each | The owner's wish |
+| 1 | Auto Frame limit (4.1) and its frame in the preview (4.7) | Small to medium | Done |
+| 2 | Straighten, perspective shift, CLI (4.2) | Medium | Done; the owner's check is open |
+| 3 | Size and filter of a shrinking export (4.3) | Medium | Done; the owner's check is open |
+| 4 | Fit after a projection change (4.4) | Small | Next. The limit works only with *Auto Frame* on, so a fixed grid needs it more than before |
+| 5 | Names and recommendation (4.6) | Small | - |
+| 6 | Classic cylindrical (4.5) | Medium | Waits for the owner. A stretch of 3 is reached at about 55°, in Mercator at about 70°, so it cuts off more of a high sky |
+| 7 | Optional items (4.8) | Medium each | Waits for the owner |
 
 **Cost of any new projection.** It has to be added to the output geometry, Auto Frame, the panel footprints, the float32 model, the shader, the CLI, the picker and the project manifest, with tests that preview and export agree within 0.05 px. This is why the fixes come first.
 
@@ -186,14 +193,14 @@ Idea of the owner on 2026-12-27. The preview already has *Panel Outlines*, which
 
 ## 6. Owner decisions
 
-1. Is the order in Section 5 right?
-2. How much stretch may Auto Frame allow? Recommended: 3, which the [sample frames](#35-sample-frames) support.
-3. Should the classic cylindrical projection stand beside CEA or replace it in the picker? Recommended: beside it, because saved projects use CEA.
-4. Which optional items are wanted?
+Decided on 2026-12-27: a stretch limit of 3, and size and filter of a photo as choices in the export window.
+
+1. Is the classic cylindrical projection still wanted? Recommended: only beside CEA, because saved projects use CEA.
+2. Which optional items are wanted?
 
 ## 7. Not checked
 
 - The sample frames are reduced previews with a simple stretch. The lead looked at them; the owner has not judged them yet.
-- No real export was compared for damage from shrinking.
+- The stars of shrunken exports were measured on `pano16-denoise` in ZEA. `panaroma1` was exported at 25%, and its stars were not measured.
 - The sizes with sky masks and a ground layer were not measured.
 - Panini has no quick test for which panels touch a tile, so its exports probably take longer. This comes from reading the code and was not timed.

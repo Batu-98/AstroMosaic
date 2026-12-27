@@ -13,6 +13,7 @@ PNG_SUFFIX = ".png"
 JPEG_SUFFIXES = {".jpg", ".jpeg"}
 JPEG_MAX_SIDE = 65_500  # libjpeg's JPEG_MAX_DIMENSION
 DEFAULT_QUALITY = 95
+MIN_SIZE_PERCENT = 5
 
 # The bit depths of a photo in each format; 32 bits are floating point.
 PHOTO_DEPTHS: dict[OutputFormatName, tuple[int, ...]] = {
@@ -42,6 +43,14 @@ class PhotoOptions:
     bit_depth: int | None = None
     alpha: bool | None = None
     quality: int | None = None
+    # Of the picture, not of its file: the side length in percent of the grid, and whether
+    # every output pixel averages the source pixels under it.
+    size_percent: int = 100
+    smooth: bool = False
+
+    def __post_init__(self) -> None:
+        if not MIN_SIZE_PERCENT <= self.size_percent <= 100:
+            raise ValueError(f"Expected a photo size between {MIN_SIZE_PERCENT} and 100 percent.")
 
     def resolve(self, format_name: OutputFormatName) -> PhotoEncoding:
         depths = PHOTO_DEPTHS.get(format_name)
@@ -65,6 +74,11 @@ class PhotoOptions:
 
 
 DEFAULT_PHOTO = PhotoOptions()
+
+
+def reduced_side(length: int, percent: int) -> int:
+    """``length`` output pixels at ``percent`` of the size; at least one."""
+    return max(1, length * percent // 100)
 
 
 def photo_format(path: Path) -> OutputFormatName:
