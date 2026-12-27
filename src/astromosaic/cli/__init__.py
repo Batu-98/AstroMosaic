@@ -121,6 +121,8 @@ def _run_mosaic(
 
     if arguments.tone is not None or arguments.midtones is not None:
         raise ValueError("--tone and --midtones require a .astromosaic project.")
+    if arguments.neutral_shadows:
+        raise ValueError("--neutral-shadows requires a .astromosaic project.")
     spec, refinement, auto_frame = project_render_options(arguments)
     if auto_frame:
         raise ValueError("Give --center, --scale and --size together.")

@@ -80,6 +80,12 @@ def add_path_row(
     return field
 
 
+NEUTRAL_SHADOWS_TOOLTIP = (
+    "Fade the color of areas far darker than the sky to gray, where it is mostly noise. "
+    "Photo exports use this setting; scientific exports do not."
+)
+
+
 class ToggleSwitch(QCheckBox):
     """Modern pill toggle switch that preserves the full QCheckBox API and keyboard access."""
 

@@ -17,8 +17,10 @@ from astromosaic.photometry.photo import (
 )
 from astromosaic.photometry.photo import (
     encode_srgb,
+    neutralize_shadows,
     normalize_levels,
     preview_levels,
+    shadow_level,
     stretch_midtones,
     validate_midtones,
 )
@@ -38,6 +40,8 @@ class DisplayFrame:
     photo_levels: tuple[float, float] | None = None
     preserved_rgba: NDArray[np.float32] | None = None
     tone_levels: tuple[float, float] | None = None
+    shadow_level: float | None = None  # of a color photo, measured with ``tone_levels``
+    neutral_shadows: bool = False  # the pixels hold neutral shadows; the GPU scene follows
     gpu_scene: GpuScene | None = None  # panels the GPU viewer can draw this frame from
 
     @property
@@ -46,17 +50,40 @@ class DisplayFrame:
 
 
 def normalize_preview(
-    frame: PreviewFrame, *, levels: tuple[float, float] | None = None
+    frame: PreviewFrame, *, levels: tuple[float, float] | None = None,
+    shadows: float | None = None,
 ) -> DisplayFrame:
+    """The frame for display; a detail window takes both levels from its overview."""
     return replace(
         normalize_tile(
             frame.tile, frame.output_size, photo=frame.visual_only,
             levels=levels if levels is not None else frame.tone_levels,
+            shadows=shadows if levels is not None else frame.shadow_level,
         ),
         common_coverage=frame.common_coverage,
         seam_width=frame.seam_width,
         gpu_scene=frame.gpu_scene,
     )
+
+
+def neutral_frame(frame: DisplayFrame) -> DisplayFrame:
+    """The photo frame with `neutralize_shadows`, as an export with the same tone writes it."""
+    linear, levels, level = frame.preserved_rgba, frame.photo_levels, frame.shadow_level
+    if linear is None or levels is None or level is None:
+        return frame
+    preserved, rgba = linear.copy(), frame.rgba.copy()
+    pixels = linear[..., :3]
+    # Only the changed pixels are normalized again; the sky keeps its values.
+    neutral = pixels.copy()
+    neutralize_shadows(neutral, level)
+    changed = (neutral != pixels).any(axis=-1) & (linear[..., 3] > 0)
+    preserved[changed, :3] = neutral[changed]
+    samples = neutral[changed].astype(np.float64)
+    normalize_levels(samples, levels)
+    rgba[changed, :3] = samples
+    for array in (preserved, rgba):
+        array.setflags(write=False)
+    return replace(frame, rgba=rgba, preserved_rgba=preserved, neutral_shadows=True)
 
 
 def highlight_overlap(frame: DisplayFrame) -> DisplayFrame:
@@ -86,7 +113,7 @@ def overlap_layer(
 
 def normalize_tile(
     tile: Tile, output_size: tuple[int, int], *, photo: bool = False,
-    levels: tuple[float, float] | None = None,
+    levels: tuple[float, float] | None = None, shadows: float | None = None,
 ) -> DisplayFrame:
     """Set linked black and white points from valid samples only."""
     valid = tile.valid
@@ -95,7 +122,9 @@ def normalize_tile(
     preserved = None
     photo_levels = levels if photo else None
     if samples.size:
-        levels = levels if levels is not None else preview_levels(samples)
+        if levels is None:
+            levels = preview_levels(samples)
+            shadows = shadow_level(samples) if photo else None
         if photo:
             photo_levels = levels
             preserved = rgba.copy()
@@ -108,7 +137,7 @@ def normalize_tile(
     rgba.setflags(write=False)
     return DisplayFrame(
         output_size, rgba, bool(samples.size), photo_levels=photo_levels, preserved_rgba=preserved,
-        tone_levels=levels,
+        tone_levels=levels, shadow_level=shadows if photo else None,
     )
 
 

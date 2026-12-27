@@ -27,6 +27,7 @@ from shiboken6 import VoidPtr
 from astromosaic.display import DisplayFrame
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.camera_sky import CameraGeometry
+from astromosaic.photometry.photo import LUMINANCE, SHADOW_FADE
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
 from astromosaic.ui.gpu_mosaic import (
@@ -86,8 +87,12 @@ void main() {
 }
 """
 _RESOLVE_VERTEX = _VERTEX.replace("#version 150", "#version 330 core")
-# Same tone as the CPU frame: linked levels, midtones stretch and sRGB for photos.
-_RESOLVE = """#version 330 core
+# Same tone as the CPU frame: neutral shadows, linked levels, midtones stretch and sRGB.
+_RESOLVE = f"""#version 330 core
+const vec3 LUMINANCE = vec3{LUMINANCE};
+const vec2 SHADOW_FADE = vec2{SHADOW_FADE};
+""" + """
+uniform float shadowLevel;  // 0 keeps the color of the shadows
 uniform sampler2D accumulation;
 uniform vec2 levels;
 uniform float midtones;
@@ -100,6 +105,11 @@ void main() {
         discard;
     }
     vec3 x = sum.rgb / sum.a;
+    if (shadowLevel > 0.0) {
+        float light = dot(x, vec3(1.0 / 3.0));
+        x = mix(vec3(dot(x, LUMINANCE)), x,
+                smoothstep(SHADOW_FADE.x * shadowLevel, SHADOW_FADE.y * shadowLevel, light));
+    }
     if (preserve != 0) {
         x = clamp(x, 0.0, 1.0);
     } else {
@@ -528,6 +538,8 @@ class OpenGLPreview(QOpenGLWidget):
         functions.glUniform1i(resolve.uniformLocation(b"accumulation"), 0)
         functions.glUniform2f(resolve.uniformLocation(b"levels"), *levels)
         functions.glUniform1f(resolve.uniformLocation(b"midtones"), self._midtones)
+        shadows = frame.shadow_level if frame.neutral_shadows else None
+        functions.glUniform1f(resolve.uniformLocation(b"shadowLevel"), shadows or 0.0)
         functions.glUniform1i(resolve.uniformLocation(b"preserve"), int(self._preserve_tone))
         functions.glUniform1i(
             resolve.uniformLocation(b"encodeSRGB"), int(frame.photo_levels is not None)

@@ -3720,7 +3720,7 @@ class ProjectWindow(QMainWindow):
             description,
             self,
             destination=destination,
-            preview_frame=self.viewport.frame if self.viewport.held is None else None,
+            preview_frame=self.viewport.toned_frame if self.viewport.held is None else None,
             midtones=self.viewport.midtones.value() / 100.0,
             preserve_tone=self.viewport.tone_box.currentIndex() == 1,
             remembered=self._photo_choices_preference() if description.photo else None,

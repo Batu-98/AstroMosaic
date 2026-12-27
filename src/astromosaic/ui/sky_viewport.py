@@ -59,6 +59,7 @@ from astromosaic.display import (
     DisplayFrame,
     TonedPicture,
     highlight_overlap,
+    neutral_frame,
     overlap_layer,
     photo_needs_stretch,
 )
@@ -87,6 +88,7 @@ from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.preview_crop import CropDrag, adjust_crop, output_point, screen_rect
 from astromosaic.ui.preview_gl import BACKGROUND_RGB, OpenGLPreview
 from astromosaic.ui.preview_rulers import RulerBar
+from astromosaic.ui.widgets import NEUTRAL_SHADOWS_TOOLTIP, ToggleSwitch
 
 _PREVIEW_KEYS = "Arrow keys pan. Plus or minus zoom. Home fits the view."
 _SKY_DRAG_KEYS = (
@@ -191,6 +193,8 @@ class DisplayControls:
     tone_index: int
     tone_enabled: bool
     tone_available: bool  # photo frames only; independent of the display bar's visibility
+    neutral_shadows: bool
+    neutral_available: bool  # color photo frames only
     scale_index: int
     scale_enabled: bool
 
@@ -216,6 +220,7 @@ class SkyViewport(QWidget):
         self._held: HeldPicture | None = None  # the picture stays while a new preview is built
         self._layer_view: LayerView = "composite"  # shown by a layered GPU scene
         self._picture: DisplayFrame | None = None  # the frame as it was given
+        self._neutral: tuple[DisplayFrame, DisplayFrame] | None = None  # a frame and its toned one
         self._picture_view: LayerView = "composite"  # the layer view its CPU picture shows
         self._highlight_common = False
         self._overlap_image = QImage()  # the highlight over a GPU picture, which has none
@@ -393,6 +398,11 @@ class SkyViewport(QWidget):
         self._tone_chosen = False
         self.tone_box.activated.connect(self._choose_tone)
         controls.addWidget(self.tone_box)
+        self.neutral_box = ToggleSwitch("Neutral shadows")
+        self.neutral_box.setAccessibleName("Neutral shadows")
+        self.neutral_box.setToolTip(NEUTRAL_SHADOWS_TOOLTIP)
+        self.neutral_box.toggled.connect(self._neutral_toggled)
+        controls.addWidget(self.neutral_box)
         controls.addStretch()
         bar_layout.addWidget(ResponsiveRow(navigation, controls))
         layout.addWidget(self._display_bar)
@@ -424,6 +434,8 @@ class SkyViewport(QWidget):
             tone_index=self.tone_box.currentIndex(),
             tone_enabled=self.tone_box.isEnabled(),
             tone_available=not self.tone_box.isHidden(),
+            neutral_shadows=self.neutral_box.isChecked(),
+            neutral_available=not self.neutral_box.isHidden(),
             scale_index=self.resolution_box.currentIndex(),
             scale_enabled=self.resolution_box.isEnabled(),
         )
@@ -435,6 +447,30 @@ class SkyViewport(QWidget):
         if index != self.tone_box.currentIndex():
             self._tone_chosen = True
         self.tone_box.setCurrentIndex(index)
+
+    def set_neutral_shadows(self, enabled: bool) -> None:
+        self.neutral_box.setChecked(enabled)
+
+    @Slot()
+    def _neutral_toggled(self) -> None:
+        self.clear_detail()  # its tiles hold the other color
+        self._update_display()
+        self.view_changed.emit()  # a close view asks for its tiles again
+
+    def _toned(self, frame: DisplayFrame) -> DisplayFrame:
+        """``frame`` as the shadow switch shows it; the same frame gives the same object."""
+        if not self.neutral_box.isChecked() or frame.shadow_level is None:
+            self._neutral = None
+            return frame
+        if self._neutral is None or self._neutral[0] is not frame:
+            toned = neutral_frame(frame)
+            self._neutral = frame, highlight_overlap(toned) if self._highlight_common else toned
+        return self._neutral[1]
+
+    @property
+    def toned_frame(self) -> DisplayFrame | None:
+        """The displayed frame with the color that a photo export writes."""
+        return self._toned(self._frame) if self._frame is not None else None
 
     def _choose_tone(self) -> None:
         self._tone_chosen = True
@@ -656,9 +692,11 @@ class SkyViewport(QWidget):
     def photo_tone(self) -> PhotoTone | None:
         if self._frame is None or self._frame.photo_levels is None:
             raise ValueError("Build a covered sRGB sky preview before exporting a photo.")
-        if self.tone_box.currentIndex() == 1:
+        midtones = self.midtones.value() / 100 if self.tone_box.currentIndex() != 1 else None
+        level = self._frame.shadow_level if self.neutral_box.isChecked() else None
+        if midtones is None and level is None:
             return None
-        return PhotoTone(self.midtones.value() / 100, self._frame.photo_levels)
+        return PhotoTone(midtones, self._frame.photo_levels, level is not None, level)
 
     @property
     def crop(self) -> Region | None:
@@ -1089,7 +1127,7 @@ class SkyViewport(QWidget):
             # A detail job started before the drag shows the old view or ground; drawn over the
             # live GPU scene it would hide the drag. The drag's release rebuilds the preview.
             return
-        self._detail.add(region, frame)
+        self._detail.add(region, neutral_frame(frame) if self.neutral_box.isChecked() else frame)
         self._update_readout()
         self._update_display()
 
@@ -1207,6 +1245,7 @@ class SkyViewport(QWidget):
         previous = self._frame
         dropped = False
         self._held = None
+        self._neutral = None
         if frame is not self._picture:
             self._picture, self._picture_view = frame, self._layer_view
         if frame is None or previous is None or frame.gpu_scene is not previous.gpu_scene:
@@ -1237,6 +1276,7 @@ class SkyViewport(QWidget):
             assert frame is not None
             self.tone_box.setCurrentIndex(0 if photo_needs_stretch(frame) else 1)
         self.tone_box.setVisible(photo)
+        self.neutral_box.setVisible(frame is not None and frame.shadow_level is not None)
         self.display_controls_changed.emit()
         self._select_canvas()
         self._update_rulers()
@@ -1415,7 +1455,7 @@ class SkyViewport(QWidget):
             self._overlap_image = QImage(
                 overlap.data, width, height, 4 * width, QImage.Format.Format_RGBA8888
             ).copy()
-        surface.set_display(frame, midtones, preserve_tone=preserve)
+        surface.set_display(self.toned_frame, midtones, preserve_tone=preserve)
 
     @Slot()
     def fit(self) -> None:

@@ -396,12 +396,16 @@ def add_project_commands(parser: ArgumentParser) -> None:
 
 
 def add_tone_options(parser: ArgumentParser) -> None:
-    """Add ``--tone`` and ``--midtones`` options to a photo-exporting command."""
+    """Add ``--tone``, ``--midtones`` and ``--neutral-shadows`` options to a photo-exporting command."""
     parser.add_argument(
         "--tone", choices=("preview", "preserve"), help="Photo tone (default: preserve)."
     )
     parser.add_argument(
         "--midtones", type=int, metavar="PERCENT", help="Select preview midtones (5–95)."
+    )
+    parser.add_argument(
+        "--neutral-shadows", action=BooleanOptionalAction, default=False,
+        help="Fade the color of areas far darker than the sky to gray (default: off).",
     )
 
 
@@ -413,9 +417,11 @@ def resolve_tone(arguments: Namespace) -> tuple[str, PhotoTone | None]:
     tone = None
     if tone_choice == "preview":
         midtones = DEFAULT_MIDTONES if arguments.midtones is None else arguments.midtones
-        tone = PhotoTone(midtones / 100)
+        tone = PhotoTone(midtones / 100, neutral_shadows=arguments.neutral_shadows)
     elif arguments.midtones is not None:
         raise ValueError("--midtones requires --tone preview.")
+    elif arguments.neutral_shadows:
+        tone = PhotoTone(None, neutral_shadows=True)
     return tone_choice, tone
 
 
@@ -1399,6 +1405,7 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         result.update(
             intent="photo",
             tone=tone_choice,
+            **({"neutral_shadows": True} if arguments.neutral_shadows else {}),
             grid="auto" if project.auto_frame_preview else "saved",
             format=encoding.format_name,
             bit_depth=encoding.bit_depth,

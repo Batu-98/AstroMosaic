@@ -617,7 +617,9 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
         )
         frame = self._answer(self.client, request, context)
         assert isinstance(frame, PreviewFrame)
-        display = normalize_preview(frame, levels=levels)
+        display = normalize_preview(
+            frame, levels=levels, shadows=self.overview.frame.shadow_level
+        )
         context.check_cancelled()
         return display
 

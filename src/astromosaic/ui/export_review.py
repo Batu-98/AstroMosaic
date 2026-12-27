@@ -117,6 +117,12 @@ _FITS_NOTE = (
 )
 
 
+def _tone_text(tone: PhotoTone | None) -> str:
+    stretched = tone is not None and tone.midtones is not None
+    text = "Use Preview Tone" if stretched else "Preserve Tone"
+    return f"{text} · Neutral shadows" if tone is not None and tone.neutral_shadows else text
+
+
 @dataclass(frozen=True, slots=True)
 class ExportRequest:
     project: MosaicProject
@@ -211,7 +217,7 @@ class ExportRequest:
             fields.extend(
                 (
                     ("ICC profile", "sRGB"),
-                    ("Tone", "Preserve Tone" if self.tone is None else "Use Preview Tone"),
+                    ("Tone", _tone_text(self.tone)),
                 )
             )
         alpha = self.layer == "composition" and self.project.workflow == "sky-ground"

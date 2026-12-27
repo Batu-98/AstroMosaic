@@ -34,6 +34,7 @@ from astromosaic.pipeline.mosaic import reprojected_grid
 from astromosaic.storage.project import MosaicProject
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import (
+    NEUTRAL_SHADOWS_TOOLTIP,
     SKY_PROJECTION_CHOICES,
     CollapsibleSection,
     ProjectionCardPicker,
@@ -225,6 +226,9 @@ class PreviewSettingsPanel(QFrame):
         self.display_tone.addItems(["Use Preview Tone", "Preserve Tone"])
         self.display_tone.setCurrentIndex(1)
         display_form.addRow("Tone", self.display_tone)
+        self.neutral_shadows = ToggleSwitch("Neutral shadows", self.display_section.body)
+        self.neutral_shadows.setToolTip(NEUTRAL_SHADOWS_TOOLTIP)
+        display_form.addRow(self.neutral_shadows)
 
         self.display_scale = QComboBox(self.display_section.body)
         self.display_scale.setAccessibleName("Inspector preview scale")
@@ -385,6 +389,7 @@ class PreviewSettingsPanel(QFrame):
         self.stretch_slider.valueChanged.connect(viewport.set_midtones)
         self.histogram.midtones_dragged.connect(viewport.set_midtones)
         self.display_tone.currentIndexChanged.connect(viewport.set_tone_index)
+        self.neutral_shadows.toggled.connect(viewport.set_neutral_shadows)
         self.display_scale.currentIndexChanged.connect(viewport.set_scale_index)
         viewport.display_controls_changed.connect(self._sync_display_controls)
         viewport.view_changed.connect(self._sync_display_controls)
@@ -405,6 +410,9 @@ class PreviewSettingsPanel(QFrame):
             self.display_tone.setCurrentIndex(state.tone_index)
         self.display_tone.setEnabled(state.tone_enabled)
         self.display_tone.setVisible(state.tone_available)
+        with QSignalBlocker(self.neutral_shadows):
+            self.neutral_shadows.setChecked(state.neutral_shadows)
+        self.neutral_shadows.setVisible(state.neutral_available)
         with QSignalBlocker(self.display_scale):
             self.display_scale.setCurrentIndex(state.scale_index)
         self.display_scale.setEnabled(state.scale_enabled)
