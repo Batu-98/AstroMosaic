@@ -1,7 +1,7 @@
 # ADR-0052 Photo exports in four formats
 
 - **Date** 2026-12-27
-- **Status** Implemented on branch `photo-export-formats`. Extends [ADR-0028](0028-transparent-photo-tiff.md); the default photo TIFF is unchanged.
+- **Status** Implemented and merged into the local `main` (`44a21bf`). Extends [ADR-0028](0028-transparent-photo-tiff.md); the default photo TIFF is unchanged.
 
 ## Context
 
