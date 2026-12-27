@@ -316,7 +316,7 @@ def test_gpu_export_falls_back_with_a_reason(): ...    # backend "cpu", reason n
 **Interfaces:**
 - Produces: `PreviewFrame.halpha` and `DisplayFrame.halpha: NDArray[np.float32] | None`, `DisplayFrame.halpha_scale: tuple[float, float] | None` (gain, noise); `halpha_frame(frame, settings: HalphaSettings, *, only: bool = False) -> DisplayFrame`. `PreviewSelection` leaves out `strength` and `threshold`, but not `star_light` or the marks.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_preview_matches_the_export(): ...       # same grid, 8-bit difference at most 1
@@ -328,10 +328,10 @@ def test_no_gpu_scene_with_active_halpha(): ...
 def test_worker_carries_the_layer(): ...               # answer equals the in-process answer
 ```
 
-- [ ] **Step 2: Run them.** Expected: no field `halpha`.
-- [ ] **Step 3: Implement.** `halpha_frame` runs after `neutral_frame`, on the preserved linear pixels, and normalizes only the changed ones, as `neutral_frame` does. *Show H-alpha only* gives gray values `1 - exp(-x)`.
-- [ ] **Step 4: Run** the new tests, `test_preview.py`, `test_preview_request.py`, `test_desktop_preview_state.py`, `test_photo_color_ui.py`. Expected: all pass.
-- [ ] **Step 5: Commit** `Show the H-alpha blend in the preview`.
+- [x] **Step 2: Run them.** Expected: no field `halpha`.
+- [x] **Step 3: Implement.** `halpha_frame` runs after `neutral_frame`, on the preserved linear pixels, and normalizes only the changed ones, as `neutral_frame` does. *Show H-alpha only* gives gray values `1 - exp(-x)`.
+- [x] **Step 4: Run** the new tests, `test_preview.py`, `test_preview_request.py`, `test_desktop_preview_state.py`, `test_photo_color_ui.py`. Expected: all pass.
+- [x] **Step 5: Commit** `Show the H-alpha blend in the preview`.
 
 ### Task 7: CLI *(agy)*
 

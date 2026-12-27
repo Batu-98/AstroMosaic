@@ -4560,3 +4560,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Independent review:** Two findings about tests, both confirmed and fixed: the size estimate with the light had no test, and two type errors in the new tests. `mypy` had been run on `src` only; it now reports none in the files of this work, and 33 older ones in other tests.
 - **Checked:** 14 tests of the export, 21 of the output size, and the photo format, photo correction, panorama color and export process tests.
 - **Next:** Task 6, the blend in the preview.
+
+### 2026-12-27: H-alpha in the preview (Task 6 of R11.2a)
+
+- **New:** The preview carries light and weight beside its pixels. The window blends them with the same function as the export, so a new strength or threshold repaints and starts no job. *Show H-alpha only* shows the light in gray and never reaches a file.
+- **Behavior:** Projects with an active layer use the CPU picture. A reduced preview averages the light by its weight. The overlap highlight is painted over the light.
+- **Independent review:** Six findings on Tasks 5 and 6. Fixed: a blended picture could be blended again, a detail tile kept its last blend when the blend was switched off, and tests for both, for the window and for tiles that cross a border. Not changed: one shared cache slot for the picture with light and the light alone, because only the export window reads the other one, which costs one repaint of 54 ms.
+- **Checked:** 10 tests of the preview, and the preview, worker, detail tile, viewport and photo color tests. The three OpenGL cases of the viewport were skipped.
+- **Next:** Task 7, the command line.

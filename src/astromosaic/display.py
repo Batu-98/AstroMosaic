@@ -6,6 +6,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from astromosaic.core import Tile
+from astromosaic.photometry.halpha import HalphaTone, add_halpha
+from astromosaic.photometry.halpha_settings import HalphaSettings
 from astromosaic.photometry.photo import (
     DEFAULT_MIDTONES as DEFAULT_MIDTONES,
 )
@@ -29,6 +31,7 @@ from astromosaic.photometry.photo import (
 )
 from astromosaic.photometry.star_color import Gains, StarColor
 from astromosaic.pipeline.gpu_scene import GpuScene
+from astromosaic.pipeline.halpha import HalphaReport
 from astromosaic.pipeline.mosaic import PreviewFrame
 
 _OVERLAP_RGB = (0.0, 0.7, 0.85)
@@ -48,6 +51,8 @@ class DisplayFrame:
     star_color: StarColor | None = None  # its gains are in the pixels, not in the GPU scene
     neutral_shadows: bool = False  # the pixels hold neutral shadows; the GPU scene follows
     gpu_scene: GpuScene | None = None  # panels the GPU viewer can draw this frame from
+    halpha: NDArray[np.float32] | None = None  # light and weight, not yet in the pixels
+    halpha_report: HalphaReport | None = None  # present as soon as a panel is marked
 
     @property
     def gains(self) -> Gains | None:
@@ -73,6 +78,8 @@ def normalize_preview(
         seam_width=frame.seam_width,
         star_color=frame.star_color,
         gpu_scene=frame.gpu_scene,
+        halpha=frame.halpha,
+        halpha_report=frame.halpha_report,
     )
 
 
@@ -94,6 +101,63 @@ def neutral_frame(frame: DisplayFrame) -> DisplayFrame:
     for array in (preserved, rgba):
         array.setflags(write=False)
     return replace(frame, rgba=rgba, preserved_rgba=preserved, neutral_shadows=True)
+
+
+def _halpha_tone(frame: DisplayFrame, settings: HalphaSettings) -> HalphaTone | None:
+    """The blend of a photo with an H-alpha layer; None for other frames."""
+    report = frame.halpha_report
+    if (
+        report is None or report.tone is None or frame.halpha is None
+        or frame.photo_levels is None or frame.preserved_rgba is None
+    ):
+        return None
+    return replace(report.tone, strength=settings.strength, threshold=settings.threshold)
+
+
+def _halpha_reds(
+    red: NDArray[np.float32], layer: NDArray[np.float32], tone: HalphaTone,
+    levels: tuple[float, float],
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Linear ``red`` with the light, normalized to the levels and for *Preserve tone*."""
+    raised, kept = red.copy(), red.copy()
+    add_halpha(raised[..., None], layer, tone, levels[1])
+    add_halpha(kept[..., None], layer, tone, 1.0)
+    normalized = raised.astype(np.float64)
+    normalize_levels(normalized, levels)
+    return normalized.astype(np.float32), kept
+
+
+def _halpha_gray(layer: NDArray[np.float32], tone: HalphaTone) -> NDArray[np.float32]:
+    """What the blend adds to a black picture, from 0 to 1."""
+    gray = np.zeros((*layer.shape[:2], 1), dtype=np.float32)
+    add_halpha(gray, layer, tone, 1.0)
+    return gray
+
+
+def halpha_frame(
+    frame: DisplayFrame, settings: HalphaSettings, *, only: bool = False
+) -> DisplayFrame:
+    """The photo frame with its H-alpha light, as an export with the same tone writes it.
+
+    ``frame`` keeps its pixels, so every strength starts from the same picture. ``only``
+    shows the light alone, in gray.
+    """
+    tone = _halpha_tone(frame, settings)
+    if tone is None or (tone.strength == 0 and not only):
+        return frame
+    assert frame.halpha is not None and frame.photo_levels is not None
+    assert frame.preserved_rgba is not None
+    preserved, rgba = frame.preserved_rgba.copy(), frame.rgba.copy()
+    if only:
+        preserved[..., :3] = rgba[..., :3] = _halpha_gray(frame.halpha, tone)
+    else:
+        covered = preserved[..., 3] > 0
+        reds = _halpha_reds(preserved[..., 0], frame.halpha, tone, frame.photo_levels)
+        rgba[covered, 0], preserved[covered, 0] = reds[0][covered], reds[1][covered]
+    for array in (preserved, rgba):
+        array.setflags(write=False)
+    # The light is in the pixels now, so another blend must start from ``frame``.
+    return replace(frame, rgba=rgba, preserved_rgba=preserved, halpha=None)
 
 
 def highlight_overlap(frame: DisplayFrame, color: PhotoColor = NEUTRAL_COLOR) -> DisplayFrame:
@@ -209,6 +273,34 @@ class TonedPicture:
         self._alpha = np.rint(255 * frame.rgba[..., 3]).astype(np.uint8)
         self._common = frame.common_coverage
         self._photo = frame.photo_levels is not None
+        self._gray: NDArray[np.uint16] | None = None
+        self._base: DisplayFrame | None = None
+        self._red: NDArray[np.float32] | None = None
+        if frame.halpha is not None and preserved is not None:
+            # Only the linear red and the layer are needed for another strength.
+            self._red, empty = preserved[..., 0].copy(), np.empty((0, 0, 4), dtype=np.float32)
+            self._base = replace(
+                frame, rgba=empty, preserved_rgba=empty, common_coverage=None, gpu_scene=None,
+                halpha=frame.halpha.copy(),
+            )
+
+    def set_halpha(self, settings: HalphaSettings, *, only: bool = False) -> None:
+        """Show the light of a frame with a layer as `halpha_frame` does; others stay."""
+        base, red = self._base, self._red
+        tone = _halpha_tone(base, settings) if base is not None else None
+        if base is None or tone is None or red is None or self._preserved is None:
+            return
+        assert base.halpha is not None and base.photo_levels is not None
+        if only:
+            self._gray = np.repeat(_codes(_halpha_gray(base.halpha, tone)), 3, axis=-1)
+            return
+        self._gray = None
+        covered = self._alpha > 0
+        for codes, reds in zip(
+            (self._color, self._preserved),
+            _halpha_reds(red, base.halpha, tone, base.photo_levels), strict=True,
+        ):
+            codes[covered, 0] = _codes(reds[..., None])[covered, 0]
 
     def rgba(
         self, midtones: float, *, preserve_tone: bool = False, highlight_common: bool = False,
@@ -217,6 +309,8 @@ class TonedPicture:
         validate_midtones(midtones)
         preserve = preserve_tone and self._preserved is not None
         codes = self._preserved if preserve and self._preserved is not None else self._color
+        if self._gray is not None:
+            codes = self._gray
         steps = (np.arange(_CODES + 1, dtype=np.float32) / np.float32(_CODES)) ** 2
         result = np.empty((*self._alpha.shape, 4), dtype=np.uint8)
         if color.is_neutral or not self._photo:

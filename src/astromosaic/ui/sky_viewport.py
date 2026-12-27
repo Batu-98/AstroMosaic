@@ -59,6 +59,7 @@ from astromosaic.display import (
     MIN_MIDTONES,
     DisplayFrame,
     TonedPicture,
+    halpha_frame,
     highlight_overlap,
     neutral_frame,
     overlap_layer,
@@ -66,6 +67,7 @@ from astromosaic.display import (
 )
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.outline import DetectorOutline
+from astromosaic.photometry.halpha_settings import HalphaSettings
 from astromosaic.photometry.photo import NEUTRAL_COLOR, PhotoColor, PhotoTone
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.framing import SkyPose
@@ -230,6 +232,9 @@ class SkyViewport(QWidget):
         self._picture: DisplayFrame | None = None  # the frame as it was given
         self._photo_color = NEUTRAL_COLOR
         self._neutral: tuple[DisplayFrame, DisplayFrame] | None = None  # a frame and its toned one
+        self._halpha = HalphaSettings(), False  # the blend, and whether only its light is shown
+        # A frame, the blend and the frame with both.
+        self._blended: tuple[DisplayFrame, tuple[HalphaSettings, bool], DisplayFrame] | None = None
         self._picture_view: LayerView = "composite"  # the layer view its CPU picture shows
         self._highlight_common = False
         self._overlap_image = QImage()  # the highlight over a GPU picture, which has none
@@ -483,27 +488,51 @@ class SkyViewport(QWidget):
             self._frame = highlight_overlap(self._picture, self.photo_color)
         self._update_display()
 
+    def set_halpha(self, settings: HalphaSettings, *, only: bool = False) -> None:
+        """Show another H-alpha strength or threshold at once; the preview stays valid.
+
+        ``only`` shows the light alone, which no export does.
+        """
+        if (settings, only) == self._halpha:
+            return
+        self._halpha = settings, only
+        if self._frame is not None and self._frame.halpha is not None:
+            self._update_display()
+
     @Slot()
     def _neutral_toggled(self) -> None:
         self.clear_detail()  # its tiles hold the other color
         self._update_display()
         self.view_changed.emit()  # a close view asks for its tiles again
 
-    def _toned(self, frame: DisplayFrame) -> DisplayFrame:
-        """``frame`` as the shadow switch shows it; the same frame gives the same object."""
+    def _toned(self, frame: DisplayFrame, *, only: bool = False) -> DisplayFrame:
+        """``frame`` with the shadow switch and the H-alpha light, or ``only`` that light; the
+        same frame and choices give the same object."""
         if not self.neutral_box.isChecked() or frame.shadow_level is None:
             self._neutral = None
-            return frame
-        if self._neutral is None or self._neutral[0] is not frame:
-            toned = neutral_frame(frame)
-            if self._highlight_common:
-                toned = highlight_overlap(toned, self.photo_color)
-            self._neutral = frame, toned
-        return self._neutral[1]
+            toned = frame
+        else:
+            if self._neutral is None or self._neutral[0] is not frame:
+                toned = neutral_frame(frame)
+                if self._highlight_common:
+                    toned = highlight_overlap(toned, self.photo_color)
+                self._neutral = frame, toned
+            toned = self._neutral[1]
+        if frame.halpha is None:
+            self._blended = None
+            return toned
+        known, chosen = self._blended, (self._halpha[0], only)
+        if known is None or known[0] is not toned or known[1] != chosen:
+            shown = halpha_frame(toned, chosen[0], only=only)
+            if self._highlight_common and shown is not toned:
+                shown = highlight_overlap(shown, self.photo_color)
+            known = self._blended = toned, chosen, shown
+        return known[2]
 
     @property
     def toned_frame(self) -> DisplayFrame | None:
-        """The displayed frame with the color that a photo export writes."""
+        """The displayed frame with the color that a photo export writes, so never the H-alpha
+        light alone."""
         return self._toned(self._frame) if self._frame is not None else None
 
     def _choose_tone(self) -> None:
@@ -1303,7 +1332,7 @@ class SkyViewport(QWidget):
         self._held = None
         if frame is None or frame is not previous:
             self._line_drag = None
-        self._neutral = None
+        self._neutral = self._blended = None
         if frame is not self._picture:
             self._picture, self._picture_view = frame, self._layer_view
         if frame is None or previous is None or frame.gpu_scene is not previous.gpu_scene:
@@ -1515,9 +1544,8 @@ class SkyViewport(QWidget):
             self._overlap_image = QImage(
                 overlap.data, width, height, 4 * width, QImage.Format.Format_RGBA8888
             ).copy()
-        surface.set_display(
-            self.toned_frame, midtones, preserve_tone=preserve, color=self.photo_color
-        )
+        shown = self._toned(frame, only=self._halpha[1]) if frame is not None else None
+        surface.set_display(shown, midtones, preserve_tone=preserve, color=self.photo_color)
 
     @Slot()
     def fit(self) -> None:
@@ -1915,7 +1943,7 @@ class SkyViewport(QWidget):
             preserve = self._frame.photo_levels is not None and self.tone_box.currentIndex() == 1
             for region, tile in self._detail.images(
                 visible, self.midtones.value() / 100, preserve, self._highlight_common,
-                self.photo_color,
+                self.photo_color, self._halpha,
             ):
                 rect = screen_rect(region, image, size)
                 painter.fillRect(rect, QColor(*BACKGROUND_RGB))

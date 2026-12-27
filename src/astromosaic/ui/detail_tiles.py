@@ -11,13 +11,16 @@ from PySide6.QtGui import QImage
 
 from astromosaic.core import Region
 from astromosaic.display import DisplayFrame, TonedPicture
+from astromosaic.photometry.halpha_settings import HalphaSettings
 from astromosaic.photometry.photo import NEUTRAL_COLOR, PhotoColor
 
 TILE = 512  # output pixels on a side; 2 x 2 tiles fill one request
-_LIMIT = 64  # tiles in memory: at most about 340 MiB with a photo's two tones
+# Tiles in memory: at most about 340 MiB with a photo's two tones, 540 MiB with H-alpha.
+_LIMIT = 64
 _WORKERS = min(4, os.cpu_count() or 1)
 
-type _Tone = tuple[float, bool, bool, PhotoColor]
+type _Halpha = tuple[HalphaSettings, bool]  # the blend, and whether its light is shown alone
+type _Tone = tuple[float, bool, bool, PhotoColor, _Halpha | None]
 
 
 @dataclass(slots=True, eq=False)
@@ -28,7 +31,10 @@ class _Tile:
 
     def show(self, tone: _Tone) -> QImage:
         if self.image is None or self.tone != tone:
-            midtones, preserve, highlight, color = tone
+            midtones, preserve, highlight, color, halpha = tone
+            if halpha != (self.tone[4] if self.tone is not None else None):
+                settings, only = halpha or (HalphaSettings(0), False)
+                self.picture.set_halpha(settings, only=only)
             pixels = self.picture.rgba(
                 midtones, preserve_tone=preserve, highlight_common=highlight, color=color
             )
@@ -108,6 +114,7 @@ class DetailTiles:
                 rgba=frame.rgba[inner],
                 common_coverage=common[inner] if common is not None else None,
                 preserved_rgba=preserved[inner] if preserved is not None else None,
+                halpha=frame.halpha[inner] if frame.halpha is not None else None,
             )))
             self._tiles.move_to_end(part)
         while len(self._tiles) > self._limit:
@@ -118,10 +125,10 @@ class DetailTiles:
 
     def images(
         self, visible: Region, midtones: float, preserve_tone: bool, highlight_common: bool,
-        color: PhotoColor = NEUTRAL_COLOR,
+        color: PhotoColor = NEUTRAL_COLOR, halpha: _Halpha | None = None,
     ) -> list[tuple[Region, QImage]]:
         """The visible tiles with their tone; only a changed tone stretches them again."""
-        tone = midtones, preserve_tone, highlight_common, color
+        tone = midtones, preserve_tone, highlight_common, color, halpha
         shown = [(region, tile) for region, tile in self._tiles.items() if _overlap(region, visible)]
         stale = [tile for _, tile in shown if tile.image is None or tile.tone != tone]
         if len(stale) > 1:
