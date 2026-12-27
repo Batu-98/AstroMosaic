@@ -94,9 +94,11 @@ from astromosaic.io.output_format import (
     PhotoOptions,
     photo_format,
 )
+from astromosaic.photometry.halpha_settings import HalphaSettings
 from astromosaic.photometry.photo_settings import NEW_PROJECT_PHOTO, raw_white_balance_note
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
+from astromosaic.pipeline.halpha import HalphaReport
 from astromosaic.pipeline.mask_preview import mask_preview
 from astromosaic.pipeline.mosaic import RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.project_enhancement import PanelEnhancementState
@@ -371,6 +373,8 @@ class ProjectWindow(QMainWindow):
         self._inspections: tuple[PanelInspection, ...] = ()
         self._solved_panels: tuple[ProjectPanel, ...] = ()
         self._solve_outcomes: dict[int, PanelSolveOutcome] = {}
+        # The project of the last preview, and what it found of the H-alpha panels.
+        self._halpha_checked: tuple[MosaicProject, HalphaReport | None] | None = None
         self._auto_solve_paths: set[Path] = set()
         self._solve_info_offered = False
         self._skipped_solves: set[Path] = set()
@@ -1083,6 +1087,7 @@ class ProjectWindow(QMainWindow):
         self.preview_settings.set_projection_keeps_grid(self._projection_keeps_grid_preference())
         self.preview_settings.changed.connect(self._preview_settings_changed)
         self.preview_settings.color_moved.connect(self.viewport.set_photo_color)
+        self.preview_settings.halpha_moved.connect(self._show_halpha)
         self.preview_settings.mosaic_settings_requested.connect(self._settings)
         self.preview_settings.export_requested.connect(self._start)
         preview_body.addWidget(self.preview_settings)
@@ -1309,13 +1314,21 @@ class ProjectWindow(QMainWindow):
         self._revision += 1
         return True
 
-    def _only_color_differs(self, project: MosaicProject) -> bool:
+    @Slot(object, bool)
+    def _show_halpha(self, settings: HalphaSettings, only: bool) -> None:
+        self.viewport.set_halpha(settings, only=only)
+
+    def _viewer_shows_change(self, project: MosaicProject) -> bool:
         """Whether the viewer alone can show the change to or from ``project``.
 
         Such a change keeps the revision, so a preview that is being built stays welcome.
         """
-        return project != self.project and self.project == replace(
-            project, photo_color=self.project.photo_color
+        mine = self.project
+        blend = replace(
+            project.halpha, strength=mine.halpha.strength, threshold=mine.halpha.threshold
+        )
+        return project != mine and mine == replace(
+            project, photo_color=mine.photo_color, halpha=blend
         )
 
     def _can_navigate_history(self) -> bool:
@@ -1353,7 +1366,7 @@ class ProjectWindow(QMainWindow):
             self._refresh_restored_project(f"Redid {label}.", previous)
 
     def _refresh_restored_project(self, summary: str, previous: MosaicProject) -> None:
-        if self._only_color_differs(previous):
+        if self._viewer_shows_change(previous):
             self._refresh(self.panels.currentIndex().row())
             self._report_operation(summary)
             return
@@ -1391,6 +1404,26 @@ class ProjectWindow(QMainWindow):
                 labels.append(f"Ground {solution.panels[index].status}")
         return labels
 
+    def _halpha_left_out(self) -> dict[int, str]:
+        """The marked panels that the last preview lacks, with the reason; by panel number.
+
+        Nothing after a change of the panels or of the alignment, until the next preview.
+        """
+        project, report = self._halpha_checked or (None, None)
+        if (
+            project is None or report is None
+            or project.panels != self.project.panels
+            or project.alignment is not self.project.alignment
+        ):
+            return {}
+        return dict(report.left_out)
+
+    def _append_halpha(self, report: HalphaReport | None) -> None:
+        for number, reason in report.left_out if report is not None else ():
+            self.command_panel.append_summary(
+                f"Left out of H-alpha: panel {number} ({reason.rstrip('.')})."
+            )
+
     def _refresh(
         self, selected: int = -1, statuses: dict[FileReference, str] | None = None
     ) -> None:
@@ -1398,6 +1431,10 @@ class ProjectWindow(QMainWindow):
         self.viewport.set_ground_offset(self.project.ground_offset)
         self.viewport.set_photo_color(self.project.photo_color)
         self.preview_settings.set_project(self.project)
+        if not self.preview_settings.halpha_fields.held:
+            self.viewport.set_halpha(
+                self.project.halpha, only=self.preview_settings.halpha_only.isChecked()
+            )
         self._refresh_mode()
         self.viewport.set_outline_colors(
             {panel.source.path: ROLE_COLORS[panel.role] for panel in self.project.panels}
@@ -1419,6 +1456,7 @@ class ProjectWindow(QMainWindow):
             for row in kept_rows
             if 0 <= row < len(self.panels.properties.rows)
         }
+        left_out = self._halpha_left_out()
         rows = [
             panel_row(
                 panel,
@@ -1435,6 +1473,7 @@ class ProjectWindow(QMainWindow):
                     else None
                 ),
                 file_statuses=statuses,
+                halpha_left_out=left_out.get(index + 1),
             )
             for index, panel in enumerate(self.project.panels)
         ]
@@ -2222,6 +2261,8 @@ class ProjectWindow(QMainWindow):
         self._live_ready = self._live_pending = False
         self._clear_preview(keep=False)
         self.viewport.reset_tone_choice()
+        self.preview_settings.halpha_only.setChecked(False)
+        self._halpha_checked = None
         self._solved_panels = ()
         self._solve_outcomes.clear()
         self._auto_solve_paths.clear()
@@ -2705,6 +2746,7 @@ class ProjectWindow(QMainWindow):
             previous,
             optics=panel.optics,
             include_sky=panel.include_sky,
+            halpha=panel.halpha,
             weight=panel.weight,
             band_override=panel.band_override,
             photo_profile=panel.photo_profile,
@@ -3195,10 +3237,14 @@ class ProjectWindow(QMainWindow):
         ):
             self.preview_settings.set_project(self.project)
             self.viewport.set_photo_color(self.project.photo_color)
+            self._show_halpha(
+                self.project.halpha, self.preview_settings.halpha_only.isChecked()
+            )
             return
         previous = self.project
-        if self._only_color_differs(project):
-            self._history.commit(project, "Change Photo Color")
+        if self._viewer_shows_change(project):
+            color = project.photo_color != previous.photo_color
+            self._history.commit(project, "Change Photo Color" if color else "Change H-alpha")
             self._refresh(self.panels.currentIndex().row())
             return
         if (
@@ -3208,6 +3254,8 @@ class ProjectWindow(QMainWindow):
             label = "Change Projection"
         elif project.photo_settings != previous.photo_settings:
             label = "Change Light Settings"
+        elif project.halpha != previous.halpha:
+            label = "Change H-alpha"
         elif project.ground_offset != previous.ground_offset:
             label = "Adjust ground layer"
         else:
@@ -4908,6 +4956,7 @@ class ProjectWindow(QMainWindow):
             if job.result.tonal is not None:
                 for line in job.result.tonal.lines():
                     self.command_panel.append_summary(line)
+            self._append_halpha(job.result.halpha)
         elif job.cancelled:
             self.progress.setValue(0)
             self._report_operation("Mosaic cancelled.")
@@ -5041,6 +5090,11 @@ class ProjectWindow(QMainWindow):
                 self.command_panel.append_summary(line)
         if frame.star_color is not None:
             self.command_panel.append_summary(frame.star_color.line())
+        reported = self._halpha_left_out()
+        self._halpha_checked = job.project, frame.halpha_report
+        if self._halpha_left_out() != reported:
+            self._refresh(self.panels.currentIndex().row())
+        self._append_halpha(frame.halpha_report)
         self._view_changed()
 
     def _finish_foreground_check(self, job: ForegroundJob) -> None:

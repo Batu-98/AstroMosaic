@@ -235,3 +235,13 @@ def test_halpha_settings_limits() -> None:
 )
 def test_suggests_halpha(file_name: str, filter_name: str | None, expected: bool) -> None:
     assert suggests_halpha(file_name, filter_name) is expected
+
+
+def test_leaving_the_sky_removes_the_mark(tmp_path: Path) -> None:
+    path = tmp_path / "ha.tif"
+    path.write_bytes(b"x")
+    marked = ProjectPanel(FileReference.capture(path)).with_halpha(True)
+    out = marked.with_sky(False)
+    assert (out.include_sky, out.halpha) == (False, False)
+    assert marked.with_sky(True) == marked
+    assert not out.with_sky(True).halpha

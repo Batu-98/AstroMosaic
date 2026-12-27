@@ -158,6 +158,12 @@ def _color_text(project: MosaicProject, tone: PhotoTone | None) -> str:
     return " · ".join(parts) or "Unchanged"
 
 
+def _halpha_text(project: MosaicProject) -> str:
+    count, strength = len(project.halpha_indices()), project.halpha.strength
+    panels = "1 panel" if count == 1 else f"{count} panels"
+    return f"{strength} % · {panels}"
+
+
 @dataclass(frozen=True, slots=True)
 class ExportRequest:
     project: MosaicProject
@@ -240,6 +246,8 @@ class ExportRequest:
                     ("Color", _color_text(self.project, self.tone)),
                 )
             )
+            if self.project.halpha_indices() and self.layer != "ground" and self.band is None:
+                fields.append(("H-alpha", _halpha_text(self.project)))
         alpha = self.layer == "composition" and self.project.workflow == "sky-ground"
         return ExportDescription(
             tuple(fields),

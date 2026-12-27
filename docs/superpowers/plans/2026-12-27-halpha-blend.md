@@ -358,11 +358,11 @@ def test_worker_carries_the_layer(): ...               # answer equals the in-pr
 - Consumes: Tasks 2 and 6.
 - Produces: a check box *H-alpha* in the panel inspector, `H-alpha` in the table's Role column, and a section *H-alpha* in the preview settings, visible as soon as one panel is marked.
 
-- [ ] **Step 1: Write the failing tests:** marking is one undo step; the section appears and disappears with the mark; moving *Strength* repaints and starts no job; releasing it is one undo step; *Star light* starts a preview; a panel with `suggests_halpha` shows *Looks like an H-alpha frame* beside the check box and stays unmarked; a left-out panel shows its reason in the table; the export summary has the line `H-alpha 55 % · 2 panels`; *Show H-alpha only* is not saved and does not reach the export.
-- [ ] **Step 2: Run them.** Expected: no such widget.
-- [ ] **Step 3: Implement.** The sliders follow `PhotoColorFields`: a slider with a number beside it, `color_moved` style signals for repainting, and the change saved on release.
-- [ ] **Step 4: Run** the new tests, `test_preview_settings_panel.py`, `test_panel_table.py`, `test_export_dialog.py`, `test_desktop_project_history.py`. Expected: all pass.
-- [ ] **Step 5: Commit** `Add the H-alpha controls to the desktop`.
+- [x] **Step 1: Write the failing tests:** marking is one undo step; the section appears and disappears with the mark; moving *Strength* repaints and starts no job; releasing it is one undo step; *Star light* starts a preview; a panel with `suggests_halpha` shows *Looks like an H-alpha frame* beside the check box and stays unmarked; a left-out panel shows its reason in the table; the export summary has the line `H-alpha 55 % · 2 panels`; *Show H-alpha only* is not saved and does not reach the export.
+- [x] **Step 2: Run them.** Expected: no such widget.
+- [x] **Step 3: Implement.** The sliders follow `PhotoColorFields`: a slider with a number beside it, `color_moved` style signals for repainting, and the change saved on release.
+- [x] **Step 4: Run** the new tests, `test_preview_settings_panel.py`, `test_panel_table.py`, `test_export_dialog.py`, `test_desktop_project_history.py`. Expected: all pass.
+- [x] **Step 5: Commit** `Add the H-alpha controls to the desktop`.
 
 ### Task 9: Acceptance and records *(lead)*
 

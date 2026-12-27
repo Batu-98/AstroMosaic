@@ -755,13 +755,12 @@ class PanelSettings(_SettingsDialog):
             pitch = self._optical_override(self.pixel_size)
             optics = PanelOptics(focal, pitch, pitch)
         return replace(
-            self.panel,
+            self.panel.with_sky(self.include_sky.isChecked()),
             weight=weight,
             wcs_sidecar=attachment(self.wcs, self.panel.wcs_sidecar),
             sky_mask=sky_mask,
             source_mask=None if sky_mask is not None else self.panel.source_mask,
             foreground_override=_OVERRIDES[self.foreground_override.currentIndex()],
-            include_sky=self.include_sky.isChecked(),
             optics=optics,
             band_override=self.band_override.text().strip() or None,
             photo_profile=self.photo_profile.settings(),

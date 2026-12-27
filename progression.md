@@ -4575,3 +4575,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Independent review:** One finding, fixed: `project validate --band` named a blend that the export of a single band does not have.
 - **Checked:** 12 tests of the commands and the existing flow, placement and ground offset tests of the CLI.
 - **Next:** Task 8, the desktop.
+
+### 2026-12-27: H-alpha controls in the desktop (Task 8 of R11.2a)
+
+- **New:** The switch *H-alpha* in the panel inspector, the role `H-alpha` or `H-alpha (left out)` in the panel list, and the section *H-alpha* in the preview settings with *Strength*, *Noise threshold*, *Star light* and *Show H-alpha only*. The export window names strength and panels.
+- **Behavior:** A drag of *Strength* or *Noise threshold* repaints, and its end is one undo step. *Star light* starts a new preview. Marked panels that the last preview left out are named with the reason.
+- **Independent review:** Six findings, all confirmed and fixed. The worst: taking a marked panel out of the sky raised an error; the mark is now removed. The gray view and the list of left out panels also survived the opening of another project.
+- **Checked:** 13 tests of the window, breaking the code on purpose in 21 places (20 are noticed by the tests; the last one changes only transparent pixels), and the panel list, preview settings, export window, project history and photo color tests.
+- **Next:** Task 9, acceptance on real data.

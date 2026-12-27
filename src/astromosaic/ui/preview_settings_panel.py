@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.display import DEFAULT_MIDTONES, MAX_MIDTONES, MIN_MIDTONES, DisplayFrame
 from astromosaic.geometry import SkyProjection
+from astromosaic.photometry.halpha_settings import HalphaSettings
 from astromosaic.photometry.photo import MAX_COLOR, NEUTRAL_COLOR, PhotoColor
 from astromosaic.photometry.photo_settings import (
     BRIGHTNESS_LABELS,
@@ -47,6 +48,8 @@ from astromosaic.ui.widgets import (
 
 if TYPE_CHECKING:
     from astromosaic.ui.sky_viewport import SkyViewport
+
+_THRESHOLD_STEP = 0.5  # of the H-alpha noise threshold
 
 _PROJECTION_TOOLTIP = (
     "Choose how the curved sky is projected onto the flat canvas. "
@@ -108,6 +111,83 @@ class PhotoColorFields:
         for field in (self.sliders[name], self.boxes[name]):
             with QSignalBlocker(field):
                 field.setValue(value)
+
+
+class HalphaFields:
+    """The blend of the H-alpha light as sliders with a number beside them."""
+
+    def __init__(self, parent: QWidget, form: QFormLayout) -> None:
+        self.sliders: dict[str, QSlider] = {}
+        self.boxes: dict[str, QSpinBox | QDoubleSpinBox] = {}
+        box: QSpinBox | QDoubleSpinBox
+        for name, label, (low, high), tip in (
+            (
+                "strength", "Strength", (0, 100),
+                "How much of the H-alpha light goes into red. It follows at once.",
+            ),
+            (
+                "threshold", "Noise threshold", (0, 10),
+                "Light fainter than this many times the noise is left out. It follows at once.",
+            ),
+            (
+                "star_light", "Star light", (-100, 100),
+                "Raise it when stars keep red halos, lower it when they show dark rings. "
+                "It starts a new preview.",
+            ),
+        ):  # fmt: skip
+            slider = QSlider(Qt.Orientation.Horizontal, parent)
+            slider.setAccessibleName(f"H-alpha {label.lower()} slider")
+            slider.setRange(low, high)
+            if name == "threshold":  # the slider counts the steps
+                box = QDoubleSpinBox(parent)
+                box.setRange(low * _THRESHOLD_STEP, high * _THRESHOLD_STEP)
+                box.setSingleStep(_THRESHOLD_STEP)
+                box.setDecimals(1)
+            else:
+                box = QSpinBox(parent)
+                box.setRange(low, high)
+                box.setSuffix(" %")
+            box.setAccessibleName(f"H-alpha {label.lower()}")
+            box.setKeyboardTracking(False)
+            for field in (slider, box):
+                field.setToolTip(tip)
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            row.addWidget(slider, 1)
+            row.addWidget(box)
+            form.addRow(label, row)
+            self.sliders[name], self.boxes[name] = slider, box
+
+    @property
+    def held(self) -> bool:
+        return any(slider.isSliderDown() for slider in self.sliders.values())
+
+    def settings(self) -> HalphaSettings:
+        """What the sliders show."""
+        return HalphaSettings(
+            self.sliders["strength"].value(),
+            self.sliders["threshold"].value() * _THRESHOLD_STEP,
+            self.sliders["star_light"].value(),
+        )
+
+    def set_settings(self, settings: HalphaSettings) -> None:
+        self.show_value("strength", settings.strength)
+        self.show_value("threshold", round(settings.threshold / _THRESHOLD_STEP))
+        self.show_value("star_light", settings.star_light)
+
+    def show_value(self, name: str, position: int) -> None:
+        """Show a slider position in both widgets without a signal."""
+        slider, box = self.sliders[name], self.boxes[name]
+        with QSignalBlocker(slider), QSignalBlocker(box):
+            slider.setValue(position)
+            if isinstance(box, QDoubleSpinBox):
+                box.setValue(position * _THRESHOLD_STEP)
+            else:
+                box.setValue(position)
+
+    def position(self, name: str, value: float) -> int:
+        """The slider position of a typed number."""
+        return round(value / _THRESHOLD_STEP) if name == "threshold" else round(value)
 
 
 class GroundOffsetFields:
@@ -182,6 +262,8 @@ class PreviewSettingsPanel(QFrame):
 
     changed = Signal(object)
     color_moved = Signal(object)  # the photo color during a slider drag, not yet saved
+    # The H-alpha blend to show, not yet saved, and whether its light is shown alone.
+    halpha_moved = Signal(object, bool)
     mosaic_settings_requested = Signal()
     export_requested = Signal()
 
@@ -341,6 +423,32 @@ class PreviewSettingsPanel(QFrame):
             tooltip="Control exposure matching, brightness equalization, vignetting, and sky gradients.",
             parent=self,
         )
+        # H-alpha section, shown as soon as one panel is marked
+        self.halpha_section = CollapsibleSection(
+            "H-alpha",
+            settings_key=f"{_SIDE_PANEL_SECTION_PREFIX}/halpha",
+            preferences=preferences,
+            default_expanded=True,
+            tooltip="Blend the light of the H-alpha panels into the red of the photo.",
+            parent=self,
+        )
+        halpha_form = QFormLayout()
+        halpha_form.setContentsMargins(0, 0, 0, 0)
+        halpha_form.setVerticalSpacing(6)
+        halpha_form.setHorizontalSpacing(8)
+        self.halpha_fields = HalphaFields(self.halpha_section.body, halpha_form)
+        self.halpha_only = ToggleSwitch("Show H-alpha only", self.halpha_section.body)
+        self.halpha_only.setToolTip(
+            "Show the light that the blend adds, in gray. It is for viewing: it is not saved, "
+            "and an export holds the full picture."
+        )
+        halpha_form.addRow(self.halpha_only)
+        self.halpha_note = QLabel(self.halpha_section.body)
+        self.halpha_note.setProperty("muted", True)
+        self.halpha_note.setWordWrap(True)
+        halpha_form.addRow(self.halpha_note)
+        self.halpha_section.body_layout.addLayout(halpha_form)
+
         light_form = QFormLayout()
         light_form.setContentsMargins(0, 0, 0, 0)
         light_form.setVerticalSpacing(6)
@@ -389,6 +497,7 @@ class PreviewSettingsPanel(QFrame):
 
         self.light_section.body_layout.addLayout(light_form)
         content_layout.addWidget(self.light_section)
+        content_layout.addWidget(self.halpha_section)
 
         # Ground section (progressive disclosure)
         self.ground_section = CollapsibleSection(
@@ -456,6 +565,12 @@ class PreviewSettingsPanel(QFrame):
         for name, spin in self.color_fields.boxes.items():
             spin.valueChanged.connect(partial(self._color_typed, name))
         self.reset_color.clicked.connect(self._reset_color_clicked)
+        for name, slider in self.halpha_fields.sliders.items():
+            slider.valueChanged.connect(partial(self._halpha_slid, name))
+            slider.sliderReleased.connect(self._save_halpha)
+        for name, number in self.halpha_fields.boxes.items():
+            number.valueChanged.connect(partial(self._halpha_typed, name))
+        self.halpha_only.toggled.connect(self._show_halpha)
         for box in self.ground_fields.boxes().values():
             box.valueChanged.connect(self._ground_changed)
         self.reset_ground.clicked.connect(self._reset_ground_clicked)
@@ -504,6 +619,7 @@ class PreviewSettingsPanel(QFrame):
         self.histogram.set_frame(frame)
         self._frame = frame
         self._update_auto_color_note()
+        self._update_halpha_note()
         self.color_controls.setVisible(frame is None or frame.photo_levels is not None)
         self._sync_display_controls()
 
@@ -553,6 +669,14 @@ class PreviewSettingsPanel(QFrame):
         self._update_auto_color_note()
         self._update_tonal_terms()
         self.light_section.set_summary(BRIGHTNESS_LABELS.get(photo.brightness, ""))
+        if not self.halpha_fields.held:
+            self.halpha_fields.set_settings(project.halpha)
+        marked = bool(project.halpha_indices())
+        self.halpha_section.setVisible(marked)
+        if not marked:
+            self.halpha_only.setChecked(False)
+        self.halpha_section.set_summary(f"{project.halpha.strength} %")
+        self._update_halpha_note()
 
         sky_ground = project.workflow == "sky-ground"
         self.ground_section.setVisible(sky_ground)
@@ -656,6 +780,44 @@ class PreviewSettingsPanel(QFrame):
     def _reset_color_clicked(self) -> None:
         self.color_fields.set_color(NEUTRAL_COLOR)
         self._save_color()
+
+    def _update_halpha_note(self) -> None:
+        """Which panels the shown picture has its H-alpha light from, and why others lack."""
+        report = self._frame.halpha_report if self._frame is not None else None
+        if report is None:
+            lines = ["Measured with the next preview."]
+        else:
+            lines = []
+            if report.panels:
+                word = "panel" if len(report.panels) == 1 else "panels"
+                lines.append(f"From {word} {', '.join(map(str, report.panels))}.")
+            lines += [
+                f"Panel {number} left out: {reason.rstrip('.')}."
+                for number, reason in report.left_out
+            ]
+        self.halpha_note.setText("\n".join(lines))
+
+    def _show_halpha(self) -> None:
+        self.halpha_moved.emit(self.halpha_fields.settings(), self.halpha_only.isChecked())
+
+    def _halpha_slid(self, name: str, position: int) -> None:
+        self.halpha_fields.show_value(name, position)
+        if self.halpha_fields.sliders[name].isSliderDown():  # saved once, on release
+            if name != "star_light":  # which needs a new preview
+                self._show_halpha()
+        else:
+            self._save_halpha()
+
+    def _halpha_typed(self, name: str, value: float) -> None:
+        self.halpha_fields.show_value(name, self.halpha_fields.position(name, value))
+        self._save_halpha()
+
+    def _save_halpha(self) -> None:
+        settings = self.halpha_fields.settings()
+        if settings != self._project.halpha:
+            self._project = replace(self._project, halpha=settings)
+            self.halpha_section.set_summary(f"{settings.strength} %")
+            self.changed.emit(self._project)
 
     def _ground_changed(self) -> None:
         previous = self._project
