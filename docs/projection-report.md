@@ -10,7 +10,7 @@
 - No fault was found in the projection mathematics. The gaps are in framing, composition tools and sampling.
 - **Done: the size of Auto Frame.** Panini gave 687 megapixels for `pano16` and 4,042 for `panaroma1`. With a stretch limit of 3 they are 219 and 360. Mercator falls from 1,155 to 442 for `panaroma1`.
 - **Done: the missing tools.** *Straighten*, the perspective shift, and yaw, pitch and roll in the CLI.
-- **Done: shrinking exports.** An export at half the size changed the brightness of stars by 14%, at a quarter by 37%. *Smooth downsizing* brings both to 1.4%. The export window has it as a choice, beside the size of the picture.
+- **Done: shrinking exports.** An export at half the size changed the brightness of stars by 14%, at a quarter by 35%. *Smooth downsizing* brings this to 2 to 3%. The export window has it as a choice, beside the size of the picture.
 - **Next:** fit the grid after a projection change, then plain names and a recommendation, then new projections.
 
 ## 2. Today
@@ -125,15 +125,15 @@ Done on 2026-12-27. The [plan](core_base_update.md#r4c--perspective-and-composit
 ### 4.3 Check and filter shrinking exports (Q-087)
 
 - **Cause:** The preview reads the reduced picture that fits its scale. An export always reads the original pixels with a bilinear kernel, so a smaller export can look different from its preview. Small stars may become brighter or weaker by chance.
-- **Measured (2026-12-27):** Photo exports of `pano16-denoise` in ZEA, a sky area of 3200 x 2400 px, against the averaged full-size export. The spread is half the distance between the 16th and the 84th percentile.
+- **Measured (2026-12-27):** Photo exports of `pano16-denoise` in ZEA, a sky area of 3200 x 2400 px, against a full-size export with 4 x 4 samples per pixel. The spread is half the distance between the 16th and the 84th percentile.
 
   | Size | Stars | Flux without / with the filter | Peak without / with the filter |
   | --- | --- | --- | --- |
-  | 50% | 435 | ±14.2% / ±1.4% | +14% ±11.3% / +1% ±1.3% |
-  | 25% | 156 | ±36.9% / ±1.4% | +32% ±30.6% / 0% ±1.0% |
+  | 50% | 437 | ±14.4% / ±2.3% | +15% ±11.4% / +3% ±2.8% |
+  | 25% | 157 | ±34.5% / ±3.0% | +32% ±30.9% / -4% ±4.4% |
 
   At the automatic scale the effect is small: the flux changes by 0.6% (MER) to 1.7% (CEA), the peak by 4 to 5%.
-- **Done:** The export window of a photo has *Size*, from 5 to 100% of the grid, and *Smooth downsizing*. The CLI has `--size` and `--smooth`. The filter averages N x N samples in each output pixel, in linear light; N follows the number of source pixels under it ([ADR-0055](adr/0055-smooth-downsizing.md)). It is off by default, because it takes longer and the GPU export cannot do it. Scientific exports are unchanged.
+- **Done:** The export window of a photo has *Size*, from 5 to 100% of the grid, and *Smooth downsizing*. The CLI has `--size` and `--smooth`. The filter averages N x N samples in each output pixel, in linear light; N follows the number of source pixels under it, and a panel that shrinks by much is read from the averaged levels of the decode cache ([ADR-0055](adr/0055-smooth-downsizing.md)). It is off by default, because it takes longer and the GPU export cannot do it. Scientific exports are unchanged.
 - **Separate topic:** Bicubic and Lanczos-4 are planned but not enabled. They make the picture sharper and do not solve the shrinking.
 
 ### 4.4 Fit the grid after a projection change
@@ -201,6 +201,6 @@ Decided on 2026-12-27: a stretch limit of 3, and size and filter of a photo as c
 ## 7. Not checked
 
 - The sample frames are reduced previews with a simple stretch. The lead looked at them; the owner has not judged them yet.
-- Shrinking was measured on `pano16-denoise` in ZEA, not on `panaroma1`.
+- The stars of shrunken exports were measured on `pano16-denoise` in ZEA. `panaroma1` was exported at 25%, and its stars were not measured.
 - The sizes with sky masks and a ground layer were not measured.
 - Panini has no quick test for which panels touch a tile, so its exports probably take longer. This comes from reading the code and was not timed.

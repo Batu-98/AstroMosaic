@@ -253,6 +253,7 @@ class ExportRequest:
             height=layout.height,
             channels=layout.channels,
             limit=limit,
+            scale_arcsec=grid.scale_arcsec,
         )
 
 
@@ -269,6 +270,7 @@ class ExportDescription:
     height: int = 0
     channels: int = 3
     limit: int | None = None  # the project's output limit
+    scale_arcsec: float | None = None  # of the full grid
 
     def photo_size(self, percent: int) -> tuple[int, int]:
         """The sides of the file at ``percent`` of the grid."""
@@ -439,6 +441,7 @@ class ExportReview(QDialog):
         summary_form.setHorizontalSpacing(14)
         self._summary_form = summary_form
         self._dimensions_label: QLabel | None = None
+        self._grid_labels: list[tuple[str, str, QLabel]] = []  # name, text at full size, label
         self._size_label = QLabel()
         self._size_label.setTextFormat(Qt.TextFormat.PlainText)
         self._size_label.setWordWrap(True)
@@ -448,6 +451,8 @@ class ExportReview(QDialog):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             summary_form.addRow(name, label)
+            if name in ("Grid", "Crop"):
+                self._grid_labels.append((name, value, label))
             if name == "Dimensions":
                 self._dimensions_label = label
                 summary_form.addRow("Estimated size", self._size_label)
@@ -825,6 +830,15 @@ class ExportReview(QDialog):
         width, height = self._description.photo_size(percent)
         if self._dimensions_label is not None:
             self._dimensions_label.setText(f"{width:,} × {height:,} px")
+        scale = self._description.scale_arcsec
+        for name, text, label in self._grid_labels:
+            if name == "Grid" and scale is not None:
+                text = text.replace(
+                    f"{scale:g} arcsec/px", f"{scale * 100 / percent:g} arcsec/px"
+                )
+            elif name == "Crop" and percent != 100 and text != "Full grid":
+                text = f"{text} at full size"
+            label.setText(text)
         self._photo_option_changed()
 
     def _show_format_state(self, output: OutputFormat, btn: QToolButton, percent: int) -> None:

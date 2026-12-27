@@ -12,15 +12,16 @@ from astropy.io import fits
 from composition_scene import scene_project
 
 from astromosaic.cli import main
-from astromosaic.core import Region
+from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
 from astromosaic.core.resources import WORKERS_ENV
+from astromosaic.io.decode_cache import CACHE_ENV
 from astromosaic.io.output_format import PhotoOptions, reduced_side
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
 from astromosaic.pipeline import export_processes
 from astromosaic.pipeline.composition import layered_raster
-from astromosaic.pipeline.downsizing import averaged, needed_samples, source_spacing
+from astromosaic.pipeline.downsizing import averaged, plan_averaging, source_spacing
 from astromosaic.pipeline.mosaic import (
     RenderSpec,
     _PreparedMosaic,
@@ -93,14 +94,55 @@ def test_one_sample_keeps_the_raster(sets: tuple[_PreparedMosaic, _PreparedMosai
     assert averaged(raster, 1) is raster
 
 
+def _factor(source: object) -> int:
+    level = getattr(source, "fixed_level", None)
+    return 1 if level is None else int(level.factor)
+
+
+def test_a_strong_reduction_reads_the_averaged_levels(
+    project: MosaicProject, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CACHE_ENV, str(tmp_path / "cache"))
+    with _layer_sets(project, JOB, photo=True, size_percent=10) as (sky, ground, _):
+        plain = layered_raster(sky, ground)
+        planned, samples = plan_averaging((sky, ground))
+        factors = {_factor(panel.source) for prepared in planned for panel in prepared.panels}
+        assert max(factors) > 1 and samples < source_spacing(sky) / 1.5
+        region = Region(0, 0, *plain.size)
+        fast = _tile(averaged(layered_raster(*planned), samples), region).tile
+        exact = _tile(averaged(plain, 16), region).tile
+        # Any tile gives the same pixels, because the level belongs to the panel.
+        for part in averaged(layered_raster(*planned), samples).tiles(
+            *plain.size, _WorkingBudget(1 << 30), JOB, export=True
+        ):
+            np.testing.assert_array_equal(
+                part.tile.pixels, fast.pixels[part.tile.region.slices]
+            )
+        one = _tile(plain, region).tile
+
+    def apart(tile: Tile) -> float:
+        both = tile.valid & exact.valid
+        assert both.sum() > 0.95 * exact.valid.sum()
+        change = (tile.pixels[both] - exact.pixels[both]) / exact.pixels[both].mean()
+        return float(np.sqrt(np.mean(change.astype(np.float64) ** 2)))
+
+    # The scene is flat but for its horizon, which must keep its place.
+    assert apart(fast) < 0.5 * apart(one)
+
+
 def test_the_samples_follow_the_spacing_of_the_source_pixels(project: MosaicProject) -> None:
     spacings = []
     for percent in (100, 50, 20):
         with _layer_sets(project, JOB, photo=True, size_percent=percent) as (sky, ground, _):
             spacings.append(source_spacing(sky))
-            samples = needed_samples((sky, ground))
-            assert samples >= source_spacing(sky) - 0.1
-            assert samples < max(source_spacing(sky), source_spacing(ground)) + 1
+            planned, samples = plan_averaging((sky, ground))
+            widest = max(
+                source_spacing(replace(prepared, panels=[panel])) / _factor(panel.source)
+                for prepared in planned
+                for panel in prepared.panels
+            )
+            assert widest / samples < 2, "a sample reads two source pixels in a row"
+            assert samples == 1 or widest / (samples - 1) > 1.5
     assert spacings[1] == pytest.approx(2 * spacings[0], rel=0.05)
     assert spacings[2] == pytest.approx(5 * spacings[0], rel=0.1)
 
@@ -155,7 +197,8 @@ def test_a_small_working_budget_gives_the_same_picture(
     monkeypatch.setenv(WORKERS_ENV, "1")
     budget = _WorkingBudget(3 * 1024**2)
     with _layer_sets(project, JOB, photo=True, size_percent=50) as (sky, ground, _):
-        raster = averaged(layered_raster(sky, ground), needed_samples((sky, ground)))
+        planned, samples = plan_averaging((sky, ground))
+        raster = averaged(layered_raster(*planned), samples)
         whole = _tile(raster, Region(0, 0, *raster.size))
         for part in raster.tiles(*raster.size, budget, JOB, export=True):
             np.testing.assert_array_equal(

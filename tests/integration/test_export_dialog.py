@@ -660,8 +660,14 @@ def test_photo_size_and_smooth_downsizing(tmp_path: Path, monkeypatch: pytest.Mo
 
     wide = JPEG_MAX_SIDE + 1
     description = ExportDescription(
-        (("Dimensions", f"{wide:,} × 1,000 px"),), (TIFF, JPEG), True, False,
+        (
+            ("Dimensions", f"{wide:,} × 1,000 px"),
+            ("Grid", "Fitted\n120 arcsec/px · Rotation 3°"),
+            ("Crop", "4, 2 · 90 × 80 px"),
+        ),
+        (TIFF, JPEG), True, False,
         oversized=((JPEG, "too wide"),), width=wide, height=1000, limit=300_000_000,
+        scale_arcsec=120.0,
     )
     dialog = ExportReview(description, None, destination=tmp_path / "wide.tiff")
     try:
@@ -678,6 +684,9 @@ def test_photo_size_and_smooth_downsizing(tmp_path: Path, monkeypatch: pytest.Mo
         assert layout is not None
         assert dialog.height() >= layout.totalHeightForWidth(dialog.width())
         assert dialog._dimensions_label.text() == f"{wide // 2:,} × 500 px"
+        assert [label.text() for _, _, label in dialog._grid_labels] == [
+            "Fitted\n240 arcsec/px · Rotation 3°", "4, 2 · 90 × 80 px at full size",
+        ]
         assert dialog._export_button.isEnabled() and dialog._format_buttons[1].isEnabled()
         assert not dialog._smooth_note.isHidden()
         dialog.smooth_box.setChecked(True)

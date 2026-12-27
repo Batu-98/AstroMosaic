@@ -900,6 +900,8 @@ def _try_tile[P: _RasterPanel](
         if window is None:
             continue
         reach: ContentReach | None = getattr(panel, "reach", None)
+        if getattr(panel.source, "fixed_level", None) is not None:
+            reach = None  # an averaged pixel reaches a little farther than its source pixels
         if _SKIP_UNREACHED_PANELS and reach is not None and not reach.touches(window.region):
             continue  # its mask gives no valid pixel in this window
         try:
@@ -1216,6 +1218,8 @@ def _pyramid_level(
     """Return the coarsest reduced level no wider than the output sample spacing."""
     if not isinstance(source, CachedPanelSource) or not source.pyramid:
         return None
+    if source.fixed_level is not None:
+        return source.fixed_level
     indices = window.indices
     if indices.size < 2:
         return None
@@ -1944,6 +1948,12 @@ def preflight_sky_mosaic(
         return SkyPreflight(len(sky.panels), sky.crop.width, sky.crop.height, sky.channels)
 
 
+def _resized_shift(correction: PanelCorrection, percent: int) -> PanelCorrection:
+    """``correction`` with its shift in the output pixels of the resized grid."""
+    x, y = correction.shift
+    return replace(correction, shift=(x * percent / 100, y * percent / 100))
+
+
 @contextmanager
 def _prepare_mosaic(
     paths: Sequence[Path],
@@ -1977,7 +1987,8 @@ def _prepare_mosaic(
 ) -> Iterator[_PreparedMosaic]:
     """Open and prepare the panels; ``encoding`` refuses a photo too large for its file.
 
-    ``size_percent`` reduces the grid after Auto Frame has fitted it.
+    ``size_percent`` reduces the grid after Auto Frame has fitted it. The panels are matched
+    on the full grid, so a smaller picture has the same corrections.
     """
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
@@ -2044,10 +2055,12 @@ def _prepare_mosaic(
             if auto_frame:
                 spec = framing.grid
             crop = spec.output_region()
+        full, full_target = spec, spec.output_geometry()
+        target = full_target
         if size_percent != 100:
             spec = spec.resized(size_percent)
             crop = spec.output_region()
-        target = spec.output_geometry()
+            target = spec.output_geometry()
         level = None
         if cameras:
             # The reference for typed yaw, pitch and roll; panels without sky do not count.
@@ -2074,7 +2087,8 @@ def _prepare_mosaic(
         joint_tonal = tonal is not None and bool(cameras) and len(panels) > 1
         if photo_panels:
             corrections, photo_report = photo_preparation.fit(
-                photo_panels, spec, target, context, brightness="off" if joint_tonal else None
+                photo_panels, full, full_target, context,
+                brightness="off" if joint_tonal else None,
             )
             panels = [
                 replace(
@@ -2108,17 +2122,17 @@ def _prepare_mosaic(
             )
         if refinement is not None:
             radius = refinement.resolve_radius(
-                [panel.rms_arcsec for panel in panels], spec.scale_arcsec
+                [panel.rms_arcsec for panel in panels], full.scale_arcsec
             )
             report = refine_panels(
                 [(panel.source, panel.geometry) for panel in panels],
-                target,
+                full_target,
                 replace(refinement, max_shift_px=radius),
                 spec.working_bytes,
                 context,
             )
             panels = [
-                replace(panel, correction=correction)
+                replace(panel, correction=_resized_shift(correction, size_percent))
                 for panel, correction in zip(panels, report.corrections, strict=True)
             ]
             header = _export_header(
@@ -2244,9 +2258,10 @@ def render_mosaic(
         if photo is not None:
             photo = _resolve_photo(raster, photo, context)
             if photo.options.smooth:
-                from astromosaic.pipeline.downsizing import averaged, needed_samples
+                from astromosaic.pipeline.downsizing import averaged, plan_averaging
 
-                raster = averaged(raster, needed_samples((mosaic,)))
+                (mosaic,), samples = plan_averaging((mosaic,))
+                raster = averaged(replace(raster, render_tile=mosaic.try_tile), samples)
         return _write_raster(raster, destination, context, photo=photo)
 
 

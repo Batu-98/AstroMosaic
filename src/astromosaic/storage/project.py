@@ -92,7 +92,7 @@ from astromosaic.photometry.photo_settings import (
     validate_photo_ev,
 )
 from astromosaic.pipeline.composition import LayerView, layered_raster
-from astromosaic.pipeline.downsizing import averaged, needed_samples
+from astromosaic.pipeline.downsizing import averaged, plan_averaging
 from astromosaic.pipeline.edge_refine import shared_refiners
 from astromosaic.pipeline.enhancement import (
     EnhancedRaster,
@@ -1519,18 +1519,21 @@ def render_project_composition_photo(
     with _layer_sets(
         project, context, photo=True, encoding=encoding, size_percent=options.size_percent
     ) as (sky, ground_set, ground):
-        raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
+        view: LayerView = "ground" if layer == "ground" else "composite"
+        raster = _layer_plan(sky, ground_set, ground, view)
         if encoding.format_name == "FITS":
             renderer = None
         else:
             # The other formats hold the picture only, without the contribution raster.
             raster = replace(raster, seam_width=None)
         photo = _resolve_photo(raster, PhotoExport(_colored(tone, project), options=options), context)
-        samples = needed_samples((sky, ground_set)) if options.smooth else 1
-        raster = averaged(raster, samples)
+        samples = 1
+        if options.smooth:
+            (sky, ground_set), samples = plan_averaging((sky, ground_set))
+            render_tile = _layer_plan(sky, ground_set, ground, view).render_tile
+            raster = averaged(replace(raster, render_tile=render_tile), samples)
         supply = None
         if renderer is not None and samples == 1:  # a renderer draws one sample per pixel
-            view: LayerView = "ground" if layer == "ground" else "composite"
             supply = checked_tiles(raster, sky, ground_set, renderer, view, photo.tone, context)
         if supply is not None:
             raster = replace(raster, header=supply.header)

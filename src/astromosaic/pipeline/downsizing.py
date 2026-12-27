@@ -18,7 +18,10 @@ from numpy.typing import NDArray
 from astromosaic.core import Region, Tile
 from astromosaic.core.job import JobContext
 from astromosaic.geometry import TileSky
+from astromosaic.io import PanelSource
+from astromosaic.io.decode_cache import CachedPanelSource
 from astromosaic.pipeline.mosaic import (
+    _Panel,
     _PreparedMosaic,
     _RasterPlan,
     _RenderedTile,
@@ -28,7 +31,10 @@ from astromosaic.pipeline.mosaic import (
 )
 
 MAX_SAMPLES = 16  # per output pixel and direction
-_TOLERANCE = 0.1  # source pixels; a grid this close to the panels' own scale does not shrink
+# Source pixels from one sample to the next. Each sample reads two in a row, so none is left
+# out below 2; at 1.5 real stars keep their light within about 2% (ADR-0055).
+_STEP = 1.5
+_TOLERANCE = 0.1  # of a sample
 _PROBES = 96  # places along each side of the output where the spacing is measured
 _QUANTILE = 95.0
 
@@ -63,21 +69,76 @@ def averaged(raster: _RasterPlan, samples: int) -> _RasterPlan:
     )
 
 
-def needed_samples(sets: Sequence[_PreparedMosaic]) -> int:
-    """The samples per direction that leave no source pixel out in nearly all of the output."""
-    spacing = max((source_spacing(mosaic) for mosaic in sets), default=1.0)
-    return min(MAX_SAMPLES, max(1, ceil(spacing - _TOLERANCE)))
+def plan_averaging(
+    sets: Sequence[_PreparedMosaic],
+) -> tuple[list[_PreparedMosaic], int]:
+    """``sets`` with the reduced level that each panel is read from, and the samples needed.
+
+    A panel that shrinks by much is read from a level of the decode cache, whose pixels are
+    means already, so that fewer samples cover it. Its pixels stay small beside an output
+    pixel, and the level is the same in every tile, so the picture does not depend on the tiles.
+    """
+    planned, widest = [], 1.0
+    for mosaic in sets:
+        panels = []
+        for panel, spacing in zip(mosaic.panels, _spacings(mosaic), strict=True):
+            factor = 1
+            if spacing is not None:
+                narrow, wide = spacing
+                factor = _shared_factor(panel, narrow * _level_share(panel))
+                widest = max(widest, wide / factor)
+            panels.append(panel if factor == 1 else _read_from(panel, factor))
+        planned.append(replace(mosaic, panels=panels))
+    return planned, min(MAX_SAMPLES, max(1, ceil(widest / _STEP - _TOLERANCE)))
+
+
+def _level_share(panel: _Panel) -> float:
+    """The largest level pixel for a panel, as a part of an output pixel.
+
+    A level pixel is valid when one of its source pixels is, which moves the edge of a mask
+    outward. Masked panels take a finer level, so that the horizon keeps its place.
+    """
+    return 0.5 if panel.reach is None else 0.25
+
+
+def _shared_factor(panel: _Panel, limit: float) -> int:
+    """The coarsest level up to ``limit`` that every view of the panel has; 1 for none."""
+    factors = {1}
+    if isinstance(panel.source, CachedPanelSource):
+        factors |= {level.factor for level in panel.source.levels}
+        if isinstance(panel.plain, CachedPanelSource):
+            factors &= {1, *(level.factor for level in panel.plain.levels)}
+        elif panel.plain is not None:
+            factors = {1}
+    return max(factor for factor in factors if factor <= max(1.0, limit))
+
+
+def _read_from(panel: _Panel, factor: int) -> _Panel:
+    def view[T: PanelSource | None](source: T) -> T | CachedPanelSource:
+        return (
+            source.with_fixed_level(factor) if isinstance(source, CachedPanelSource) else source
+        )
+
+    return replace(panel, source=view(panel.source), plain=view(panel.plain))
 
 
 def source_spacing(mosaic: _PreparedMosaic) -> float:
-    """Source pixels per output pixel in the panel that the grid shrinks most (its P95)."""
+    """Source pixels per output pixel in the panel that the grid shrinks most."""
+    return max((wide for _, wide in filter(None, _spacings(mosaic))), default=0.0)
+
+
+def _spacings(mosaic: _PreparedMosaic) -> list[tuple[float, float] | None]:
+    """Source pixels per output pixel of each panel: nearly the least and nearly the most.
+
+    None for a panel that the measured places do not meet.
+    """
     width, height = mosaic.size
     columns, rows = np.meshgrid(_places(width), _places(height))
     x, y = columns.ravel(), rows.ravel()
     here, right, below = (
         TileSky.from_pixels(mosaic.target, x + dx, y + dy) for dx, dy in ((0, 0), (1, 0), (0, 1))
     )
-    widest = 0.0
+    result: list[tuple[float, float] | None] = []
     for panel in mosaic.panels:
         descriptor = panel.source.descriptor
         shift = panel.correction.shift if panel.correction else (0.0, 0.0)
@@ -87,10 +148,15 @@ def source_spacing(mosaic: _PreparedMosaic) -> float:
         with np.errstate(invalid="ignore"):
             inside = usable & right_ok & below_ok
             inside &= (x0 >= 0) & (x0 < descriptor.width) & (y0 >= 0) & (y0 < descriptor.height)
-        if inside.any():
-            steps = np.maximum(np.hypot(x1 - x0, y1 - y0), np.hypot(x2 - x0, y2 - y0))[inside]
-            widest = max(widest, float(np.percentile(steps, _QUANTILE)))
-    return widest
+        if not inside.any():
+            result.append(None)
+            continue
+        across = np.hypot(x1 - x0, y1 - y0)[inside]
+        down = np.hypot(x2 - x0, y2 - y0)[inside]
+        narrow = np.percentile(np.minimum(across, down), 100 - _QUANTILE)
+        wide = np.percentile(np.maximum(across, down), _QUANTILE)
+        result.append((float(narrow), float(wide)))
+    return result
 
 
 def _places(length: int) -> NDArray[np.float64]:

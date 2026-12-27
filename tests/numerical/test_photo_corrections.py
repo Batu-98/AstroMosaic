@@ -16,6 +16,7 @@ from astromosaic.cli import main
 from astromosaic.core import Region
 from astromosaic.core.job import DEFAULT_JOB_CONTEXT, JobContext, MosaicCancelled
 from astromosaic.io import open_panel
+from astromosaic.io.output_format import PhotoOptions
 from astromosaic.io.tiff_metadata import CameraExposure
 from astromosaic.photometry.photo_match import metadata_gain
 from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
@@ -256,6 +257,11 @@ def test_standard_fit_is_shared_saved_and_cancelable(tmp_path: Path) -> None:
     cropped = render_project_photo(project, destination, _JOB, tone=None, grid=spec)
     assert cropped.photo == preview.photo
     assert cropped.peak_reserved_bytes <= grid.working_bytes
+    small = render_project_photo(
+        project, tmp_path / "small.tiff", _JOB, tone=None, grid=spec,
+        options=PhotoOptions(size_percent=25),
+    )
+    assert small.width == 24 and small.photo == preview.photo, "the size changes no panel"
     exported = tifffile.imread(destination)
     np.testing.assert_allclose(
         exported[..., :3],

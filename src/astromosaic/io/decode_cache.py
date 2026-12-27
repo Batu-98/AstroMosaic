@@ -109,11 +109,13 @@ class CachedPanelSource:
         key: str,
         *,
         pyramid: bool = False,
+        fixed_level: CacheLevel | None = None,
     ) -> None:
         self._source = source
         self.levels = levels
         self.key = key
         self.pyramid = pyramid  # reduced levels may serve decimated preview samples
+        self.fixed_level = fixed_level  # serves every sample, whatever its spacing
         self.descriptor: PanelDescriptor = source.descriptor
         self.sky_mask_fingerprint: SourceFingerprint | str | None = source.sky_mask_fingerprint
         self.photo_metadata: TiffPhotoMetadata | None = source.photo_metadata
@@ -127,6 +129,13 @@ class CachedPanelSource:
         if self.pyramid:
             return self
         return CachedPanelSource(self._source, self.levels, self.key, pyramid=True)
+
+    def with_fixed_level(self, factor: int) -> CachedPanelSource:
+        """The same panel, sampled only from the level that averages ``factor`` pixels."""
+        level = next(level for level in self.levels if level.factor == factor)
+        return CachedPanelSource(
+            self._source, self.levels, self.key, pyramid=True, fixed_level=level
+        )
 
     @property
     def original(self) -> PanelSource:
