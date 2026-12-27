@@ -16,10 +16,10 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-090 - Starless copies of H-alpha frames
 
-- **Status / priority:** Open / P3
+- **Status / priority:** Open / P3; one network tried, no gain over the star step
 - **Opened / updated:** 2026-12-27 / 2026-12-27
 - **Affected phase:** The H-alpha blend, stage R11.2a or after it.
-- **Impact and evidence:** The owner asked whether the stars could be removed from the H-alpha frame with a program such as StarNet2 before the blend. By reasoning, not by measurement:
+- **Impact and evidence:** The owner asked whether the stars could be removed from the H-alpha frame with a program such as StarNet2 before the blend. By reasoning (one network was then measured, see below):
   - It should leave fewer red stars than the planned star step.
   - It does not replace the fit. Sky glow, lens falloff and the unresolved star light of the bulge and M24 stay in a starless frame.
   - Align needs the stars, so the original frame has to stay in the project and the starless file can only be a second source for the light.
@@ -27,9 +27,23 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
   - A star remover can take small bright knots of a nebula for stars.
 - **License:** The StarNet2 agreement (revision 2026-09-07) lets other applications run the installed CLI as a separate process, if they name it, show its terms and get the user's acceptance. It forbids bundling. Section 5 also forbids using the program or its output to develop, test or improve other software. The lead ran it once on a copy of an H-alpha frame before reading this, then deleted the output without measuring or viewing it. StarXTerminator of the RC Astro CLI is not licensed on the owner's workstation, and its terms were not checked for this use.
 - **DeepStarRemoval (read on 2026-12-27, not installed or tried):** A free [PixInsight process](https://www.deepskycolors.com/pixinsight/deepstarremoval/) by Deep Sky Colors. It takes linear and stretched data, color and mono, and writes the starless picture and the stars. It has an option for more tile overlap and repairs dark or gray fills around large stars. The page gives no software license, so neither a permission nor a ban on tests was found; the site's general terms limit commercial and competing use. The same tool is part of [DSPX](https://www.deepskycolors.com/apps/dspx/), a separate paid program in beta (US$39.95, 30-day trial) that can run Python scripts without a window. Its pages say nothing about being called by other software.
-- **starreduction and Starrem2k13 (code read on 2026-12-27, not run):** The owner named [starreduction](https://github.com/code2k13/starreduction), which is archived; its author points to [Starrem2k13](https://github.com/code2k13/starrem2k13). Both have the MIT license, which allows tests, changes and redistribution with the notice. The programs themselves do not fit: they reduce every channel to 8 bits, resize each tile several times, which softens it, and join tiles of 512 px without overlap. One 8-bit step at the sky level of the owner's frame is about 0.0007 in linear light, as large as the noise of the trial and a seventh of the brightness of Sh2-27. The model was trained on three base images. The model file of Starrem2k13 is a 2.6 MB ONNX network that takes float values, so it could be run without these losses. Its quality on wide-field H-alpha frames is unknown.
+- **starreduction and Starrem2k13 (code read on 2026-12-27):** The owner named [starreduction](https://github.com/code2k13/starreduction), which is archived; its author points to [Starrem2k13](https://github.com/code2k13/starrem2k13). Both have the MIT license, which allows tests, changes and redistribution with the notice. The programs themselves do not fit: they reduce every channel to 8 bits, resize each tile several times, which softens it, and join tiles of 512 px without overlap. One 8-bit step at the sky level of the owner's frame is about 0.0007 in linear light, as large as the noise of the trial and a seventh of the brightness of Sh2-27. The model was trained on three base images. The model file of Starrem2k13 is a 2.6 MB ONNX network that takes float values, so it can be run without these losses.
+- **Trial of the Starrem2k13 network (2026-12-27, throwaway code, float values, tiles with 64 px overlap):** On the author's own sample the result agrees with the author's output (correlation 0.999 on one tile). On the two trial fields of the Bolu set at 24 arcsec/px the red and green of the H-alpha frame and the red of the color picture were all made starless; `k` and `g` stayed as fitted before. Star residue is the share of a star's H-alpha frame light that is left in the layer (90% of the stars are within the value). Nebula light is the mean over the surroundings as a share of the layer without a star step.
+
+  | | No step | Planned star step | Network, normal tones | Network, tones x0.6 |
+  | --- | --- | --- | --- | --- |
+  | Frame 1, 7,706 normal stars | 1.51 | 0.84 | 0.82 | 0.86 |
+  | Frame 1, 753 bright stars | 1.85 | 0.70 | 0.32 | 0.38 |
+  | Frame 2, 2,606 normal stars | 0.79 | 0.57 | 0.80 | 0.76 |
+  | Frame 2, 132 bright stars | 0.85 | 0.14 | 0.06 | 0.04 |
+  | M8 light | 1 | 1.02 | 0.99 | 1.11 |
+  | M20 light | 1 | 0.98 | 0.26 | 0.60 |
+  | M17 light | 1 | 0.99 | 0.43 | 0.65 |
+  | M16 light | 1 | 0.99 | 0.78 | 1.03 |
+
+  The network is better on bright stars only. It takes the bright cores of M20 and M17 for stars, and how much it takes depends on the tones it is given. With the color red left as it is, dark holes appear at the stars, as expected (median residue -0.46 and -0.24). One plain core of the processor needs about 1 s for a tile of 512 px, and more processes hardly help. This says nothing about StarNet2 or other networks.
 - **Current assumption:** The first version uses the planned star step, which needs no other program. A starless copy that the user makes comes later as an option.
-- **Next action / responsibility:** Owner: decide after the first beta whether red stars are still a problem. Lead: before any test with the output of a star remover, get its author's written permission or find terms that allow it. The option itself should take any starless file of the same size, whatever program made it.
+- **Next action / responsibility:** Owner: decide after the first beta whether red stars, mainly the bright ones, are still a problem. Lead: before any test with the output of a star remover, get its author's written permission or find terms that allow it. The option itself should take any starless file of the same size, whatever program made it.
 - **Closure condition:** The owner declines, or the option is planned with a program whose terms allow the tests.
 
 ### Q-089 - O III light of a duoband filter
