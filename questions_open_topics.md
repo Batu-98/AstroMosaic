@@ -14,16 +14,6 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
-### Q-091 - The catalog adjustment can stop before it has converged
-
-- **Status / priority:** Open / P2
-- **Opened / updated:** 2026-12-27 / 2026-12-27
-- **Affected phase:** Align with a star catalog; the H-alpha blend, stage R11.2a, is tuned on such an alignment.
-- **Impact and evidence:** `catalog_adjust_frame` in `alignment/catalog_match.py` matches and adjusts twice (`_PASSES`). On the two color stacks of the Bolu set with `SHZ_3630.NEF` the second pass still matches with the widest final radius (6 px) and 3.6 to 4.1 px RMS. A third pass keeps 4,115 instead of 2,959 stars, and the residual falls from 1.27 to 1.06 px median and from 4.57 to 3.28 px P95. The residual between the panels stays the same (0.42 px). `pano16` matches with 0.84 to 1.09 px RMS after two passes, so it is probably not affected; not tested with three.
-- **Current assumption:** Repeating while the matches still grow, with an upper limit, helps such sets and leaves converged ones as they are.
-- **Next action / responsibility:** Lead: measure 2 to 5 passes on `pano16`, `panaroma1` and the Bolu sets, then choose a stop rule, before Task 4 of the [H-alpha plan](docs/superpowers/plans/2026-12-27-halpha-blend.md).
-- **Closure condition:** Another pass changes no measured set noticeably, and converged sets keep their result.
-
 ### Q-090 - Starless copies of H-alpha frames
 
 - **Status / priority:** Open / P3; one network tried, no overall gain: better on bright stars, loses nebula cores
@@ -643,6 +633,15 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Closure condition** `pano16-denoise` exports as a linear sky layer with its assignment, or the owner decides the master set stays photo-only.
 
 ## Resolved Topics
+
+### Q-091 - The catalog adjustment can stop before it has converged
+
+- **Status / priority:** Resolved / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** Align with a star catalog; the H-alpha blend, stage R11.2a, is tuned on such an alignment.
+- **Impact and evidence:** `catalog_adjust_frame` in `alignment/catalog_match.py` matches and adjusts twice (`_PASSES`). On the two color stacks of the Bolu set with `SHZ_3630.NEF` the second pass still matches with the widest final radius (6 px) and 3.6 to 4.1 px RMS. A third pass keeps 4,115 instead of 2,959 stars, and the residual falls from 1.27 to 1.06 px median and from 4.57 to 3.28 px P95. The residual between the panels stays the same (0.42 px). `pano16` matches with 0.84 to 1.09 px RMS after two passes, so it is probably not affected; not tested with three.
+- **Closure condition:** Another pass changes no measured set noticeably, and converged sets keep their result.
+- **Resolution (2026-12-27, branch `halpha-blend`):** Passes go on, up to four, while an accepted panel matches with the widest final radius. The reference set takes three passes, now with 1.06 px median and 3.28 px P95. `pano16`, `panaroma1` and the four Bolu stacks stay at two passes, because their radii are below 4.2 px. [Entry](progression.md#2026-12-27---more-passes-of-the-catalog-adjustment-where-it-had-not-converged-q-091)
 
 ### Q-088 - Landscape and portrait frames of one lens do not link
 

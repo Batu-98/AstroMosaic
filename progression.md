@@ -4526,3 +4526,11 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Behavior:** Marking puts the panel into the sky, and giving it a ground role removes the mark. An export stops when an H-alpha file is missing or changed. A project with only marked panels asks for a color panel.
 - **Checked:** An export with a marked panel is identical, in pixels and tone levels, to the same project rendered for its color band. New tests in `tests/integration/test_halpha_project.py`; 165 tests of projects, bands, ground, placement and Align in the window pass. The independent review found two weak tests, which were made stricter.
 - **Next:** Lead: Q-091, then the numbers of the blend (Task 3).
+
+### 2026-12-27 - More passes of the catalog adjustment where it had not converged (Q-091)
+
+- **Changed:** The catalog adjustment of Align still matches and adjusts twice, and now goes on, up to four times, while a panel matches with the widest final radius (6 px). That radius means that the projection is still off by several pixels and that stars are missing.
+- **Measured:** Color stacks with `SHZ_3630.NEF`: three passes, 4,115 instead of 2,959 stars, 1.06 px median (was 1.27) and 3.28 px P95 (was 4.57). A trace of the passes showed that panel positions still move by up to 3.2 px in the third pass and 1.0 px in a fourth, which the rule does not run. The reports of `pano16` and of the four Bolu stacks are identical apart from times. `panaroma1` converges in two passes: its largest radius is 3.0 px and a third pass moves nothing.
+- **Cost:** The extra pass runs only on such sets. Aligning the reference set takes about 60 s.
+- **Checked:** A new test in `tests/numerical/test_catalog_match.py`; 57 tests of catalog matching, anchors, placement and turned frames pass.
+- **Next:** Lead: the numbers of the blend (Task 3). The blend is tuned on this alignment.
