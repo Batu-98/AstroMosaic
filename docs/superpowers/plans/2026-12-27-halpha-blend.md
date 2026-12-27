@@ -249,7 +249,7 @@ How it works:
 - **The H-alpha set** is prepared with brightness, exposure match and *Auto color* off. The photo EV of a panel still counts.
 - ***Sky + Ground*:** `_LayerRender` takes the layer from the sky set and multiplies `w` by `1 - ground_weight`.
 
-- [ ] **Step 1: Write the failing tests** on a composition scene with a known H-alpha blob in one extra frame.
+- [x] **Step 1: Write the failing tests** on a composition scene with a known H-alpha blob in one extra frame.
 
 ```python
 def test_layer_finds_the_blob_and_nothing_else(): ...   # peak within 5 %, empty sky median < 1 noise
@@ -276,10 +276,10 @@ def test_ground_gets_no_halpha(): ...                   # w == 0 where ground_we
 def test_second_run_reads_the_store(): ...              # step_counts: halpha-fit computed 0
 ```
 
-- [ ] **Step 2: Run them.** Expected: module not found.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the new tests, `tests/numerical/test_composition.py`, `tests/integration/test_detail_tiles.py` and `tests/integration/test_real_composition.py`. Expected: all pass.
-- [ ] **Step 5: Commit** `Render the H-alpha layer in tiles`.
+- [x] **Step 2: Run them.** Expected: module not found.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the new tests, `tests/numerical/test_composition.py`, `tests/integration/test_detail_tiles.py` and `tests/integration/test_real_composition.py`. Expected: all pass.
+- [x] **Step 5: Commit** `Render the H-alpha layer in tiles`.
 
 ### Task 5: Export *(lead)*
 

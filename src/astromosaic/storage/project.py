@@ -104,6 +104,7 @@ from astromosaic.pipeline.enhancement import (
 from astromosaic.pipeline.framing import DEFAULT_STRETCH_LIMIT, FRAME_LOCKS, FrameLock
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_tone import apply_ground_tone, fit_ground_tone
+from astromosaic.pipeline.halpha import NEEDS_MASK, NOT_ALIGNED, HalphaInputs
 from astromosaic.pipeline.mosaic import (
     LEGACY_TILE_SIZE,
     LEGACY_WORKING_BYTES,
@@ -872,6 +873,65 @@ def _verified_inputs(
     return inputs
 
 
+def _halpha_inputs(
+    project: MosaicProject, context: JobContext, band: str | None = None, *, required: bool
+) -> HalphaInputs | None:
+    """The marked panels for a photo of the color panels; None without any, or for a band.
+
+    With ``required`` a missing or changed file is an error, as for the color panels of an
+    export; a preview shows the picture without that panel. A strength of 0 changes no
+    pixel, so an export does without the layer, but a preview keeps it ready for the slider.
+    """
+    if band is not None or not project.halpha_indices():
+        return None
+    if required and project.halpha.strength == 0:
+        return None
+    placed: dict[int, PanelCamera] = {}
+    anchored = False
+    alignment = project.current_alignment()
+    if alignment is not None:
+        frame = alignment.largest_frame(project.color_indices())
+        if frame is not None:  # as for the color panels
+            placed = alignment.render_cameras(frame)
+            anchored = alignment.frames[frame].status != "unanchored"
+    used: list[int] = []
+    left_out = []
+    for index in project.halpha_indices():
+        panel, number = project.panels[index], index + 1
+        try:
+            for role, reference in panel.references():
+                _check_reference(role, reference, context)
+        except ValueError as error:
+            if required:
+                raise ValueError(f"{panel.source.path.name}: {error}") from error
+            left_out.append((number, str(error)))
+            continue
+        if panel.sky_input() is None and panel.foreground_tag in ("mixed", "uncertain"):
+            left_out.append((number, NEEDS_MASK))
+        elif index not in placed:
+            left_out.append((number, NOT_ALIGNED))
+        else:
+            used.append(index)
+    panels = [project.panels[index] for index in used]
+    masks = {local: panel.sky_input() for local, panel in enumerate(panels)}
+    return HalphaInputs(
+        project.halpha,
+        tuple(index + 1 for index in used),
+        tuple(panel.source.path for panel in panels),
+        tuple(panel.weight for panel in panels),
+        {i: CameraGeometry(placed[index], anchored) for i, index in enumerate(used)},
+        {i: mask for i, mask in masks.items() if mask is not None},
+        PhotoInputs(
+            project.photo_settings,
+            {i: p.photo_profile for i, p in enumerate(panels) if p.photo_profile is not None},
+            {i: p.photo_ev for i, p in enumerate(panels) if p.photo_ev},
+        ),
+        _local_enhancements(project, used, context, required),
+        project.photo_settings.raw_white_balance,
+        tuple(left_out),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _GroundRender:
     """Render inputs of the ground contributors and how they were placed."""
@@ -1076,6 +1136,7 @@ def render_project_photo(
         **_verified_inputs(
             project, context, band, use_photo=True, require_enhancement=True
         ),
+        halpha=_halpha_inputs(project, context, band, required=True),
     )
 
 
@@ -1127,6 +1188,7 @@ def preview_project(
         include_outlines=allow_visual,
         gpu_scene=gpu_scene,
         **_verified_inputs(project, context, band, use_photo=allow_visual),
+        halpha=_halpha_inputs(project, context, band, required=False) if allow_visual else None,
     )
 
 
@@ -1247,6 +1309,7 @@ def _layer_sets(
                     frame_locks=project.frame_locks,
                     encoding=encoding,
                     size_percent=size_percent,
+                    halpha=_halpha_inputs(project, context, required=required) if photo else None,
                     **sky_inputs,
                 )
             )

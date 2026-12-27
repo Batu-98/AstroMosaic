@@ -16,7 +16,9 @@ from astromosaic.photometry.halpha import (
     fit_frame,
     frame_ratio,
     layer_gain,
+    scatter,
     smooth_layer,
+    star_sigmas,
 )
 
 FloatArray = NDArray[np.float64]
@@ -245,3 +247,21 @@ def test_missing_light_and_missing_pixels_are_left_alone() -> None:
     add_halpha(pixels, layer, TONE, white=0.5)
     np.testing.assert_array_equal(pixels[0, :2], before[0, :2])
     assert pixels[0, 2, 0] > 0  # negative red is a valid value and rises like any other
+
+
+def test_scatter_reads_the_lower_half() -> None:
+    values = np.random.default_rng(3).normal(5, 0.2, 200_000).astype(np.float32)
+    assert scatter(values) == pytest.approx(0.2, rel=0.02)
+    bright = np.concatenate((values, np.full(10_000, 50, np.float32)))  # a nebula
+    assert scatter(bright) == pytest.approx(0.2, rel=0.08)
+
+
+def test_star_sigmas_measure_the_fine_scatter() -> None:
+    rng = np.random.default_rng(4)
+    slope = np.linspace(0, 0.5, 256)[None, :]
+    layer = (slope + rng.normal(0, 0.01, (256, 256))).astype(np.float32)
+    guide = (2 * slope + rng.normal(0, 0.03, (256, 256))).astype(np.float32)
+    valid = np.ones((256, 256), dtype=np.bool_)
+    layer[:40], valid[:40] = np.nan, False
+    found = star_sigmas(layer, guide, valid, 5)
+    assert found == pytest.approx((0.01, 0.03), rel=0.1)

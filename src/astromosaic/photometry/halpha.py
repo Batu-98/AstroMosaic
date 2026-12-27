@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import binary_dilation, gaussian_filter, median_filter, minimum_filter
@@ -105,18 +106,44 @@ def frame_ratio(reference: FloatArray, other: FloatArray, noise: float) -> float
     return float(np.median(reference[bright] / other[bright]))
 
 
+def scatter(values: NDArray[np.float32]) -> float:
+    """Robust sigma around the median, from the values below it: nebulae are only above."""
+    low, middle = np.percentile(values, (25, 50))
+    return 1.4826 * float(middle - low)
+
+
+def star_sigmas(
+    layer: NDArray[np.float32], guide: NDArray[np.float32], valid: NDArray[np.bool_], window: int
+) -> tuple[float, float]:
+    """How much single pixels of both images scatter around their surroundings."""
+
+    def sigma(image: NDArray[np.float32]) -> float:
+        rest = (image - _local_median(image, valid, window))[valid]
+        return 1.4826 * float(np.median(np.abs(rest)))
+
+    return sigma(layer), sigma(guide)
+
+
 def _local_median(
     image: NDArray[np.float32], valid: NDArray[np.bool_], window: int
 ) -> NDArray[np.float32]:
     """The median of the valid pixels in the window around each valid pixel."""
-    around = np.asarray(median_filter(np.where(valid, image, np.float32(0)), size=window))
+    filled = np.where(valid, image, np.float32(0)).astype(np.float32, copy=False)
+    # OpenCV is some 20 times faster, but takes float32 only up to a window of 5.
+    around = np.asarray(
+        cv2.medianBlur(filled, window) if window in (3, 5) else median_filter(filled, size=window)
+    )
     whole = minimum_filter(valid, size=window)
     rows, columns = np.nonzero(valid & ~whole)
     if rows.size:
         step = np.arange(window)
-        padded = np.pad(np.where(valid, image, np.nan), window // 2, constant_values=np.nan)
+        missing = np.float32(np.nan)
+        padded = np.pad(np.where(valid, image, missing), window // 2, constant_values=missing)
         near = padded[rows[:, None, None] + step[:, None], columns[:, None, None] + step]
-        around[rows, columns] = np.nanmedian(near.reshape(rows.size, -1), axis=1)
+        near = np.sort(near.reshape(rows.size, -1), axis=1)  # NaN goes to the end
+        count = np.count_nonzero(np.isfinite(near), axis=1)
+        each = np.arange(rows.size)
+        around[rows, columns] = (near[each, (count - 1) // 2] + near[each, count // 2]) / 2
     return around
 
 

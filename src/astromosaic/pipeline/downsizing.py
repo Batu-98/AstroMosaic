@@ -80,16 +80,27 @@ def plan_averaging(
     """
     planned, widest = [], 1.0
     for mosaic in sets:
-        panels = []
-        for panel, spacing in zip(mosaic.panels, _spacings(mosaic), strict=True):
-            factor = 1
-            if spacing is not None:
-                narrow, wide = spacing
-                factor = _shared_factor(panel, narrow * _level_share(panel))
-                widest = max(widest, wide / factor)
-            panels.append(panel if factor == 1 else _read_from(panel, factor))
-        planned.append(replace(mosaic, panels=panels))
+        reduced, wide = _on_levels(mosaic)
+        widest = max(widest, wide)
+        if (layer := reduced.halpha) is not None:
+            # The layer is smoothed, so its frames do not ask for more samples: the color
+            # picture stays the same with and without them.
+            reduced = replace(reduced, halpha=replace(layer, mosaic=_on_levels(layer.mosaic)[0]))
+        planned.append(reduced)
     return planned, min(MAX_SAMPLES, max(1, ceil(widest / _STEP - _TOLERANCE)))
+
+
+def _on_levels(mosaic: _PreparedMosaic) -> tuple[_PreparedMosaic, float]:
+    """The panels on their levels, and the most level pixels per output pixel."""
+    panels, widest = [], 1.0
+    for panel, spacing in zip(mosaic.panels, _spacings(mosaic), strict=True):
+        factor = 1
+        if spacing is not None:
+            narrow, wide = spacing
+            factor = _shared_factor(panel, narrow * _level_share(panel))
+            widest = max(widest, wide / factor)
+        panels.append(panel if factor == 1 else _read_from(panel, factor))
+    return replace(mosaic, panels=panels), widest
 
 
 def _level_share(panel: _Panel) -> float:
@@ -186,6 +197,13 @@ def _reduced(rendered: _RenderedTile, region: Region, n: int) -> _RenderedTile:
     codes, common, weight = (
         rendered.contributions, rendered.common_coverage, rendered.ground_weight
     )
+    layer = rendered.halpha
+    if layer is not None:
+        shares = blocks(layer[..., 1]).sum(axis=(1, 3), dtype=np.float64)
+        light = blocks(layer[..., 0] * layer[..., 1]).sum(axis=(1, 3), dtype=np.float64)
+        layer = np.zeros((height, width, 2), dtype=np.float32)
+        np.divide(light, shares, out=layer[..., 0], where=shares > 0, casting="same_kind")
+        np.divide(shares, counts, out=layer[..., 1], where=valid, casting="same_kind")
     return replace(
         rendered,
         tile=Tile(region, pixels, valid),
@@ -197,4 +215,5 @@ def _reduced(rendered: _RenderedTile, region: Region, n: int) -> _RenderedTile:
             None if weight is None
             else blocks(weight).mean(axis=(1, 3), dtype=np.float64).astype(np.float32)
         ),
+        halpha=layer,
     )

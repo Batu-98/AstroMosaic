@@ -13,7 +13,7 @@ from math import ceil, isfinite, isqrt
 from pathlib import Path
 from threading import Event, Lock
 from time import perf_counter
-from typing import Literal, Protocol, TypeIs
+from typing import TYPE_CHECKING, Literal, Protocol, TypeIs
 
 import numpy as np
 from astropy import units as u
@@ -159,6 +159,9 @@ from astromosaic.resampling import (
     source_window,
     supported,
 )
+
+if TYPE_CHECKING:
+    from astromosaic.pipeline.halpha import FadeMap, HalphaInputs, HalphaLayer, HalphaReport
 
 MIB = 1024**2
 DEFAULT_OUTPUT_BYTES = 2048 * MIB
@@ -421,6 +424,7 @@ class _Panel:
     reach: ContentReach | None = None
     # The pixels of ``source`` before the photo decode, for the viewer to read by itself.
     native: NativePixels | None = None
+    fade: "FadeMap | None" = None  # weight of an H-alpha frame, in place of ``feather``
 
 
 def reprojected_grid(
@@ -644,6 +648,8 @@ class _RenderedTile:
     common_coverage: NDArray[np.bool_] | None = None
     seconds: _StageSeconds = _NO_SECONDS
     ground_weight: NDArray[np.float32] | None = None  # of a composition
+    fade: NDArray[np.float32] | None = None  # of frames with a ``FadeMap``: their joined weight
+    halpha: NDArray[np.float32] | None = None  # light and weight per pixel of the H-alpha layer
 
 
 def _add_seconds(first: _StageSeconds, second: _StageSeconds) -> _StageSeconds:
@@ -885,8 +891,10 @@ def _try_tile[P: _RasterPanel](
     numerator = np.zeros((count, channels), dtype=np.float32 if visual else np.float64)
     denominator = np.zeros(count, dtype=np.float64)
     weight_scale = np.zeros(count, dtype=np.float64)
+    joined: NDArray[np.float32] | None = None
     for panel in panels:
         context.check_cancelled()
+        fade: FadeMap | None = getattr(panel, "fade", None)
         started = perf_counter()
         if map_panel is None:
             map_panel = make_mapper()
@@ -940,6 +948,12 @@ def _try_tile[P: _RasterPanel](
                 weight = panel.weight * feather_weight(
                     x, y, descriptor.width, descriptor.height, panel.feather
                 )
+            if fade is not None:
+                share = fade(x, y)
+                weight = weight * share
+                if joined is None:
+                    joined = np.zeros(count, dtype=np.float32)
+                joined[indices] += share
             # Scale at each pixel so both very large and very small finite weights stay usable.
             before = weight_scale[indices]
             scale = np.maximum(before, weight)
@@ -970,6 +984,8 @@ def _try_tile[P: _RasterPanel](
         Tile(region, pixels.reshape(pixel_shape), valid.reshape(shape)),
         rejected,
         seconds=(map_s, read_s, sample_s, blend_s),
+        # Where frames overlap, the edge of one leaves the full weight of the others.
+        fade=None if joined is None else np.minimum(joined, 1).reshape(shape),
     )
 
 
@@ -1437,6 +1453,7 @@ class _RasterPlan:
     layers: LayerReport | None = None
     star_color: StarColor | None = None  # its gains apply to photo colors, not to these tiles
     samples: int = 1  # per output pixel and direction; ``downsizing.averaged`` sets it
+    halpha_report: "HalphaReport | None" = None
 
     @property
     def color_gains(self) -> Gains | None:
@@ -1565,6 +1582,8 @@ class _PreparedMosaic:
     gap_band_px: int = 0  # rows the sky pixels reach below a Sky + Ground panel's boundary
     gap_fit_fallback: int = 0  # panels whose gap fill could not fit a surface
     star_color: StarColor | None = None  # None with Auto color off
+    halpha: "HalphaLayer | None" = None
+    halpha_report: "HalphaReport | None" = None  # present as soon as a panel is marked
 
     def try_tile(
         self,
@@ -1577,6 +1596,31 @@ class _PreparedMosaic:
         sky_height: int | None = None,
         plain: bool = False,
         coverage_only: bool = False,
+    ) -> _RenderedTile | None:
+        """The color tile, which the H-alpha layer beside it never changes."""
+        rendered = self._color_tile(
+            region, scale, budget, context, origin=origin, sky_height=sky_height, plain=plain,
+            coverage_only=coverage_only,
+        )
+        if rendered is None or self.halpha is None or plain or coverage_only:
+            return rendered
+        held = (4 * self.channels + 2) * region.width * region.height
+        local = _WorkingBudget(budget.limit - held)
+        layer = self.halpha.tile(self, region, scale, local, context) if local.limit > 0 else None
+        budget.reserve(local.peak + held)
+        return None if layer is None else replace(rendered, halpha=layer)
+
+    def _color_tile(
+        self,
+        region: Region,
+        scale: _Scale,
+        budget: _WorkingBudget,
+        context: JobContext,
+        *,
+        origin: tuple[int, int],
+        sky_height: int | None,
+        plain: bool,
+        coverage_only: bool,
     ) -> _RenderedTile | None:
         candidates: Iterable[_Panel] = self.panels
         if plain:  # the sky pixels without the horizon gap fill
@@ -1651,6 +1695,7 @@ class _PreparedMosaic:
             photo=self.photo,
             tonal=tonal_report(self.tonal) if self.tonal is not None else None,
             star_color=self.star_color,
+            halpha_report=self.halpha_report,
         )
 
 
@@ -1984,6 +2029,7 @@ def _prepare_mosaic(
     raw_white_balance: RawWhiteBalance | None = None,
     encoding: PhotoEncoding | None = None,
     size_percent: int = 100,
+    halpha: "HalphaInputs | None" = None,
 ) -> Iterator[_PreparedMosaic]:
     """Open and prepare the panels; ``encoding`` refuses a photo too large for its file.
 
@@ -2200,7 +2246,7 @@ def _prepare_mosaic(
                 if footprint is not None:
                     footprint_bytes += _FOOTPRINT_BYTES_PER_PANEL
                     panels[index] = replace(panel, footprint=footprint)
-        yield _PreparedMosaic(
+        mosaic = _PreparedMosaic(
             target, panels, channels, header, size, spec, report, footprint_bytes, bool(photo_panels),
             framing.suggested_crop if framing is not None else None,
             framing.suggested_rotation if framing is not None else None,
@@ -2208,6 +2254,11 @@ def _prepare_mosaic(
             tonal=tonal_solution, level=level, gap_band_px=gap_band_px,
             gap_fit_fallback=gap_fit_fallback, star_color=color,
         )
+        if halpha is not None:
+            from astromosaic.pipeline.halpha import attach_halpha
+
+            mosaic = attach_halpha(mosaic, paths, halpha, sky.inputs, context)
+        yield mosaic
 
 
 def render_mosaic(
@@ -2229,6 +2280,7 @@ def render_mosaic(
     tonal: TonalSettings | None = None,
     enhanced: Mapping[int, EnhancedRaster] | None = None,
     raw_white_balance: RawWhiteBalance | None = None,
+    halpha: "HalphaInputs | None" = None,
 ) -> MosaicResult:
     """Reproject original samples and publish the finished mosaic on success."""
     with _prepare_mosaic(
@@ -2253,6 +2305,7 @@ def render_mosaic(
         tonal=tonal,
         enhanced=enhanced,
         raw_white_balance=raw_white_balance,
+        halpha=halpha,
     ) as mosaic:
         raster = mosaic.raster()
         if photo is not None:
@@ -2867,6 +2920,7 @@ def preview_mosaic(
     gpu_scene: bool = False,
     enhanced: Mapping[int, EnhancedRaster] | None = None,
     raw_white_balance: RawWhiteBalance | None = None,
+    halpha: "HalphaInputs | None" = None,
 ) -> PreviewFrame:
     """Sample the saved or fitted sky grid without opening an output file.
 
@@ -2893,6 +2947,7 @@ def preview_mosaic(
         tonal=tonal,
         enhanced=enhanced,
         raw_white_balance=raw_white_balance,
+        halpha=halpha,
     ) as mosaic:
         raster = mosaic.raster()
         if window is not None:

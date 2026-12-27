@@ -4542,3 +4542,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Independent review:** five findings, all confirmed and fixed. Red could pass the white level by one rounding step, the star step read masked pixels as zero sky at the corners of a mask, places outside the frame stopped the fit, a layer without gain could give missing pixels, and one test was too weak.
 - **Checked:** 23 new tests, `ruff` and `mypy`. The star step takes about 0.5 s for a tile of 1,050 × 1,050 pixels.
 - **Next:** Task 4, the layer as a tiled render.
+
+### 2026-12-27: The H-alpha layer as a tiled render (Task 4 of R11.2a)
+
+- **New:** `pipeline/halpha.py`. The marked panels are placed on the grid of the color picture, freed of the other light, matched with each other, freed of star light, smoothed and handed on beside each tile as light and weight. Nothing adds the layer to a picture yet. Panels that cannot be used are left out with a reason.
+- **Behavior:** Only photo renders and visual previews prepare the layer. Green, blue and the ground keep their pixels. Where the edges of two H-alpha frames overlap, their fades add up to at most 1. The star step measures its scatter in windows at fixed places, without the horizon gap fill, and saves it. The fit uses a reduced frame whose size follows the memory limit.
+- **Measured on the Bolu set:** With `SHZ_3630.NEF`: 1.376 times the green light and 0.139 times the red of the color picture are taken off, noise 0.0033, gain 10.9, prepared in 4.9 s. With the two H-alpha stacks: noise 0.0012, gain 20.4, prepared in 8.4 s.
+- **Independent review:** Two rounds. The first found seven faults, all confirmed and fixed; the worst was a star step that ignored the memory limit of a tile and saved a wrong result. The second approved the code; its one small finding is fixed as well.
+- **Checked:** 38 tests of the layer and 25 of its numbers, `ruff`, and 158 related tests of composition, downsizing, projects and exports (1 skipped, because the `pano16` set is not in the data folder).
+- **Known:** The bright bulge of the Milky Way keeps a faint rest of light in the layer of the RAW frame.
+- **Next:** Task 5, the blend in photo exports.
