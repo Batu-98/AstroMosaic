@@ -459,8 +459,12 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         photo_options: PhotoOptions = DEFAULT_PHOTO,
         alpha_destination: Path | None = None,
         renderer: SceneRenderer | None = None,
+        split_export: bool = False,
     ) -> None:
-        """``renderer`` may draw a layered photo; close it with `close_renderer` at the end."""
+        """``renderer`` may draw a layered photo; close it with `close_renderer` at the end.
+
+        ``split_export`` lets a large CPU export use several processes.
+        """
         super().__init__(project, parent)
         self.renderer = renderer
         self.destination = destination
@@ -470,8 +474,10 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         self.photo_tone = photo_tone
         self.photo_options = photo_options
         self.alpha_destination = alpha_destination
+        self.split_export = split_export
 
     def perform(self, context: JobContext) -> MosaicResult:
+        context = replace(context, split_export=self.split_export)
         if self.photo_grid is not None and self.layer in ("composition", "ground"):
             return render_project_composition_photo(
                 self.project,

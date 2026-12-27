@@ -1,5 +1,6 @@
 """Render an ICRS sky mosaic with bounded, parallel tile workers and an ordered writer."""
 
+import logging
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -26,7 +27,13 @@ from astromosaic.core.job import JobContext as JobContext
 from astromosaic.core.job import MosaicCancelled as MosaicCancelled
 from astromosaic.core.masks import FOREGROUND, SKY, ContentReach, SourceMask
 from astromosaic.core.raw import RawWhiteBalance
-from astromosaic.core.resources import cpu_workers, default_working_bytes
+from astromosaic.core.resources import (
+    cpu_workers,
+    default_working_bytes,
+    on_performance_cores,
+    performance_workers,
+    prefer_performance_cores_here,
+)
 from astromosaic.core.step_counts import StepCounts, record_step
 from astromosaic.geometry import (
     PanelGeometry,
@@ -143,6 +150,7 @@ LEGACY_TILE_SIZE = 128
 LEGACY_WORKING_BYTES = 64 * MIB
 DEFAULT_SKY_BAND = "Unspecified"
 # Include live WCS/frame and inverse-iteration arrays, blend buffers, and endian conversion.
+_log = logging.getLogger(__name__)
 _OUTPUT_BYTES_PER_PIXEL = 1024
 _TILE_FIXED_BYTES = 64 * 1024
 _FOOTPRINT_BYTES_PER_PANEL = 256
@@ -781,7 +789,9 @@ def _finished_contents(
         return dict(zip(masks, pool.map(finish, masks), strict=True))
 
 
-_CHUNK_PIXELS = 1 << 15  # output pixels blended at a time; their arrays fit the CPU cache
+# Output pixels blended at a time; their arrays fit the CPU cache. The processes of a large
+# export set `export_processes.CHUNK_PIXELS`.
+_CHUNK_PIXELS = 1 << 15
 _KEEP_PANEL_CONTENT = True  # tests switch it off to compare against computing every tile
 _SKIP_UNREACHED_PANELS = True  # tests switch it off to compare against reading every panel
 
@@ -1272,11 +1282,14 @@ def _ordered_tiles(
     context: JobContext,
     scale: _Scale,
     peaks: list[int],
+    *,
+    export: bool = False,
 ) -> Iterator[_RenderedTile]:
     """Render tiles on a thread pool and yield them in submission order.
 
     At most ``workers`` tiles are queued or rendering, each within ``job_limit`` bytes.
-    Closing the iterator stops the remaining jobs before it returns.
+    Closing the iterator stops the remaining jobs before it returns. The threads of an
+    ``export`` prefer the performance cores.
     """
     stop = Event()
     is_cancelled = context.is_cancelled
@@ -1299,7 +1312,9 @@ def _ordered_tiles(
             yield rendered
 
     pending: deque[Future[list[_RenderedTile]]] = deque()
-    with ThreadPoolExecutor(workers, thread_name_prefix="astromosaic-tile") as pool:
+    with ThreadPoolExecutor(
+        workers, "astromosaic-tile", prefer_performance_cores_here, (export,)
+    ) as pool:
         try:
             for region in regions:
                 pending.append(pool.submit(job, region))
@@ -1368,11 +1383,20 @@ class _RasterPlan:
         if profile is not None:
             profile.workers, profile.tile_size = workers, step
         right, bottom = bounds.x + bounds.width, bounds.y + bounds.height
-        regions = (
+        shares: tuple[int, ...] = ()
+        if export and context.split_export:
+            small, shares = self._process_shares(bounds, limit)
+            step = small if shares else step
+        regions = [
             Region(x, y, min(step, right - x), min(step, bottom - y))
             for y in range(bounds.y, bottom, step)
             for x in range(bounds.x, right, step)
-        )
+        ]
+        if shares:
+            if profile is not None:
+                profile.tile_size = step
+            yield from self._shared_out(regions, shares, budget, fixed_bytes, context, profile)
+            return
         if workers == 1:
             tile_budget = _WorkingBudget(limit)
             try:
@@ -1384,11 +1408,55 @@ class _RasterPlan:
         peaks: list[int] = []
         try:
             yield from _ordered_tiles(
-                regions, self.render_tile, limit // workers, workers, context, scale, peaks
+                regions, self.render_tile, limit // workers, workers, context, scale, peaks,
+                export=export,
             )
         finally:
             # At most ``workers`` jobs hold reservations at once.
             budget.reserve(fixed_bytes + sum(sorted(peaks)[-workers:]))
+
+    def _process_shares(self, bounds: Region, limit: int) -> tuple[int, tuple[int, ...]]:
+        """The tile side and each process's threads for a large export; none to stay in this."""
+        from astromosaic.pipeline import export_processes
+
+        if bounds.width * bounds.height < export_processes.MIN_PIXELS:
+            return 0, ()
+        step = self.spec.tile_size or export_processes.TILE
+        room = limit // (2 * _tile_reservation(step, self.channels))
+        return step, export_processes.thread_shares(min(performance_workers(), room))
+
+    def _shared_out(
+        self, regions: Sequence[Region], shares: tuple[int, ...], budget: _WorkingBudget,
+        fixed_bytes: int, context: JobContext, profile: _ProfileTotals | None,
+    ) -> Iterator[_RenderedTile]:
+        """The tiles of ``regions`` from several processes; threads finish after a failure."""
+        from astromosaic.pipeline.export_processes import ProcessesLost, process_tiles
+
+        limit = budget.limit - fixed_bytes
+        workers = sum(shares)
+        peaks: list[int] = []
+        if profile is not None:
+            profile.workers = workers
+        try:
+            yield from process_tiles(
+                regions, self.render_tile, limit // workers, shares, context, peaks
+            )
+            return
+        except ProcessesLost as error:
+            _log.warning("One process renders the export or its rest: %s.", error)
+        finally:
+            budget.reserve(fixed_bytes + sum(sorted(peaks)[-workers:]))
+        workers = min(cpu_workers(), workers)
+        if profile is not None:
+            profile.workers = workers
+        rest, late = regions[len(peaks) :], list[int]()
+        try:
+            yield from _ordered_tiles(
+                rest, self.render_tile, limit // workers, workers, context, (1.0, 1.0), late,
+                export=True,
+            )
+        finally:
+            budget.reserve(fixed_bytes + sum(sorted(late)[-workers:]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -2213,6 +2281,17 @@ def _photo_header(header: fits.Header, encoding: PhotoEncoding) -> fits.Header:
     return changed
 
 
+@contextmanager
+def _closed_after(tiles: Iterator[_RenderedTile]) -> Iterator[Iterator[_RenderedTile]]:
+    """Close ``tiles`` at the end, so that its threads and processes stop before an error leaves."""
+    try:
+        yield tiles
+    finally:
+        close = getattr(tiles, "close", None)
+        if close is not None:
+            close()
+
+
 def _write_raster(
     mosaic: _RasterPlan,
     destination: Path,
@@ -2233,12 +2312,16 @@ def _write_raster(
     encoding = photo.options.resolve(photo_format(destination)) if photo is not None else None
     writer_context = _open_writer(mosaic, destination, encoding, layers, context.check_cancelled)
     profile = _ProfileTotals()
-    with writer_context as writer:
-        rendered_tiles = (
-            mosaic.tiles(width, height, budget, context, export=True, profile=profile)
-            if supply is None
-            else supply.tiles(width, height, budget, context, profile=profile)
-        )
+    source = (
+        mosaic.tiles(width, height, budget, context, export=True, profile=profile)
+        if supply is None
+        else supply.tiles(width, height, budget, context, profile=profile)
+    )
+    with (
+        on_performance_cores(supply is None),
+        writer_context as writer,
+        _closed_after(source) as rendered_tiles,
+    ):
         for rendered in rendered_tiles:
             profile.add(rendered)
             started = perf_counter()

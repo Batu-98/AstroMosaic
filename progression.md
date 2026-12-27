@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-27
+- **CPU export in four processes (2026-12-27)** Merged into the local `main`, not pushed and in no beta. Off by default since the setting *Partitioned CPU Export* was added. With it, a full `panaroma1` export takes 62 to 73 s instead of 79 s at best and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
 - **Photo export formats (2026-12-27)** Photos export as TIFF, PNG, JPEG or FITS with a choice of bit depth, alpha channel and JPEG quality. The FITS file holds the linear data, layers and the toned picture. Merged into the local `main` (`44a21bf`), not pushed and in no beta. [Entry](#2026-12-27---photo-export-formats)
 - **Local beta 0.5.0b10 (2026-12-26)** Built from the local `main` at `568dada`, not pushed or published. It has the faster export, the optional GPU export, and the ground tone of the preview in every *Sky + Ground* export. [Entry](#2026-12-26---local-beta-050b10)
 - **Acceleration, rest of stages 2 and 4 (2026-12-26)** Merged into the local `main` (`a76c39f`), not pushed. An export of `panaroma1` takes 83 s instead of 246 s on the CPU, and 35 s with the GPU, which is off by default. Exports of *Sky + Ground* now have the ground tone of the preview, so they change. The owner decides on the GPU export ([Q-083](questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). [Entry](#2026-12-26---acceleration-rest-of-stages-2-and-4-q-081-q-082-q-083)
@@ -4369,3 +4370,26 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **After the suite:** The export window, the size rule and the packaging changed. The export window tests, the related desktop tests, ruff and `mypy src` passed again; the full suite was not repeated. The agy review was made before these changes.
 - **Merged (2026-12-27):** Into the local `main` as `44a21bf` at the owner's word, without conflicts; the merged code equals the branch. The owner stopped the repeated full suite, so it did not run on the final code.
 - **Next:** Owner: decide on a beta and on the output limit ([Q-084](questions_open_topics.md#q-084---output-limit-of-very-large-photo-exports)).
+
+### 2026-12-27 - Large CPU exports in four processes
+
+- **Changed:** Owner request. A CPU export from 24 megapixels runs in four processes that share the logical processors of the performance cores (4 x 3 threads on the i5-14600K). With fewer than three threads for each, by processor or working budget, one process renders as before. When the processes cannot start or one is lost, one process goes on from the next tile. [ADR-0053](docs/adr/0053-export-in-processes.md)
+- **Checked (source):** The complete export of `panaroma1` is the same file, byte for byte, in one process (79.1 s) and in four (69.4 s), one run each. New tests cover the shares, equal pixels, order, tile errors, cancellation, a lost process, little memory and reopened FITS, TIFF and XISF files. The affected tests passed (437 passed, 9 skipped); the full suite was not run. Ruff passes and mypy has no error in the changed files.
+- **Found:** Twelve threads are little faster than four, and about a third of the processor time is spent in the Windows kernel. The likely cause is large temporary arrays allocated for every tile; this was not examined.
+- **Not checked:** The packaged EXE, other processors, and a RAW set without a developed copy.
+- **Next:** Owner: merge or not. Then measure reused temporary arrays. The branch `photo-export-formats` of another session also changes `pipeline/mosaic.py`.
+
+### 2026-12-27 - Exports on the performance cores with less new memory
+
+- **Changed:** Owner request, on the same branch. The processes use tiles of 240 pixels and blend 16384 pixels at a time, so that most arrays stay below the size from which Windows maps new memory for each. The threads of an export in one process, and the thread that writes the file, prefer the performance cores while it runs. [ADR-0053](docs/adr/0053-export-in-processes.md)
+- **Found:** Windows runs an export in one process mostly on the efficiency cores when it is started in the background. On part of the picture the old code then reached 1.6 to 1.7 megapixels/s instead of 3.5, so the 79 s of the entry above were a good case. Complete exports of 116 to 180 s were measured with an intermediate version.
+- **Checked (source):** Complete exports of `panaroma1` take 62, 63, 69 and 73 s with four processes and 86 s with one (before its block size went back to the old one). Every file is byte for byte the one from before. Cancelling a real export took 0.2 s and left no process and no file. `main` with the photo export formats is merged into the branch; TIFF, PNG, JPEG and FITS photos are the same from four processes and from one (new tests). The affected tests passed on the merged code (565 passed, 9 skipped); the full suite was not run. After the last change of the block size only the export, parallel and composition tests and one real export ran again. Ruff passes and mypy has no error in the changed files.
+- **Not checked:** The packaged EXE, an export from the desktop window, and other processors.
+- **Next:** Owner: merge or not.
+
+### 2026-12-27 - Setting for the partitioned CPU export
+
+- **Changed:** Owner request. *Settings → Partitioned CPU Export* turns the four processes on; it is off by default and remembered. Exports from the CLI always use one process. The choice of performance cores stays on for every export. [ADR-0053](docs/adr/0053-export-in-processes.md)
+- **Checked:** The affected tests passed on the final code before the merge, at the owner's word (552 passed, 10 skipped); the full suite was not run. Ruff passes and mypy has no error in the changed files. The agy review of the branch (reading only) asked for changes and approved the fixes. Fixed: an error while writing now ends the processes before it leaves the export, a panel with `CROTA` keeps the export in one process, start failures close their pipes, memory is checked before the panels are shared, and the tests now notice a silent fallback. Left: an enhanced RAW panel without a decode cache is developed once although the export does not need it.
+- **Not checked:** The packaged EXE, and the setting used by hand in the desktop window. No export was timed after the setting and the review fixes.
+- **Next:** Owner: decide on a beta.

@@ -121,3 +121,36 @@ def test_an_export_uses_the_renderer_only_when_chosen(
         assert any("drawn on the CPU" in line for line in lines) == used
     finally:
         _close(window)
+
+
+def test_the_partitioned_cpu_export_is_off_and_persists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from astromosaic.core.job import JobContext
+    from astromosaic.ui import mosaic_job
+    from astromosaic.ui.mosaic_job import MosaicJob
+
+    for before in (False, True, False):
+        window = _window(tmp_path)
+        jobs: list[MosaicJob] = []
+
+        def launch(job: MosaicJob, _message: str, jobs: list[MosaicJob] = jobs) -> None:
+            jobs.append(job)
+
+        monkeypatch.setattr(window, "_launch_job", launch)
+        assert window.split_export_action.isChecked() == before
+        window._export_to(tmp_path / "out.tif", "sky", None)
+        window.split_export_action.trigger()
+        window._export_to(tmp_path / "out.tif", "sky", None)
+        assert [job.split_export for job in jobs] == [before, not before]
+        seen: list[bool] = []
+        monkeypatch.setattr(
+            mosaic_job, "render_project", lambda _p, _d, c, seen=seen: seen.append(c.split_export)
+        )
+        for job in jobs:
+            job.perform(JobContext())
+        assert seen == [before, not before]
+        window._preferences.sync()
+        _close(window)
+        app.processEvents()

@@ -210,6 +210,7 @@ from astromosaic.ui.workspace_settings import (
 _PROJECT_FILTER = "AstroMosaic project (*.astromosaic)"
 _GPU_ACCELERATION_SETTING = "preview/gpuAcceleration"
 _GPU_EXPORT_SETTING = "export/gpuAcceleration"
+_SPLIT_EXPORT_SETTING = "export/splitCpu"
 _PHOTO_FORMAT_SETTING = "export/photoFormat"
 _PHOTO_DEPTH_TIFF_SETTING = "export/photoDepthTIFF"
 _PHOTO_DEPTH_PNG_SETTING = "export/photoDepthPNG"
@@ -459,6 +460,16 @@ class ProjectWindow(QMainWindow):
         self.rc_astro_settings_action = settings_menu.addAction(
             "RC Astro…", self._rc_astro_settings
         )
+        settings_menu.setToolTipsVisible(True)
+        self.split_export_action = settings_menu.addAction("Partitioned CPU Export")
+        self.split_export_action.setToolTip(
+            "Render large CPU exports in four processes on the performance cores. The picture is "
+            "the same. It needs at least 12 threads and uses more memory; otherwise one process "
+            "renders the export."
+        )
+        self.split_export_action.setCheckable(True)
+        self.split_export_action.setChecked(self._split_export_preference())
+        self.split_export_action.toggled.connect(self._set_split_export)
         tools_menu = self.menuBar().addMenu("&Tools")
         self.plate_solve_settings_action = tools_menu.addAction(
             "Plate Solve Settings…", self._plate_solve_settings
@@ -3142,6 +3153,12 @@ class ProjectWindow(QMainWindow):
         """Off until chosen: its pixels differ slightly from those of the CPU."""
         return bool(self._preferences.value(_GPU_EXPORT_SETTING, False, type=bool))
 
+    def _split_export_preference(self) -> bool:
+        return bool(self._preferences.value(_SPLIT_EXPORT_SETTING, False, type=bool))
+
+    def _set_split_export(self, enabled: bool) -> None:
+        self._preferences.setValue(_SPLIT_EXPORT_SETTING, enabled)
+
     def _vram_percent_preference(self) -> int:
         low, high = (round(share * 100) for share in VRAM_SHARE_RANGE)
         default = round(DEFAULT_VRAM_SHARE * 100)
@@ -3770,6 +3787,7 @@ class ProjectWindow(QMainWindow):
                 photo_options=options,
                 alpha_destination=alpha,
                 renderer=renderer,
+                split_export=self._split_export_preference(),
             ),
             f"Preparing photo mosaic export to {path.name}…",
         )
@@ -3778,7 +3796,15 @@ class ProjectWindow(QMainWindow):
         self, path: Path, layer: Layer, band: str | None, *, alpha: Path | None = None
     ) -> None:
         self._launch_job(
-            MosaicJob(self.project, path, self, layer, band=band, alpha_destination=alpha),
+            MosaicJob(
+                self.project,
+                path,
+                self,
+                layer,
+                band=band,
+                alpha_destination=alpha,
+                split_export=self._split_export_preference(),
+            ),
             f"Preparing {layer} mosaic export to {path.name}…",
         )
 
@@ -4521,6 +4547,7 @@ class ProjectWindow(QMainWindow):
         self.plate_solve_settings_action.setEnabled(can_edit)
         self.rc_astro_settings_action.setEnabled(can_edit)
         self.gpu_settings_action.setEnabled(can_edit)
+        self.split_export_action.setEnabled(can_edit)
         self._sync_enhance_tab()
         self.viewport.resolution_box.setEnabled(can_edit)
         self._editor.setEnabled(can_edit)

@@ -15,6 +15,7 @@ class JobContext:
     checkpoint: Callable[[], None] | None = None
     on_cleanup: Callable[[float], None] | None = None
     on_stage: Callable[[str], None] | None = None
+    split_export: bool = False  # a large CPU export may use several processes
 
     def check_cancelled(self) -> None:
         if self.is_cancelled is not None and self.is_cancelled():

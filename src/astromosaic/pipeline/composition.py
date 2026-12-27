@@ -12,7 +12,7 @@ whole layer.
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
@@ -102,23 +102,18 @@ def _grown(region: Region, halo: int, raster: tuple[int, int]) -> Region:
     return Region(x, y, right - x, bottom - y)
 
 
-def layered_raster(
-    sky: _PreparedMosaic, ground: _PreparedMosaic, *, view: LayerView = "composite"
-) -> _RasterPlan:
-    """The tiled renderer of one layer view of the sky and ground sets on their shared grid."""
-    if sky.channels != ground.channels:
-        raise ValueError("The sky and ground layers need the same channel layout.")
-    if sky.size != ground.size:
-        raise ValueError("The sky and ground layers need the same output grid.")
-    header = sky.header.copy()
-    header["LAYERS"] = (True, "Layer contribution raster present")
-    header.add_history(f"CPU two-layer composition, view {view}.")
-    header.add_history("Layer codes 0 uncovered, 1 sky, 2 ground, 3 both; +4 sky gap fill.")
-    composite = view in ("composite", "horizon-check")
+@dataclass(frozen=True, slots=True)
+class _LayerRender:
+    """Renders one tile of a layer view; an object, so that it can go to another process."""
 
-    def render(
-        region: Region, scale: _Scale, budget: _WorkingBudget, context: JobContext
+    sky: _PreparedMosaic
+    ground: _PreparedMosaic
+    view: LayerView
+
+    def __call__(
+        self, region: Region, scale: _Scale, budget: _WorkingBudget, context: JobContext
     ) -> _RenderedTile | None:
+        sky, ground, view = self.sky, self.ground, self.view
         raster = (round(sky.size[0] / scale[0]), round(sky.size[1] / scale[1]))
         sigma = ALPHA_SIGMA_PX / scale[0]
         need_alpha = view in ("composite", "alpha")
@@ -175,11 +170,26 @@ def layered_raster(
                 blended.contributions[gap] |= GAP_FILL_CODE
         return blended
 
+
+def layered_raster(
+    sky: _PreparedMosaic, ground: _PreparedMosaic, *, view: LayerView = "composite"
+) -> _RasterPlan:
+    """The tiled renderer of one layer view of the sky and ground sets on their shared grid."""
+    if sky.channels != ground.channels:
+        raise ValueError("The sky and ground layers need the same channel layout.")
+    if sky.size != ground.size:
+        raise ValueError("The sky and ground layers need the same output grid.")
+    header = sky.header.copy()
+    header["LAYERS"] = (True, "Layer contribution raster present")
+    header.add_history(f"CPU two-layer composition, view {view}.")
+    header.add_history("Layer codes 0 uncovered, 1 sky, 2 ground, 3 both; +4 sky gap fill.")
+    composite = view in ("composite", "horizon-check")
+
     report = (
         LayerReport(len(ground.panels), gap_fit_fallback=sky.gap_fit_fallback) if composite else None
     )
     return _RasterPlan(
-        render,
+        _LayerRender(sky, ground, view),
         len(sky.panels) + len(ground.panels),
         1 if view == "alpha" else sky.channels,
         header,
