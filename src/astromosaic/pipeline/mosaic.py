@@ -56,8 +56,6 @@ from astromosaic.geometry.node_grid import MISSING_LIMIT, PanelNodeGrid
 from astromosaic.geometry.outline import DetectorOutline, OutlineBudget
 from astromosaic.geometry.warp import TileWarp
 from astromosaic.io import (
-    TIFF_SUFFIXES,
-    XISF_SUFFIX,
     PanelSource,
     SharedReads,
     SkyMask,
@@ -72,8 +70,21 @@ from astromosaic.io.decode_cache import (
     cache_key,
     default_decode_cache,
 )
-from astromosaic.io.fits_export import open_fits_mosaic, validate_fits_output_suffix
-from astromosaic.io.output_size import OutputFormatName, minimum_output_bytes
+from astromosaic.io.fits_export import FitsPhotoWriter, open_fits_mosaic, open_fits_photo
+from astromosaic.io.output_format import (
+    DEFAULT_PHOTO,
+    OutputFormatName,
+    PhotoEncoding,
+    PhotoOptions,
+    photo_format,
+    scientific_format,
+)
+from astromosaic.io.output_size import (
+    check_photo_sides,
+    minimum_output_bytes,
+    photo_output_limit,
+)
+from astromosaic.io.raster import RasterMosaicWriter
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
 from astromosaic.photometry.tonal import TonalSolution
@@ -281,6 +292,7 @@ class PhotoExport:
     tone: PhotoTone | None
     auto_frame: bool = False
     frame_locks: frozenset[FrameLock] = frozenset()
+    options: PhotoOptions = DEFAULT_PHOTO
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -485,7 +497,7 @@ def _export_header(
     header.add_history(f"AstroMosaic {version('astromosaic')}: CPU ICRS {projection} reprojection.")
     if photo:
         header.add_history("Linear sRGB working space; bilinear valid support; normalized weights.")
-        header.add_history("Encoded sRGB2014 RGB UInt16 with binary associated alpha.")
+        header.add_history(_DEFAULT_PHOTO_HISTORY)
         header.add_history(
             f"Photo exposure {photo.requested_exposure}; brightness {photo.requested_brightness}."
         )
@@ -553,6 +565,8 @@ def _export_header(
     return header
 
 
+_DEFAULT_PHOTO_HISTORY = "Encoded sRGB2014 RGB UInt16 with binary associated alpha."
+
 # Contribution code bit of a sky pixel supplied by the horizon gap fill (the codes 1 sky,
 # 2 ground and 3 both are the existing layer codes).
 GAP_FILL_CODE = 4
@@ -568,6 +582,7 @@ class _RenderedTile:
     contributions: NDArray[np.uint8] | None = None
     common_coverage: NDArray[np.bool_] | None = None
     seconds: _StageSeconds = _NO_SECONDS
+    ground_weight: NDArray[np.float32] | None = None  # of a composition
 
 
 def _add_seconds(first: _StageSeconds, second: _StageSeconds) -> _StageSeconds:
@@ -1552,16 +1567,6 @@ class _PreparedMosaic:
         )
 
 
-def _output_format(path: Path) -> OutputFormatName:
-    suffix = path.suffix.lower()
-    if suffix in TIFF_SUFFIXES:
-        return "TIFF"
-    if suffix == XISF_SUFFIX:
-        return "XISF"
-    validate_fits_output_suffix(path)
-    return "FITS"
-
-
 @dataclass(frozen=True, slots=True)
 class _OpenedSky:
     panels: list[_Panel]
@@ -1627,9 +1632,7 @@ def _open_sky_mosaic(
     visual_allowed = photo_preparation.visual_allowed
     format_name: OutputFormatName | None = None
     if destination is not None:
-        if photo and destination.suffix.lower() not in TIFF_SUFFIXES:
-            raise ValueError("Photo mosaic output requires a .tif or .tiff destination.")
-        format_name = _output_format(destination)
+        format_name = photo_format(destination) if photo else scientific_format(destination)
         if not photo and crop.width * crop.height * 5 > spec.max_output_bytes:
             raise ValueError(f"The {format_name} mosaic exceeds the configured output byte limit.")
         if destination.exists() or destination.is_symlink():
@@ -1795,8 +1798,6 @@ def _open_sky_mosaic(
             raise ValueError("Supply either all mono or all RGB panels.")
         channels = 3 if layout == "rgb" else 1
         if format_name is not None and not photo:
-            if channels == 3 and format_name == "FITS":
-                raise ValueError("RGB mosaics require TIFF or XISF output.")
             if (
                 minimum_output_bytes(format_name, crop.width, crop.height, channels)
                 > spec.max_output_bytes
@@ -1888,9 +1889,9 @@ def _prepare_mosaic(
     ground_views: bool = False,
     enhanced: Mapping[int, EnhancedRaster] | None = None,
     raw_white_balance: RawWhiteBalance | None = None,
-    limit_output: bool = True,
+    encoding: PhotoEncoding | None = None,
 ) -> Iterator[_PreparedMosaic]:
-    """Open and prepare the panels; ``limit_output`` refuses a photo too large for its file."""
+    """Open and prepare the panels; ``encoding`` refuses a photo too large for its file."""
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
     sky_masks = sky_masks if sky_masks is not None else {}
@@ -1977,11 +1978,12 @@ def _prepare_mosaic(
                     sky_panels.append((path, panel.geometry, bounds))
             level = level_pose(sky_panels, context) if sky_panels else None
 
-        if photo and limit_output and (
-            minimum_output_bytes("TIFF", crop.width, crop.height, 3, photo=True)
-            > spec.max_output_bytes
-        ):
-            raise ValueError("The photo TIFF exceeds the configured output byte limit.")
+        if encoding is not None:
+            name = encoding.format_name
+            check_photo_sides(encoding, crop.width, crop.height)
+            least = minimum_output_bytes(name, crop.width, crop.height, 3, photo=encoding)
+            if least > photo_output_limit(spec.max_output_bytes, encoding):
+                raise ValueError(f"The photo {name} exceeds the configured output byte limit.")
         # On aligned projects the joint tonal solve replaces the photo brightness fit; the
         # photo fit keeps color and exposure, which become the tonal gain priors.
         joint_tonal = tonal is not None and bool(cameras) and len(panels) > 1
@@ -2136,6 +2138,7 @@ def render_mosaic(
         auto_frame=photo.auto_frame if photo is not None else False,
         intent="photo" if photo is not None else "scientific",
         frame_locks=photo.frame_locks if photo is not None else frozenset(),
+        encoding=photo.options.resolve(photo_format(destination)) if photo is not None else None,
         photo_inputs=photo_inputs,
         cameras=cameras,
         tonal=tonal,
@@ -2215,6 +2218,69 @@ class _TileSupply(Protocol):
     ) -> Iterator[_RenderedTile]: ...
 
 
+def _open_writer(
+    mosaic: _RasterPlan,
+    destination: Path,
+    encoding: PhotoEncoding | None,
+    layers: bool,
+    check: Callable[[], None],
+) -> AbstractContextManager[RasterMosaicWriter | FitsPhotoWriter]:
+    """The writer of the format that the suffix and ``encoding`` select."""
+    width, height = mosaic.size
+    max_bytes = mosaic.spec.max_output_bytes
+    if encoding is not None:
+        max_bytes = photo_output_limit(max_bytes, encoding, layers=layers)
+    if encoding is not None and encoding.format_name in ("PNG", "JPEG"):
+        from astromosaic.io.picture_export import open_picture
+
+        return open_picture(destination, width, height, encoding, max_bytes, publish_check=check)
+    if encoding is not None and encoding.format_name == "FITS":
+        return open_fits_photo(
+            destination, width, height, _photo_header(mosaic.header, encoding), max_bytes,
+            encoding, layers=layers, publish_check=check,
+        )
+    format_name = "TIFF" if encoding is not None else scientific_format(destination)
+    if format_name == "TIFF":
+        from astromosaic.io.tiff_export import open_tiff_mosaic
+
+        header = mosaic.header if encoding is None else _photo_header(mosaic.header, encoding)
+        return open_tiff_mosaic(
+            destination, width, height, mosaic.channels, header, max_bytes,
+            layers=layers, photo=encoding, publish_check=check,
+        )
+    if format_name == "FITS":
+        return open_fits_mosaic(
+            destination, width, height, mosaic.header, max_bytes,
+            channels=mosaic.channels, layers=layers, publish_check=check,
+        )
+    from astromosaic.io.xisf_export import open_xisf_mosaic
+
+    return open_xisf_mosaic(
+        destination, width, height, mosaic.channels, mosaic.header, max_bytes,
+        layers=layers, publish_check=check,
+    )
+
+
+def _photo_header(header: fits.Header, encoding: PhotoEncoding) -> fits.Header:
+    """``header`` with the samples of the file in place of the default photo TIFF's."""
+    if encoding == PhotoEncoding("TIFF", 16, True):
+        return header
+    samples = {8: "UInt8", 16: "UInt16", 32: "float32"}[encoding.bit_depth]
+    changed = header.copy()
+    if encoding.format_name == "FITS":
+        changed["AMINTENT"] = ("PHOTO", "Linear sRGB photo export")
+        line = f"Linear RGB {samples} before the photo tone; DISPLAY holds sRGB2014 UInt16."
+    elif encoding.alpha:
+        line = _DEFAULT_PHOTO_HISTORY.replace("UInt16", samples)
+    else:
+        line = f"Encoded sRGB2014 RGB {samples} with a binary coverage raster."
+    lines = [str(old) for old in changed.get("HISTORY", ())]
+    changed.remove("HISTORY", ignore_missing=True, remove_all=True)
+    for old in lines:
+        changed.add_history(line if old == _DEFAULT_PHOTO_HISTORY else old)
+    return changed
+
+
 def _write_raster(
     mosaic: _RasterPlan,
     destination: Path,
@@ -2227,52 +2293,13 @@ def _write_raster(
     width, height = mosaic.size
     total = width * height
     layers = mosaic.seam_width is not None
-    max_bytes = mosaic.spec.max_output_bytes
     budget = _WorkingBudget(mosaic.spec.working_bytes)
     covered = completed = tiles = rejected = common = 0
     counts_gaps = mosaic.layers is not None and supply is None
     gaps = _GapRuns(Region(0, 0, width, height)) if counts_gaps else None
     context.check_cancelled()
-    format_name = _output_format(destination)
-    if format_name == "TIFF":
-        from astromosaic.io.tiff_export import open_tiff_mosaic
-
-        writer_context = open_tiff_mosaic(
-            destination,
-            width,
-            height,
-            mosaic.channels,
-            mosaic.header,
-            max_bytes,
-            layers=layers,
-            photo=photo is not None,
-            publish_check=context.check_cancelled,
-        )
-    elif format_name == "FITS":
-        if mosaic.channels != 1:
-            raise ValueError("RGB mosaics require TIFF or XISF output.")
-        writer_context = open_fits_mosaic(
-            destination,
-            width,
-            height,
-            mosaic.header,
-            max_bytes,
-            layers=layers,
-            publish_check=context.check_cancelled,
-        )
-    else:
-        from astromosaic.io.xisf_export import open_xisf_mosaic
-
-        writer_context = open_xisf_mosaic(
-            destination,
-            width,
-            height,
-            mosaic.channels,
-            mosaic.header,
-            max_bytes,
-            layers=layers,
-            publish_check=context.check_cancelled,
-        )
+    encoding = photo.options.resolve(photo_format(destination)) if photo is not None else None
+    writer_context = _open_writer(mosaic, destination, encoding, layers, context.check_cancelled)
     profile = _ProfileTotals()
     with on_performance_cores(supply is None), writer_context as writer:
         rendered_tiles = (
@@ -2283,8 +2310,14 @@ def _write_raster(
         for rendered in rendered_tiles:
             profile.add(rendered)
             started = perf_counter()
-            if photo is not None:
-                encode_photo_tile(rendered.tile, photo.tone)
+            if isinstance(writer, FitsPhotoWriter):
+                writer.write_linear(
+                    rendered.tile, rendered.contributions if layers else None,
+                    rendered.ground_weight if layers else None,
+                )
+            if photo is not None and encoding is not None:
+                depth = 16 if encoding.format_name == "FITS" else encoding.bit_depth
+                encode_photo_tile(rendered.tile, photo.tone, depth)
             writer.write(rendered.tile, rendered.contributions if layers else None)
             profile.write_seconds += perf_counter() - started
             covered += int(np.count_nonzero(rendered.tile.valid))

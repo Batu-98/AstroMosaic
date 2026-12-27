@@ -63,8 +63,9 @@ def encode_srgb(samples: NDArray[np.float32]) -> None:
     np.multiply(samples, np.float32(12.92), out=samples, where=high)
 
 
-def encode_photo_tile(tile: Tile, tone: PhotoTone | None) -> None:
-    """Replace the render tile with integer codes held exactly in its float32 buffer."""
+def encode_photo_tile(tile: Tile, tone: PhotoTone | None, bit_depth: int = 16) -> None:
+    """Replace the render tile with sRGB codes: integers held exactly in its float32 buffer,
+    or the unit range at 32 bits."""
     pixels = tile.pixels
     if tone is not None:
         assert tone.levels is not None
@@ -73,5 +74,6 @@ def encode_photo_tile(tile: Tile, tone: PhotoTone | None) -> None:
         pixels[:] = stretch_midtones(normalized.astype(np.float32), tone.midtones)
     pixels[~tile.valid] = 0.0
     encode_srgb(pixels)
-    pixels *= np.float32(65535)
-    np.rint(pixels, out=pixels)
+    if bit_depth < 32:
+        pixels *= np.float32(2**bit_depth - 1)
+        np.rint(pixels, out=pixels)

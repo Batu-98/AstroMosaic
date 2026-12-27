@@ -74,6 +74,12 @@ from astromosaic.geometry.camera_sky import CameraGeometry
 from astromosaic.io import PanelSource, SkyMask, open_panel
 from astromosaic.io.atomic import atomic_binary_file
 from astromosaic.io.fits import optional_header_text
+from astromosaic.io.output_format import (
+    DEFAULT_PHOTO,
+    PhotoEncoding,
+    PhotoOptions,
+    photo_format,
+)
 from astromosaic.io.tiff_metadata import RawOrigin
 from astromosaic.photometry import PanelCorrection
 from astromosaic.photometry.photo import PhotoTone
@@ -976,6 +982,7 @@ def render_project_photo(
     tone: PhotoTone | None,
     band: str | None = None,
     grid: RenderSpec | None = None,
+    options: PhotoOptions = DEFAULT_PHOTO,
 ) -> MosaicResult:
     """Render the selected sky band on a resolved or project-derived photo grid."""
     return render_mosaic(
@@ -984,7 +991,7 @@ def render_project_photo(
         context=context,
         photo=PhotoExport(
             tone, auto_frame=grid is None and project.auto_frame_preview,
-            frame_locks=project.frame_locks,
+            frame_locks=project.frame_locks, options=options,
         ),
         **_verified_inputs(
             project, context, band, use_photo=True, require_enhancement=True
@@ -1111,11 +1118,12 @@ def _layer_sets(
     photo: bool = False,
     preview: bool = False,
     require_enhancement: bool | None = None,
+    encoding: PhotoEncoding | None = None,
 ) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic, _GroundRender]]:
     """The prepared sky and ground sets of a Sky + Ground project on one output grid.
 
     ``preview`` prepares them as the desktop sky preview does (decode cache pyramids, visual
-    photo panels), which the GPU viewer scene needs.
+    photo panels), which the GPU viewer scene needs. ``encoding`` is that of the photo file.
     """
     # Exports refuse missing RC Astro entries; previews show those panels plain.
     required = not preview if require_enhancement is None else require_enhancement
@@ -1148,7 +1156,7 @@ def _layer_sets(
                     # The composition frames like the sky preview, so export matches the view.
                     auto_frame=project.auto_frame_preview,
                     frame_locks=project.frame_locks,
-                    limit_output=required,  # a preview writes no file
+                    encoding=encoding,
                     **sky_inputs,
                 )
             )
@@ -1160,7 +1168,7 @@ def _layer_sets(
                     fixed_grid=True,
                     refine_edges=True,
                     intent=intent,
-                    limit_output=required,
+                    encoding=encoding,
                     **_ground_set_inputs(ground),
                 )
             )
@@ -1466,12 +1474,14 @@ def render_project_composition_photo(
     layer: Layer = "composition",
     alpha_destination: Path | None = None,
     renderer: SceneRenderer | None = None,
+    options: PhotoOptions = DEFAULT_PHOTO,
 ) -> MosaicResult:
     """Render the Sky + Ground composition (or its ground layer) of sRGB photo panels.
 
     ``alpha_destination`` also writes the linear ground blend weight of the composition;
     both files appear together or neither does. ``renderer`` may draw the picture's tiles
-    when it agrees with the CPU on this project; the result's ``backend`` tells.
+    when it agrees with the CPU on this project; the result's ``backend`` tells. A FITS
+    photo is drawn by the CPU, because a renderer has no layer codes and ground weight.
     """
     if project.workflow != "sky-ground" or layer not in ("composition", "ground"):
         raise ValueError("A photo composition needs a Sky + Ground project.")
@@ -1480,11 +1490,15 @@ def render_project_composition_photo(
     for path in (destination, alpha_destination):
         if path is not None and (path.exists() or path.is_symlink()):
             raise FileExistsError(f"The output file already exists: {path}")
-    with _layer_sets(project, context, photo=True) as (sky, ground_set, ground):
+    encoding = options.resolve(photo_format(destination))
+    with _layer_sets(project, context, photo=True, encoding=encoding) as (sky, ground_set, ground):
         raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
-        # A photo TIFF holds the picture only; the contribution raster is not written.
-        raster = replace(raster, seam_width=None)
-        photo = _resolve_photo(raster, PhotoExport(tone), context)
+        if encoding.format_name == "FITS":
+            renderer = None
+        else:
+            # The other formats hold the picture only, without the contribution raster.
+            raster = replace(raster, seam_width=None)
+        photo = _resolve_photo(raster, PhotoExport(tone, options=options), context)
         supply = None
         if renderer is not None:
             view: LayerView = "ground" if layer == "ground" else "composite"

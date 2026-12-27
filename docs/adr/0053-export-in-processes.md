@@ -30,7 +30,7 @@ i5-14600K, `panaroma1` (23 RAW panels, 16294 x 16766), prepared caches, *Preserv
 | One process on the performance cores | 86 s |
 | Four processes, 512 pixel tiles | 69 s |
 | Four processes, 240 pixel tiles, writer not on the performance cores | 59, 64, 72, 73, 70 and 74 s |
-| Four processes, final | 62 and 63 s |
+| Four processes, final | 62, 63 and 69 s |
 
 The spread of the old way came from the cores: in slow runs the efficiency cores were 50 to 80 % busy and the performance cores mostly 10 to 30 %. On the same part of the picture the choice of cores alone doubled the speed of one process (1.6 to 3.4 megapixels/s, two runs each).
 

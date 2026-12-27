@@ -86,6 +86,14 @@ from astromosaic.core import Region, SourceFingerprint
 from astromosaic.core.masks import FOREGROUND, SKY, PanelRole, Workflow
 from astromosaic.display import DisplayFrame
 from astromosaic.io import RAW_SUFFIXES
+from astromosaic.io.output_format import (
+    DEFAULT_DEPTH,
+    DEFAULT_PHOTO,
+    DEFAULT_QUALITY,
+    OutputFormatName,
+    PhotoOptions,
+    photo_format,
+)
 from astromosaic.photometry.photo_settings import raw_white_balance_note
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
@@ -125,6 +133,7 @@ from astromosaic.ui.control_points_dialog import (
 from astromosaic.ui.edit_history import EditHistory
 from astromosaic.ui.enhance_tab import EnhanceTab
 from astromosaic.ui.export_review import (
+    ExportChoices,
     ExportDescription,
     ExportRequest,
     ExportReview,
@@ -201,6 +210,17 @@ from astromosaic.ui.workspace_settings import (
 _PROJECT_FILTER = "AstroMosaic project (*.astromosaic)"
 _GPU_ACCELERATION_SETTING = "preview/gpuAcceleration"
 _GPU_EXPORT_SETTING = "export/gpuAcceleration"
+_PHOTO_FORMAT_SETTING = "export/photoFormat"
+_PHOTO_DEPTH_TIFF_SETTING = "export/photoDepthTIFF"
+_PHOTO_DEPTH_PNG_SETTING = "export/photoDepthPNG"
+_PHOTO_DEPTH_FITS_SETTING = "export/photoDepthFITS"
+_PHOTO_ALPHA_SETTING = "export/photoAlpha"
+_PHOTO_QUALITY_SETTING = "export/photoQuality"
+_PHOTO_DEPTH_SETTINGS: tuple[tuple[OutputFormatName, str], ...] = (
+    ("TIFF", _PHOTO_DEPTH_TIFF_SETTING),
+    ("PNG", _PHOTO_DEPTH_PNG_SETTING),
+    ("FITS", _PHOTO_DEPTH_FITS_SETTING),
+)
 _VRAM_SHARE_SETTING = "preview/vramPercent"
 _PROJECTION_KEEPS_GRID_SETTING = "preview/projectionKeepsGrid"
 _PREVIEW_SETTINGS_PANEL_SETTING = "view/previewSettingsPanel"
@@ -3627,9 +3647,53 @@ class ProjectWindow(QMainWindow):
             self.viewport.photo_tone(),
         )
 
+    def _read_pref_int(self, key: str, default: int) -> int:
+        value = self._preferences.value(key, default)
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            try:
+                return int(value.strip())
+            except ValueError:
+                return default
+        return default
+
+    def _read_pref_bool(self, key: str, default: bool) -> bool:
+        value = self._preferences.value(key, default)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in ("true", "1", "yes"):
+                return True
+            if lowered in ("false", "0", "no"):
+                return False
+        return default
+
+    def _photo_choices_preference(self) -> ExportChoices:
+        raw_format = self._preferences.value(_PHOTO_FORMAT_SETTING, "TIFF")
+        format_name = raw_format if isinstance(raw_format, str) else "TIFF"
+        depths: dict[str, int] = {
+            name: self._read_pref_int(key, DEFAULT_DEPTH[name])
+            for name, key in _PHOTO_DEPTH_SETTINGS
+        }
+        alpha = self._read_pref_bool(_PHOTO_ALPHA_SETTING, True)
+        quality = self._read_pref_int(_PHOTO_QUALITY_SETTING, DEFAULT_QUALITY)
+        return ExportChoices(format_name=format_name, depths=depths, alpha=alpha, quality=quality)
+
+    def _save_photo_choices_preference(self, choices: ExportChoices) -> None:
+        self._preferences.setValue(_PHOTO_FORMAT_SETTING, choices.format_name)
+        for name, key in _PHOTO_DEPTH_SETTINGS:
+            if name in choices.depths:
+                self._preferences.setValue(key, choices.depths[name])
+        self._preferences.setValue(_PHOTO_ALPHA_SETTING, choices.alpha)
+        self._preferences.setValue(_PHOTO_QUALITY_SETTING, choices.quality)
+
     def _confirm_export_review(
         self, description: ExportDescription
-    ) -> tuple[OutputFormat, Path, Path | None] | None:
+    ) -> tuple[OutputFormat, Path, Path | None, PhotoOptions] | None:
         destination: Path | None = None
         if self._export_folder is not None:
             stem = self.project_path.stem if self.project_path is not None else "mosaic"
@@ -3642,13 +3706,16 @@ class ProjectWindow(QMainWindow):
             preview_frame=self.viewport.frame if self.viewport.held is None else None,
             midtones=self.viewport.midtones.value() / 100.0,
             preserve_tone=self.viewport.tone_box.currentIndex() == 1,
+            remembered=self._photo_choices_preference() if description.photo else None,
         )
         try:
             if not dialog.exec():
                 return None
             path = dialog.destination()
             alpha = alpha_path(path) if dialog.write_alpha and description.alpha else None
-            return dialog.output, path, alpha
+            if description.photo:
+                self._save_photo_choices_preference(dialog.choices)
+            return dialog.output, path, alpha, dialog.photo_options
         finally:
             dialog.deleteLater()
 
@@ -3665,24 +3732,31 @@ class ProjectWindow(QMainWindow):
         if confirmed is None:
             self._report_operation("Export review cancelled.")
             return
-        _output, path, alpha = confirmed
+        _output, path, alpha, photo_options = confirmed
         if revision != self._revision or job.request != self._export_request(photo=photo):
             self._report_operation("Export settings changed. Review the export again.")
             return
         self._export_folder = path.parent
         if photo:
-            self._export_photo_to(path, alpha=alpha)
+            self._export_photo_to(path, alpha=alpha, options=photo_options)
         else:
             self._export_to(path, job.request.layer, job.request.band, alpha=alpha)
 
-    def _export_photo_to(self, path: Path, *, alpha: Path | None = None) -> None:
+    def _export_photo_to(
+        self,
+        path: Path,
+        *,
+        alpha: Path | None = None,
+        options: PhotoOptions = DEFAULT_PHOTO,
+    ) -> None:
         overview = self._preview_state.photo_overview(self._preview_selection())
         if overview is None:
             raise ValueError("Build a covered sRGB sky preview before exporting a photo.")
         selection = overview.selection
         layered = selection.layer in ("composition", "ground")
+        is_fits = photo_format(path) == "FITS"
         renderer = None
-        if layered and self._allow_gpu_preview and self._gpu_export_preference():
+        if layered and not is_fits and self._allow_gpu_preview and self._gpu_export_preference():
             renderer = gpu_export.OpenGLExportRenderer(self._vram_percent_preference() / 100)
         self._launch_job(
             MosaicJob(
@@ -3693,6 +3767,7 @@ class ProjectWindow(QMainWindow):
                 band=selection.band,
                 photo_grid=selection.project.render if layered else overview.grid,
                 photo_tone=self.viewport.photo_tone(),
+                photo_options=options,
                 alpha_destination=alpha,
                 renderer=renderer,
             ),

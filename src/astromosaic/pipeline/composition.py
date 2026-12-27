@@ -12,7 +12,7 @@ whole layer.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
@@ -156,7 +156,7 @@ class _LayerRender:
                 seconds=cropped.seconds,
             )
         assert above is not None
-        blended = blend_layers(above, cropped, weight)
+        blended = replace(blend_layers(above, cropped, weight), ground_weight=weight)
         horizon = cropped.tile.valid.any() and not cropped.tile.valid.all()
         if horizon and sky.gap_band_px > 0 and blended.contributions is not None:
             # Fill pixels are sky pixels that the plain sky layer does not have and the

@@ -21,7 +21,7 @@ The builds are not code-signed yet. SmartScreen may show "Windows protected your
 - **Projections:** TAN, ZEA, stereographic, equirectangular, cylindrical, Mercator and Panini, with drag-to-rotate, rulers and guides.
 - **Seams and tone:** joint tonal correction and feathered blending.
 - **Optional RC Astro enhancement:** run BlurXTerminator and NoiseXTerminator on the panels before Align, through your own installed and licensed RC Astro command-line tool. AstroMosaic does not include it and works fully without it. [Setup](docs/guide.md#enhance-panels-with-rc-astro-optional)
-- **Science-friendly output:** float32 FITS, TIFF and XISF exports with WCS, and sRGB photo TIFFs with transparency.
+- **Science-friendly output:** float32 FITS, TIFF and XISF exports with WCS, and photos as TIFF, PNG, JPEG or FITS.
 
 Feedback from real panorama sets is the most useful help right now: open an issue with what worked and what did not.
 

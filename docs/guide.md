@@ -6,7 +6,7 @@ AstroMosaic assembles calibrated, integrated, linear astrophotography panels int
 
 ## Features
 
-- Import and export monochrome FITS, as well as mono and RGB linear TIFF and uncompressed XISF. Sky exports store float32 samples, world coordinate system (WCS) metadata, and coverage in one file. [FITS and TIFF workflow](adr/0006-dual-fits-and-tiff-workflow.md) · [XISF interchange](phase-5a.md)
+- Import monochrome FITS, as well as mono and RGB linear TIFF and uncompressed XISF. Export mono and RGB in all three. Sky exports store float32 samples, world coordinate system (WCS) metadata, and coverage in one file. [FITS and TIFF workflow](adr/0006-dual-fits-and-tiff-workflow.md) · [XISF interchange](phase-5a.md)
 - Import camera RAW files (NEF, ARW, CR2, CR3, DNG, RAF, ORF, RW2, PEF) as linear RGB panels. [Camera RAW panels](#camera-raw-panels)
 - Reuse validated WCS or plate solve offline with local ASTAP or Gaia catalogs. Refine relative alignment and brightness for mono panels.
 - Build sky mosaics on a TAN or ZEA grid and preview or export individual filter bands on the same grid.
@@ -124,7 +124,18 @@ The **Command Panel** opens at startup and records summaries of desktop operatio
 
 Use **Edit → Undo** with **Ctrl+Z** and **Redo** with **Ctrl+Y** or **Ctrl+Shift+Z**. The Sky Mask and Control Points editors use the same shortcuts for their drafts. Applying a draft creates one project edit. Save keeps the history for the open session. New, Open and Close clear it. Each history keeps up to 100 steps or 8 MiB of project or draft values and drops the oldest steps first. [Desktop edit history](phase-9.md)
 
-Build a visual sky preview from camera RAW files or RGB UInt16 TIFFs with supported profiles to enable **Export Photo Mosaic**. Use the **Photo** tab in **Mosaic Settings** for profile, exposure and brightness choices, and **Panel Settings → Photo** for per-panel profile or EV overrides. A photo preview opens in **Preserve Tone**, or in **Use Preview Tone** when the unstretched image would look nearly black, as linear data tagged sRGB does; your own choice then holds until you open another project. For such linear exports, assign **linear sRGB** in the Photo tab for correct tone. Choose **Preserve Tone** or **Use Preview Tone** to write a tagged 16-bit TIFF at the full preview grid resolution. [Photo workflow and CLI](phase-8.md#8c-photo-color-and-exposure-workflow)
+Build a visual sky preview from camera RAW files or RGB UInt16 TIFFs with supported profiles to enable **Export Photo Mosaic**. Use the **Photo** tab in **Mosaic Settings** for profile, exposure and brightness choices, and **Panel Settings → Photo** for per-panel profile or EV overrides. A photo preview opens in **Preserve Tone**, or in **Use Preview Tone** when the unstretched image would look nearly black, as linear data tagged sRGB does; your own choice then holds until you open another project. For such linear exports, assign **linear sRGB** in the Photo tab for correct tone. Choose **Preserve Tone** or **Use Preview Tone** for the tone of the exported picture at the full preview grid resolution. [Photo workflow and CLI](phase-8.md#8c-photo-color-and-exposure-workflow)
+
+Choose the photo format in the export window, or by the file suffix with `astromosaic project export-photo`:
+
+| Format | Bit depth (default in bold) | Transparency | Use |
+|---|---|---|---|
+| TIFF | 8, **16**, 32-bit float | optional alpha channel | editing |
+| PNG | 8, **16** | optional alpha channel | lossless sharing |
+| JPEG | 8 | none, uncovered canvas is black | sharing; quality 1-100, 95 by default |
+| FITS | 16, **32-bit float** | coverage extension | processing in PixInsight or Siril |
+
+The FITS file holds the linear RGB image before the tone, its sky position, the coverage and the picture with the chosen tone (`DISPLAY`). A *Composition* also has the layer codes and the ground weight. It takes about three times the space of the TIFF. The CLI options are `--bit-depth`, `--quality` and `--no-alpha`. AstroMosaic itself reopens only the 16-bit TIFF. [Decision](adr/0052-photo-export-formats.md)
 
 With **Live Sky Preview** enabled, an opened sky preview refreshes as its inputs change. Zoom for **1:1** detail and use **Edit Crop** to adjust the automatic bounds on the full grid. **Apply Crop** saves the selected pixel rectangle in the project grid for the next export. [Framing locks and crop controls](phase-3c.md#adaptive-framing-and-interactive-crop)
 
@@ -154,7 +165,7 @@ poetry run astromosaic mosaic data/panel-a.fits data/panel-b.fits -o output/mosa
 
 `inspect` reports the available camera and telescope names, focal length, pixel pitch, and image scale. Use inputs with compatible channel layouts and brightness scales within each render or filter band.
 
-Set `--center`, `--size`, and `--scale` for your field. The `mosaic` and `project create` commands default to TAN. Pass `--projection ZEA` for a zenithal equal-area sky grid. Choose `.fits` for mono FITS, `.tif`/`.tiff` for TIFF, or `.xisf` for uncompressed XISF. Run `astromosaic mosaic --help` for filter and brightness declarations, blend weights, crop and rotation, and resource limits. [ZEA workflow](phase-5b.md) · [TIFF contract](phase-3a.md#sample-and-metadata-contract) · [XISF contract](phase-5a.md#scope)
+Set `--center`, `--size`, and `--scale` for your field. The `mosaic` and `project create` commands default to TAN. Pass `--projection ZEA` for a zenithal equal-area sky grid. Choose `.fits` for FITS, `.tif`/`.tiff` for TIFF, or `.xisf` for uncompressed XISF. Run `astromosaic mosaic --help` for filter and brightness declarations, blend weights, crop and rotation, and resource limits. [ZEA workflow](phase-5b.md) · [TIFF contract](phase-3a.md#sample-and-metadata-contract) · [XISF contract](phase-5a.md#scope)
 
 Use `astromosaic project create` to save a sky project that the desktop can reopen. Use `astromosaic project validate` to check the saved sky layer. Use `astromosaic project export` to render a saved sky, ground or composition layer. Project commands accept `--json` for scripts. Pass `--progress` to report export progress. [Project commands](phase-4a.md) · [Python and PowerShell batch examples](phase-4a.md#run-a-batch)
 

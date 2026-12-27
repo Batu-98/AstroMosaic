@@ -668,6 +668,36 @@ def test_mosaic_job_writes_the_alpha_beside_the_composition(tmp_path: Path) -> N
     assert output.exists() and alpha.exists()
 
 
+def test_mosaic_job_writes_8bit_png_photo(tmp_path: Path) -> None:
+    import struct
+    from dataclasses import replace
+
+    from composition_scene import scene_project
+
+    from astromosaic.core.job import JobContext
+    from astromosaic.io.output_format import PhotoOptions
+    from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
+    from astromosaic.ui.mosaic_job import MosaicJob
+
+    project = scene_project(tmp_path, photo=True)
+    project = replace(project, photo_settings=PhotoSettings(PhotoProfile("srgb")))
+    output = tmp_path / "c.png"
+    job = MosaicJob(
+        project,
+        output,
+        None,  # type: ignore[arg-type]
+        "composition",
+        photo_grid=project.render,
+        photo_options=PhotoOptions(bit_depth=8),
+    )
+    job.perform(JobContext())
+    assert output.exists()
+    data = output.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    _width, _height, bit_depth, _color_type = struct.unpack(">IIBB", data[16:26])
+    assert bit_depth == 8
+
+
 def test_layers_fields_hold_the_saved_offset(app, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from dataclasses import replace
 

@@ -5,7 +5,8 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-27
-- **CPU export in four processes (2026-12-27)** On branch `export-processes`, not merged. A full `panaroma1` export takes 62 s instead of 79 to 180 s and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
+- **CPU export in four processes (2026-12-27)** On branch `export-processes`, not merged. A full `panaroma1` export takes 62 to 69 s instead of 79 to 180 s and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
+- **Photo export formats (2026-12-27)** Photos export as TIFF, PNG, JPEG or FITS with a choice of bit depth, alpha channel and JPEG quality. The FITS file holds the linear data, layers and the toned picture. Merged into the local `main` (`44a21bf`), not pushed and in no beta. [Entry](#2026-12-27---photo-export-formats)
 - **Local beta 0.5.0b10 (2026-12-26)** Built from the local `main` at `568dada`, not pushed or published. It has the faster export, the optional GPU export, and the ground tone of the preview in every *Sky + Ground* export. [Entry](#2026-12-26---local-beta-050b10)
 - **Acceleration, rest of stages 2 and 4 (2026-12-26)** Merged into the local `main` (`a76c39f`), not pushed. An export of `panaroma1` takes 83 s instead of 246 s on the CPU, and 35 s with the GPU, which is off by default. Exports of *Sky + Ground* now have the ground tone of the preview, so they change. The owner decides on the GPU export ([Q-083](questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). [Entry](#2026-12-26---acceleration-rest-of-stages-2-and-4-q-081-q-082-q-083)
 - **Local beta 0.5.0b9 (2026-12-26)** Built from the local `main` at `0dd5e75`, not pushed or published. It fixes four defects of 0.5.0b8: the dark box after zooming in, the broken picture without *Vignetting*, the overlays when zoomed out, and the panel list without a scroll bar. [Entry](#2026-12-26---local-beta-050b9)
@@ -4356,6 +4357,20 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Removed:** 0.5.0b7 from `dist/`; b8, b9 and b10 stay. The build worktree, its environment and the probe.
 - **Next:** Owner: try 0.5.0b10, export *Sky + Ground* projects again where the ground tone matters, and decide on Q-083.
 
+### 2026-12-27 - Photo export formats
+
+- **Asked by the owner:** FITS, JPEG and PNG export, with a selectable bit depth, JPEG quality and alpha channel, and a FITS file with all the data it can hold. [Design](docs/superpowers/specs/2026-12-27-photo-export-formats-design.md), [ADR-0052](docs/adr/0052-photo-export-formats.md). Branch `photo-export-formats`.
+- **Done:** The export window and `project export-photo` offer TIFF (8, 16, 32), PNG (8, 16), JPEG (quality 1-100) and FITS (16, 32). The window remembers the last choices. Scientific exports also write RGB FITS. The guided `mosaic <project>` refuses an unsupported suffix before the solve.
+- **Output limit:** Photos in every encoding may cover the grids that the default TIFF may cover. `panaroma1` at full size (273 megapixels) is above the default 2 GiB limit for TIFF and FITS, as TIFF was before.
+- **Checked on real data:** On `panaroma1` (limit raised to 4 GiB) and `s4_sg` the picture and the coverage in the FITS file equal the TIFF in every pixel. `panaroma1` took 173 s and 6.6 GB as FITS and 140 s and 2.2 GB as TIFF, both running at the same time. PNG equals TIFF; JPEG at quality 95 is 1.2 of 255 codes off on average (`s4_sg`). PNG encoding takes 3.5 s for 96 megapixels, JPEG 0.5 s.
+- **PNG and JPEG at full size:** `panaroma1` with the default limit takes 227 s and 1.5 GB as PNG and 209 s and 181 MB as JPEG, both running at the same time. Both decode at 16294 x 16766.
+- **Found in the last check:** The export window closed TIFF by the size of the default encoding, although 8 bits or no alpha fit. It now follows the chosen options. The Windows build script did not bundle the JPEG codec, so JPEG would have failed in an EXE; it does now, and the package check writes all four formats. That check passed against the source program only.
+- **Checked by tests:** The samples and metadata of the default TIFF are unchanged (hashes before and after on a synthetic project). The full suite ran in seven parallel parts: 1671 passed, 20 skipped, and two tests failed because they expected RGB FITS to be refused. They now check the new behavior and pass. The nine OpenGL export tests, ruff and `mypy src` pass. The agy review approved without findings.
+- **Not checked:** Opening the files in PixInsight, Siril or Photoshop, the window operated by hand, and a packaged build.
+- **After the suite:** The export window, the size rule and the packaging changed. The export window tests, the related desktop tests, ruff and `mypy src` passed again; the full suite was not repeated. The agy review was made before these changes.
+- **Merged (2026-12-27):** Into the local `main` as `44a21bf` at the owner's word, without conflicts; the merged code equals the branch. The owner stopped the repeated full suite, so it did not run on the final code.
+- **Next:** Owner: decide on a beta and on the output limit ([Q-084](questions_open_topics.md#q-084---output-limit-of-very-large-photo-exports)).
+
 ### 2026-12-27 - Large CPU exports in four processes
 
 - **Changed:** Owner request. A CPU export from 24 megapixels runs in four processes that share the logical processors of the performance cores (4 x 3 threads on the i5-14600K). With fewer than three threads for each, by processor or working budget, one process renders as before. When the processes cannot start or one is lost, one process goes on from the next tile. [ADR-0053](docs/adr/0053-export-in-processes.md)
@@ -4368,6 +4383,6 @@ Copy this format into a new entry immediately above this template, preserving ch
 
 - **Changed:** Owner request, on the same branch. The processes use tiles of 240 pixels and all exports blend 16384 pixels at a time, so that most arrays stay below the size from which Windows maps new memory for each. The threads of an export in one process, and the thread that writes the file, prefer the performance cores while it runs. [ADR-0053](docs/adr/0053-export-in-processes.md)
 - **Found:** The old export varied between 79 and 180 s on a quiet PC, because Windows ran it mostly on the efficiency cores when it was started in the background. The 79 s of the entry above were its best case.
-- **Checked (source):** Complete exports of `panaroma1` take 62 and 63 s with four processes and 86 s with one. Every file is byte for byte the one from before. TESTS
+- **Checked (source):** Complete exports of `panaroma1` take 62, 63 and 69 s with four processes and 86 s with one. Every file is byte for byte the one from before. Cancelling a real export took 0.2 s and left no process and no file. `main` with the photo export formats is merged into the branch; TIFF, PNG, JPEG and FITS photos are the same from four processes and from one (new tests). The affected tests passed on the merged code (565 passed, 9 skipped); the full suite was not run. Ruff passes and mypy has no error in the changed files.
 - **Not checked:** The packaged EXE, an export from the desktop window, and other processors.
 - **Next:** Owner: merge or not.

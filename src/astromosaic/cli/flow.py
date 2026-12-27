@@ -44,6 +44,7 @@ def run_flow(
     """Run solve, align and export on a saved project without overwriting it."""
     from astromosaic.cli.project import solve_project_selection
     from astromosaic.core.resources import default_working_bytes
+    from astromosaic.io.output_format import photo_format
     from astromosaic.pipeline.alignment import AlignOptions, align_project
     from astromosaic.pipeline.project_enhancement import enhancement_summary, ensure_enhancements
     from astromosaic.pipeline.sky_ground import (
@@ -67,6 +68,7 @@ def run_flow(
         save_project,
     )
 
+    photo_format(output)  # refuse an unsupported suffix before the long steps
     flow_path = project_path.with_name(f"{project_path.stem}.flow.astromosaic")
     if flow_path.exists() or flow_path.is_symlink():
         raise FileExistsError(f"The output file already exists: {flow_path}")

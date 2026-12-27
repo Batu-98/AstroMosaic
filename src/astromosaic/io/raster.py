@@ -1,6 +1,6 @@
 """Write tiles into reserved row-major rasters in one file."""
 
-from typing import IO
+from typing import IO, Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -18,16 +18,24 @@ class RasterMosaicWriter:
         pixel_dtype: str,
         layers: int | None = None,
         *,
+        alpha: bool = False,
         bottom_up_height: int | None = None,
+        plane_pixels: int | None = None,
     ) -> None:
-        """``bottom_up_height`` stores the rows of a raster that tall in reverse order."""
+        """``alpha`` adds binary coverage as a fourth sample of the pixels.
+
+        ``bottom_up_height`` stores the rows of a raster that tall in reverse order.
+        ``plane_pixels`` stores each channel as its own raster of that many pixels.
+        """
         self._stream = stream
         self._width = width
         self._bottom_up_height = bottom_up_height
         self._pixels_offset = pixels
         self._coverage_offset = coverage
-        self._pixel_dtype = pixel_dtype
+        self._pixel_dtype = np.dtype(pixel_dtype)
         self._layers_offset = layers
+        self._alpha = alpha
+        self._plane_pixels = plane_pixels
 
     def _write_rectangle(self, offset: int, region: Region, raw: memoryview, stride: int) -> None:
         pixel_bytes = stride // region.width
@@ -52,27 +60,31 @@ class RasterMosaicWriter:
             self._stream.seek(start + row * self._width * pixel_bytes)
             self._stream.write(raw[row * stride : (row + 1) * stride])
 
+    def write_samples(self, offset: int, region: Region, samples: NDArray[Any]) -> None:
+        """Write the samples of ``region`` into the raster that starts at ``offset``."""
+        if samples.ndim == 3 and self._plane_pixels is not None:
+            plane = self._plane_pixels * samples.itemsize
+            for channel in range(samples.shape[2]):
+                self.write_samples(offset + channel * plane, region, samples[..., channel])
+            return
+        raw = np.ascontiguousarray(samples)
+        self._write_rectangle(
+            offset, region, memoryview(raw).cast("B"), raw.nbytes // region.height
+        )
+
     def write(self, tile: Tile, contributions: NDArray[np.uint8] | None = None) -> None:
         if (self._layers_offset is None) != (contributions is None):
             raise ValueError("The output requires a consistent layer contribution raster.")
-        if self._coverage_offset is None:
-            # Photo TIFF coverage is stored as binary associated alpha.
-            pixels = np.zeros((*tile.valid.shape, 4), dtype=self._pixel_dtype)
+        dtype = self._pixel_dtype
+        if self._alpha:
+            opaque = np.iinfo(dtype).max if dtype.kind == "u" else 1
+            pixels = np.zeros((*tile.valid.shape, 4), dtype=dtype)
             np.copyto(pixels[..., :3], tile.pixels, where=tile.valid[..., None], casting="unsafe")
-            np.multiply(tile.valid, np.uint16(65535), out=pixels[..., 3])
+            pixels[..., 3][tile.valid] = opaque
         else:
-            pixels = np.ascontiguousarray(tile.pixels, dtype=self._pixel_dtype)
-        self._write_rectangle(
-            self._pixels_offset,
-            tile.region,
-            memoryview(pixels).cast("B"),
-            pixels.nbytes // tile.region.height,
-        )
+            pixels = np.ascontiguousarray(tile.pixels, dtype=dtype)
+        self.write_samples(self._pixels_offset, tile.region, pixels)
         if self._coverage_offset is not None:
-            coverage = np.ascontiguousarray(tile.valid, dtype=np.uint8)
-            self._write_rectangle(
-                self._coverage_offset, tile.region, memoryview(coverage).cast("B"), tile.region.width
-            )
+            self.write_samples(self._coverage_offset, tile.region, tile.valid.astype(np.uint8))
         if self._layers_offset is not None and contributions is not None:
-            raw = memoryview(np.ascontiguousarray(contributions)).cast("B")
-            self._write_rectangle(self._layers_offset, tile.region, raw, tile.region.width)
+            self.write_samples(self._layers_offset, tile.region, contributions)

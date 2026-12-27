@@ -7,6 +7,7 @@ import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from multiprocessing import active_children
 from pathlib import Path
 
@@ -26,6 +27,8 @@ from astromosaic.core.resources import (
     performance_workers,
 )
 from astromosaic.io import open_panel
+from astromosaic.photometry.photo import PhotoTone
+from astromosaic.photometry.photo_settings import PhotoProfile, PhotoSettings
 from astromosaic.pipeline import export_processes
 from astromosaic.pipeline.composition import _radius, layered_raster
 from astromosaic.pipeline.export_processes import (
@@ -46,7 +49,7 @@ from astromosaic.pipeline.mosaic import (
     _WorkingBudget,
     render_mosaic,
 )
-from astromosaic.storage.project import _layer_sets
+from astromosaic.storage.project import _layer_sets, render_project_composition_photo
 
 _SPEC = RenderSpec(CENTER, (15, 9), SCALE_ARCSEC, tile_size=2)
 
@@ -166,6 +169,34 @@ def test_a_written_mosaic_equals_that_of_one_process(
     assert shared.profile is not None and shared.profile.workers == 12
     assert (shared.covered_pixels, shared.tiles) == (single.covered_pixels, single.tiles)
     assert 0 < shared.peak_reserved_bytes <= _SPEC.working_bytes
+
+
+@pytest.mark.usefixtures("split")
+@pytest.mark.parametrize("suffix", ["tif", "png", "jpg", "fits"])
+def test_a_photo_file_equals_that_of_one_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    project = replace(
+        scene_project(tmp_path, photo=True), photo_settings=PhotoSettings(PhotoProfile("srgb"))
+    )
+    results = []
+    for name in ("shared", "single"):
+        if name == "single":
+            monkeypatch.setenv(WORKERS_ENV, "1")
+        results.append(
+            render_project_composition_photo(
+                project, tmp_path / f"{name}.{suffix}", JobContext(), tone=PhotoTone(0.3)
+            )
+        )
+    assert [r.profile.workers for r in results if r.profile] == [12, 1]
+    shared, single = (tmp_path / f"{name}.{suffix}" for name in ("shared", "single"))
+    if suffix != "fits":
+        assert shared.read_bytes() == single.read_bytes()
+        return
+    with fits.open(shared) as a, fits.open(single) as b:
+        assert len(a) == len(b) > 1
+        for left, right in zip(a, b, strict=True):
+            np.testing.assert_array_equal(left.data, right.data)
 
 
 @pytest.mark.usefixtures("split")

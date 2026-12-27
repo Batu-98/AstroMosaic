@@ -1,5 +1,6 @@
 """Review the effective desktop export with live preview thumbnail, format cards, and validation."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSpinBox,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -25,7 +27,21 @@ from PySide6.QtWidgets import (
 
 from astromosaic.core.job import JobContext
 from astromosaic.display import DEFAULT_MIDTONES, DisplayFrame, stretch_rgba
-from astromosaic.io.output_size import OutputFormatName, minimum_output_bytes
+from astromosaic.io.output_format import (
+    ALPHA_FORMATS,
+    DEFAULT_DEPTH,
+    DEFAULT_PHOTO,
+    DEFAULT_QUALITY,
+    PHOTO_DEPTHS,
+    OutputFormatName,
+    PhotoOptions,
+)
+from astromosaic.io.output_size import (
+    check_photo_sides,
+    minimum_output_bytes,
+    photo_output_limit,
+    raster_bytes,
+)
 from astromosaic.photometry.photo import PhotoTone
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import Layer, MosaicProject, inspect_project_export
@@ -45,6 +61,13 @@ def _size_text(num_bytes: int) -> str:
     if num_bytes < 1024**3:
         return f"{num_bytes / 1024**2:.1f} MiB"
     return f"{num_bytes / 1024**3:.2f} GiB"
+
+
+def _limit_text(output: "OutputFormat", needed: int, limit: int, remedy: str) -> str:
+    return (
+        f"This {output.name} export needs at least {_size_text(needed)}; "
+        f"the project's output limit is {_size_text(limit)}. Use {remedy} or a coarser scale."
+    )
 
 
 def _format_size(num_bytes: int) -> str:
@@ -68,10 +91,30 @@ class OutputFormat:
         return path
 
 
+@dataclass(frozen=True, slots=True)
+class ExportChoices:
+    format_name: str
+    depths: Mapping[str, int]
+    alpha: bool
+    quality: int
+
+
 TIFF = OutputFormat("TIFF", (".tiff", ".tif"))
+PNG = OutputFormat("PNG", (".png",))
+JPEG = OutputFormat("JPEG", (".jpg", ".jpeg"))
 FITS = OutputFormat("FITS", (".fits", ".fit", ".fts"))
 XISF = OutputFormat("XISF", (".xisf",))
-_ALL_FORMAT_SUFFIXES = frozenset(suffix for fmt in (TIFF, FITS, XISF) for suffix in fmt.suffixes)
+_ALL_FORMAT_SUFFIXES = frozenset(
+    suffix for fmt in (TIFF, PNG, JPEG, FITS, XISF) for suffix in fmt.suffixes
+)
+_DEPTH_LABELS: tuple[tuple[int, str], ...] = (
+    (8, "8-bit"),
+    (16, "16-bit"),
+    (32, "32-bit float"),
+)
+_FITS_NOTE = (
+    "Linear RGB, coverage, sky position and the picture with the current tone in one file."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,39 +131,51 @@ class ExportRequest:
         )
         grid = self.photo_grid or self.project.render
         photo = self.photo_grid is not None
-        layers = self.layer == "composition" and not photo
-        formats = (TIFF,) if photo else (TIFF, FITS, XISF) if layout.channels == 1 else (TIFF, XISF)
-        minimums = [
-            (
-                output,
-                minimum_output_bytes(
+        formats = (TIFF, PNG, JPEG, FITS) if photo else (TIFF, FITS, XISF)
+        limit = grid.max_output_bytes
+        oversized_items: list[tuple[OutputFormat, str]] = []
+        for output in formats:
+            if photo:
+                # The format is out only when its smallest encoding does not fit.
+                encoding = PhotoOptions(
+                    min(PHOTO_DEPTHS[output.name]),
+                    False if output.name in ALPHA_FORMATS else None,
+                ).resolve(output.name)
+                has_layers = self.layer == "composition" and output.name == "FITS"
+                if output.name == "JPEG":
+                    try:
+                        check_photo_sides(encoding, layout.width, layout.height)
+                    except ValueError as error:
+                        oversized_items.append((output, str(error)))
+                        continue
+                needed = minimum_output_bytes(
+                    output.name,
+                    layout.width,
+                    layout.height,
+                    3,
+                    layers=has_layers,
+                    photo=encoding,
+                )
+                effective_limit = photo_output_limit(limit, encoding, layers=has_layers)
+            else:
+                needed = minimum_output_bytes(
                     output.name,
                     layout.width,
                     layout.height,
                     layout.channels,
-                    layers=layers,
-                    photo=photo,
-                ),
-            )
-            for output in formats
-        ]
-        limit = grid.max_output_bytes
-        oversized = tuple(
-            (
-                output,
-                f"This {output.name} export needs at least {_size_text(needed)}; "
-                f"the project's output limit is {_size_text(limit)}. "
-                "Use a crop or a coarser scale.",
-            )
-            for output, needed in minimums
-            if needed > limit
-        )
-        estimated_bytes = minimums[0][1]
+                    layers=self.layer == "composition",
+                    photo=None,
+                )
+                effective_limit = limit
+            if needed > effective_limit:
+                oversized_items.append(
+                    (output, _limit_text(output, needed, effective_limit, "a crop"))
+                )
+        oversized = tuple(oversized_items)
         fields = [
             ("Intent", "sRGB photo" if photo else "Linear mosaic"),
             ("Layer", self.layer.capitalize()),
             ("Dimensions", f"{layout.width:,} × {layout.height:,} px"),
-            ("Estimated size", f"{_format_size(estimated_bytes)} uncompressed"),
         ]
         if self.layer == "sky":
             ra, dec = grid.center
@@ -168,6 +223,10 @@ class ExportRequest:
             alpha=alpha,
             layer=self.layer,
             oversized=oversized,
+            width=layout.width,
+            height=layout.height,
+            channels=layout.channels,
+            limit=limit,
         )
 
 
@@ -180,13 +239,62 @@ class ExportDescription:
     alpha: bool = False  # the ground blend weight can be written beside the composition
     layer: Layer = "sky"
     oversized: tuple[tuple[OutputFormat, str], ...] = ()
+    width: int = 0
+    height: int = 0
+    channels: int = 3
+    limit: int | None = None  # the project's output limit
 
-    def problem(self, output: OutputFormat) -> str | None:
-        return next((reason for fmt, reason in self.oversized if fmt == output), None)
+    def problem(self, output: OutputFormat, options: PhotoOptions | None = None) -> str | None:
+        """Why ``output`` cannot be written at all, or with ``options``."""
+        reason = next((reason for fmt, reason in self.oversized if fmt == output), None)
+        if reason is not None or options is None or not self.photo or self.limit is None:
+            return reason
+        encoding = options.resolve(output.name)
+        has_layers = self.layers and output.name == "FITS"
+        needed = minimum_output_bytes(
+            output.name, self.width, self.height, 3, layers=has_layers, photo=encoding
+        )
+        limit = photo_output_limit(self.limit, encoding, layers=has_layers)
+        if needed <= limit:
+            return None
+        return _limit_text(output, needed, limit, "a lower bit depth, no alpha channel, a crop")
 
-    def coverage(self, output: OutputFormat) -> str:
+    def size_text(self, output: OutputFormat, options: PhotoOptions = DEFAULT_PHOTO) -> str:
+        if self.width <= 0 or self.height <= 0:
+            return ""
         if self.photo:
-            return "Transparent alpha channel"
+            encoding = options.resolve(output.name)
+            has_layers = self.layers and output.name == "FITS"
+            size = raster_bytes(
+                output.name, self.width, self.height, 3, layers=has_layers, photo=encoding
+            )
+            if output.name in ("PNG", "JPEG"):
+                return f"up to {_format_size(size)}"
+            return f"{_format_size(size)} uncompressed"
+        size = raster_bytes(
+            output.name, self.width, self.height, self.channels, layers=self.layers, photo=None
+        )
+        return f"{_format_size(size)} uncompressed"
+
+    def coverage(self, output: OutputFormat, options: PhotoOptions = DEFAULT_PHOTO) -> str:
+        if self.photo:
+            encoding = options.resolve(output.name)
+            if output.name == "TIFF":
+                return (
+                    "Transparent alpha channel"
+                    if encoding.alpha
+                    else "Black canvas with a coverage SubIFD"
+                )
+            if output.name == "PNG":
+                return (
+                    "Transparent alpha channel"
+                    if encoding.alpha
+                    else "None; uncovered canvas is black"
+                )
+            if output.name == "JPEG":
+                return "None; uncovered canvas is black"
+            text = "COVERAGE extension"
+            return f"{text} · LAYERS and GROUND_WEIGHT extensions" if self.layers else text
         descriptions = {
             TIFF: ("Coverage SubIFD", "Layer contributions SubIFD"),
             FITS: ("COVERAGE extension", "LAYERS extension"),
@@ -206,11 +314,32 @@ class ExportReview(QDialog):
         preview_frame: DisplayFrame | None = None,
         midtones: float = DEFAULT_MIDTONES / 100.0,
         preserve_tone: bool = True,
+        remembered: ExportChoices | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Review Mosaic Export")
         self.setMinimumWidth(620 if preview_frame is not None else 540)
         self._description = description
+        self._depths: dict[OutputFormatName, int] = (
+            {fmt.name: DEFAULT_DEPTH[fmt.name] for fmt in description.formats}
+            if description.photo
+            else {}
+        )
+        self._alpha_default = True
+        self._quality_default = DEFAULT_QUALITY
+        if description.photo and remembered is not None:
+            for fmt in description.formats:
+                saved_depth = remembered.depths.get(fmt.name)
+                if saved_depth in PHOTO_DEPTHS[fmt.name]:
+                    self._depths[fmt.name] = saved_depth
+            if isinstance(remembered.alpha, bool):
+                self._alpha_default = remembered.alpha
+            if (
+                isinstance(remembered.quality, int)
+                and not isinstance(remembered.quality, bool)
+                and 1 <= remembered.quality <= 100
+            ):
+                self._quality_default = remembered.quality
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 14)
@@ -267,11 +396,21 @@ class ExportReview(QDialog):
         summary_form.setContentsMargins(12, 10, 12, 10)
         summary_form.setVerticalSpacing(6)
         summary_form.setHorizontalSpacing(14)
+        self._summary_form = summary_form
+        self._size_label = QLabel()
+        self._size_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._size_label.setWordWrap(True)
+        has_dimensions = False
         for name, value in description.fields:
             label = QLabel(value)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             summary_form.addRow(name, label)
+            if name == "Dimensions":
+                summary_form.addRow("Estimated size", self._size_label)
+                has_dimensions = True
+        if not has_dimensions:
+            summary_form.addRow("Estimated size", self._size_label)
         self._coverage = QLabel()
         self._coverage.setProperty("muted", True)
         self._coverage.setWordWrap(True)
@@ -283,6 +422,7 @@ class ExportReview(QDialog):
         form.setContentsMargins(0, 0, 0, 0)
         form.setVerticalSpacing(8)
         form.setHorizontalSpacing(12)
+        self._form = form
 
         self.formats = QComboBox()
         self.formats.setAccessibleName("Export file format")
@@ -316,6 +456,51 @@ class ExportReview(QDialog):
         self.formats.hide()
         form.addRow("Format", format_row)
 
+        self._depth_row: QWidget | None = None
+        self._depth_group: QButtonGroup | None = None
+        self._depth_buttons: dict[int, QToolButton] = {}
+        self.transparency_box: QCheckBox | None = None
+        self.quality_box: QSpinBox | None = None
+        self._photo_note: QLabel | None = None
+        if description.photo:
+            depth_row = QWidget(self)
+            depth_layout = QHBoxLayout(depth_row)
+            depth_layout.setContentsMargins(0, 0, 0, 0)
+            depth_layout.setSpacing(6)
+            depth_group = QButtonGroup(self)
+            depth_group.setExclusive(True)
+            for bits, text in _DEPTH_LABELS:
+                btn = QToolButton(depth_row)
+                btn.setText(text)
+                btn.setCheckable(True)
+                btn.setProperty("segmented", True)
+                btn.clicked.connect(lambda _c=False, b=bits: self._depth_changed(b))
+                depth_group.addButton(btn)
+                self._depth_buttons[bits] = btn
+                depth_layout.addWidget(btn)
+            depth_layout.addStretch(1)
+            self._depth_group = depth_group
+            self._depth_row = depth_row
+            form.addRow("Bit depth", depth_row)
+
+            self.transparency_box = ToggleSwitch("Include alpha channel")
+            self.transparency_box.setChecked(self._alpha_default)
+            self.transparency_box.toggled.connect(self._photo_option_changed)
+            form.addRow("Alpha", self.transparency_box)
+
+            self.quality_box = QSpinBox(self)
+            self.quality_box.setRange(1, 100)
+            self.quality_box.setMaximumWidth(90)
+            self.quality_box.setAccessibleName("JPEG quality")
+            self.quality_box.setValue(self._quality_default)
+            self.quality_box.valueChanged.connect(self._photo_option_changed)
+            form.addRow("Quality", self.quality_box)
+
+            self._photo_note = QLabel(self)
+            self._photo_note.setProperty("muted", True)
+            self._photo_note.setWordWrap(True)
+            form.addRow("", self._photo_note)
+
         self.alpha_box: QCheckBox | None = None
         if description.alpha:
             self.alpha_box = ToggleSwitch("Also write the ground blend weight")
@@ -324,7 +509,7 @@ class ExportReview(QDialog):
                 "ground layer shows, 0 where the sky shows."
             )
             self.alpha_box.toggled.connect(lambda _checked: self._clear_error())
-            form.addRow("Alpha", self.alpha_box)
+            form.addRow("Ground weight", self.alpha_box)
 
         self.destination_edit = QLineEdit()
         self.destination_edit.setAccessibleName("Export destination")
@@ -365,20 +550,38 @@ class ExportReview(QDialog):
 
         self.formats.currentIndexChanged.connect(self._format_changed)
         self.destination_edit.textChanged.connect(self._destination_changed)
-        initial_index = next(
-            (
-                i
-                for i, output in enumerate(description.formats)
-                if description.problem(output) is None
-            ),
-            0,
+        remembered_index = (
+            next(
+                (
+                    i
+                    for i, output in enumerate(description.formats)
+                    if output.name == remembered.format_name and description.problem(output) is None
+                ),
+                None,
+            )
+            if description.photo and remembered is not None
+            else None
+        )
+        initial_index = (
+            remembered_index
+            if remembered_index is not None
+            else next(
+                (
+                    i
+                    for i, output in enumerate(description.formats)
+                    if description.problem(output) is None
+                ),
+                0,
+            )
         )
         self.formats.setCurrentIndex(initial_index)
         default_path = destination if destination is not None else self._default_destination(parent)
         self.destination_edit.setText(str(default_path))
         self._swap_known_suffix()
         self._sync_format_buttons()
+        self._sync_photo_controls()
         self._update_coverage()
+        self._update_size()
         self._update_export_state()
 
     def _sync_format_buttons(self) -> None:
@@ -387,9 +590,72 @@ class ExportReview(QDialog):
             with QSignalBlocker(btn):
                 btn.setChecked(idx == current)
 
+    def _sync_photo_controls(self) -> None:
+        if not self._description.photo:
+            return
+        name = self.output.name
+        depths = PHOTO_DEPTHS[name]
+        if self._depth_row is not None:
+            self._form.setRowVisible(self._depth_row, len(depths) > 1)
+            for bits, btn in self._depth_buttons.items():
+                btn.setVisible(bits in depths)
+                with QSignalBlocker(btn):
+                    btn.setChecked(bits == self._depths[name])
+        if self.transparency_box is not None:
+            self._form.setRowVisible(self.transparency_box, name in ALPHA_FORMATS)
+        if self.quality_box is not None:
+            self._form.setRowVisible(self.quality_box, name == "JPEG")
+        if self._photo_note is not None:
+            if name == "FITS":
+                text = (
+                    f"{_FITS_NOTE} Values outside 0-1 are clipped."
+                    if self._depths[name] == 16
+                    else _FITS_NOTE
+                )
+            elif name == "JPEG":
+                text = "8-bit, without transparency."
+            else:
+                text = ""
+            self._photo_note.setText(text)
+            self._form.setRowVisible(self._photo_note, bool(text))
+
     @property
     def output(self) -> OutputFormat:
         return self._description.formats[self.formats.currentIndex()]
+
+    @property
+    def photo_options(self) -> PhotoOptions:
+        if not self._description.photo:
+            return DEFAULT_PHOTO
+        name = self.output.name
+        alpha = (
+            self.transparency_box.isChecked()
+            if self.transparency_box is not None and name in ALPHA_FORMATS
+            else None
+        )
+        quality = (
+            self.quality_box.value()
+            if self.quality_box is not None and name == "JPEG"
+            else None
+        )
+        return PhotoOptions(bit_depth=self._depths[name], alpha=alpha, quality=quality)
+
+    @property
+    def choices(self) -> ExportChoices:
+        return ExportChoices(
+            format_name=self.output.name,
+            depths={str(name): depth for name, depth in self._depths.items()},
+            alpha=(
+                self.transparency_box.isChecked()
+                if self.transparency_box is not None
+                else self._alpha_default
+            ),
+            quality=(
+                self.quality_box.value()
+                if self.quality_box is not None
+                else self._quality_default
+            ),
+        )
 
     @property
     def write_alpha(self) -> bool:
@@ -402,7 +668,7 @@ class ExportReview(QDialog):
         return self.output.destination(Path(text))
 
     def accept(self) -> None:
-        problem = self._description.problem(self.output)
+        problem = self._description.problem(self.output, self.photo_options)
         if problem is not None:
             self._show_error(problem)
             return
@@ -456,9 +722,23 @@ class ExportReview(QDialog):
         if suffix and suffix not in self.output.suffixes and suffix in _ALL_FORMAT_SUFFIXES:
             self.destination_edit.setText(str(path.with_suffix(self.output.suffixes[0])))
 
+    def _depth_changed(self, bits: int) -> None:
+        self._depths[self.output.name] = bits
+        self._sync_photo_controls()
+        self._update_coverage()
+        self._update_size()
+        self._update_export_state()
+
+    def _photo_option_changed(self) -> None:
+        self._update_coverage()
+        self._update_size()
+        self._update_export_state()
+
     def _format_changed(self) -> None:
         self._sync_format_buttons()
+        self._sync_photo_controls()
         self._update_coverage()
+        self._update_size()
         self._swap_known_suffix()
         self._update_export_state()
 
@@ -466,7 +746,7 @@ class ExportReview(QDialog):
         self._update_export_state()
 
     def _update_export_state(self) -> None:
-        problem = self._description.problem(self.output)
+        problem = self._description.problem(self.output, self.photo_options)
         has_path = bool(self.destination_edit.text().strip())
         self._export_button.setEnabled(has_path and problem is None)
         if problem is not None:
@@ -479,7 +759,7 @@ class ExportReview(QDialog):
         self.error_label.show()
 
     def _clear_error(self) -> None:
-        problem = self._description.problem(self.output)
+        problem = self._description.problem(self.output, self.photo_options)
         if problem is not None:
             self._show_error(problem)
             return
@@ -488,4 +768,9 @@ class ExportReview(QDialog):
             self.error_label.hide()
 
     def _update_coverage(self) -> None:
-        self._coverage.setText(self._description.coverage(self.output))
+        self._coverage.setText(self._description.coverage(self.output, self.photo_options))
+
+    def _update_size(self) -> None:
+        text = self._description.size_text(self.output, self.photo_options)
+        self._size_label.setText(text)
+        self._summary_form.setRowVisible(self._size_label, bool(text))
