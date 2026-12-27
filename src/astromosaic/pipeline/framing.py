@@ -166,6 +166,16 @@ def _center(vector: NDArray[np.float64]) -> tuple[float, float]:
     return degrees(atan2(y, x)) % 360, degrees(atan2(z, hypot(x, y)))
 
 
+def upright_pose(view: NDArray[np.float64], up: NDArray[np.float64]) -> SkyPose | None:
+    """The pose on the horizon of ``up`` below or above ``view``; None when they are parallel."""
+    horizon = view - (view @ up) * up
+    norm = np.linalg.norm(horizon)
+    if norm <= 1e-6:
+        return None
+    horizon = horizon / norm
+    return SkyPose(_center(horizon), _level_roll(horizon, up))
+
+
 def level_pose(
     panels: Sequence[tuple[Path, SkyGeometry, Region]], context: JobContext
 ) -> SkyPose | None:
@@ -186,10 +196,8 @@ def level_pose(
     if axes and len(axes) == len(panels):
         views, x_axes, y_axes = (np.array(column) for column in zip(*axes, strict=True))
         if (axis := _pan_axis(views, x_axes, y_axes)) is not None:
-            horizon = direction - (direction @ axis) * axis
-            if np.linalg.norm(horizon) > 1e-6:
-                horizon /= np.linalg.norm(horizon)
-                return SkyPose(_center(horizon), _level_roll(horizon, axis))
+            if (pose := upright_pose(direction, axis)) is not None:
+                return pose
     return SkyPose(_center(direction), 0.0)
 
 
@@ -206,10 +214,13 @@ def _rotation_extents(
 
 
 def _coverage_crop(
-    lower: NDArray[np.float64], upper: NDArray[np.float64], size: tuple[int, int]
+    lower: NDArray[np.float64],
+    upper: NDArray[np.float64],
+    size: tuple[int, int],
+    shift: tuple[float, float],
 ) -> Region:
     width, height = size
-    origin = (np.asarray(size, np.float64) - 1) / 2
+    origin = (np.asarray(size, np.float64) - 1) / 2 + shift
     left, top = map(int, np.maximum(np.floor(lower + origin), 0))
     right, bottom = map(int, np.minimum(np.ceil(upper + origin) + 1, size))
     if right <= left or bottom <= top:
@@ -229,6 +240,26 @@ def _within_stretch(
         stretch = PaniniPlane(spec.panini_distance).stretch(plane[:, 0], plane[:, 1])
         return np.asarray(stretch <= spec.stretch_limit)
     return np.ones(len(pixels), dtype=bool)
+
+
+def relative_frame_locks(
+    spec: RenderSpec, locks: frozenset[FrameLock], *, auto_frame: bool
+) -> frozenset[FrameLock]:
+    """The locks that apply when a grid is fitted in a relative (unanchored) frame.
+
+    A saved sky grid has no meaning there, so one is always fitted. A saved grid keeps its
+    scale; an automatic grid fits the panels' native scale too, since its saved scale is
+    only the project default, unless the user locked it. A locked center (a sky drag or a
+    placement) keeps its center and roll, which refer to the saved alignment's frame. A
+    locked crop keeps its grid size. So does a shift, which is measured in that grid.
+    """
+    kept: frozenset[FrameLock] = frozenset({"center", "scale", "crop"})
+    fixed: frozenset[FrameLock] = frozenset()
+    if not auto_frame:
+        fixed = frozenset({"scale"})
+        if any(spec.shift):
+            fixed = frozenset({"scale", "size", "crop"})
+    return fixed | (locks & kept)
 
 
 def fit_preview_grid(
@@ -386,8 +417,9 @@ def fit_preview_grid(
         half_turn = np.floor(180 * 3600 / scale_arcsec - 0.5)
         lower[0], upper[0] = max(lower[0], -half_turn), min(upper[0], half_turn)
     if "size" in locks or ("crop" in locks and spec.crop is not None):
-        size = spec.size
+        size, shift = spec.size, spec.shift
     else:
+        shift = (0.0, 0.0)  # the crop already frames the panels wherever they are
         extent = np.maximum(-lower, upper)
         if not np.isfinite(extent).all() or np.any(extent > MAX_FOOTPRINT_COORDINATE):
             raise ValueError(
@@ -396,7 +428,7 @@ def fit_preview_grid(
         half_width, half_height = map(int, extent)
         size = (2 * half_width + 1, 2 * half_height + 1)
     suggested = _coverage_crop(
-        np.maximum(near_lower, lower), np.minimum(near_upper, upper), size
+        np.maximum(near_lower, lower), np.minimum(near_upper, upper), size, shift
     )
     crop = spec.crop if "crop" in locks else suggested
     grid = replace(
@@ -407,5 +439,6 @@ def fit_preview_grid(
         scale_arcsec=scale_arcsec,
         projection=projection,
         crop=None if crop == Region(0, 0, *size) else crop,
+        shift=shift,
     )
     return FramingFit(grid, suggested, rotation)

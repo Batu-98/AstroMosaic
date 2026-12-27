@@ -129,6 +129,7 @@ from astromosaic.pipeline.photo_preparation import SkyRenderIntent
 from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.scene_render import SceneRenderer, SceneTiles, checked_tiles
+from astromosaic.pipeline.straighten import MAX_LINES, StraightenLine
 from astromosaic.pipeline.tonal_fit import TonalSettings
 
 _TAN_SCHEMA_VERSION = 4
@@ -164,6 +165,8 @@ _RAW_SCHEMA_VERSION = 22
 # settings on the branch panorama-color, which this reader does not know.
 _COLOR_SCHEMA_VERSION = 23
 _STRETCH_SCHEMA_VERSION = 24
+# A shift of the projection center and the lines of the Straighten tool.
+_COMPOSITION_SCHEMA_VERSION = 25
 _MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
@@ -338,6 +341,8 @@ class MosaicProject:
     photo_settings: PhotoSettings = PhotoSettings()
     alignment: AlignmentSolution | None = None
     guides: tuple[Guide, ...] = ()
+    # Marked along features that are vertical or level in the scene, in panel pixels.
+    straighten_lines: tuple[StraightenLine, ...] = ()
     workflow: Workflow = "simple"
     ground_solution: GroundSolution | None = None
     ground_offset: GroundOffset = GroundOffset()
@@ -355,6 +360,10 @@ class MosaicProject:
             raise ValueError("Unknown automatic framing lock.")
         if len(self.guides) > _MAX_GUIDES:
             raise ValueError(f"A project keeps at most {_MAX_GUIDES} guides.")
+        if len(self.straighten_lines) > MAX_LINES:
+            raise ValueError(f"A project keeps at most {MAX_LINES} straighten lines.")
+        for line in self.straighten_lines:
+            line.validate(len(self.panels))
         if any(not isfinite(panel.weight) or panel.weight <= 0 for panel in self.panels):
             raise ValueError("Panel weights must be positive and finite.")
         for pair in self.control_pairs:
@@ -1663,6 +1672,10 @@ def save_project(
         del render["stretch_limit"]
     else:
         schema_version = _STRETCH_SCHEMA_VERSION
+    if not any(project.render.shift):
+        del render["shift"]
+    if any(project.render.shift) or project.straighten_lines:
+        schema_version = _COMPOSITION_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1707,6 +1720,9 @@ def save_project(
                 {"axis": guide.axis, "position": guide.position} for guide in project.guides
             ]
         } if project.guides else {}),
+        **({
+            "straighten_lines": [line.to_json() for line in project.straighten_lines]
+        } if project.straighten_lines else {}),
         "panels": [
             {
                 "source": _encode_reference(panel.source, directory),
@@ -1860,6 +1876,9 @@ def _decode_render(value: object, schema_version: int) -> RenderSpec:
         raise ValueError(f"A {projection} grid requires project manifest version 12.")
     if "stretch_limit" in render and schema_version < _STRETCH_SCHEMA_VERSION:
         raise ValueError("A stretch limit requires project manifest version 24.")
+    if "shift" in render and schema_version < _COMPOSITION_SCHEMA_VERSION:
+        raise ValueError("A shifted grid requires project manifest version 25.")
+    shift_x, shift_y = _pair(render.get("shift", [0.0, 0.0]))
     ra, dec = _pair(render["center"])
     width, height = _pair(render["size"])
     crop = None
@@ -1885,6 +1904,7 @@ def _decode_render(value: object, schema_version: int) -> RenderSpec:
         projection=projection,
         panini_distance=_number(render.get("panini_distance", 1.0)),
         stretch_limit=_number(render.get("stretch_limit", DEFAULT_STRETCH_LIMIT)),
+        shift=(_number(shift_x), _number(shift_y)),
     )
 
 
@@ -2077,7 +2097,7 @@ def load_project(path: Path) -> MosaicProject:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
         if (
-            not 1 <= schema_version <= _STRETCH_SCHEMA_VERSION
+            not 1 <= schema_version <= _COMPOSITION_SCHEMA_VERSION
             or schema_version == _COLOR_SCHEMA_VERSION
         ):
             raise ValueError("Unsupported project manifest version.")
@@ -2114,6 +2134,11 @@ def load_project(path: Path) -> MosaicProject:
         if "enhancement" in data and schema_version < _ENHANCEMENT_SCHEMA_VERSION:
             raise ValueError("RC Astro enhancement requires project manifest version 21.")
         enhancement, excluded = _decode_enhancement(data.get("enhancement"), len(data["panels"]))
+        lines = data.get("straighten_lines", [])
+        if not isinstance(lines, list) or len(lines) > MAX_LINES:
+            raise ValueError("Invalid straighten lines.")
+        if "straighten_lines" in data and schema_version < _COMPOSITION_SCHEMA_VERSION:
+            raise ValueError("Straighten lines require project manifest version 25.")
         control = data.get("control_pairs", [])
         if not isinstance(control, list):
             raise ValueError("Expected a control pair list.")
@@ -2151,6 +2176,7 @@ def load_project(path: Path) -> MosaicProject:
                 if "alignment" in data else None
             ),
             guides=_decode_guides(data.get("guides", []), schema_version),
+            straighten_lines=tuple(StraightenLine.from_json(item) for item in lines),
             workflow=workflow,
             ground_solution=(
                 GroundSolution.from_json(data["ground_solution"], len(data["panels"]))

@@ -53,6 +53,7 @@ def sky_output_wcs(
     crop: Region,
     *,
     projection: SkyProjection,
+    shift: tuple[float, float] = (0.0, 0.0),
 ) -> WCS:
     """The output grid: center, pixel scale and roll, with the grid center at the crop center.
 
@@ -63,6 +64,9 @@ def sky_output_wcs(
     south (``CDELT2 < 0``), so row 0 is the north (or native north) edge, and a viewer or
     TIFF reader that shows row 0 at the top shows the sky as the camera saw it. FITS
     exports reverse the rows to the bottom-up FITS order (`flip_rows_header`).
+
+    ``shift`` moves the projection center, and the picture with it, by output pixels to the
+    right and down. It does not tilt the projection plane, so parallel lines stay parallel.
     """
     if projection not in SKY_PROJECTIONS:
         raise ValueError(f"Expected one of {', '.join(SKY_PROJECTIONS)} for the sky projection.")
@@ -79,7 +83,7 @@ def sky_output_wcs(
     fits_projection = "CAR" if projection in NON_FITS_PROJECTIONS else projection
     wcs.wcs.ctype = [f"RA---{fits_projection}", f"DEC--{fits_projection}"]
     wcs.wcs.radesys = "ICRS"
-    wcs.wcs.crpix = [(width + 1) / 2 - crop.x, (height + 1) / 2 - crop.y]
+    wcs.wcs.crpix = [(width + 1) / 2 + shift[0] - crop.x, (height + 1) / 2 + shift[1] - crop.y]
     wcs.wcs.cdelt = [-scale, -scale]
     if projection in CYLINDRICAL_PROJECTIONS:
         pole, lonpole = _cylindrical_pole(ra, dec, angle)
@@ -104,9 +108,12 @@ def sky_output_geometry(
     *,
     projection: SkyProjection,
     panini_distance: float = 1.0,
+    shift: tuple[float, float] = (0.0, 0.0),
 ) -> "PanelGeometry":
     """The output grid as a geometry, including projections that FITS cannot describe."""
-    wcs = sky_output_wcs(center, size, scale_arcsec, rotation_deg, crop, projection=projection)
+    wcs = sky_output_wcs(
+        center, size, scale_arcsec, rotation_deg, crop, projection=projection, shift=shift
+    )
     panini = PaniniPlane(panini_distance) if projection == "PANINI" else None
     return PanelGeometry(wcs, ICRS(), panini)
 

@@ -100,6 +100,7 @@ from astromosaic.pipeline.framing import (
     SkyPose,
     fit_preview_grid,
     level_pose,
+    relative_frame_locks,
 )
 from astromosaic.pipeline.gpu_scene import (
     DEFAULT_SCENE_BYTES,
@@ -178,6 +179,9 @@ class SkyCalibrationError(ValueError):
         return type(self), (self.requirement, str(self))
 
 
+MAX_SHIFT_PX = 1_000_000
+
+
 @dataclass(frozen=True, slots=True)
 class RenderSpec:
     center: tuple[float, float]
@@ -195,6 +199,8 @@ class RenderSpec:
     panini_distance: float = 1.0
     # Auto Frame crops Mercator and Panini grids where they are stretched more than this.
     stretch_limit: float = DEFAULT_STRETCH_LIMIT
+    # Moves the picture right and down in the frame by output pixels, without tilting the view.
+    shift: tuple[float, float] = (0.0, 0.0)
 
     @property
     def working_bytes(self) -> int:
@@ -213,6 +219,8 @@ class RenderSpec:
             raise ValueError("Expected a positive output size and a nonempty in-bounds crop.")
         if min(self.tile_size or 1, self.working_bytes, self.max_output_bytes) < 1:
             raise ValueError("Tile size and resource budgets must be positive.")
+        if not all(abs(value) <= MAX_SHIFT_PX for value in self.shift):
+            raise ValueError(f"The shift must be finite and at most {MAX_SHIFT_PX:,} px.")
         if not MIN_STRETCH_LIMIT <= self.stretch_limit <= MAX_STRETCH_LIMIT:
             raise ValueError(
                 f"The stretch limit must be between {MIN_STRETCH_LIMIT:g} and "
@@ -229,6 +237,7 @@ class RenderSpec:
             self.output_region(),
             projection=self.projection,
             panini_distance=self.panini_distance,
+            shift=self.shift,
         )
 
     def output_wcs(self) -> WCS:
@@ -239,6 +248,7 @@ class RenderSpec:
             self.rotation_deg,
             self.output_region(),
             projection=self.projection,
+            shift=self.shift,
         )
 
 
@@ -1943,14 +1953,7 @@ def _prepare_mosaic(
         framing = None
         unanchored = any(not camera.anchored for camera in (cameras or {}).values())
         if unanchored and not fixed_grid:
-            # A saved sky grid has no meaning in a relative frame; fit one. A saved grid keeps
-            # its scale; an automatic grid fits the panels' native scale too, since its saved
-            # scale is only the project default, unless the user locked the scale. A locked center (a sky drag in the viewer)
-            # keeps its center and roll, which refer to the saved alignment's frame. A locked
-            # crop keeps its grid size; the center is fitted again from the same panels.
-            kept: frozenset[FrameLock] = frozenset({"center", "scale", "crop"})
-            scale = frozenset[FrameLock]() if auto_frame else frozenset[FrameLock]({"scale"})
-            frame_locks = scale | (frame_locks & kept)
+            frame_locks = relative_frame_locks(spec, frame_locks, auto_frame=auto_frame)
             # The crop editor passes the grid of the preview, fitted in this frame.
             auto_frame = not inspect_crop
         if auto_frame or inspect_crop:
