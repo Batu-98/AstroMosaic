@@ -4532,5 +4532,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Changed:** The catalog adjustment of Align still matches and adjusts twice, and now goes on, up to four times, while a panel matches with the widest final radius (6 px). That radius means that the projection is still off by several pixels and that stars are missing.
 - **Measured:** Color stacks with `SHZ_3630.NEF`: three passes, 4,115 instead of 2,959 stars, 1.06 px median (was 1.27) and 3.28 px P95 (was 4.57). A trace of the passes showed that panel positions still move by up to 3.2 px in the third pass and 1.0 px in a fourth, which the rule does not run. The reports of `pano16` and of the four Bolu stacks are identical apart from times. `panaroma1` converges in two passes: its largest radius is 3.0 px and a third pass moves nothing.
 - **Cost:** The extra pass runs only on such sets. Aligning the reference set takes about 60 s.
-- **Checked:** A new test in `tests/numerical/test_catalog_match.py`; 57 tests of catalog matching, anchors, placement and turned frames pass.
+- **Checked:** A new test in `tests/numerical/test_catalog_match.py`; 62 tests of catalog matching, anchors, placement and turned frames pass.
 - **Next:** Lead: the numbers of the blend (Task 3). The blend is tuned on this alignment.
+
+### 2026-12-27: The numbers of the H-alpha blend (Task 3 of R11.2a)
+
+- **New:** `photometry/halpha.py` with the fit of the other light, the brightness ratio of two frames, the star step, the smoothing, the gain and the formula that adds the light to red. It has no caller yet, so projects do not change.
+- **Changed against the trial:** the clipping of the fit follows the median of the sky. Without that a bright nebula shifted the first fit and normal sky was thrown out: green came out as 0.82 instead of 0.90 in the test.
+- **Independent review:** five findings, all confirmed and fixed. Red could pass the white level by one rounding step, the star step read masked pixels as zero sky at the corners of a mask, places outside the frame stopped the fit, a layer without gain could give missing pixels, and one test was too weak.
+- **Checked:** 23 new tests, `ruff` and `mypy`. The star step takes about 0.5 s for a tile of 1,050 × 1,050 pixels.
+- **Next:** Task 4, the layer as a tiled render.

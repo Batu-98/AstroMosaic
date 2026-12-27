@@ -191,7 +191,7 @@ def test_suggestion(name, band, expected):
   - `HalphaTone(strength: int, threshold: float, gain: float, noise: float)`
   - `add_halpha(pixels, layer, tone: HalphaTone, white: float) -> None`, in place. `layer` is `(height, width, 2)` with the H-alpha light and the weight `w`; NaN light counts as none.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_fit_finds_the_other_light():
@@ -219,10 +219,10 @@ def test_empty_sky_gets_no_gain():             # Review Focus 5
     assert layer_gain(p995=1e-3, noise=8e-4) == pytest.approx(0.36 / 8e-3)
 ```
 
-- [ ] **Step 2: Run them.** Expected: module not found.
-- [ ] **Step 3: Implement.** `clean_stars` uses `scipy.ndimage.median_filter`; the guide is the green of the color picture, and its hits are grown by one pixel. The sigmas come from the caller, so tiles agree.
-- [ ] **Step 4: Run** `pytest tests/numerical/test_halpha.py -v`. Expected: pass.
-- [ ] **Step 5: Commit** `Add the H-alpha fit, star step and blend`.
+- [x] **Step 2: Run them.** Expected: module not found.
+- [x] **Step 3: Implement.** `clean_stars` uses `scipy.ndimage.median_filter`; the guide is the green of the color picture, and its hits are grown by one pixel. The sigmas come from the caller, so tiles agree.
+- [x] **Step 4: Run** `pytest tests/numerical/test_halpha.py -v`. Expected: pass.
+- [x] **Step 5: Commit** `Add the H-alpha fit, star step and blend`.
 
 ### Task 4: The layer as a tiled render *(lead)*
 
