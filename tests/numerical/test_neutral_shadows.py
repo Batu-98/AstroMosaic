@@ -184,17 +184,17 @@ def test_a_detail_window_uses_the_level_of_the_whole_picture(preview: PreviewFra
     assert np.abs(codes - expected).max() <= 1
 
 
-def test_the_command_line_turns_it_on_in_both_tones() -> None:
+def test_the_command_line_has_it_on_in_both_tones() -> None:
     parser = ArgumentParser()
     add_tone_options(parser)
 
     def tone(*arguments: str) -> tuple[str, PhotoTone | None]:
         return resolve_tone(parser.parse_args(arguments))
 
-    assert tone() == ("preserve", None)
-    assert tone("--midtones", "40") == ("preview", PhotoTone(0.4))
-    assert tone("--neutral-shadows") == ("preserve", PhotoTone(None, neutral_shadows=True))
-    assert tone("--tone", "preview", "--neutral-shadows") == (
+    assert tone("--no-neutral-shadows") == ("preserve", None)
+    assert tone("--midtones", "40", "--no-neutral-shadows") == ("preview", PhotoTone(0.4))
+    assert tone() == tone("--neutral-shadows") == ("preserve", PhotoTone(None, neutral_shadows=True))
+    assert tone("--tone", "preview") == (
         "preview", PhotoTone(0.25, neutral_shadows=True)
     )
 

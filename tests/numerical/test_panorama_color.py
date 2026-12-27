@@ -380,10 +380,12 @@ def test_a_project_keeps_its_color(tmp_path: Path) -> None:
         save_project(path, changed, replace_existing=True)
         data = json.loads(path.read_text("utf-8"))
         assert data["version"] == 23 and load_project(path) == changed
-        for broken in ({**data, "version": 22}, {**data, "version": 24}):
-            path.write_text(json.dumps(broken), "utf-8")
-            with pytest.raises(ValueError):
-                load_project(path)
+        path.write_text(json.dumps({**data, "version": 22}), "utf-8")
+        with pytest.raises(ValueError):
+            load_project(path)
+        both = replace(changed, render=replace(changed.render, stretch_limit=4.5))
+        save_project(path, both, replace_existing=True)
+        assert json.loads(path.read_text("utf-8"))["version"] == 24 and load_project(path) == both
     for bad in ({"color": {"temperature": 200}}, {"color": 3}, {"auto_color": "yes"}):
         path.write_text(json.dumps({**data, "photo": {**data["photo"], **bad}}), "utf-8")
         with pytest.raises(ValueError):
@@ -438,6 +440,7 @@ def test_opengl_shows_the_colors_of_the_cpu(panels: list[Path], scene: bool) -> 
         for y, x in zip(rows, columns, strict=True)
     ]
     rows, columns = rows[inside], columns[inside]
+    toned = neutral_frame(frame)  # on in a new window
     viewport = SkyViewport(use_gpu=True)
     viewport.resize(900, 640)
     if len(screens := QGuiApplication.screens()) > 1:
@@ -464,7 +467,7 @@ def test_opengl_shows_the_colors_of_the_cpu(panels: list[Path], scene: bool) -> 
                     for y, x in zip(rows, columns, strict=True)
                 ]
                 shown = np.array([(p.red(), p.green(), p.blue()) for p in points])
-                expected = stretch_rgba(frame, midtones, preserve_tone=preserve, color=color)
+                expected = stretch_rgba(toned, midtones, preserve_tone=preserve, color=color)
                 apart = np.abs(shown - expected[rows, columns, :3].astype(int)).max(axis=-1)
                 assert len(apart) > 300 and np.percentile(apart, 98) <= 6
         assert view.scene_active == scene

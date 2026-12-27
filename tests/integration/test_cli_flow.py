@@ -668,7 +668,7 @@ def test_flow_exports_sky_when_no_ground_placed(
         grid: RenderSpec | None = None,
     ) -> None:
         calls.append("export-sky")
-        assert tone is None
+        assert tone == PhotoTone(None, neutral_shadows=True)
         destination.write_bytes(b"tiff")
 
     def fake_export_comp(
@@ -786,7 +786,7 @@ def test_flow_exports_composition_with_placed_ground(
         alpha_destination: Path | None = None,
     ) -> None:
         calls.append("export-composition")
-        assert tone is None
+        assert tone == PhotoTone(None, neutral_shadows=True)
         assert layer == "composition"
         destination.write_bytes(b"tiff")
 
@@ -852,7 +852,7 @@ def test_mosaic_tone_preview_passes_midtones(
     )
 
     assert status == 0
-    assert received_tones == [PhotoTone(0.4)]
+    assert received_tones == [PhotoTone(0.4, neutral_shadows=True)]
     assert "Auto color not applied: Star catalog not found." in capsys.readouterr().out
 
 

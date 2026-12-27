@@ -5,7 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-27
-- **Color of the panorama (2026-12-27)** *Auto color* from Gaia stars, *Temperature*, *Tint* and *Neutral shadows* for photos, all off or neutral by default. On the branch `panorama-color`, not merged, not pushed and in no beta. [Entry](#2026-12-27---auto-color-temperature-and-tint-q-085)
+- **Color and framing of the panorama (2026-12-27)** Merged into the local `main`, not pushed and in no beta. *Auto color* is on in new projects and *Neutral shadows* in the window and the CLI; *Temperature* and *Tint* start at 0. Auto Frame limits the stretch of Mercator and Panini, and the preview shows the export frame. [Entry](#2026-12-27---color-defaults-and-the-merge-of-both-branches-q-085-q-086)
 - **CPU export in four processes (2026-12-27)** Merged into the local `main`, not pushed and in no beta. Off by default since the setting *Partitioned CPU Export* was added. With it, a full `panaroma1` export takes 62 to 73 s instead of 79 s at best and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
 - **Photo export formats (2026-12-27)** Photos export as TIFF, PNG, JPEG or FITS with a choice of bit depth, alpha channel and JPEG quality. The FITS file holds the linear data, layers and the toned picture. Merged into the local `main` (`44a21bf`), not pushed and in no beta. [Entry](#2026-12-27---photo-export-formats)
 - **Local beta 0.5.0b10 (2026-12-26)** Built from the local `main` at `568dada`, not pushed or published. It has the faster export, the optional GPU export, and the ground tone of the preview in every *Sky + Ground* export. [Entry](#2026-12-26---local-beta-050b10)
@@ -4447,3 +4447,23 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Measured:** `pano16-denoise` red +0.77 instead of +0.88, against +0.74 in the camera files; `panaroma1` +1.75 instead of +1.74.
 - **Checked:** Previews of both real sets, the 27 color tests (two OpenGL tests skipped), Ruff and mypy (32 known errors). Not repeated: full suite and exports, because only the choice of stars changed.
 - **Next:** Owner: decide on the merge of `panorama-color`.
+
+### 2026-12-27 - Stretch limit of Auto Frame and the export frame (branch `frame-limit`)
+
+- `RenderSpec.stretch_limit` (default 3, owner's choice) crops Mercator and Panini grids where the sky is stretched more than this. The grid still holds the whole footprint, so the crop editor can bring the rest back. It is in Mosaic Settings (*Largest stretch*), in the CLI (`--stretch-limit`) and in the manifest: version 24, written only for a value other than 3. Version 23 belongs to the unmerged branch `panorama-color`; this branch refuses it, so the merge of both must accept 23 and 24.
+- The preview draws a dashed *Export Frame* with the size in megapixels (Overlays menu, on by default). Exports do not contain it. The area outside is visible in the crop editor, not in the normal preview.
+- Fixed on relative (unanchored) alignments: the crop editor showed only the cropped picture, and *Apply Crop* was ignored because the grid was fitted again without the crop lock.
+- Measured with full frames: `panaroma1` MER 1155 to 442 MP, Panini 4042 to 360 MP; `pano16` Panini 687 to 219 MP, MER unchanged at 154 MP. ZEA, STG, CAR and CEA do not depend on the limit.
+- Checked: preview, crop editor, Apply Crop and photo export agree in size in the offscreen window on `pano16_denoise` (Panini) and `panaroma1` (MER) at 240 arcsec/px; affected tests, ruff; mypy has no error in the changed files. Not run: the full suite, a native-size export, the GPU preview with these grids.
+- `test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint` fails now and then, on `main` too (1 of 8 runs; 4 of 8 here). The one-line wait on `panorama-color` fixes it (10 of 10).
+- Next: merge after or with `panorama-color`; then update Q-086 and `docs/projection-report.md`, which are still uncommitted in the main checkout.
+
+### 2026-12-27 - Color defaults and the merge of both branches (Q-085, Q-086)
+
+- **Decided:** The owner asked to turn on what is good to have on, and to merge both open branches. On both real sets *Auto color* and *Neutral shadows* together gave the best picture. *Temperature* and *Tint* are a matter of taste and stay at 0.
+- **Changed:** New projects (window and `project create`) start with *Auto color*. A saved project keeps its own setting. *Neutral shadows* belongs to the view, so it is on for every photo; photo exports of the CLI follow, with `--no-neutral-shadows` to turn it off. New projects need manifest version 23, so 0.5.0b10 and older cannot open them.
+- **Merged:** `panorama-color` and `frame-limit`. The reader accepts versions 23 and 24, and a project with both settings gets 24.
+- **Fixed:** The level of the neutral shadows is rounded to six digits. The previews of the window and of the CLI differed in the last bit, which gave the same picture with another header value.
+- **Checked:** Full suite in four parts on the merged code: 1729 passed, 47 skipped, 1 failed. The failure showed that the CLI must follow the window; after that change all tests of the CLI, the desktop project and the photo tone passed. The OpenGL tests ran natively and pass; five needed the new default. Photo exports of `pano16-denoise` (Panini) and `panaroma1` (Mercator) at 300 arcsec/px with a stretch limit of 2.5, *Auto color* and *Neutral shadows*. Ruff passes, mypy has its 32 known errors.
+- **Not checked:** The packaged EXE, a native-size export and long lenses.
+- **Next:** Owner: decide on a beta, and judge the colors and the frames in it.

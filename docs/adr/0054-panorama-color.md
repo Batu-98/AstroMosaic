@@ -1,7 +1,7 @@
 # ADR-0054 One color setting for the whole panorama, after blending
 
 - **Date** 2026-12-27
-- **Status** Implemented on the branch `panorama-color`, off by default. Requested by the owner.
+- **Status** Implemented and merged. Requested by the owner. On by default since 2026-12-27 at the owner's word: *Auto color* in new projects, *Neutral shadows* in the window.
 
 ## Context
 
@@ -15,7 +15,8 @@ A photo panorama had no color control. Modified cameras and TIFF panels start wi
 - **Temperature and tint.** Each channel gets the curve `g x / (1 + (g - 1) x)`. It keeps black and white and has the form of the stretch, so both are one curve with its own midtones per channel. This is a control for the look, not a white balance.
 - **Who applies the gains.** A preview frame is multiplied once, so its levels are measured on calibrated samples. The scene shader and the export start from raw light and multiply themselves.
 - **Preview comparison.** `PreviewSelection` leaves out only `photo_color`. A slider therefore starts no job, and an export must take the color from the current project, never from the project of the preview.
-- **Project.** Manifest version 23, written only when a color setting is used.
+- **Project.** Manifest version 23, written only when a color setting is used. New projects use *Auto color* (`NEW_PROJECT_PHOTO`), so older versions cannot open them. A manifest that does not mention it means off, so older projects keep their picture.
+- **Defaults.** *Auto color* and *Neutral shadows* together gave the best picture on both real sets. *Temperature* and *Tint* are a matter of taste and start at 0. The CLI follows the window, so both write the same file from one project; `--no-neutral-shadows` turns it off.
 
 ## Alternatives
 

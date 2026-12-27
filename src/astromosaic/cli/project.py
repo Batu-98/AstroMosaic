@@ -404,8 +404,8 @@ def add_tone_options(parser: ArgumentParser) -> None:
         "--midtones", type=int, metavar="PERCENT", help="Select preview midtones (5–95)."
     )
     parser.add_argument(
-        "--neutral-shadows", action=BooleanOptionalAction, default=False,
-        help="Fade the color of areas far darker than the sky to gray (default: off).",
+        "--neutral-shadows", action=BooleanOptionalAction, default=None,
+        help="Fade the color of areas far darker than the sky to gray (default: on, as in the window).",
     )
 
 
@@ -414,13 +414,14 @@ def resolve_tone(arguments: Namespace) -> tuple[str, PhotoTone | None]:
     from astromosaic.photometry.photo import DEFAULT_MIDTONES, PhotoTone
 
     tone_choice = arguments.tone or ("preview" if arguments.midtones is not None else "preserve")
+    neutral = arguments.neutral_shadows is not False
     tone = None
     if tone_choice == "preview":
         midtones = DEFAULT_MIDTONES if arguments.midtones is None else arguments.midtones
-        tone = PhotoTone(midtones / 100, neutral_shadows=arguments.neutral_shadows)
+        tone = PhotoTone(midtones / 100, neutral_shadows=neutral)
     elif arguments.midtones is not None:
         raise ValueError("--midtones requires --tone preview.")
-    elif arguments.neutral_shadows:
+    elif neutral:
         tone = PhotoTone(None, neutral_shadows=True)
     return tone_choice, tone
 
@@ -1428,7 +1429,7 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         result.update(
             intent="photo",
             tone=tone_choice,
-            **({"neutral_shadows": True} if arguments.neutral_shadows else {}),
+            **({"neutral_shadows": True} if tone is not None and tone.neutral_shadows else {}),
             **(
                 {"color": asdict(project.photo_color)} if not project.photo_color.is_neutral else {}
             ),

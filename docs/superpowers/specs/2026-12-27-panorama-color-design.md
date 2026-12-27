@@ -1,7 +1,7 @@
 # Panorama color: auto calibration, temperature and tint
 
 - **Date** 2026-12-27
-- **Status** Approved by the owner and implemented on 2026-12-27 on the branch `panorama-color`, not merged. [ADR-0054](../../adr/0054-panorama-color.md)
+- **Status** Approved by the owner and implemented and merged on 2026-12-27. [ADR-0054](../../adr/0054-panorama-color.md)
 
 ## Intent
 
@@ -24,7 +24,7 @@ Light & Color
 
 - *Auto color* has no settings. When it cannot measure, the picture stays as it is and the line gives the reason, for example *Run Align again to place the panels on the star catalog*, *Star catalog not found* or *Needs Standard brightness*.
 - The sliders work on top of *Auto color*, or without it.
-- *Auto color* is off in existing projects. It also starts off in new ones until the owner has judged it in a beta.
+- *Auto color* is off in existing projects. It is on in new ones since 2026-12-27, at the owner's word.
 - Both sliders run from -100 to +100 and start at 0. The value can also be typed.
 - Turning *Auto color* on runs a normal preview update. The picture follows a slider at once. No panel is rendered or matched again.
 - The setting belongs to the project: it is saved, it can be undone, and one slider drag is one undo step.
@@ -169,7 +169,7 @@ Temperature and tint:
 
 At the owner's request this part was built first.
 
-- **Setting.** A switch beside *Tone*, off by default. Like *Stretch* and *Tone* it belongs to the view and is not saved in the project. The CLI option is `--neutral-shadows`.
+- **Setting.** A switch beside *Tone*, on by default in the window since 2026-12-27. Like *Stretch* and *Tone* it belongs to the view and is not saved in the project. The CLI option is `--neutral-shadows`.
 - **Rule.** Linear color fades to its own luminance where the mean of the three channels is far below the picture's bright level (the 75th percentile of that mean, normally the sky). Below 15% of the level a pixel is gray, from 45% on it keeps its exact value, with a smooth step between.
 - **Why the mean.** Luminance counts red with 21% only, so trees in the light of a fire passed for dark. The brightest channel keeps more of their red but leaves colored noise in the dark ground.
 - **Where.** After blending and before the black and white levels, with one level for the whole panorama, so it adds no seam. The levels are measured without it, so the switch does not change the exposure. Linear FITS pixels and scientific exports are untouched.

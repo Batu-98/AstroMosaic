@@ -151,3 +151,43 @@ def test_unanchored_preview_keeps_a_chosen_center_and_roll(tmp_path: Path) -> No
     ).fitted_grid
     assert kept is not None
     assert kept.center == chosen.center and kept.rotation_deg == chosen.rotation_deg
+
+
+def test_unanchored_crop_editor_shows_the_full_grid_and_keeps_the_applied_crop(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from astromosaic.core import Region
+    from astromosaic.pipeline.mosaic import preview_mosaic
+
+    paths = (
+        _write_panel(tmp_path / "a.fits", _camera(FIRST)),
+        _write_panel(tmp_path / "b.fits", _camera(SECOND)),
+    )
+    cameras = {0: CameraGeometry(_camera(FIRST)), 1: CameraGeometry(_camera(SECOND))}
+    fitted = preview_mosaic(
+        paths,
+        RenderSpec((123.0, 45.0), (16, 16), 900.0),
+        assume_surface_brightness=True,
+        cameras=cameras,
+    ).fitted_grid
+    assert fitted is not None
+    editor = preview_mosaic(
+        paths,
+        replace(fitted, crop=None),
+        assume_surface_brightness=True,
+        cameras=cameras,
+        inspect_crop=True,
+    )
+    assert editor.output_size == fitted.size
+    crop = Region(3, 2, fitted.size[0] // 2, fitted.size[1] // 2)
+    applied = replace(fitted, crop=crop)
+    again = preview_mosaic(
+        paths,
+        applied,
+        assume_surface_brightness=True,
+        cameras=cameras,
+        frame_locks=frozenset({"crop"}),
+    )
+    assert again.fitted_grid == applied and again.output_size == (crop.width, crop.height)

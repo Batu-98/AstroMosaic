@@ -1,7 +1,7 @@
 # Sky Projection Report
 
 - **Date:** 2026-12-27
-- **Status:** Investigation only. No product code changed. The owner has not chosen an order yet ([Section 6](#6-owner-decisions)).
+- **Status:** Investigation. Sections [4.1](#41-limit-the-auto-frame-grid-defect-q-086) (limit 3, the owner's choice) and [4.7](#47-show-the-frame-limit-in-the-preview) are implemented since 2026-12-27; the other improvements wait for the owner ([Section 6](#6-owner-decisions)). The measurements describe the state before.
 - **Scope:** The seven sky projections of preview and export: how they frame a panorama, how they sample it, and what is missing.
 - **Topics:** [Q-086](../questions_open_topics.md#q-086---auto-frame-makes-very-large-panini-and-mercator-grids) (size of the Auto Frame grid) and [Q-087](../questions_open_topics.md#q-087---exports-shrink-panels-without-a-filter) (shrinking exports). Related: [Q-084](../questions_open_topics.md#q-084---output-limit-of-very-large-photo-exports) and [Q-066](../questions_open_topics.md#q-066---adaptive-interface-modes-for-nightscape-vs-deep-sky-workflows).
 

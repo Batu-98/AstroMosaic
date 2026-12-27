@@ -76,3 +76,18 @@ class PaniniPlane:
             lat = np.arctan(y / scale)
         valid &= np.isfinite(lon) & np.isfinite(lat) & (np.abs(lon) < self.max_longitude)
         return np.where(valid, lon, np.nan), np.where(valid, lat, np.nan), valid
+
+    def stretch(self, x: FloatArray, y: FloatArray) -> FloatArray:
+        """The largest local scale at plane positions, 1 at the center; infinite outside."""
+        lon, lat, valid = self.inverse(x, y)
+        d = self.distance
+        with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+            scale = (d + 1) / (d + np.cos(lon))
+            slope = scale * np.sin(lon) / (d + np.cos(lon))  # d scale / d lon
+            # Plane change per radian on the sky toward the east (a, b) and the north (0, c).
+            a = (slope * np.sin(lon) + scale * np.cos(lon)) / np.cos(lat)
+            b = slope * np.tan(lat) / np.cos(lat)
+            c = scale / np.cos(lat) ** 2
+            total = a * a + b * b + c * c
+            largest = np.sqrt((total + np.sqrt(np.maximum(total**2 - 4 * (a * c) ** 2, 0))) / 2)
+        return np.where(valid, largest, np.inf)

@@ -34,7 +34,12 @@ from astromosaic.photometry.photo_settings import (
     PhotoProfile,
     ProfileMode,
 )
-from astromosaic.pipeline.framing import FrameLock, SkyPose
+from astromosaic.pipeline.framing import (
+    MAX_STRETCH_LIMIT,
+    MIN_STRETCH_LIMIT,
+    FrameLock,
+    SkyPose,
+)
 from astromosaic.pipeline.mosaic import DEFAULT_SKY_BAND, RenderSpec
 from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.sky_pose import ViewAngles, pose_from_angles, view_angles
@@ -200,6 +205,21 @@ class ProjectSettings(_SettingsDialog):
         )
         self.auto_frame.setChecked(project.auto_frame_preview)
         self.form.addRow(self.auto_frame)
+
+        self.stretch_limit = QDoubleSpinBox(self)
+        self.stretch_limit.setLocale(self.locale())
+        self.stretch_limit.setRange(MIN_STRETCH_LIMIT, MAX_STRETCH_LIMIT)
+        self.stretch_limit.setDecimals(1)
+        self.stretch_limit.setSingleStep(0.5)
+        self.stretch_limit.setSuffix("×")
+        self.stretch_limit.setAccessibleName("Largest stretch")
+        self.stretch_limit.setToolTip(
+            "Auto Frame crops Mercator and Panini where the sky is drawn larger than this many "
+            "times the scale at the center. The Crop tool can bring the rest back."
+        )
+        self.stretch_limit.setValue(project.render.stretch_limit)
+        self._stretch_limit_kept = (project.render.stretch_limit, self.stretch_limit.value())
+        self.form.addRow("Largest stretch", self.stretch_limit)
 
         self.ra = self.field("Right ascension (°)", spec.center[0])
         self.ra.setToolTip("Celestial right ascension of the output mosaic center in degrees.")
@@ -422,6 +442,7 @@ class ProjectSettings(_SettingsDialog):
             self._syncing = False
 
     def _update_locks(self, auto_frame: bool) -> None:
+        self.stretch_limit.setEnabled(auto_frame)
         for lock in self.locks.values():
             lock.setEnabled(auto_frame)
 
@@ -433,6 +454,9 @@ class ProjectSettings(_SettingsDialog):
                 raise ValueError("Enter four comma-separated crop coordinates.")
             crop = Region(*(int(field) for field in fields))
         previous = self.project.render
+        saved_limit, shown_limit = self._stretch_limit_kept
+        typed_limit = self.stretch_limit.value()
+        stretch_limit = saved_limit if typed_limit == shown_limit else typed_limit
         entered = replace(
             previous,
             center=(self.decimal(self.ra), self.decimal(self.dec)),
@@ -440,6 +464,7 @@ class ProjectSettings(_SettingsDialog):
             scale_arcsec=self.decimal(self.scale),
             rotation_deg=self.decimal(self.rotation),
             crop=crop,
+            stretch_limit=stretch_limit,
         )
         auto_frame = self.auto_frame.isChecked()
         locks: set[FrameLock] = {field for field, box in self.locks.items() if box.isChecked()}
@@ -470,6 +495,7 @@ class ProjectSettings(_SettingsDialog):
                 crop=entered.crop if "crop" in locks else previous.crop,
                 rotation_deg=entered.rotation_deg,
                 panini_distance=entered.panini_distance,
+                stretch_limit=entered.stretch_limit,
             )
             if (
                 "crop" not in locks and spec.crop is not None

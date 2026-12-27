@@ -427,7 +427,9 @@ def test_neutral_shadows_switch_reaches_the_picture_and_the_export(
         assert panel.neutral_shadows.isHidden()  # nothing to tone yet
         viewport.set_frame(frame)
         viewport.view_changed.connect(lambda: asked.append(True))
-        assert not panel.neutral_shadows.isHidden() and not panel.neutral_shadows.isChecked()
+        assert not panel.neutral_shadows.isHidden() and panel.neutral_shadows.isChecked()  # default
+        panel.neutral_shadows.setChecked(False)
+        asked.clear()
         assert viewport.toned_frame is frame and viewport.photo_tone() is None
 
         panel.neutral_shadows.setChecked(True)

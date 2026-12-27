@@ -94,7 +94,8 @@ def shadow_level(samples: NDArray[np.floating]) -> float | None:
     """The bright level of linear RGB samples that `neutralize_shadows` measures against."""
     if samples.ndim != 2 or not samples.size:
         return None
-    level = float(np.percentile(samples.mean(axis=1), _SHADOW_PERCENTILE))
+    # Six digits: the previews of the window and of an export differ in the last bit.
+    level = float(f"{np.percentile(samples.mean(axis=1), _SHADOW_PERCENTILE):.6g}")
     return level if isfinite(level) and level > 0 else None
 
 

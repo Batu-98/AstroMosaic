@@ -128,11 +128,11 @@ Build a visual sky preview from camera RAW files or RGB UInt16 TIFFs with suppor
 
 Color controls for photos work on the finished panorama and never on single panels. Linear FITS data and scientific exports do not change.
 
-- **Auto color** (*Light & Color*) sets the color from the stars of the panorama, whose true colors the star catalog knows. It needs panels that **Align** placed on the star catalog and *Standard* brightness. When it cannot measure, the picture keeps its color and the line below the switch gives the reason.
+- **Auto color** (*Light & Color*) sets the color from the stars of the panorama, whose true colors the star catalog knows. It needs panels that **Align** placed on the star catalog and *Standard* brightness. When it cannot measure, the picture keeps its color and the line below the switch gives the reason. It is on in new projects; a project saved before this version keeps its color until you turn it on.
 - **Temperature** and **Tint** change the photo at once, on top of *Auto color* or without it. Black and white stay neutral. **Reset color** sets both back to 0.
-- **Neutral shadows** (*Display & Stretch*) fades the color of areas far darker than the sky, where it is mostly noise. Like *Stretch* it belongs to the view and is not saved.
+- **Neutral shadows** (*Display & Stretch*) fades the color of areas far darker than the sky, where it is mostly noise. Like *Stretch* it belongs to the view and is not saved. It is on when the window opens. Turn it off when dark ground should keep its color.
 
-In the CLI, `project set-photo <project> -o <copy> --auto-color --temperature 20 --tint -5` saves the settings, and photo exports use them. `--neutral-shadows` is an option of the photo exports. Projects with *Auto color*, a temperature or a tint need the next version after 0.5.0b10 (manifest version 23).
+In the CLI, `project set-photo <project> -o <copy> --auto-color --temperature 20 --tint -5` saves the settings, and photo exports use them. Photo exports also use *Neutral shadows*, like the window; `--no-neutral-shadows` turns it off. Projects with *Auto color*, a temperature or a tint need the next version after 0.5.0b10 (manifest version 23).
 
 Choose the photo format in the export window, or by the file suffix with `astromosaic project export-photo`:
 
@@ -146,6 +146,8 @@ Choose the photo format in the export window, or by the file suffix with `astrom
 The FITS file holds the linear RGB image before the tone, its sky position, the coverage and the picture with the chosen tone (`DISPLAY`). A *Composition* also has the layer codes and the ground weight. It takes about three times the space of the TIFF. The CLI options are `--bit-depth`, `--quality` and `--no-alpha`. AstroMosaic itself reopens only the 16-bit TIFF. [Decision](adr/0052-photo-export-formats.md)
 
 With **Live Sky Preview** enabled, an opened sky preview refreshes as its inputs change. Zoom for **1:1** detail and use **Edit Crop** to adjust the automatic bounds on the full grid. **Apply Crop** saves the selected pixel rectangle in the project grid for the next export. [Framing locks and crop controls](phase-3c.md#adaptive-framing-and-interactive-crop)
+
+In Mercator and Panini, **Auto Frame** crops the parts of the sky that are drawn larger than **Mosaic Settings → Largest stretch** times the scale at the center (3 by default; `--stretch-limit` in the CLI). The dashed **Export Frame** in the **Overlays** menu shows the edge and the size of the exported picture. Use **Crop** to see the parts that were left out and to bring them back.
 
 Press **Tab** to focus a loaded mosaic preview, or click its image area. Use the arrow keys to pan, **+** or **=** to zoom in, **−** to zoom out, and **Home** to fit the view. **Tab** moves from the preview to **Fit View**. For exact crop coordinates with the keyboard, use **Mosaic Settings → Crop (x, y, width, height)**.
 

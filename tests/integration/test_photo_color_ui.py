@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +18,12 @@ from astromosaic.display import normalize_tile
 from astromosaic.photometry.photo import NEUTRAL_COLOR, PhotoColor
 from astromosaic.photometry.photo_settings import PhotoSettings
 from astromosaic.photometry.star_color import StarColor
-from astromosaic.storage.project import MosaicProject, render_project_composition_photo
+from astromosaic.storage.project import (
+    MosaicProject,
+    load_project,
+    render_project_composition_photo,
+    save_project,
+)
 
 if TYPE_CHECKING:
     from astromosaic.ui.project_window import ProjectWindow
@@ -172,3 +178,16 @@ def test_the_panel_says_what_auto_color_did(app: Any, tmp_path: Path) -> None:
         panel.close()
         panel.deleteLater()
         app.processEvents()
+
+
+def test_new_projects_start_with_auto_color_and_old_ones_keep_theirs(
+    window: ProjectWindow, tmp_path: Path
+) -> None:
+    window._new_project()
+    assert window.project.photo_settings == PhotoSettings(auto_color=True)
+    assert window.project.photo_color == NEUTRAL_COLOR
+    assert window.viewport.display_controls().neutral_shadows
+    path = tmp_path / "old.astromosaic"
+    save_project(path, MosaicProject())
+    assert "photo" not in json.loads(path.read_text("utf-8"))
+    assert not load_project(path).photo_settings.auto_color
