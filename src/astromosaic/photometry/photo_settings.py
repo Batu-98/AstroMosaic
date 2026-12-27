@@ -110,6 +110,11 @@ class PhotoSettings:
             raise ValueError("Unknown photo exposure or brightness method.")
 
 
+# What a new project starts with. The defaults above stand for what a saved project does not
+# mention, so an older project keeps its picture.
+NEW_PROJECT_PHOTO = PhotoSettings(auto_color=True)
+
+
 def raw_white_balance_note(settings: PhotoSettings, camera: str | None) -> str:
     """The white balance that a camera RAW panel of ``camera`` gets, for the user."""
     balance = settings.raw_white_balance

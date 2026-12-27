@@ -403,6 +403,7 @@ class SkyViewport(QWidget):
         self.neutral_box = ToggleSwitch("Neutral shadows")
         self.neutral_box.setAccessibleName("Neutral shadows")
         self.neutral_box.setToolTip(NEUTRAL_SHADOWS_TOOLTIP)
+        self.neutral_box.setChecked(True)
         self.neutral_box.toggled.connect(self._neutral_toggled)
         controls.addWidget(self.neutral_box)
         controls.addStretch()
