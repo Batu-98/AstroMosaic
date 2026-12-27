@@ -14,6 +14,42 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-087 - Exports shrink panels without a filter
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected workflow:** Every export whose grid is coarser than the panels, by its scale or by its projection.
+- **Impact and evidence:** Previews read the cache level that fits the output spacing. Exports always read the original pixels with a bilinear kernel (`pyramid=intent == "preview"` in `pipeline/mosaic.py`), so an export that shrinks the panels skips source pixels, and small stars can change in brightness while the preview looks clean. At the automatic scale the shrink is small in CAR and MER (P95 1.0 to 1.3 source pixels per output pixel) and larger in ZEA (up to 1.8) and CEA (up to 3.8). A coarser output scale adds to it. No export has been compared for visible damage yet. [Report](docs/projection-report.md#33-shrinking-in-an-export)
+- **Current assumption:** Exports keep the float64 reference that the owner chose on 2026-11-29. A filter for shrinking is separate from the bicubic and Lanczos kernels, which only change sharpness.
+- **Next action / responsibility:** Compare a half-scale export of `pano16-denoise` with an area-averaged full-scale export. Owner: decide on a filter for photo exports if the stars differ visibly.
+- **Closure condition:** A shrunken photo export matches the averaged reference, or the owner accepts the present result.
+
+### Q-086 - Auto Frame makes very large Panini and Mercator grids
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected workflow:** Auto Frame with the PANINI and MER sky grids.
+- **Impact and evidence:** Measured on the saved alignments with full frames and no sky masks. Panini at distance 1 gives 687 megapixels for `pano16` and 4,042 for `panaroma1`, about half of them empty; at distance 0.5 `pano16` becomes 305,554 px wide. Mercator gives 1,155 megapixels for `panaroma1`, which reaches the zenith, against 392 in CAR. The default photo TIFF stops at 268 megapixels (2 GiB, [Q-084](#q-084---output-limit-of-very-large-photo-exports)). Panini is limited to 150 degrees of longitude and 75 degrees of latitude, or 99% of its longitude limit, where it is already stretched many times; Mercator has no latitude limit in `pipeline/framing.py`. [Report](docs/projection-report.md#31-size-of-the-auto-frame-grid)
+- **Current assumption:** One limit on the local stretch against the grid center can replace the fixed angles of both grids. The value is not chosen; the report recommends 3 as a start. [Effect of a limit](docs/projection-report.md#32-effect-of-a-limit-on-the-stretch)
+- **Next action / responsibility:** Owner: choose the largest stretch from a few sample frames. Then apply it in Auto Frame and test it on both panoramas.
+- **Closure condition:** Auto Frame of `pano16` and `panaroma1` in MER and PANINI gives a grid without strongly stretched or mostly empty areas.
+
+### Q-085 - Color of the whole panorama
+
+- **Status / priority:** Open / P2
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected workflow:** Preview and photo export.
+- **Impact and evidence:** The desktop has no color control for the finished panorama; only RAW panels have a project-wide white balance.
+- **Owner decision (2026-12-27):** Manual color exists only for the whole panorama, never per panel. An automatic calibration is wanted beside it, as simple and light as possible.
+- **Measured (2026-12-27):** Against Gaia star colors, `panaroma1` is 1.75 stops and `pano16-denoise` 0.77 stops too red (0.88 before only stars of magnitude 6.5 to 7.5 were used). The measurement takes 0.3 s and 0.1 s and agrees with the raw sensor values of `panaroma1` within about 0.1 stop.
+- **Owner information (2026-12-27):** The Nikon D5300 of `panaroma1` is astro-modified, and the red of its trees is light from a fire and a headlamp. Its stock white balance is therefore expected to be too red, and the red of the trees must stay.
+- **Done on branches (2026-12-27):** *Neutral shadows* on `neutral-shadows`; *Auto color*, *Temperature* and *Tint* on `panorama-color`, which contains it. Neither is merged. [ADR-0054](docs/adr/0054-panorama-color.md)
+- **Current assumption:** One switch measures three gains from Gaia stars. Two relative sliders act on top in the tone step. Both act after the panels are blended. *Auto color* stays off by default until the owner has judged it. Long lenses, where the chosen stars may be saturated, are not measured. [Design](docs/superpowers/specs/2026-12-27-panorama-color-design.md)
+- **Star colors between panels (2026-12-27):** A correction per panel was planned at the owner's request and rejected after measurement. The panels of both sets have the same color; the color of a star changes with its place in the frame instead. [Measurements](docs/superpowers/specs/2026-12-27-star-color-matching-design.md#why-it-was-rejected)
+- **Unexplained (2026-12-27):** On `pano16` that change is more than half a stop in red from center to edge, in the TIFFs and in the camera files. One suspect is the vignetting curve per channel, which is fitted on the sky in sRGB. It shifts *Auto color* by up to 0.3 stop, depending on the stars used. Not needed for the merge.
+- **Next action / responsibility:** Owner: judge the look and the slider range on `panaroma1`, and decide on the merge of `panorama-color`.
+- **Closure condition:** The owner accepts the look and the branch is merged, or the owner drops it.
+
 ### Q-084 - Output limit of very large photo exports
 
 - **Status / priority:** Open / P2
