@@ -242,21 +242,28 @@ class RefitOffers:
         self._shown = None
 
     def picture(self, overview: PreviewOverview) -> None:
-        """Remember what a finished preview shows, except a ground layer without its sky."""
+        """Remember what a finished preview shows, unless it is one of two layers.
+
+        A grid fitted to the sky alone would cut the ground of the whole picture, and the
+        other way round.
+        """
         selection = overview.selection
-        if selection.layer == "ground" or selection.view == "ground":
+        project = selection.project
+        layered = project.workflow == "sky-ground" and project.current_ground_solution() is not None
+        whole = selection.layer == "composition" and selection.view == "composite"
+        if selection.layer == "ground" or (layered and not whole):
             return
         kept = self._shown
         if (
             self._changed
             and kept is not None
             and kept[1] == overview.grid
-            and _same_view(kept[0], selection.project)
+            and same_view(kept[0], project)
         ):
             return  # the new projection, which may lack a part of the picture before
         self._changed = False
         shown = shown_sky(overview.grid, overview.frame.rgba[..., 3] > 0)
-        self._shown = None if shown is None else (selection.project, overview.grid, shown)
+        self._shown = None if shown is None else (project, overview.grid, shown)
 
     def changed(self, previous: MosaicProject, project: MosaicProject) -> GridRefit | None:
         """The offer after a projection change from ``previous`` to ``project``."""
@@ -265,14 +272,19 @@ class RefitOffers:
             return None
         if _frames_itself(project):
             return None
-        if shown[1] != previous.render or not _same_view(shown[0], project):
+        if shown[1] != previous.render or not same_view(shown[0], project):
             return None  # that picture had another grid, or a frame of its own
         self._shown, self._changed = (project, project.render, shown[2]), True
         return refit_grid(project.render, shown[2])
 
 
 def _frames_itself(project: MosaicProject) -> bool:
-    """Whether every render fits the grid, since the alignment has no place on the sky."""
+    """Whether every render fits the grid, since the alignment has no place on the sky.
+
+    A shift is measured in the grid that it was made for, so that grid keeps its size.
+    """
+    if any(project.render.shift):
+        return False
     alignment = project.current_alignment()
     frame = alignment.largest_frame(project.sky_indices()) if alignment is not None else None
     if alignment is None or frame is None:
@@ -280,7 +292,7 @@ def _frames_itself(project: MosaicProject) -> bool:
     return alignment.frames[frame].status == "unanchored"
 
 
-def _same_view(one: MosaicProject, other: MosaicProject) -> bool:
+def same_view(one: MosaicProject, other: MosaicProject) -> bool:
     """Whether both projects put the same panels at the same places on the sky."""
     return (one.panels, one.alignment, one.ground_solution, one.workflow) == (
         other.panels, other.alignment, other.ground_solution, other.workflow

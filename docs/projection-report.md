@@ -92,7 +92,7 @@ With a fixed grid, a projection change keeps the center, scale and size in pixel
 | CAR to Panini 1 | 71% | 43% |
 | ZEA to STG | 92% | 87% |
 
-This applies to panels with a place on the sky: plate-solved, or aligned with an anchor. An alignment without one fits its grid in every preview and export, so nothing is cut off there. Both saved projects in `data/` are of that kind.
+This applies to panels with a place on the sky: plate-solved, or aligned with an anchor. An alignment without one fits its grid in every preview and export, unless it has a shift, so nothing is cut off there. The saved projects `pano16`, `panaroma1` and `pano16_denoise` in `data/` are of that kind; `tests4` in `data/pano16_denoise` has an anchor.
 
 ### 3.5 Sample frames
 
@@ -145,13 +145,14 @@ Done on 2026-12-27. The [plan](core_base_update.md#r4c--perspective-and-composit
 
 - The offer compares with the last finished picture before the change, with its masks and its crop. A grid that shows only a part on purpose is fitted to that part and not to the whole panorama. Several changes in a row compare with the first picture.
 - What Auto Frame leaves out does not count: beyond a stretch of 3 in Mercator and Panini, and beyond 75° in TAN and 160° in STG. There is no offer below 0.5%.
-- There is no offer without a finished preview, for the ground layer alone, and for an alignment without a place on the sky ([Section 3.4](#34-projection-change-with-a-fixed-grid)).
+- There is no offer without a finished preview, and none for an alignment without a place on the sky and without a shift ([Section 3.4](#34-projection-change-with-a-fixed-grid)).
+- In a *Sky + Ground* project the offer follows the *Composition* picture only. A fit to the sky alone left out 2 to 7% of that picture on `pano16-denoise`.
 
 Measured in the real window from a fixed CAR grid at the panels' own scale, with anchored projects of both sets:
 
 | Change | Outside | Grid before | Fitted grid |
 | --- | --- | --- | --- |
-| `pano16-denoise`, sky, to STG | 32% | 21,585 × 10,723 | 26,858 × 10,409 |
+| `pano16-denoise`, *Sky + Ground*, to STG | 26% | 21,585 × 10,723 | 26,883 × 10,862 |
 | `pano16-denoise`, *Sky + Ground*, to Panini 1 | 17% | 21,585 × 10,723 | 26,922 × 7,294 |
 | `panaroma1`, sky, to STG | 57% | 37,823 × 19,083 | 97,979 × 69,534 |
 

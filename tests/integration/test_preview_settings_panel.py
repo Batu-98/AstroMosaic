@@ -488,6 +488,10 @@ def test_a_projection_change_offers_to_fit_a_fixed_grid(
         window._undo()
         window._undo()
         assert offered()
+        inspector.set_project(replace(window.project, workflow="sky-ground"))
+        assert not offered(), "another view of the panels"
+        inspector.set_project(window.project)
+        assert offered()
         window._set_project(MosaicProject((panel,), render=cut, auto_frame_preview=False), None)
         assert not offered(), "another project"
         _until(window, lambda: window._inspection_job is None)
@@ -528,10 +532,16 @@ def test_what_the_fit_offer_compares(tmp_path: Path) -> None:
         )
         return offers.changed(later, changed) is not None
 
-    assert offered(fixed) and offered(fixed, "sky")
+    assert offered(fixed)
+    assert not offered(fixed, "sky"), "a fit to the sky alone would cut the ground"
+    assert offered(replace(fixed, ground_solution=None), "sky")
     assert not offered(fixed, "ground"), "a fit to the ground alone would cut the sky"
     assert not offered(fixed, auto_frame=True)
     assert not offered(fixed, after=replace(fixed, panels=fixed.panels[:2]))
     assert not offered(fixed, after=replace(fixed, render=replace(render, center=(5.0, 0.0))))
     # Without a place on the sky, every render fits the grid by itself.
-    assert not offered(replace(fixed, alignment=scene.alignment))
+    loose = replace(fixed, alignment=scene.alignment)
+    assert not offered(loose)
+    # Except with a shift, which belongs to the size of its grid.
+    render = replace(render, shift=(20.0, 0.0))
+    assert offered(replace(loose, render=render))

@@ -35,8 +35,9 @@ from astromosaic.photometry.photo_settings import (
 )
 from astromosaic.pipeline.framing import GridRefit
 from astromosaic.pipeline.mosaic import reprojected_grid
-from astromosaic.storage.project import MosaicProject, ProjectPanel
+from astromosaic.storage.project import MosaicProject
 from astromosaic.ui.icons import ui_icon
+from astromosaic.ui.preview_state import same_view
 from astromosaic.ui.widgets import (
     NEUTRAL_SHADOWS_TOOLTIP,
     SKY_PROJECTION_CHOICES,
@@ -196,7 +197,7 @@ class PreviewSettingsPanel(QFrame):
         self._project = MosaicProject()
         self._projection_keeps_grid = True
         self._refit: GridRefit | None = None
-        self._refit_panels: tuple[ProjectPanel, ...] = ()
+        self._refit_project = self._project
         self._panini_kept: tuple[float, float] = (1.0, 1.0)
         self._viewport: SkyViewport | None = None
         self._frame: DisplayFrame | None = None
@@ -588,8 +589,8 @@ class PreviewSettingsPanel(QFrame):
         self.photo_gradient.setEnabled(standard)
 
     def set_refit(self, refit: GridRefit | None) -> None:
-        """Offer ``refit`` while the project has the grid and panels that it was made for."""
-        self._refit, self._refit_panels = refit, self._project.panels
+        """Offer ``refit`` while the project has the grid and view that it was made for."""
+        self._refit, self._refit_project = refit, self._project
         self._update_refit()
 
     def _update_refit(self) -> None:
@@ -598,7 +599,7 @@ class PreviewSettingsPanel(QFrame):
             refit is not None
             and not project.auto_frame_preview
             and refit.grid == project.render
-            and self._refit_panels == project.panels
+            and same_view(self._refit_project, project)
         )
         if refit is not None and offered:
             crop = refit.fitted.output_region()
