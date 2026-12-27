@@ -4639,5 +4639,5 @@ Copy this format into a new entry immediately above this template, preserving ch
 
 - **Requested:** The owner chose one stack per direction before the mosaic (approach A).
 - **Changed:** [Design](docs/superpowers/specs/2026-12-27-stacking-design.md) with calibration on the sensor mosaic, registration to one frame, a sigma rejection that works from 3 frames, a FITS stack file that opens like camera RAW, and acceptance on two real sets.
-- **Checked:** Throwaway trials on 16 Rho frames with masters and 16 Bolu frames. The first form of the rejection cut star peaks; the design uses a corrected one. Not measured: 84 frames, the comparison with PixInsight, and the noise that the masters add.
+- **Checked:** Throwaway trials on 16 Rho frames with masters and 16 Bolu frames. The first form of the rejection cut star peaks; the design uses a corrected one. It took 41 and 52 s for 16 frames. With 3 frames a faint rest of a bright trail can stay. Not measured: 84 frames, the comparison with PixInsight, and the noise that the masters add.
 - **Next:** The owner approves the design. Then the implementation plan, on a new branch after the merge of `halpha-blend`.

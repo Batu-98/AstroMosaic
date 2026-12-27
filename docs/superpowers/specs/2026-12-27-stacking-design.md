@@ -15,7 +15,7 @@ A nightscape photographer takes many exposures of each direction, because one ex
 
 **Goals**
 
-- Remove satellites, aircraft and hot pixels with 3 frames as well as with 84, without dimming stars.
+- Remove satellites, aircraft and hot pixels without dimming stars, from 3 frames up. With 3 frames a faint rest of a bright trail can stay ([Section 4.6](#46-measured)).
 - Keep the data linear and unclipped, so Align, color, H-alpha and export work as they do with a RAW panel.
 - Say which frames were left out, and why.
 - Add no new dependency, and stay within the memory limit of the project.
@@ -54,14 +54,14 @@ Stack exposures
   [x] Stack 1   16 frames   60 s  f/2.8  ISO 3200   Color    [Frames...]
   [x] Stack 2   20 frames   60 s  f/2.8  ISO 3200   Color    [Frames...]
   [x] Stack 3   10 frames   90 s  f/2    ISO 6400   H-alpha  [Frames...]
-  [ ] 4 frames  8 s: too short a set, not selected
+  [x] Stack 4    4 frames    8 s  f/2    ISO 6400   Color    [Frames...]
 
   Method  [Sigma rejection v]   Limit [3.0]
   Folder  D:\...\stacks                               [Change...]
                                         [Cancel]  [Stack]
 ```
 
-- Groups come from the camera model, picture size, orientation, exposure time, aperture, ISO, and whether the frames show the same stars. The user can move, split and join groups, and untick frames.
+- Groups come from the camera model, picture size, orientation, exposure time, aperture, ISO, and direction. Two frames have the same direction when their stars agree after a small shift and they share at least 80 % of the picture. Neighboring panels of a mosaic share stars too, but less of the picture. In the trial, 241 star pairs of one direction agreed on a shift, and 7 pairs of two directions. The user can move, split and join groups, and untick frames.
 - **The program cannot see a filter in the file.** It never guesses *H-alpha*; the user marks the stack. Frames of one direction with and without the filter fall into separate groups only when their exposure settings differ. The dialog says this.
 - While it runs, the dialog shows the step, the progress and *Cancel*.
 - At the end it shows the frames used, the frames left out with the reason, the share of rejected samples and the noise against one frame. *Add to the project* adds each stack as a panel.
@@ -102,22 +102,24 @@ All steps before the demosaic work on the sensor mosaic. Files of the owner are 
 
 ### 4.4 Brightness of the sky
 
-Each frame gets a smooth offset per channel that brings its coarse background (32 px cells, median filtered) to that of the reference. One number per frame is not enough: over the two hours of the Rho set the slope of the sky changed by up to 125 counts between corners, about twice the noise of one frame. The offset is additive and has no structure smaller than a few hundred pixels, so nebulae and stars keep their shape. The stack has the background of the reference frame.
+Each frame gets a smooth offset per channel that brings its background to that of the reference. One number per frame is not enough: over the two hours of the Rho set the slope of the sky changed by about 230 counts between corners, more than three times the noise of one frame.
+
+The offset is a surface of third order, fitted to the differences of 32 px cells. Cells that do not fit, such as moving trees, are dropped in six rounds. This matters at the treeline: a blurred difference put a false step of up to 63 (0.7 % of the sky) beside the trees of the Bolu set, and the fitted surface stayed within about 20. A surface this smooth cannot remove a nebula. The stack has the background of the reference frame.
 
 ### 4.5 Rejection
 
 One method serves every number of frames. A sample is rejected when it is farther than *Limit* (3.0) times its **expected** deviation from the median of the pixel:
 
 ```text
-expected² = flat gain * (k * signal + r)  +  (0.5 * local range)²
+expected² = gain * k * signal  +  gain² * r  +  (0.5 * local range)²
 ```
 
-- `k` and `r` are the measured noise of the set, per channel: the variance of the difference of two registered frames against the signal, fitted with both values at zero or above.
+- `gain` is the flat correction at the pixel, 1 without flats. `k` and `r` are the measured noise of the set, per channel: the variance of the difference of two registered frames against the signal, fitted with both values at zero or above.
 - `local range` is the largest minus the smallest value of the 3 x 3 neighborhood in a guide picture, the median of up to 5 frames. It allows for the small differences in position and sharpness at the edge of a star. A satellite is not in the guide, so it gets no allowance.
 - After the first pass the mean of the kept samples replaces the median, and the test runs once more. The result is the mean of the kept samples.
-- **Fast path:** if no sample is outside the limit around the plain mean, the mean is the result. That was the case for 99 % of the pixels of the Rho set.
+- **Fast path:** if no sample is outside the limit around the plain mean, the mean is the result. That was the case for 99 % of the samples of the Rho set and 84 % of the Bolu set, where trees move through a quarter of the picture.
 - **1 frame:** calibrated only. **2 frames:** mean, no rejection, because nobody can tell which of the two is wrong. The report says so.
-- **Saturated:** a pixel is marked as clipped when more than half of its frames are saturated there. It takes the plain mean.
+- **Saturated:** a pixel is marked as clipped when more than half of its frames are saturated there. It takes the plain mean. The mark is stored, because after the flat correction the value alone no longer shows it.
 - *Median* and *Mean* are the other two methods. Both use the same steps up to here.
 
 **Why not the usual sigma clipping.** It measures the deviation from the same few samples it tests. With 10 frames or fewer, one outlier can never reach 3 sigma, whatever its brightness. The owner's H-alpha set has 3 frames.
@@ -135,6 +137,10 @@ expected² = flat gain * (k * signal + r)  +  (0.5 * local range)²
 
 The star columns are from the Rho set. The noise of one Bolu frame is about 376 in the same units. The second row is the reason for the local range: the noise alone cuts the peaks of sharp stars.
 
+- **With 3 frames** the rest of the trail is about as high as the noise of the stack, so a faint line can stay visible. With 16 frames it is about half of that noise.
+- In the Bolu set 4 % of the peaks fell below half of the mean. On the picture they lie in the moving trees, and a few along lines like those of satellites.
+- Subtracting the noise of the guide from the local range lowers the rest of the trail with 3 frames from 183 to 130, but cuts 1 % of the Rho stars by 7 % or more. It is not used.
+
 ## 5. The stack file
 
 - A FITS file with 32-bit camera RGB (not white balanced), counts above the black level, plus the covered area, the clipped pixels and the number of kept samples. Siril and PixInsight should open the picture; this is checked in acceptance.
@@ -150,21 +156,35 @@ The star columns are from the Rho set. The noise of one Bolu frame is about 376 
 - **`open_panel`:** a FITS file with the stack marker opens as a camera RAW source. The marker is in the header, so other FITS files are read as before.
 - **Code that asks for the file suffix** (`RAW_SUFFIXES`) to know whether a panel is RAW must ask the source instead: white balance in `cli/project.py`, three places in `ui/project_window.py` and two in `ui/project_settings.py`. The keep list of the decode cache in `pipeline/mosaic.py` must not expect a cache entry for a stack.
 - **Vignetting:** a stack made with flats has no vignetting left, but a single frame of the same lens has. They must not share one vignetting curve ([ADR-0046](../../adr/0046-vignetting-per-channel.md)). The stack file says whether flats were used, and such panels form a group of their own for the tonal solve.
-- **Project file:** a stack is an ordinary panel, so the manifest version stays. The recipe is in the stack file.
+- **Project file:** the panel is saved as a stack, with manifest version 27. An older AstroMosaic then refuses the project instead of reading the file as an ordinary FITS picture. Projects without a stack keep their version. The recipe is in the stack file.
 - **Trees and ground:** tracked frames blur the ground, and moving branches do not cancel. The stack is meant for the sky. The user takes the ground from single frames in a *Sky + Ground* project, as with stacks from other programs. The dialog says so after stacking.
 - **H-alpha:** no change. A stack is marked as H-alpha like any panel.
 - **Documents:** a new stage R13 in the [reorientation plan](../../core_base_update.md), a change of the exclusion in [Section 3.1 of the architecture plan](../../../astro_mosaic_python_first_architecture_en.md#31-first-end-to-end-slice), and an ADR for the rejection and the file. They follow the approval.
 
 ## 7. Speed and memory
 
-Measured for 16 calibrated frames of 24 MP on the owner's PC (20 threads): masters 4.8 s, calibration and demosaic 5.5 s, stars and matching 1.4 s, warp 6.8 s, rejection 8 to 11 s. This is about 28 s without the coarse background and the writing of the file.
+Measured with the chosen method, alone on the owner's PC (20 threads), from the RAW files to the written picture:
+
+| Step, 16 frames of 24 MP | Rho, calibrated | Bolu, no masters used |
+|---|---:|---:|
+| Masters, hot pixels | 8.3 s | not needed |
+| Calibration and demosaic | 6.7 s | 10.0 s |
+| Stars and matching | 1.6 s | 2.3 s |
+| Warp | 6.8 s | 11.3 s |
+| Sky surface | 1.2 s | 2.8 s |
+| Noise model | 3.4 s | 6.1 s |
+| Rejection | 13.3 s | 18.9 s |
+| **Total** | **41 s** | **52 s** |
+
+Masters are made once. The noise model reads far more samples than it needs.
 
 | Set | Goal | Basis |
 |---|---:|---|
-| 16 frames, 24 MP | 30 s | Prototype about 28 s |
-| 84 frames, 24 MP | 3 min | Estimate, not measured |
+| 16 frames, 24 MP | 45 s | Prototype 41 and 52 s |
+| 84 frames, 24 MP | 4 min | Estimate from the steps above (about 3 and 4 min), not measured |
 
 - Frames are decoded and warped a few at a time. The warped frames stay in memory when they fit the budget, otherwise in one temporary file, which is deleted at the end, on *Cancel* and on an error. 84 frames take 12.3 GB. The free space is checked before the start.
+- The rejection takes the most time. If a profile shows that it misses the goal, it is improved within NumPy and OpenCV first.
 - The rejection runs in strips. Their height follows from the memory budget and the number of frames.
 - Only the libraries already in use: NumPy, OpenCV, SciPy, rawpy, Astropy.
 
@@ -173,9 +193,9 @@ Measured for 16 calibrated frames of 24 MP on the owner's PC (20 threads): maste
 On real data only: the owner's Bolu set (`pano_003`) and Rho set (84 lights, 7 darks, 15 flats, 15 bias).
 
 1. One frame without masters equals the RAW panel within rounding.
-2. The trail in `SHZ_3689` is at most 0.2 times the noise of one frame with 16 frames, and at most 0.6 times with 3.
+2. The trail in `SHZ_3689` is at most 0.2 times the noise of one frame with 16 frames, and at most 0.6 times with 3 (prototype: 0.13 and 0.54).
 3. The peaks of unsaturated stars keep at least 0.99 of the plain mean at the 5th percentile, with 3 and 16 frames, on both sets.
-4. The noise of a stack of 16 is at most 0.30 of one frame, measured in the picture itself, not between half stacks. Half stacks share the masters, so they cannot show the noise of the masters. The same is measured with and without darks and flats.
+4. The noise of a stack of 16 is at most 0.30 of one frame. It is measured from two half stacks, each with its **own half of the masters**: their difference holds the noise of the masters and cancels the faint stars, which a measurement in one picture would count as noise. The same is measured without masters, to show what they add.
 5. The Rho stack against the owner's PixInsight master, after registration and a linear fit per channel: noise and star width no worse than 1.05 times, and the brightness from center to corner within 2 %. Which lights and masters PixInsight used is checked first. In the trial the calibrated corners were on average brighter than the center; this comparison decides whether that is the sky or the flat.
 6. The stacks of the Bolu set align, take *Auto color* and the H-alpha blend, and export in one project.
 7. The times of Section 7, from a cold start.
