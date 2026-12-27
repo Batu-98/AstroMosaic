@@ -14,6 +14,16 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ## Active Topics
 
+### Q-089 - O III light of a duoband filter
+
+- **Status / priority:** Open / P3
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected phase:** The H-alpha blend, stage R11.2a, and a possible later stage.
+- **Impact and evidence:** The owner's filter passes H-alpha and O III. The blend uses the green of the filtered frame only to take other light off its red, so O III is not used, and nebulae lose some red: about a quarter in M8 and M17, an eighth in M16 and M20. How much of that green is O III was not separated. [Measurement](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Current assumption:** The first version adds H-alpha to red only. It is a picture, not a measurement.
+- **Next action / responsibility:** Owner: say after the first beta whether O III should go into green and blue. Lead: then measure it on a target rich in O III.
+- **Closure condition:** The owner declines, or a stage for O III is planned.
+
 ### Q-088 - Landscape and portrait frames of one lens do not link
 
 - **Status / priority:** Open / P2
@@ -21,7 +31,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Affected phase:** Align; blocks stage R11.2a of the [H-alpha design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#6-stages).
 - **Impact and evidence:** A set that mixes landscape and portrait frames of one lens falls into two lens groups, because a group needs the same width and height (`lens_groups` and `_same_group` in `alignment/graph.py`). Naming the group does not help. No star links are tried between the two, and a panel alone in its group is never placed (`place_unplaced_panels`). On the owner's Bolu set `Halpha_50mm_p1.tif` stayed unplaced, although the focal length search matched 141 catalog stars on it. A copy turned by 90° linked with 689 and 1,123 stars to the color frames.
 - **Current assumption:** The turned frame has the same lens with its center offset turned as well, so one lens can serve both. The direction of the turn matters: the wrong one raised the median residual from 0.58 to 1.04 px. *Auto masks* found no mask for the trees in the turned copy; the original frame was not tried.
-- **Next action / responsibility:** Lead: design the shared lens for turned frames with R11.2a. Until then the user can turn the file before adding it.
+- **Next action / responsibility:** Lead: Task 1 of the [H-alpha plan](docs/superpowers/plans/2026-12-27-halpha-blend.md), after the owner's review of the plan. Until then the user can turn the file before adding it.
 - **Closure condition:** The four original Bolu frames align in one project, and sets with one orientation give the same results as before.
 
 ### Q-087 - Exports shrink panels without a filter
@@ -133,8 +143,8 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Affected phase:** Stage [R11](docs/core_base_update.md#r11--finished-panorama-as-a-reference).
 - **Impact and evidence:** AstroMosaic cannot place a frame, such as an H-alpha frame, on a panorama made by another program. Starligner sells this as its main feature. [Review](docs/starligner-review.md) The code also has two limits for such frames: star detection reads only the green channel of RGB files, and PNG, JPG and 8-bit TIFF are not accepted.
 - **Current assumption:** The owner approved the [design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md) on 2026-12-25. It starts by finding the panorama's place on the sky with the star catalog, then placing the frames with the existing Align. The spike R11.0 supports it: eight of ten exports of `pano16` and `panaroma1` were placed from their stars alone, with the fitted projection within 0.5 px median and 0.9 px P95 of the true mapping; a wide Panini and a pole-reaching Mercator image were not solved. A panorama from another program is untested. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#61-spike-result-2026-12-25) On 2026-12-25 the owner added a goal: H-alpha is blended into the panorama's red channel with an adjustable percentage ([Section 5.5](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#55-h-alpha-blend)).
-- **H-alpha set (2026-12-27):** The owner supplied color and H-alpha frames of one lens. They align in one ordinary project, and a trial blend works. The design now proposes the H-alpha blend in ordinary projects first (R11.2a), and takes each frame's own green and the color picture's red off its red. Some star light stays, most visibly in the bulge. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
-- **Next action / responsibility:** Owner: decide whether R11.2a comes before R11.1, and supply a PTGui panorama of `pano16` or `panaroma1` (for R11.3). Lead: then write the ADR and the plan, starting with [Q-088](#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link).
+- **H-alpha set (2026-12-27):** The owner supplied color and H-alpha frames of one lens. They align in one ordinary project, and a trial blend works. The owner approved the H-alpha blend in ordinary projects as the first step (R11.2a). It takes each frame's own green and the color picture's red off its red. Some star light stays, most visibly in the bulge. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Next action / responsibility:** Owner: review the [plan of R11.2a](docs/superpowers/plans/2026-12-27-halpha-blend.md), and supply a PTGui panorama of `pano16` or `panaroma1` (for R11.3). Lead: then start with [Q-088](#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link).
 - **Closure condition:** R11 meets its acceptance in a packaged beta, or the owner drops the idea.
 
 ### Q-078 - Ghosted trees on panaroma1

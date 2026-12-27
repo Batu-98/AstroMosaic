@@ -2,7 +2,7 @@
 
 **Status: approved by the owner on 2026-12-25** as stage [R11](../../core_base_update.md#r11--finished-panorama-as-a-reference). The spike of [Section 6.1](#61-spike-result-2026-12-25) supports the approach; a panorama from another program is still untested. The owner asked for this design after the [Starligner review](../../starligner-review.md). Tracked in [Q-079](../../../questions_open_topics.md#q-079---align-frames-to-a-finished-panorama).
 
-**Revision of the H-alpha blend, 2026-12-27: proposed, waiting for the owner.** A trial on the owner's first H-alpha set changed [Section 5.5](#55-h-alpha-blend) and the order of the [stages](#6-stages). The measurements are in [Section 6.2](#62-h-alpha-trial-2026-12-27).
+**Revision of the H-alpha blend, 2026-12-27.** A trial on the owner's first H-alpha set changed [Section 5.5](#55-h-alpha-blend). The measurements are in [Section 6.2](#62-h-alpha-trial-2026-12-27). The owner approved that the blend comes first in ordinary mosaic projects (R11.2a). The decisions for the code are in [ADR-0056](../../adr/0056-halpha-layer.md) and the steps in the [implementation plan](../plans/2026-12-27-halpha-blend.md), which waits for the owner's review.
 
 ## 1. Intent
 
@@ -16,12 +16,12 @@ AstroMosaic would place each frame on that panorama by the stars. It would then 
 - Place each frame by its stars, and measure the result on stars that the fit did not use.
 - Add H-alpha to the red channel with an adjustable strength and a live preview.
 - Write the blended panorama, each frame as a transparent layer with the panorama's pixel size, or both.
-- Do the same H-alpha blend in an ordinary mosaic project, with H-alpha panels beside the color panels (proposed 2026-12-27).
+- Do the same H-alpha blend in an ordinary mosaic project, with H-alpha panels beside the color panels (approved 2026-12-27, first in order).
 - Work in the desktop and the CLI.
 
 **Non-goals for the first version**
 
-- Blending other filters, such as O III, or adding H-alpha to the blue channel.
+- Blending other filters, or adding H-alpha to the blue channel. The O III light of a duoband filter is not used either ([Q-089](../../../questions_open_topics.md#q-089---o-iii-light-of-a-duoband-filter)).
 - Matching the brightness of ordinary color frames to the panorama. An edited panorama has no known tone curve. The H-alpha blend does not need it, except in its [fallback](#55-h-alpha-blend).
 - Aligning the ground.
 - Following stitching errors at the panorama's seams.
@@ -155,6 +155,8 @@ E = H_red - k * H_green - g * R - (offset + plane)
 
 - `R` is the red of the blended color picture, before the tone.
 - `k`, `g`, the offset and the plane are fitted per frame on its sky, with bright red areas left out of the fit. `k` was 0.93 and 0.61 in the two frames of the trial, so it cannot be a constant.
+- The fit uses the whole H-alpha frame, never the visible part. On a crop of the same frames `k` came out as 1.30 and 0.05, so a fit per view would change the picture with every pan.
+- With a duoband filter (H-alpha and O III), as in the trial, green also holds nebula light. Taking it off costs red, unevenly between nebulae ([Section 6.2](#62-h-alpha-trial-2026-12-27)). The formula still gives the best ratio of nebula to noise. The result is a picture, not a measurement of H-alpha.
 - The plane is the most flexible surface allowed. A freer one could remove large faint nebulae such as Barnard's Loop.
 
 **Other cases**
@@ -195,7 +197,12 @@ B' = B
 
 The linear cube of a FITS photo stays free of H-alpha. The layer can be stored as its own extension.
 
-**Stars.** Step 1 removes only a part of the star light: nearly all of it in one frame of the trial, about 60% in the other. The first version lowered `w` on detected stars; the trial showed that this cuts holes into the nebulae and leaves the core of M8 blue. Instead, the layer under a bright star is filled from its surroundings. If that is too much work for the first version, no star treatment is better than holes: the trial then showed only small red points at some stars.
+**Stars.** The stars of the picture come from the color frames. Nothing removes, shrinks or replaces them, and their green and blue never change. The only question is how much star light is left in the H-alpha layer, because that would turn stars red.
+
+- Step 1 brings the typical star close to zero in one frame of the trial and leaves about 40% in the other. Single stars scatter widely around that.
+- A star step therefore cleans the layer: a pixel that stands out from the median of its surroundings by more than 3 sigma takes that median. It acts only where the color picture has a star as well, so small bright knots of a nebula stay.
+- The window is 7 pixels of the H-alpha frame (2.8' at 50 mm), turned into output pixels by the scale of the grid. A window fixed in output pixels would treat the preview and the export differently.
+- Lowering `w` on stars, as in the first version, cut holes into the nebulae and was dropped.
 
 **Masks.** An H-alpha frame needs its own sky mask. Both frames of the trial contain blurred trees that the color panorama does not have.
 
@@ -206,7 +213,7 @@ The linear cube of a FITS photo stays free of H-alpha. The layer can be stored a
 | Stage | Content | Result |
 | --- | --- | --- |
 | **R11.0 Spike** | Throwaway code. Export a mosaic of `pano16` and `panaroma1`, remove its WCS and recover the position from the stars alone. The true mapping is known, so the error can be measured everywhere. Then try one panorama from PTGui. | Go or no-go for approach A, and measured limits |
-| **R11.2a H-alpha in a mosaic project** (proposed as the next stage) | Panels marked as H-alpha, landscape and portrait frames in one lens group ([Q-088](../../../questions_open_topics.md#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link)), the blend of [Section 5.5](#55-h-alpha-blend) with its controls, preview, CLI and export. | H-alpha in the red channel without a photo editor, from the original frames |
+| **R11.2a H-alpha in a mosaic project** (approved as the next stage) | Panels marked as H-alpha, landscape and portrait frames in one lens group ([Q-088](../../../questions_open_topics.md#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link)), the blend of [Section 5.5](#55-h-alpha-blend) with its controls, preview, CLI and export. | H-alpha in the red channel without a photo editor, from the original frames |
 | **R11.1 Known panorama** | Reference with a WCS, frames placed on it, layer export, CLI and desktop. | Useful for panoramas exported by AstroMosaic |
 | **R11.2b H-alpha on a finished panorama** | The same blend on a panorama of R11.1 or R11.3, in stored values. | H-alpha on an edited picture |
 | **R11.3 Any panorama** | The solving of [Section 5.1](#51-placing-the-panorama-on-the-sky), PNG, JPG and 8-bit TIFF for the reference only. | The Starligner use case |
@@ -215,7 +222,7 @@ The linear cube of a FITS photo stays free of H-alpha. The layer can be stored a
 
 The spike comes first because it decides whether approach A holds. R11.1, R11.2 and R11.4 would be useful even if it fails.
 
-**Why R11.2a should come first (proposed 2026-12-27):** the owner has a real set for it, the present Align already places the frames, and it needs no new output grid and no solver. R11.2b then reuses its formula. The earlier order had R11.1 before any H-alpha.
+**Why R11.2a comes first (approved by the owner on 2026-12-27):** the owner has a real set for it, the present Align already places the frames, and it needs no new output grid and no solver. R11.2b then reuses its formula. The earlier order had R11.1 before any H-alpha.
 
 ### 6.1 Spike result (2026-12-25)
 
@@ -264,7 +271,7 @@ The spike counted sky as supported up to 0.12 rad, which is too generous for the
 
 ### 6.2 H-alpha trial (2026-12-27)
 
-**Data.** The owner's set from Bolu, one camera (Nikon Z6 II) and one 50 mm lens: two color stacks and two stacks through an H-alpha filter (1,200 and 900 s), all 16-bit TIFFs from Sequator. The file dates put the first H-alpha frame in the same night as the color frames and the second one in the next night. The folder also holds a panorama of the color frames joined in Photoshop and later edits of it.
+**Data.** The owner's set from Bolu, one camera (Nikon Z6 II) and one 50 mm lens: two color stacks and two stacks through a duoband filter for H-alpha and O III (1,200 and 900 s), all 16-bit TIFFs from Sequator. This document calls the filtered frames H-alpha frames. The owner later added one camera RAW frame of 120 s through the same filter, probably one of the exposures in the first stack. The file dates put the first H-alpha frame in the same night as the color frames and the second one in the next night. The folder also holds a panorama of the color frames joined in Photoshop and later edits of it.
 
 **Method.** Throwaway scripts on the present code. The four frames were aligned in one project. Each band was drawn on the same grid at 60″/px in linear light, and the blend was tried outside the program. Nothing in the program changed. The first H-alpha frame is a landscape frame, so a copy turned by 90° was used ([Q-088](../../../questions_open_topics.md#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link)). Its trees were cut off by hand, because *Auto masks* found none in the copy.
 
@@ -299,9 +306,33 @@ Median share of a star's red that stays in the layer, for stars that are not bri
 - Own green removes glow and falloff but too little star light. With color red added, the nebulae keep their brightness, and the bulge and the stars lose a good part of the false red.
 - The result is not free of star light: the bulge is still pinker than before, and frame 2 keeps 38% of its star red. How much of the red in the bulge and in M24 is real H-alpha is not established.
 
+**Full resolution.** Two fields of 20° × 20° at 24″/px, close to the pixel scale of the frames, with a fit on each field. *Star red left* is the share of a star's red in the frame that stays in the layer.
+
+| Star step | Frame 1: median, 90% within | Frame 2: median, 90% within | Nebula light kept (M8, M20, M17, M16) |
+| --- | --- | --- | --- |
+| None | -0.06, 1.51 | 0.42, 0.79 | 1.00, 1.00, 1.00, 1.00 |
+| 2.8', everywhere | -0.04, 0.82 | 0.18, 0.56 | 1.00, 0.95, 0.96, 0.98 |
+| **2.8', only on stars of the color picture** | -0.04, 0.84 | 0.19, 0.57 | 1.01, 1.00, 0.99, 0.99 |
+| 5.2', only on stars of the color picture | -0.03, 0.64 | 0.13, 0.52 | 1.01, 0.91, 0.94, 0.98 |
+
+The step at 2.8' halves the scatter of frame 1 and costs almost no nebula light. Larger windows gain little and start to eat small nebulae. The typical star counts for little here; single stars can still keep a visible part of their red.
+
+**Camera RAW and the duoband filter.** The RAW frame linked with the first stack at 0.14 px median and 0.34 px P95 (1,750 stars, used by the fit), without any special handling. Both files are landscape frames. One 120 s exposure already shows M8, M17, M20 and M16 clearly. In its camera channels green is 0.34 to 0.52 of red in the nebulae, 0.84 in M24 and about 1.05 in stars. Nebula over noise, with the sRGB path of the program:
+
+| Taken off the red | M8 | M20 | M17 | M16 | Share of nebula red kept |
+| --- | --- | --- | --- | --- | --- |
+| Stack: color red only | 133 | 64 | 90 | 56 | 0.87 to 0.94 |
+| **Stack: own green + color red** | 150 | 87 | 101 | 71 | 0.77 to 0.87 |
+| Stack: own blue + color red | 86 | 66 | 61 | 48 | 0.48 to 0.72 |
+| **RAW, 120 s: own green + color red** | 98 | 59 | 72 | 46 | 0.76 to 0.90 |
+
+- The formula stays the best choice, for RAW as well. RAW needs no way of its own: `k` was 1.70 for RAW and 1.30 for the stack on the same field, and the fit finds it.
+- The price is nebula red: M8 and M17 lose about a quarter, M16 and M20 about an eighth. Targets rich in O III may lose more; none was tried.
+- How much of the green in the nebulae is O III and how much is leakage or other light was not separated.
+
 **By eye** (lead session only): M8, M16, M17, M20, the nebulae near Antares and Sh2-27 appear clearly, without visible frame edges. The dust lanes stay dark with the revised formula and turn red with the first one. An earlier picture with a mask on the stars had visible holes in the nebulae.
 
-**Not tested:** the Photoshop panorama, a mono H-alpha frame, camera RAW, a filter without green light, full resolution, *Sky + Ground*, *Neutral shadows* together with the blend, held-out stars, and any second set. The strength in the pictures was chosen by hand.
+**Not tested:** the Photoshop panorama, a mono H-alpha frame, a filter for H-alpha alone, a target rich in O III, the full frames at full resolution, *Sky + Ground*, *Neutral shadows* together with the blend, held-out stars, and any second set. The strength in the pictures was chosen by hand.
 
 ## 7. Acceptance and impact
 
@@ -331,7 +362,7 @@ Median share of a star's red that stays in the layer, for stars that are not bri
 | Star detection | A channel choice, only needed for filters without green light. The default stays green, so existing results do not change. |
 | Export and preview | The blend has to give the same file from the ordinary export, the export in four processes ([ADR-0053](../../adr/0053-export-in-processes.md)) and the preview. The FITS photo keeps its linear cube. |
 | Sky + Ground | Not used with a finished panorama. In an ordinary project H-alpha goes into the sky only. |
-| Records | An ADR for the reference panorama, and stage R11 in the plan, after approval. |
+| Records | [ADR-0056](../../adr/0056-halpha-layer.md) for the H-alpha layer. An ADR for the reference panorama comes with R11.1. |
 
 **Risks**
 
@@ -340,6 +371,7 @@ Median share of a star's red that stays in the layer, for stars that are not bri
 | An edited panorama has too few or distorted stars: noise reduction, star reduction, saturation | The spike solved an 8-bit JPEG with ground, not a panorama with noise or star reduction; R11.3 tests that. If the panorama cannot be placed, say so and stop. |
 | H-alpha frames show few stars | Place the frame through its lens group and the catalog, then check on the shared stars. Too few check stars give *Check* or *Not aligned*. |
 | Sky glow of another color than the stars leaves stars or a gradient in the H-alpha layer | `k`, `g` and the plane per frame, the *Star light* control, a noise threshold and *Show H-alpha only*. |
+| Own green holds O III with a duoband filter, so O III-rich nebulae lose red | Recorded with the measured loss. A set with such a target decides whether *Star light* is enough. |
 | The H-alpha set of one owner and one filter shapes the defaults | Defaults are named as such, and a second set is asked for before the feature leaves beta. |
 | Untracked panels stitched by the ground, so the sky itself is broken at the seams | Reported through the local residuals. Following seams is a later decision. |
 | Telephoto frames under 8° | Need ASTAP, as today. |
@@ -358,4 +390,4 @@ The order matters in practice, because H-alpha frames are usually stacked before
 2. Which comes first, this feature or stacking?
 3. Can you supply a PTGui panorama of `pano16` or `panaroma1`? The H-alpha set arrived on 2026-12-27.
 4. Are the blended panorama and separate TIFF layers enough for the first version, or is one layered file a must?
-5. Should the H-alpha blend come first in ordinary mosaic projects, with H-alpha panels beside the color panels (R11.2a)? Recommended since the trial.
+5. Should the H-alpha blend come first in ordinary mosaic projects, with H-alpha panels beside the color panels (R11.2a)? **Answered: yes (2026-12-27).**
