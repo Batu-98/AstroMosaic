@@ -50,8 +50,10 @@ PROCESSES = 4
 MIN_THREADS = 3  # with fewer threads for each process, one process renders the export
 # The tile side. Windows maps new memory for every array from about 508 KiB and clears it, which
 # cost a quarter of the time. A plane of float64 with the halo of the layer blend stays below
-# that. One process keeps larger tiles: its threads would wait for the interpreter lock more.
+# that. One process keeps larger tiles and blocks: its threads would wait for the interpreter
+# lock more.
 TILE = 240
+CHUNK_PIXELS = 1 << 14  # output pixels blended at a time
 MIN_PIXELS = 24_000_000  # a smaller export ends before the processes pay off
 _PROCESS_BYTES = 400 * 1024**2  # the libraries and working state of one process
 _POLL_SECONDS = 0.05
@@ -208,7 +210,10 @@ def _serve(
     """The main function of a process: render the tiles that arrive until the caller is done."""
     _begin_worker(closing)
     prefer_performance_cores()
+    from astromosaic.pipeline import mosaic
     from astromosaic.pipeline.mosaic import _fit_tile, _WorkingBudget
+
+    mosaic._CHUNK_PIXELS = CHUNK_PIXELS  # in this process only
 
     sending = Lock()
     context = JobContext(_is_over)

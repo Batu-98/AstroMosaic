@@ -39,7 +39,6 @@ from astromosaic.pipeline.export_processes import (
 )
 from astromosaic.pipeline.gpu_scene import ALPHA_SIGMA_PX
 from astromosaic.pipeline.mosaic import (
-    _CHUNK_PIXELS,
     RenderSpec,
     _ordered_tiles,
     _ProfileTotals,
@@ -75,7 +74,7 @@ def test_every_process_gets_three_threads_or_there_is_one_process(
 def test_the_arrays_of_a_tile_stay_below_the_size_that_windows_maps_anew() -> None:
     limit = 508 * 1024
     assert (export_processes.TILE + 2 * _radius(ALPHA_SIGMA_PX)) ** 2 * 8 < limit
-    assert _CHUNK_PIXELS * 3 * 8 < limit
+    assert export_processes.CHUNK_PIXELS * 3 * 8 < limit
 
 
 def _chosen_cpu_sets() -> set[int]:

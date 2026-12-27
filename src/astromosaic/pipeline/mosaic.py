@@ -789,9 +789,9 @@ def _finished_contents(
         return dict(zip(masks, pool.map(finish, masks), strict=True))
 
 
-# Output pixels blended at a time: their arrays fit the CPU cache and stay below the size
-# (see `export_processes.TILE`) from which Windows maps new memory for each of them.
-_CHUNK_PIXELS = 1 << 14
+# Output pixels blended at a time; their arrays fit the CPU cache. The processes of a large
+# export set `export_processes.CHUNK_PIXELS`.
+_CHUNK_PIXELS = 1 << 15
 _KEEP_PANEL_CONTENT = True  # tests switch it off to compare against computing every tile
 _SKIP_UNREACHED_PANELS = True  # tests switch it off to compare against reading every panel
 
