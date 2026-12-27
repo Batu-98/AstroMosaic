@@ -216,7 +216,7 @@ def test_a_panel_file_is_opened_again_and_compared(tmp_path: Path, suffix: str) 
         expected = source.read_tile(region)
         block, spans = _share(source.read_tile)  # type: ignore[arg-type]
         try:
-            tile = _load(block, spans)(region)  # type: ignore[call-arg, arg-type]
+            tile = _load(block, spans)(region)  # type: ignore[call-arg]
             assert isinstance(tile, Tile)
             np.testing.assert_array_equal(tile.pixels, expected.pixels)
             np.testing.assert_array_equal(tile.valid, expected.valid)

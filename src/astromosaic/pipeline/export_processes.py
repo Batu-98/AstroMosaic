@@ -30,6 +30,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from astropy.wcs import WCS
 from numpy.typing import NDArray
 
 from astromosaic.core import Region
@@ -108,7 +109,7 @@ def process_tiles(
 @dataclass(slots=True)
 class _Member:
     process: SpawnProcess
-    connection: Connection
+    connection: Any  # a Connection; a PipeConnection on Windows
     threads: int
     waiting: int = 0
 
@@ -314,6 +315,8 @@ class _PanelPickler(pickle.Pickler):
             )
         if isinstance(value, CachedPanelSource) and not value.pyramid:
             return CachedPanelSource, (value.original, (), value.key)
+        if isinstance(value, WCS):
+            return _rebuild_wcs, (value.__reduce__(), _wcs_numbers(value))
         if isinstance(value, RawTileSource):
             value._pixels()  # develops now what is not developed, once for all processes
             # The caller's process owns, and deletes, a temporary development.
@@ -362,9 +365,30 @@ def _restore[T](kind: type[T], state: dict[str, Any]) -> T:
     return value
 
 
+def _wcs_numbers(wcs: WCS) -> dict[str, Any]:
+    """The numbers of the core projection, which astropy sends as rounded header text."""
+    names = ["crpix", "crval", "cdelt", "lonpole", "latpole"]
+    names.append("cd" if wcs.wcs.has_cd() else "pc")
+    numbers = {name: np.copy(getattr(wcs.wcs, name)) for name in names}
+    return numbers | {"parameters": wcs.wcs.get_pv()}
+
+
+def _rebuild_wcs(reduced: tuple[Any, ...], numbers: dict[str, Any]) -> WCS:
+    build, arguments, *_ = reduced
+    wcs: WCS = build(*arguments)
+    if wcs.wcs.has_cd() != ("cd" in numbers):
+        raise ValueError("The projection matrix changed its form on the way.")
+    if parameters := numbers.pop("parameters"):  # setting none is an error in astropy
+        wcs.wcs.set_pv(parameters)
+    for name, number in numbers.items():
+        setattr(wcs.wcs, name, number)
+    wcs.wcs.set()
+    return wcs
+
+
 def _reduce_mapped(array: np.memmap[Any, Any]) -> tuple[Any, ...]:
     """Map the same part of the file again; a view that is not contiguous is copied."""
-    mapped = array._mmap
+    mapped = getattr(array, "_mmap", None)
     if array.filename is None or mapped is None or not array.flags.c_contiguous:
         return np.asarray, (np.array(array),)
     # A view keeps the offset of the array it was cut from, so its address tells its place.
