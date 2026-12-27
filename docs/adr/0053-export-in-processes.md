@@ -1,7 +1,7 @@
 # ADR-0053 Large CPU exports run in four processes on the performance cores
 
 - **Date** 2026-12-27
-- **Status** Implemented on branch `export-processes`, not merged. Requested by the owner.
+- **Status** Implemented and merged into the local `main`, off by default. Requested by the owner.
 
 ## Context
 
