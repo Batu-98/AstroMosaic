@@ -32,9 +32,11 @@ from astromosaic.io.output_format import (
     DEFAULT_DEPTH,
     DEFAULT_PHOTO,
     DEFAULT_QUALITY,
+    MIN_SIZE_PERCENT,
     PHOTO_DEPTHS,
     OutputFormatName,
     PhotoOptions,
+    reduced_side,
 )
 from astromosaic.io.output_size import (
     check_photo_sides,
@@ -70,6 +72,28 @@ def _limit_text(output: "OutputFormat", needed: int, limit: int, remedy: str) ->
     )
 
 
+def _smallest(output: "OutputFormat") -> PhotoOptions:
+    """The options whose file is the smallest that ``output`` can write."""
+    return PhotoOptions(
+        min(PHOTO_DEPTHS[output.name]), False if output.name in ALPHA_FORMATS else None
+    )
+
+
+def _photo_problem(
+    output: "OutputFormat", options: PhotoOptions, width: int, height: int, limit: int,
+    layers: bool, remedy: str,
+) -> str | None:
+    """Why a photo of ``width`` x ``height`` pixels does not fit ``output``, if so."""
+    encoding = options.resolve(output.name)
+    try:
+        check_photo_sides(encoding, width, height)
+    except ValueError as error:
+        return str(error)
+    needed = minimum_output_bytes(output.name, width, height, 3, layers=layers, photo=encoding)
+    allowed = photo_output_limit(limit, encoding, layers=layers)
+    return None if needed <= allowed else _limit_text(output, needed, allowed, remedy)
+
+
 def _format_size(num_bytes: int) -> str:
     return f"~{_size_text(num_bytes)}"
 
@@ -97,6 +121,7 @@ class ExportChoices:
     depths: Mapping[str, int]
     alpha: bool
     quality: int
+    smooth: bool = False
 
 
 TIFF = OutputFormat("TIFF", (".tiff", ".tif"))
@@ -153,40 +178,24 @@ class ExportRequest:
         for output in formats:
             if photo:
                 # The format is out only when its smallest encoding does not fit.
-                encoding = PhotoOptions(
-                    min(PHOTO_DEPTHS[output.name]),
-                    False if output.name in ALPHA_FORMATS else None,
-                ).resolve(output.name)
-                has_layers = self.layer == "composition" and output.name == "FITS"
-                if output.name == "JPEG":
-                    try:
-                        check_photo_sides(encoding, layout.width, layout.height)
-                    except ValueError as error:
-                        oversized_items.append((output, str(error)))
-                        continue
-                needed = minimum_output_bytes(
-                    output.name,
-                    layout.width,
-                    layout.height,
-                    3,
-                    layers=has_layers,
-                    photo=encoding,
+                layers = self.layer == "composition" and output.name == "FITS"
+                reason = _photo_problem(
+                    output, _smallest(output), layout.width, layout.height, limit, layers,
+                    "a smaller size, a crop",
                 )
-                effective_limit = photo_output_limit(limit, encoding, layers=has_layers)
-            else:
-                needed = minimum_output_bytes(
-                    output.name,
-                    layout.width,
-                    layout.height,
-                    layout.channels,
-                    layers=self.layer == "composition",
-                    photo=None,
-                )
-                effective_limit = limit
-            if needed > effective_limit:
-                oversized_items.append(
-                    (output, _limit_text(output, needed, effective_limit, "a crop"))
-                )
+                if reason is not None:
+                    oversized_items.append((output, reason))
+                continue
+            needed = minimum_output_bytes(
+                output.name,
+                layout.width,
+                layout.height,
+                layout.channels,
+                layers=self.layer == "composition",
+                photo=None,
+            )
+            if needed > limit:
+                oversized_items.append((output, _limit_text(output, needed, limit, "a crop")))
         oversized = tuple(oversized_items)
         fields = [
             ("Intent", "sRGB photo" if photo else "Linear mosaic"),
@@ -261,20 +270,29 @@ class ExportDescription:
     channels: int = 3
     limit: int | None = None  # the project's output limit
 
-    def problem(self, output: OutputFormat, options: PhotoOptions | None = None) -> str | None:
-        """Why ``output`` cannot be written at all, or with ``options``."""
+    def photo_size(self, percent: int) -> tuple[int, int]:
+        """The sides of the file at ``percent`` of the grid."""
+        return reduced_side(self.width, percent), reduced_side(self.height, percent)
+
+    def problem(
+        self, output: OutputFormat, options: PhotoOptions | None = None, *, percent: int = 100
+    ) -> str | None:
+        """Why ``output`` cannot be written with ``options``, or at all at ``percent``."""
+        percent = percent if options is None else options.size_percent
         reason = next((reason for fmt, reason in self.oversized if fmt == output), None)
-        if reason is not None or options is None or not self.photo or self.limit is None:
+        if not self.photo or self.limit is None or (percent == 100 and reason is not None):
             return reason
-        encoding = options.resolve(output.name)
-        has_layers = self.layers and output.name == "FITS"
-        needed = minimum_output_bytes(
-            output.name, self.width, self.height, 3, layers=has_layers, photo=encoding
+        width, height = self.photo_size(percent)
+        layers = self.layers and output.name == "FITS"
+        reason = _photo_problem(
+            output, _smallest(output), width, height, self.limit, layers, "a smaller size, a crop"
         )
-        limit = photo_output_limit(self.limit, encoding, layers=has_layers)
-        if needed <= limit:
-            return None
-        return _limit_text(output, needed, limit, "a lower bit depth, no alpha channel, a crop")
+        if reason is not None or options is None:
+            return reason
+        return _photo_problem(
+            output, options, width, height, self.limit, layers,
+            "a lower bit depth, no alpha channel, a smaller size, a crop",
+        )
 
     def size_text(self, output: OutputFormat, options: PhotoOptions = DEFAULT_PHOTO) -> str:
         if self.width <= 0 or self.height <= 0:
@@ -282,8 +300,9 @@ class ExportDescription:
         if self.photo:
             encoding = options.resolve(output.name)
             has_layers = self.layers and output.name == "FITS"
+            width, height = self.photo_size(options.size_percent)
             size = raster_bytes(
-                output.name, self.width, self.height, 3, layers=has_layers, photo=encoding
+                output.name, width, height, 3, layers=has_layers, photo=encoding
             )
             if output.name in ("PNG", "JPEG"):
                 return f"up to {_format_size(size)}"
@@ -345,6 +364,7 @@ class ExportReview(QDialog):
         )
         self._alpha_default = True
         self._quality_default = DEFAULT_QUALITY
+        self._smooth_default = False
         if description.photo and remembered is not None:
             for fmt in description.formats:
                 saved_depth = remembered.depths.get(fmt.name)
@@ -358,6 +378,7 @@ class ExportReview(QDialog):
                 and 1 <= remembered.quality <= 100
             ):
                 self._quality_default = remembered.quality
+            self._smooth_default = remembered.smooth is True
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 14)
@@ -417,6 +438,7 @@ class ExportReview(QDialog):
         summary_form.setVerticalSpacing(6)
         summary_form.setHorizontalSpacing(14)
         self._summary_form = summary_form
+        self._dimensions_label: QLabel | None = None
         self._size_label = QLabel()
         self._size_label.setTextFormat(Qt.TextFormat.PlainText)
         self._size_label.setWordWrap(True)
@@ -427,6 +449,7 @@ class ExportReview(QDialog):
             label.setWordWrap(True)
             summary_form.addRow(name, label)
             if name == "Dimensions":
+                self._dimensions_label = label
                 summary_form.addRow("Estimated size", self._size_label)
                 has_dimensions = True
         if not has_dimensions:
@@ -462,12 +485,7 @@ class ExportReview(QDialog):
             btn.setText(output.name)
             btn.setCheckable(True)
             btn.setProperty("segmented", True)
-            reason = description.problem(output)
-            if reason is not None:
-                btn.setEnabled(False)
-                btn.setToolTip(reason)
-            else:
-                btn.setToolTip(f"Export as {output.name} ({', '.join(output.suffixes)}).")
+            self._show_format_state(output, btn, 100)
             btn.clicked.connect(lambda _c=False, i=idx: self.formats.setCurrentIndex(i))
             self._format_group.addButton(btn)
             self._format_buttons.append(btn)
@@ -482,6 +500,9 @@ class ExportReview(QDialog):
         self.transparency_box: QCheckBox | None = None
         self.quality_box: QSpinBox | None = None
         self._photo_note: QLabel | None = None
+        self.size_box: QSpinBox | None = None
+        self.smooth_box: QCheckBox | None = None
+        self._smooth_note: QLabel | None = None
         if description.photo:
             depth_row = QWidget(self)
             depth_layout = QHBoxLayout(depth_row)
@@ -515,6 +536,34 @@ class ExportReview(QDialog):
             self.quality_box.setValue(self._quality_default)
             self.quality_box.valueChanged.connect(self._photo_option_changed)
             form.addRow("Quality", self.quality_box)
+
+            self.size_box = QSpinBox(self)
+            self.size_box.setRange(MIN_SIZE_PERCENT, 100)
+            self.size_box.setSingleStep(5)
+            self.size_box.setSuffix(" %")
+            self.size_box.setMaximumWidth(90)
+            self.size_box.setAccessibleName("Photo size")
+            self.size_box.setToolTip("Side length of the picture, in percent of the full grid.")
+            self.size_box.setValue(100)
+            self.size_box.valueChanged.connect(self._photo_size_changed)
+            form.addRow("Size", self.size_box)
+
+            self.smooth_box = ToggleSwitch("Smooth downsizing")
+            self.smooth_box.setToolTip(
+                "Average the source pixels under each output pixel, so small stars keep their "
+                "brightness in a reduced picture. The CPU draws it, and it takes longer."
+            )
+            self.smooth_box.setChecked(self._smooth_default)
+            self.smooth_box.toggled.connect(self._photo_option_changed)
+            form.addRow("Downsizing", self.smooth_box)
+            self._smooth_note = QLabel(
+                "Without smooth downsizing, small stars can look brighter or fainter than in "
+                "the preview.",
+                self,
+            )
+            self._smooth_note.setProperty("muted", True)
+            self._smooth_note.setWordWrap(True)
+            form.addRow("", self._smooth_note)
 
             self._photo_note = QLabel(self)
             self._photo_note.setProperty("muted", True)
@@ -625,6 +674,11 @@ class ExportReview(QDialog):
             self._form.setRowVisible(self.transparency_box, name in ALPHA_FORMATS)
         if self.quality_box is not None:
             self._form.setRowVisible(self.quality_box, name == "JPEG")
+        if self._smooth_note is not None and self.smooth_box is not None:
+            reduced = self.size_box is not None and self.size_box.value() < 100
+            self._form.setRowVisible(
+                self._smooth_note, reduced and not self.smooth_box.isChecked()
+            )
         if self._photo_note is not None:
             if name == "FITS":
                 text = (
@@ -638,6 +692,11 @@ class ExportReview(QDialog):
                 text = ""
             self._photo_note.setText(text)
             self._form.setRowVisible(self._photo_note, bool(text))
+        layout = self.layout()
+        if self.isVisible() and layout is not None:
+            # A new row must not take the height of the wrapped lines above it.
+            layout.activate()
+            self.resize(self.width(), max(self.height(), layout.totalHeightForWidth(self.width())))
 
     @property
     def output(self) -> OutputFormat:
@@ -658,7 +717,13 @@ class ExportReview(QDialog):
             if self.quality_box is not None and name == "JPEG"
             else None
         )
-        return PhotoOptions(bit_depth=self._depths[name], alpha=alpha, quality=quality)
+        return PhotoOptions(
+            bit_depth=self._depths[name],
+            alpha=alpha,
+            quality=quality,
+            size_percent=self.size_box.value() if self.size_box is not None else 100,
+            smooth=self.smooth_box is not None and self.smooth_box.isChecked(),
+        )
 
     @property
     def choices(self) -> ExportChoices:
@@ -674,6 +739,11 @@ class ExportReview(QDialog):
                 self.quality_box.value()
                 if self.quality_box is not None
                 else self._quality_default
+            ),
+            smooth=(
+                self.smooth_box.isChecked()
+                if self.smooth_box is not None
+                else self._smooth_default
             ),
         )
 
@@ -749,7 +819,21 @@ class ExportReview(QDialog):
         self._update_size()
         self._update_export_state()
 
+    def _photo_size_changed(self, percent: int) -> None:
+        for output, btn in zip(self._description.formats, self._format_buttons, strict=True):
+            self._show_format_state(output, btn, percent)
+        width, height = self._description.photo_size(percent)
+        if self._dimensions_label is not None:
+            self._dimensions_label.setText(f"{width:,} × {height:,} px")
+        self._photo_option_changed()
+
+    def _show_format_state(self, output: OutputFormat, btn: QToolButton, percent: int) -> None:
+        reason = self._description.problem(output, percent=percent)
+        btn.setEnabled(reason is None)
+        btn.setToolTip(reason or f"Export as {output.name} ({', '.join(output.suffixes)}).")
+
     def _photo_option_changed(self) -> None:
+        self._sync_photo_controls()
         self._update_coverage()
         self._update_size()
         self._update_export_state()

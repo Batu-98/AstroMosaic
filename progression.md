@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-27
+- **Composition tools and smaller photo exports (2026-12-27)** *Straighten*, *Shift* and `project set-view` are merged into the local `main`. The export window has *Size* and *Smooth downsizing*. Not pushed and in no beta. [Straighten](#2026-12-27---straighten-perspective-shift-and-set-view-r4c-branch-r4c-composition), [exports](#2026-12-27---size-and-smooth-downsizing-of-photo-exports-q-087)
 - **Color and framing of the panorama (2026-12-27)** Merged into the local `main`, not pushed and in no beta. *Auto color* is on in new projects and *Neutral shadows* in the window and the CLI; *Temperature* and *Tint* start at 0. Auto Frame limits the stretch of Mercator and Panini, and the preview shows the export frame. [Entry](#2026-12-27---color-defaults-and-the-merge-of-both-branches-q-085-q-086)
 - **CPU export in four processes (2026-12-27)** Merged into the local `main`, not pushed and in no beta. Off by default since the setting *Partitioned CPU Export* was added. With it, a full `panaroma1` export takes 62 to 73 s instead of 79 s at best and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
 - **Photo export formats (2026-12-27)** Photos export as TIFF, PNG, JPEG or FITS with a choice of bit depth, alpha channel and JPEG quality. The FITS file holds the linear data, layers and the toned picture. Merged into the local `main` (`44a21bf`), not pushed and in no beta. [Entry](#2026-12-27---photo-export-formats)
@@ -4478,3 +4479,12 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Not done: an independent review (the agy reviewer returned no report twice), drag handles for the shift on the rulers, the full suite, the GPU window, a packaged build and the owner's check, so R4c is not complete.
 - Next: merge after `frame-limit` and `panorama-color`; the manifest reader must then accept 23, 24 and 25.
 - **Merged into `main` (2026-12-27):** With `panorama-color` and `frame-limit` in it; the reader accepts versions 23 to 25. Full suite in six parts: 1750 passed, 47 skipped, 1 failed. The failure was the command name: `set-placement` was the name of a retired 2D command, so the new command is `project set-view`. The affected tests pass after the change. The owner tries it with the next changes; no beta was built.
+
+### 2026-12-27 - Size and smooth downsizing of photo exports (Q-087)
+
+- **Requested:** The owner asked for step 4.3 of the projection report, with the choice in the export window, and without the agy coder.
+- **Added:** *Size* (5 to 100%) and *Smooth downsizing* in the photo export window, `--size` and `--smooth` in `project export-photo`. The filter averages N x N samples in each output pixel ([ADR-0055](docs/adr/0055-smooth-downsizing.md)). Both start at the present behavior; the window remembers the filter and not the size. A format that is too large for the full grid becomes available at a smaller size.
+- **Checked:** On `pano16-denoise` the flux of 435 stars spreads by 14.2% at half the size and by 1.4% with the filter; at a quarter by 36.9% and 1.4%. New tests: the output equals the mean of a finer raster, also in the layer codes and the ground weight; one and four processes write the same file; without shrinking the file is the same byte for byte; a small memory budget; WCS of the smaller grid. 304 affected tests, ruff, and mypy on `src` pass. An export at 50% through the real window (offscreen) gave the shown size.
+- **Time:** An area of 31 megapixels at full size takes 2.9 s without and 8.4 s with the filter (N = 2). All of `pano16-denoise` at 120 arcsec/px and 50% took 53 s with it.
+- **Not checked:** A visible window on the second monitor, `panaroma1`, a packaged build and the full suite after this change. The suite ran on the merge before it.
+- **Next:** Owner: try it with the next changes. Then step 4 of the report, the fit after a projection change.

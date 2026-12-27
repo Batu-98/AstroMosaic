@@ -16,12 +16,13 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 
 ### Q-087 - Exports shrink panels without a filter
 
-- **Status / priority:** Open / P2
+- **Status / priority:** Open, waits for the owner's check / P3
 - **Opened / updated:** 2026-12-27 / 2026-12-27
 - **Affected workflow:** Every export whose grid is coarser than the panels, by its scale or by its projection.
 - **Impact and evidence:** Previews read the cache level that fits the output spacing. Exports always read the original pixels with a bilinear kernel (`pyramid=intent == "preview"` in `pipeline/mosaic.py`), so an export that shrinks the panels skips source pixels, and small stars can change in brightness while the preview looks clean. At the automatic scale the shrink is small in CAR and MER (P95 1.0 to 1.3 source pixels per output pixel) and larger in ZEA (up to 1.8) and CEA (up to 3.8). A coarser output scale adds to it. No export has been compared for visible damage yet. [Report](docs/projection-report.md#33-shrinking-in-an-export)
 - **Current assumption:** Exports keep the float64 reference that the owner chose on 2026-11-29. A filter for shrinking is separate from the bicubic and Lanczos kernels, which only change sharpness.
-- **Next action / responsibility:** Compare a half-scale export of `pano16-denoise` with an area-averaged full-scale export. Owner: decide on a filter for photo exports if the stars differ visibly.
+- **Done (2026-12-27):** Measured on `pano16-denoise`: the brightness of stars changes by 14% at half the size and by 37% at a quarter. *Smooth downsizing* in the export window (`--smooth` in the CLI) brings both to 1.4% of the averaged full-size export. The size is a choice there too. [Report](docs/projection-report.md#43-check-and-filter-shrinking-exports-q-087), [ADR-0055](docs/adr/0055-smooth-downsizing.md)
+- **Next action / responsibility:** Owner: compare a reduced photo with and without the filter in the next beta, and decide whether it should be on by default.
 - **Closure condition:** A shrunken photo export matches the averaged reference, or the owner accepts the present result.
 
 ### Q-086 - Auto Frame makes very large Panini and Mercator grids

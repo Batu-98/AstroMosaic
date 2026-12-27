@@ -143,6 +143,8 @@ Choose the photo format in the export window, or by the file suffix with `astrom
 | JPEG | 8 | none, uncovered canvas is black | sharing; quality 1-100, 95 by default |
 | FITS | 16, **32-bit float** | coverage extension | processing in PixInsight or Siril |
 
+**Size** exports a smaller picture, from 5 to 100% of the side length. **Smooth downsizing** averages all source pixels under each output pixel. Turn it on for a smaller picture: without it, small stars become brighter or fainter by chance. It takes longer, and the CPU draws it even when GPU export is on. In the CLI use `--size PERCENT` and `--smooth` with `project export-photo`.
+
 The FITS file holds the linear RGB image before the tone, its sky position, the coverage and the picture with the chosen tone (`DISPLAY`). A *Composition* also has the layer codes and the ground weight. It takes about three times the space of the TIFF. The CLI options are `--bit-depth`, `--quality` and `--no-alpha`. AstroMosaic itself reopens only the 16-bit TIFF. [Decision](adr/0052-photo-export-formats.md)
 
 With **Live Sky Preview** enabled, an opened sky preview refreshes as its inputs change. Zoom for **1:1** detail and use **Edit Crop** to adjust the automatic bounds on the full grid. **Apply Crop** saves the selected pixel rectangle in the project grid for the next export. [Framing locks and crop controls](phase-3c.md#adaptive-framing-and-interactive-crop)

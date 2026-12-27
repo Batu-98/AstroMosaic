@@ -226,6 +226,7 @@ _PHOTO_DEPTH_PNG_SETTING = "export/photoDepthPNG"
 _PHOTO_DEPTH_FITS_SETTING = "export/photoDepthFITS"
 _PHOTO_ALPHA_SETTING = "export/photoAlpha"
 _PHOTO_QUALITY_SETTING = "export/photoQuality"
+_PHOTO_SMOOTH_SETTING = "export/photoSmooth"
 _PHOTO_DEPTH_SETTINGS: tuple[tuple[OutputFormatName, str], ...] = (
     ("TIFF", _PHOTO_DEPTH_TIFF_SETTING),
     ("PNG", _PHOTO_DEPTH_PNG_SETTING),
@@ -3791,7 +3792,8 @@ class ProjectWindow(QMainWindow):
         }
         alpha = self._read_pref_bool(_PHOTO_ALPHA_SETTING, True)
         quality = self._read_pref_int(_PHOTO_QUALITY_SETTING, DEFAULT_QUALITY)
-        return ExportChoices(format_name=format_name, depths=depths, alpha=alpha, quality=quality)
+        smooth = self._read_pref_bool(_PHOTO_SMOOTH_SETTING, False)
+        return ExportChoices(format_name, depths, alpha, quality, smooth)
 
     def _save_photo_choices_preference(self, choices: ExportChoices) -> None:
         self._preferences.setValue(_PHOTO_FORMAT_SETTING, choices.format_name)
@@ -3800,6 +3802,7 @@ class ProjectWindow(QMainWindow):
                 self._preferences.setValue(key, choices.depths[name])
         self._preferences.setValue(_PHOTO_ALPHA_SETTING, choices.alpha)
         self._preferences.setValue(_PHOTO_QUALITY_SETTING, choices.quality)
+        self._preferences.setValue(_PHOTO_SMOOTH_SETTING, choices.smooth)
 
     def _confirm_export_review(
         self, description: ExportDescription

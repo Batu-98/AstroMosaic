@@ -155,6 +155,21 @@ def add_project_commands(parser: ArgumentParser) -> None:
         action="store_true",
         help="Omit the alpha channel on TIFF or PNG; uncovered canvas becomes black.",
     )
+    photo.add_argument(
+        "--size",
+        type=int,
+        metavar="PERCENT",
+        default=100,
+        help="Side length in percent of the grid, from 5 to 100 (default: 100).",
+    )
+    photo.add_argument(
+        "--smooth",
+        action="store_true",
+        help=(
+            "Average the source pixels under each output pixel where the grid shrinks the "
+            "panels. Stars keep their brightness; the export takes longer."
+        ),
+    )
     photo.add_argument("--grid", choices=("auto", "saved"), help="Override the project grid mode.")
     photo.add_argument(
         "--layer",
@@ -1403,6 +1418,8 @@ def _mosaic_fields(mosaic: MosaicResult) -> dict[str, object]:
     del fields["profile"]  # timings vary between runs and are not part of the JSON schema
     if fields["star_color"] is None:
         del fields["star_color"]  # only with Auto color
+    if fields["samples"] == 1:
+        del fields["samples"]  # only with averaged pixels
     return fields
 
 
@@ -1463,6 +1480,8 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
             arguments.bit_depth,
             False if arguments.no_alpha else None,
             arguments.quality,
+            arguments.size,
+            arguments.smooth,
         )
         encoding = photo_options.resolve(format_name)
     band = arguments.band.strip() if arguments.band is not None else None
@@ -1522,6 +1541,8 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
             bit_depth=encoding.bit_depth,
             alpha=encoding.alpha,
             **({"quality": encoding.quality} if encoding.quality is not None else {}),
+            **({"size_percent": arguments.size} if arguments.size != 100 else {}),
+            **({"smooth": True} if arguments.smooth else {}),
         )
         if layer == "sky":
             if arguments.alpha_output is not None:

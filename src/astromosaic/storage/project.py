@@ -92,6 +92,7 @@ from astromosaic.photometry.photo_settings import (
     validate_photo_ev,
 )
 from astromosaic.pipeline.composition import LayerView, layered_raster
+from astromosaic.pipeline.downsizing import averaged, needed_samples
 from astromosaic.pipeline.edge_refine import shared_refiners
 from astromosaic.pipeline.enhancement import (
     EnhancedRaster,
@@ -1141,6 +1142,7 @@ def _layer_sets(
     preview: bool = False,
     require_enhancement: bool | None = None,
     encoding: PhotoEncoding | None = None,
+    size_percent: int = 100,
 ) -> Iterator[tuple[_PreparedMosaic, _PreparedMosaic, _GroundRender]]:
     """The prepared sky and ground sets of a Sky + Ground project on one output grid.
 
@@ -1179,6 +1181,7 @@ def _layer_sets(
                     auto_frame=project.auto_frame_preview,
                     frame_locks=project.frame_locks,
                     encoding=encoding,
+                    size_percent=size_percent,
                     **sky_inputs,
                 )
             )
@@ -1513,7 +1516,9 @@ def render_project_composition_photo(
         if path is not None and (path.exists() or path.is_symlink()):
             raise FileExistsError(f"The output file already exists: {path}")
     encoding = options.resolve(photo_format(destination))
-    with _layer_sets(project, context, photo=True, encoding=encoding) as (sky, ground_set, ground):
+    with _layer_sets(
+        project, context, photo=True, encoding=encoding, size_percent=options.size_percent
+    ) as (sky, ground_set, ground):
         raster = _layer_plan(sky, ground_set, ground, "ground" if layer == "ground" else "composite")
         if encoding.format_name == "FITS":
             renderer = None
@@ -1521,8 +1526,10 @@ def render_project_composition_photo(
             # The other formats hold the picture only, without the contribution raster.
             raster = replace(raster, seam_width=None)
         photo = _resolve_photo(raster, PhotoExport(_colored(tone, project), options=options), context)
+        samples = needed_samples((sky, ground_set)) if options.smooth else 1
+        raster = averaged(raster, samples)
         supply = None
-        if renderer is not None:
+        if renderer is not None and samples == 1:  # a renderer draws one sample per pixel
             view: LayerView = "ground" if layer == "ground" else "composite"
             supply = checked_tiles(raster, sky, ground_set, renderer, view, photo.tone, context)
         if supply is not None:
@@ -1531,7 +1538,7 @@ def render_project_composition_photo(
             if alpha_destination is not None:
                 return _write_composition_pair(
                     raster,
-                    _layer_plan(sky, ground_set, ground, "alpha"),
+                    averaged(_layer_plan(sky, ground_set, ground, "alpha"), samples),
                     destination,
                     alpha_destination,
                     context,

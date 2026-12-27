@@ -77,6 +77,7 @@ from astromosaic.io.output_format import (
     PhotoEncoding,
     PhotoOptions,
     photo_format,
+    reduced_side,
     scientific_format,
 )
 from astromosaic.io.output_size import (
@@ -242,6 +243,28 @@ class RenderSpec:
             )
         return crop
 
+    def resized(self, percent: int) -> "RenderSpec":
+        """The same view with sides of ``percent`` of these; parts of a pixel are left out."""
+        if percent == 100:
+            return self
+        width, height = (reduced_side(side, percent) for side in self.size)
+        crop = self.crop
+        if crop is not None:
+            wide, high = reduced_side(crop.width, percent), reduced_side(crop.height, percent)
+            crop = Region(
+                min(crop.x * percent // 100, width - wide),
+                min(crop.y * percent // 100, height - high),
+                wide,
+                high,
+            )
+        return replace(
+            self,
+            size=(width, height),
+            scale_arcsec=self.scale_arcsec * 100 / percent,
+            crop=crop,
+            shift=(self.shift[0] * percent / 100, self.shift[1] * percent / 100),
+        )
+
     def output_geometry(self) -> PanelGeometry:
         return sky_output_geometry(
             self.center,
@@ -320,6 +343,7 @@ class MosaicResult:
     tonal: TonalReport | None = None
     layers: LayerReport | None = None
     star_color: StarColor | None = None
+    samples: int = 1  # averaged per output pixel and direction, with smooth downsizing
 
 
 @dataclass(frozen=True, slots=True)
@@ -1255,6 +1279,7 @@ def _split(region: Region) -> tuple[Region, Region]:
 
 type _TileRenderer = Callable[[Region, _Scale, _WorkingBudget, JobContext], _RenderedTile | None]
 _MIN_PARALLEL_TILE = 128
+_MIN_AVERAGED_TILE = 32
 
 
 @dataclass(slots=True)
@@ -1407,6 +1432,7 @@ class _RasterPlan:
     tonal: TonalReport | None = None
     layers: LayerReport | None = None
     star_color: StarColor | None = None  # its gains apply to photo colors, not to these tiles
+    samples: int = 1  # per output pixel and direction; ``downsizing.averaged`` sets it
 
     @property
     def color_gains(self) -> Gains | None:
@@ -1433,6 +1459,8 @@ class _RasterPlan:
         )
         if profile is not None:
             profile.workers, profile.tile_size = workers, step
+        if self.samples > 1:  # a tile holds samples ** 2 values for each of its pixels
+            step = max(_MIN_AVERAGED_TILE, step // self.samples)
         right, bottom = bounds.x + bounds.width, bounds.y + bounds.height
         shares: tuple[int, ...] = ()
         if export and context.split_export:
@@ -1470,10 +1498,12 @@ class _RasterPlan:
         """The tile side and each process's threads for a large export; none to stay in this."""
         from astromosaic.pipeline import export_processes
 
-        if bounds.width * bounds.height < export_processes.MIN_PIXELS:
+        if bounds.width * bounds.height * self.samples**2 < export_processes.MIN_PIXELS:
             return 0, ()
         step = self.spec.tile_size or export_processes.TILE
         room = limit // (2 * _tile_reservation(step, self.channels))
+        if self.samples > 1:
+            step = max(_MIN_AVERAGED_TILE, step // self.samples)
         return step, export_processes.thread_shares(min(performance_workers(), room))
 
     def _shared_out(
@@ -1943,8 +1973,12 @@ def _prepare_mosaic(
     enhanced: Mapping[int, EnhancedRaster] | None = None,
     raw_white_balance: RawWhiteBalance | None = None,
     encoding: PhotoEncoding | None = None,
+    size_percent: int = 100,
 ) -> Iterator[_PreparedMosaic]:
-    """Open and prepare the panels; ``encoding`` refuses a photo too large for its file."""
+    """Open and prepare the panels; ``encoding`` refuses a photo too large for its file.
+
+    ``size_percent`` reduces the grid after Auto Frame has fitted it.
+    """
     photo = intent == "photo"
     filter_overrides = filter_overrides if filter_overrides is not None else {}
     sky_masks = sky_masks if sky_masks is not None else {}
@@ -2009,6 +2043,9 @@ def _prepare_mosaic(
             framing = fit_preview_grid(spec, regions, context, locks=locks)
             if auto_frame:
                 spec = framing.grid
+            crop = spec.output_region()
+        if size_percent != 100:
+            spec = spec.resized(size_percent)
             crop = spec.output_region()
         target = spec.output_geometry()
         level = None
@@ -2196,6 +2233,7 @@ def render_mosaic(
         intent="photo" if photo is not None else "scientific",
         frame_locks=photo.frame_locks if photo is not None else frozenset(),
         encoding=photo.options.resolve(photo_format(destination)) if photo is not None else None,
+        size_percent=photo.options.size_percent if photo is not None else 100,
         photo_inputs=photo_inputs,
         cameras=cameras,
         tonal=tonal,
@@ -2205,6 +2243,10 @@ def render_mosaic(
         raster = mosaic.raster()
         if photo is not None:
             photo = _resolve_photo(raster, photo, context)
+            if photo.options.smooth:
+                from astromosaic.pipeline.downsizing import averaged, needed_samples
+
+                raster = averaged(raster, needed_samples((mosaic,)))
         return _write_raster(raster, destination, context, photo=photo)
 
 
@@ -2446,6 +2488,7 @@ def _write_raster(
         profile=profile.result(),
         tonal=mosaic.tonal,
         star_color=mosaic.star_color,
+        samples=mosaic.samples,
         layers=(
             replace(
                 mosaic.layers,
