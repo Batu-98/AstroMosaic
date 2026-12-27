@@ -19,9 +19,9 @@
 - Values: fit clipping +2 and -3 robust sigma, 20 rounds; fit grid 3,000 px along the frame diagonal with 8 × 8 block medians; star window 7 and smoothing sigma 2.5 pixels of the H-alpha frame; star hit 3 sigma, color star 5 sigma. *Strength* 0 to 100 %, default 50; *Noise threshold* 0 to 5 in steps of 0.5, default 1; *Star light* -100 to 100, default 0.
 - UI names, exactly: `H-alpha`, `Strength`, `Noise threshold`, `Star light`, `Show H-alpha only`.
 - Manifest version 26, written only when a panel is marked or turned.
-- Real data only for acceptance: the Bolu set. Scoped tests per task, the full suite once in Task 9, in parts that run at the same time. Raise a step's version whenever its code changes.
+- Real data only for acceptance: the Bolu set. **Reference (owner, 2026-12-27): the camera RAW H-alpha frame `SHZ_3630.NEF`** with the two color stacks. Gates and tuning (*Strength*, *Noise threshold*, star step) are judged on it first; the two H-alpha stacks are the second case. Scoped tests per task, the full suite once in Task 9, in parts that run at the same time. Raise a step's version whenever its code changes.
 - Work on branch `halpha-blend`. No push or merge without the owner's word. Scripts never save a project of the owner or write into the owner's folder.
-- Branch `export-shrink` changes `pipeline/mosaic.py`, `storage/project.py`, `cli/project.py` and `ui/export_review.py`. If it reaches `main` first, merge `main` before Task 2.
+- Branch `export-shrink` reached `main` on 2026-12-27 and was merged into this branch before Task 1.
 
 ## Review Focus
 
@@ -86,7 +86,7 @@ def test_one_orientation_keeps_its_solution():
 - [ ] **Step 3: Implement.** The first panel's orientation in the majority leads the group; a tie goes to the lowest panel. Star places and the lens of a turned panel are converted right after detection, so links, adjustment and catalog matching see one orientation. Named groups follow the same rule. Every place that reads original pixels, masks or files (`anchors.py`, `anchor_solve.py`, `ground_links.py`, `ground_align.py`, control pairs, WCS sidecars) gets the camera of `turned_camera`; list them with `graphify query "PanelFeatures stars lens"` and check each one. `_verified_ground_inputs` compares the mask size with `alignment.frames[frame].lens`; it needs the lens of the panel's own camera.
 - [ ] **Step 4: Choose the direction.** Adjust with one turn; if the group fits `cx` or `cy`, adjust with three turns as well and keep the smaller median residual.
 - [ ] **Step 5: Run** the new tests and `pytest tests/numerical/test_alignment_solution.py tests/numerical/test_place_panels.py tests/numerical/test_focal_search.py tests/integration/test_desktop_align.py tests/integration/test_ground_align.py`. Expected: all pass.
-- [ ] **Step 6: Gate on real data.** Align the four original Bolu frames. Expected: four placed panels, median at most 0.7 px (0.575 with the turned copy). Align `pano16` on `main` and here. Expected: identical reports apart from times.
+- [ ] **Step 6: Gate on real data.** Align the reference set, the two color stacks (portrait) with `SHZ_3630.NEF` (landscape). Expected: three placed panels, median at most 0.7 px. Then the four original stacks. Expected: four placed panels, median at most 0.7 px (0.575 with the turned copy). Align `pano16` on `main` and here. Expected: identical reports apart from times.
 - [ ] **Step 7: Commit** `Link landscape and portrait frames of one lens (Q-088)`.
 
 ---
@@ -369,11 +369,10 @@ def test_worker_carries_the_layer(): ...               # answer equals the in-pr
 - Modify: `docs/guide.md`, `progression.md`, `questions_open_topics.md`, `docs/core_base_update.md`, the design and ADR-0056
 
 - [ ] **Step 1: Full suite** once, split into parts that run at the same time.
-- [ ] **Step 2: Real data, Bolu set.** The four original files in one project, the two H-alpha frames marked, sky masks for their trees:
-  - all four placed; held-out stars between color and H-alpha frames within the limits of [Section 5.3](../specs/2026-12-25-panorama-reference-design.md#53-acceptance-limits);
+- [ ] **Step 2: Real data, Bolu set.** The reference project first, the two color stacks with `SHZ_3630.NEF` marked as H-alpha, then the four original stacks with the two H-alpha stacks marked. Sky masks for the trees. In both projects:
+  - all panels placed; held-out stars between color and H-alpha frames within the limits of [Section 5.3](../specs/2026-12-25-panorama-reference-design.md#53-acceptance-limits);
   - the file at 0 % has the pixels and levels of the reference of decision 6;
   - the CLI and the desktop write the same file; the preview matches it;
-  - a second project with `SHZ_3630.NEF` in place of the first stack works through the same steps;
   - time and peak memory of preview and export, with and without H-alpha.
 - [ ] **Step 3: Other sets.** `pano16` and `panaroma1`: alignment report and export identical to `main`.
 - [ ] **Step 4: Smoothing and scale.** Compare the overview with a downsized full export for star color and red in empty sky, because the overview skips the star step below 2 px and noise is cut at zero on a finer scale. Then the same crop at 1.0 and 2.5 frame pixels, side by side for the owner.
