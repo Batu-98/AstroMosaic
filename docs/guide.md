@@ -110,7 +110,7 @@ The status area follows the current job in either view. Use **Expand Command Pan
 
 Two lines mark the selected panel row. Dashed borders mark unavailable buttons and selectors.
 
-Choose the projection in the preview side panel. With a fixed grid, a projection change keeps the center and scale by default. When a part of the picture is then outside the grid, the panel says how much and offers **Fit Size**. It changes the size and the crop, sets a shift back to zero, and keeps the center, rotation and pixel scale. Check the size in the note first: a wide field in STG or TAN can need a very large grid. [Sky projection](phase-5b.md)
+Choose the projection in the preview side panel. After a preview, the line below the cards gives the size of the sky and suggests a projection; a dot marks its card. [Names and rules](projection-report.md#46-make-the-choice-easier) With a fixed grid, a projection change keeps the center and scale by default. When a part of the picture is then outside the grid, the panel says how much and offers **Fit Size**. It changes the size and the crop, sets a shift back to zero, and keeps the center, rotation and pixel scale. Check the size in the note first: a wide field in STG or TAN can need a very large grid. [Sky projection](phase-5b.md)
 
 Choose an available **Sky band** for a band-specific preview and export. Panels without a filter label or declared common filter use the `Unspecified` band. Assign a known label with **Panel Settings → Sky band override**. [Per-band workflow](phase-5c.md)
 

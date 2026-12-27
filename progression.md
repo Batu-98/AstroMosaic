@@ -6,6 +6,7 @@ Use this file for concise development history and handoff state. Detailed techni
 
 - **Last updated:** 2026-12-27
 - **Composition tools and smaller photo exports (2026-12-27)** *Straighten*, *Shift* and `project set-view` are merged into the local `main`. The export window has *Size* and *Smooth downsizing*. Not pushed and in no beta. [Straighten](#2026-12-27---straighten-perspective-shift-and-set-view-r4c-branch-r4c-composition), [exports](#2026-12-27---size-and-smooth-downsizing-of-photo-exports-q-087)
+- **Plain projection names and a suggestion (2026-12-27)** Done on the branch `projection-names`, not merged. [Entry](#2026-12-27---plain-projection-names-and-a-suggestion-branch-projection-names)
 - **Fit of a fixed grid after a projection change (2026-12-27)** Merged into the local `main`, not pushed and in no beta. [Entry](#2026-12-27---fit-a-fixed-grid-after-a-projection-change-branch-fit-grid)
 - **Color and framing of the panorama (2026-12-27)** Merged into the local `main`, not pushed and in no beta. *Auto color* is on in new projects and *Neutral shadows* in the window and the CLI; *Temperature* and *Tint* start at 0. Auto Frame limits the stretch of Mercator and Panini, and the preview shows the export frame. [Entry](#2026-12-27---color-defaults-and-the-merge-of-both-branches-q-085-q-086)
 - **CPU export in four processes (2026-12-27)** Merged into the local `main`, not pushed and in no beta. Off by default since the setting *Partitioned CPU Export* was added. With it, a full `panaroma1` export takes 62 to 73 s instead of 79 s at best and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
@@ -4504,3 +4505,14 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** A visible window on the second monitor, the GPU window, a full-size export of a fitted grid and a packaged build.
 - **Merged into the local `main` (2026-12-27).** Not pushed and in no beta.
 - **Next:** Owner: try it with the other changes. Then step 5 of the report, plain names and a recommendation.
+
+### 2026-12-27 - Plain projection names and a suggestion (branch `projection-names`)
+
+- **Requested:** Step 4.6 of the [projection report](docs/projection-report.md#46-make-the-choice-easier).
+- **Added:** Plain names on the projection cards, a line with the size of the sky and the suggested projection, a dot on its card, and warnings for Panini and TAN. `measure_field` and `recommend_projection` (`pipeline/framing.py`) hold the rules; every preview returns the measured field beside its level pose. The manifest and the CLI do not change.
+- **Removed:** The list below the cards, which chose the same thing. The chosen card again changes nothing, so it keeps the crop.
+- **Decision:** The suggestion never changes the projection. The first Align still changes the default TAN to Mercator for a level row.
+- **Checked:** Real alignments: `pano16` 234 x 62 degrees gives Mercator, `panaroma1` 360 x 96 degrees with the zenith gives ZEA. Real window, offscreen with the CPU: *Sky + Ground* of `pano16-denoise` and the sky of `panaroma1`. New tests for a row, a full turn, the zenith, a vertical row, a narrow field, the Panini width and the panel texts.
+- **Suite:** The full suite in six parts: 1810 passed, 47 skipped, none failed. Ruff, and mypy on `src`, pass.
+- **Not checked:** A visible window on the second monitor and a packaged build. The names are the lead's proposal.
+- **Next:** Owner: judge the names, and try steps 4.2 to 4.6 together. The classic cylindrical projection and the optional items wait for the owner's decision.

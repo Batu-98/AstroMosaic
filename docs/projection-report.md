@@ -1,7 +1,7 @@
 # Sky Projection Report
 
 - **Date:** 2026-12-27
-- **Status:** Steps 1 to 4 of the updated [order](#5-order-and-cost) are in the local `main` since 2026-12-27: the fit after a projection change ([4.4](#44-fit-the-grid-after-a-projection-change)), the Auto Frame limit ([4.1](#41-limit-the-auto-frame-grid-defect-q-086), [4.7](#47-show-the-frame-limit-in-the-preview)), the composition tools ([4.2](#42-finish-the-composition-tools-r4c)) and the filter for shrinking exports ([4.3](#43-check-and-filter-shrinking-exports-q-087)). None of them is in a beta. The measurements in Section 3 describe the state before.
+- **Status:** Step 5 of the updated [order](#5-order-and-cost), plain names and a recommendation ([4.6](#46-make-the-choice-easier)), is done on the branch `projection-names`. Steps 1 to 4 of the updated [order](#5-order-and-cost) are in the local `main` since 2026-12-27: the fit after a projection change ([4.4](#44-fit-the-grid-after-a-projection-change)), the Auto Frame limit ([4.1](#41-limit-the-auto-frame-grid-defect-q-086), [4.7](#47-show-the-frame-limit-in-the-preview)), the composition tools ([4.2](#42-finish-the-composition-tools-r4c)) and the filter for shrinking exports ([4.3](#43-check-and-filter-shrinking-exports-q-087)). None of them is in a beta. The measurements in Section 3 describe the state before.
 - **Scope:** The seven sky projections of preview and export: how they frame a panorama, how they sample it, and what is missing.
 - **Topics:** [Q-086](../questions_open_topics.md#q-086---auto-frame-makes-very-large-panini-and-mercator-grids) (size of the Auto Frame grid) and [Q-087](../questions_open_topics.md#q-087---exports-shrink-panels-without-a-filter) (shrinking exports). Related: [Q-084](../questions_open_topics.md#q-084---output-limit-of-very-large-photo-exports) and [Q-066](../questions_open_topics.md#q-066---adaptive-interface-modes-for-nightscape-vs-deep-sky-workflows).
 
@@ -12,7 +12,8 @@
 - **Done: the missing tools.** *Straighten*, the perspective shift, and yaw, pitch and roll in the CLI.
 - **Done: shrinking exports.** An export at half the size changed the brightness of stars by 14%, at a quarter by 35%. *Smooth downsizing* brings this to 2 to 3%. The export window has it as a choice, beside the size of the picture.
 - **Done: the fixed grid.** When a new projection cuts off a part of the picture, the preview panel offers *Fit Size*.
-- **Next:** plain names and a recommendation, then new projections.
+- **Done: the choice.** The projections have plain names, and the panel suggests one from the size of the sky.
+- **Next:** new projections, if the owner wants them.
 
 ## 2. Today
 
@@ -166,10 +167,33 @@ The last grid has 9,977 megapixels, because STG grows fast far from the center a
 
 ### 4.6 Make the choice easier
 
-- **Plain names:** *Natural*, *Panorama* or *Dome* beside the codes TAN, MER and ZEA ([Q-066](../questions_open_topics.md#q-066---adaptive-interface-modes-for-nightscape-vs-deep-sky-workflows)).
-- **A recommendation** from the width and height of the panorama, for example Mercator for a level row, and ZEA or stereographic for a dome. It would also warn that Panini does not suit 360°.
-- **One control:** The cards and the list below them choose the same thing. One is enough.
-- **Outdated texts:** The [workflow guide](workflows.md) names only TAN and ZEA for *Mosaic Settings*, and the README calls CEA "cylindrical".
+**Done on 2026-12-27** in the *Projection* section of the preview panel.
+
+- **Plain names** on the cards, with the code below:
+
+| Code | Name |
+| --- | --- |
+| TAN | Natural |
+| ZEA | Dome |
+| STG | Fisheye |
+| CAR | Flat map |
+| CEA | Equal area |
+| MER | Panorama |
+| PANINI | Panini |
+
+- **A recommendation:** After a preview, a line gives the size of the sky and the projection that suits it, and a dot marks its card. The projection does not change by itself.
+
+| Sky | Suggested |
+| --- | --- |
+| No corner farther than 40° from the middle, where TAN draws 1.7 times larger | Natural (TAN) |
+| Wider, panned along the horizon, without the zenith | Panorama (MER) |
+| Everything else, for example with the zenith | Dome (ZEA) |
+
+- **Warnings:** Panini, when the sky is wider than what it shows within the largest stretch, which is 218° at a distance of 1 and a stretch of 3. TAN, from 75° off the middle.
+- **One control:** The list below the cards is gone. A click on the chosen card changes nothing, so a crop stays.
+- **Texts:** The workflow guide and the README name the present projections.
+
+Measured from the alignments: `pano16` 234° × 62° gives Panorama, and `panaroma1` 360° × 96° with the zenith gives Dome. The first Align made the same choice for `pano16`. The names in the export window, in the grid line and in the CLI stay codes.
 
 ### 4.7 Show the frame limit in the preview
 
@@ -201,7 +225,7 @@ Idea of the owner on 2026-12-27. The preview already has *Panel Outlines*, which
 | 2 | Straighten, perspective shift, CLI (4.2) | Medium | Done; the owner's check is open |
 | 3 | Size and filter of a shrinking export (4.3) | Medium | Done; the owner's check is open |
 | 4 | Fit after a projection change (4.4) | Small | Done; the owner's check is open |
-| 5 | Names and recommendation (4.6) | Small | Next |
+| 5 | Names and recommendation (4.6) | Small | Done; the owner's check is open |
 | 6 | Classic cylindrical (4.5) | Medium | Waits for the owner. A stretch of 3 is reached at about 55°, in Mercator at about 70°, so it cuts off more of a high sky |
 | 7 | Optional items (4.8) | Medium each | Waits for the owner |
 
