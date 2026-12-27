@@ -4482,8 +4482,8 @@ Copy this format into a new entry immediately above this template, preserving ch
 ### 2026-12-27 - H-alpha design checked on a real set (Q-079, Q-088)
 
 - **Changed:** Revised the H-alpha part of the [panorama reference design](docs/superpowers/specs/2026-12-25-panorama-reference-design.md) on branch `halpha-blend`, at the owner's request, and brought its findings up to date with the export formats, the panorama color and the preview process. Opened Q-088. No product code.
-- **Measured:** With throwaway scripts on the owner's Bolu set (two color and two H-alpha stacks, 50 mm): all four frames align in one ordinary project, once the landscape frame is turned by 90°. Taking each frame's own green off its red leaves less noise and lens falloff than the first formula. A mask on the stars cuts holes into the nebulae. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Measured:** With throwaway scripts on the owner's Bolu set (two color and two H-alpha stacks, 50 mm): all four frames align in one ordinary project, once the landscape frame is turned by 90°. Taking each frame's own green and the color picture's red off its red leaves less noise, lens falloff and star light than the first formula. The bulge still turns slightly pink. A mask on the stars cuts holes into the nebulae. [Result](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
 - **Proposed:** The H-alpha blend comes first in ordinary mosaic projects (R11.2a), before the finished panorama.
 - **Checked:** Links and headings of the changed documents. No application tests, because no code changed.
 - **Not checked:** The Photoshop panorama of the set, full resolution, *Sky + Ground*, held-out stars, and a second set. The pictures were judged by the lead session only.
-- **Next:** Owner: judge the comparison pictures (`output/halpha/`, local) and decide on the order. Lead: then the ADR and the plan.
+- **Next:** Owner: judge the comparison pictures (`.tooling/wt-halpha/output/halpha/`, local) and decide on the order. Lead: then the ADR and the plan.

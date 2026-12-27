@@ -81,7 +81,7 @@ H-alpha
   [ ] Show H-alpha only
 ```
 
-*Star light* is the share of the frame's green that is taken off its red ([Section 5.5](#55-h-alpha-blend)). *Show H-alpha only* shows the layer that would be added, which makes gradients and leftover stars easy to see.
+*Star light* corrects how much of the other light is taken off ([Section 5.5](#55-h-alpha-blend)). *Show H-alpha only* shows the layer that would be added, which makes gradients and leftover stars easy to see.
 
 **In an ordinary project** the user marks panels as *H-alpha*. The program suggests it from the `FILTER` entry or the file name and never decides alone. Marked panels take part in Align and are left out of the color picture. The same controls appear as soon as one panel is marked.
 
@@ -147,21 +147,27 @@ Starting values: *Aligned* at a median of at most 1 px and a P95 of at most 3 px
 
 The owner asked for this on 2026-12-25: H-alpha goes into the red channel with an adjustable percentage. This section was rewritten on 2026-12-27 after the [trial](#62-h-alpha-trial-2026-12-27). The first version compared the red of the H-alpha frame with the red of the panorama.
 
-**Step 1: get the H-alpha light out of each frame.** A color camera behind an H-alpha filter also records stars, the Milky Way and sky glow. Its green pixels see almost only that other light, with the same lens falloff. So green is taken off red, in linear light:
+**Step 1: get the H-alpha light out of each frame.** A color camera behind an H-alpha filter also records stars, the Milky Way and sky glow. Two pictures show that other light: the green of the same frame, with the same sky glow and lens falloff, and the red of the color picture, with the color of the stars. Both are taken off, in linear light:
 
 ```text
-E = H_red - k * H_green - (offset + plane)
+E = H_red - k * H_green - g * R - (offset + plane)
 ```
 
-- `k`, the offset and the plane are fitted per frame on its sky, with bright red areas left out of the fit. `k` was 1.09 and 0.60 in the two frames of the trial, so it cannot be a constant.
-- The panorama takes no part in this step. Its unknown tone curve no longer matters, and the automatic level match of the first version is gone.
+- `R` is the red of the blended color picture, before the tone.
+- `k`, `g`, the offset and the plane are fitted per frame on its sky, with bright red areas left out of the fit. `k` was 0.93 and 0.61 in the two frames of the trial, so it cannot be a constant.
 - The plane is the most flexible surface allowed. A freer one could remove large faint nebulae such as Barnard's Loop.
 
-**Fallback.** A mono frame, or a filter without green light, has no usable green. Then `E = H_red - g * R - (offset + plane + radial falloff)`, where `R` is the red of the color picture. The radial term is needed, because a plane alone left the lens falloff in the picture. On a finished panorama this path needs the level control of the first version.
+**Other cases**
+
+| Case | What is taken off | Limit |
+| --- | --- | --- |
+| Color frame, ordinary project | Own green and color red | The normal case |
+| Color frame on a finished panorama | Own green only, because the panorama's red has an unknown tone curve | Leaves about half of the red of the stars, and more red in dense star clouds |
+| Mono frame, or a filter without green light | Color red, with a radial falloff added to the plane | On a finished panorama this needs the level control of the first version |
 
 **Step 2: join the frames.** Each frame goes through step 1 first. Then the layers are brought to one brightness and merged with soft edges into a single H-alpha layer.
 
-- The brightness ratio comes from the area that the H-alpha frames share. The exposure times do not give it: the trial measured about 1.0 (0.89 to 1.06) for exposures of 1,200 and 900 s, because the stacking program had already changed the brightness.
+- The brightness ratio comes from the area that the H-alpha frames share. The exposure times do not give it: the trial measured about 1.0 (0.86 to 1.12, depending on the fit) for exposures of 1,200 and 900 s. The stacking program has probably changed the brightness.
 - Without a shared area the ratio starts at 1, and the user can change it with the panel's photo EV.
 - The present *Standard* brightness match is not a substitute. It matches the sky, not the H-alpha light.
 
@@ -189,7 +195,7 @@ B' = B
 
 The linear cube of a FITS photo stays free of H-alpha. The layer can be stored as its own extension.
 
-**Stars.** Taking off green removes most of the star light, but not all of it. The first version lowered `w` on detected stars; the trial showed that this cuts holes into the nebulae and leaves the core of M8 blue. Instead, the layer under a bright star is filled from its surroundings. If that is too much work for the first version, no star treatment is better than holes: the trial then showed only small red points at some stars.
+**Stars.** Step 1 removes only a part of the star light: nearly all of it in one frame of the trial, about 60% in the other. The first version lowered `w` on detected stars; the trial showed that this cuts holes into the nebulae and leaves the core of M8 blue. Instead, the layer under a bright star is filled from its surroundings. If that is too much work for the first version, no star treatment is better than holes: the trial then showed only small red points at some stars.
 
 **Masks.** An H-alpha frame needs its own sky mask. Both frames of the trial contain blurred trees that the color panorama does not have.
 
@@ -260,25 +266,42 @@ The spike counted sky as supported up to 0.12 rad, which is too generous for the
 
 **Data.** The owner's set from Bolu, one camera (Nikon Z6 II) and one 50 mm lens: two color stacks and two stacks through an H-alpha filter (1,200 and 900 s), all 16-bit TIFFs from Sequator. The file dates put the first H-alpha frame in the same night as the color frames and the second one in the next night. The folder also holds a panorama of the color frames joined in Photoshop and later edits of it.
 
-**Method.** Throwaway scripts on the present code. The four frames were aligned in one project. Each band was drawn on the same grid at 60″/px in linear light, and the blend was tried outside the program. Nothing in the program changed. The first H-alpha frame is a landscape frame, so a copy turned by 90° was used ([Q-088](../../../questions_open_topics.md#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link)).
+**Method.** Throwaway scripts on the present code. The four frames were aligned in one project. Each band was drawn on the same grid at 60″/px in linear light, and the blend was tried outside the program. Nothing in the program changed. The first H-alpha frame is a landscape frame, so a copy turned by 90° was used ([Q-088](../../../questions_open_topics.md#q-088---landscape-and-portrait-frames-of-one-lens-do-not-link)). Its trees were cut off by hand, because *Auto masks* found none in the copy.
 
 **Alignment.** All four frames landed in one anchored sky. The links between color and H-alpha frames left 0.45 to 0.85 px in the median and 1.4 to 2.4 px at P95, in frame pixels. These stars were used by the fit, so this is not yet the test of [Section 5.3](#53-acceptance-limits). Without the turned copy, the landscape frame stayed unplaced.
 
-**Getting H-alpha out of the frame.** Values are red in linear light, times 10,000. *Leftover* is the range of the median residual away from the Milky Way, from the center to the corner of the frame; zero is ideal.
+**Getting H-alpha out of the frame.** Values are red in linear light, times 10,000, on the sky that the color picture also covers. *Leftover* is the range of the median residual away from the Milky Way, from the center to the corner of the frame; zero is ideal. The bulge of the Milky Way and the star cloud M24 are controls: they are mostly star light.
 
-| Method | Noise, frame 1 / 2 | Leftover, frame 1 | Leftover, frame 2 | M17 | Sh2-27 |
+| Method, frame 1 | Noise | Leftover | M17 | Bulge | M24 |
 | --- | --- | --- | --- | --- | --- |
-| Color red + plane (first version) | 23.4 / 21.2 | -14 to +18 | -19 to +14 | 1803 | 43 |
-| Color red + plane + radial falloff | 11.3 / 6.8 | -11 to +2 | -1 to +4 | 1791 | 42 |
-| **Own green + plane** | **8.5 / 6.2** | -10 to +1 | -4 to +5 | 1593 | 41 |
+| Color red + plane (first version) | 23.3 | -14 to +18 | 1803 | -37 | 223 |
+| Color red + plane + radial falloff | 11.1 | -11 to +1 | 1796 | 124 | 235 |
+| Own green + plane | 8.1 | -9 to +1 | 1599 | 242 | 198 |
+| **Own green + color red + plane** | 8.3 | -9 to +2 | 1612 | 145 | 183 |
 
-- With the first version, leftover falloff reaches almost half the brightness of the large faint nebula Sh2-27. The other two keep it well above the leftover.
-- Star centers in frame 1 kept 4% of the red that the color method with radial falloff leaves there. In frame 2 they kept 79%, because its `k` fits the sky glow better than the stars.
-- Both corrected methods look nearly the same in the finished picture. Own green is preferred because it needs neither the color picture nor its tone.
+| Method, frame 2 | Noise | Leftover | Sh2-27 | Star field in Ophiuchus |
+| --- | --- | --- | --- | --- |
+| Color red + plane (first version) | 21.2 | -19 to +14 | 43 | 11 |
+| Color red + plane + radial falloff | 6.5 | -1 to +4 | 42 | 15 |
+| Own green + plane | 7.7 | -7 to +3 | 52 | 16 |
+| **Own green + color red + plane** | 7.5 | -6 to +3 | 51 | 14 |
 
-**By eye** (lead session only): M8, M16, M17, M20, the nebulae near Antares and Sh2-27 appear clearly, without visible frame edges. The Milky Way beside them also turns slightly redder. How much of that is real H-alpha is not established. The star mask cut visible holes.
+Median share of a star's red that stays in the layer, for stars that are not bright enough to clip:
 
-**Not tested:** the Photoshop panorama, a mono H-alpha frame, camera RAW, a filter without green light, full resolution, *Sky + Ground*, *Neutral shadows* together with the blend, held-out stars, and any second set. The strength in the pictures was chosen by hand, and the second frame was scaled up by about a third, from an earlier and less reliable ratio.
+| Method | Frame 1 (4,712 stars) | Frame 2 (1,705 stars) |
+| --- | --- | --- |
+| Color red + plane (first version) | -85% | 27% |
+| Color red + plane + radial falloff | 9% | 79% |
+| Own green + plane | 45% | 63% |
+| **Own green + color red + plane** | **-4%** | 38% |
+
+- With the first version, leftover falloff reaches almost half the brightness of the large faint nebula Sh2-27. In frame 1 it takes off too much from stars and turns the dark dust lanes red.
+- Own green removes glow and falloff but too little star light. With color red added, the nebulae keep their brightness, and the bulge and the stars lose a good part of the false red.
+- The result is not free of star light: the bulge is still pinker than before, and frame 2 keeps 38% of its star red. How much of the red in the bulge and in M24 is real H-alpha is not established.
+
+**By eye** (lead session only): M8, M16, M17, M20, the nebulae near Antares and Sh2-27 appear clearly, without visible frame edges. The dust lanes stay dark with the revised formula and turn red with the first one. An earlier picture with a mask on the stars had visible holes in the nebulae.
+
+**Not tested:** the Photoshop panorama, a mono H-alpha frame, camera RAW, a filter without green light, full resolution, *Sky + Ground*, *Neutral shadows* together with the blend, held-out stars, and any second set. The strength in the pictures was chosen by hand.
 
 ## 7. Acceptance and impact
 
@@ -316,7 +339,7 @@ The spike counted sky as supported up to 0.12 rad, which is too generous for the
 | --- | --- |
 | An edited panorama has too few or distorted stars: noise reduction, star reduction, saturation | The spike solved an 8-bit JPEG with ground, not a panorama with noise or star reduction; R11.3 tests that. If the panorama cannot be placed, say so and stop. |
 | H-alpha frames show few stars | Place the frame through its lens group and the catalog, then check on the shared stars. Too few check stars give *Check* or *Not aligned*. |
-| Sky glow of another color than the stars leaves stars or a gradient in the H-alpha layer | `k` and the plane per frame, the *Star light* control, a noise threshold and *Show H-alpha only*. |
+| Sky glow of another color than the stars leaves stars or a gradient in the H-alpha layer | `k`, `g` and the plane per frame, the *Star light* control, a noise threshold and *Show H-alpha only*. |
 | The H-alpha set of one owner and one filter shapes the defaults | Defaults are named as such, and a second set is asked for before the feature leaves beta. |
 | Untracked panels stitched by the ground, so the sky itself is broken at the seams | Reported through the local residuals. Following seams is a later decision. |
 | Telephoto frames under 8° | Need ASTAP, as today. |
