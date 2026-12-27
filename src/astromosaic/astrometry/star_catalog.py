@@ -286,6 +286,43 @@ class StarCatalog:
         return np.concatenate(found)[:brightest] if found else np.empty(0, dtype=np.intp)
 
 
+@dataclass(frozen=True)
+class ColorStars:
+    """Unit vectors, magnitudes and BP-RP colors of catalog stars."""
+
+    vectors: FloatArray
+    magnitude: FloatArray
+    color: FloatArray
+
+
+def catalog_id(directory: Path) -> str:
+    """What the catalog in ``directory`` holds; its manifest lists the checksums of its files."""
+    try:
+        return _sha256(directory / "manifest.json")
+    except OSError as error:
+        raise CatalogError(f"The star catalog manifest cannot be read: {error}") from error
+
+
+def load_color_stars(directory: Path, brightest: float, faintest: float) -> ColorStars:
+    """All stars between two magnitudes that have a color, without opening the star patterns."""
+    try:
+        stars = np.load(directory / "stars.npy", mmap_mode="r")
+    except (OSError, ValueError) as error:
+        raise CatalogError(f"The star catalog cannot be read: {error}") from error
+    if stars.dtype != STAR_DTYPE or stars.ndim != 1:
+        raise CatalogError("The star catalog has an unexpected layout.")
+    magnitude = stars["mag"].astype(np.float64) / 1000.0
+    chosen = np.flatnonzero(
+        (magnitude > brightest) & (magnitude < faintest) & (stars["bp_rp"] != MISSING_COLOR)
+    )
+    records = stars[chosen]
+    return ColorStars(
+        unit_from_records(records, None, 0.0),
+        magnitude[chosen],
+        records["bp_rp"].astype(np.float64) * 0.05,
+    )
+
+
 def catalog_query(
     catalog: StarCatalog, epoch: float | None = None
 ) -> Callable[[tuple[float, float], float, int], Sequence[CatalogStar]]:

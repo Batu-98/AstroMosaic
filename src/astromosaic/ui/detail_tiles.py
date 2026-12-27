@@ -11,23 +11,26 @@ from PySide6.QtGui import QImage
 
 from astromosaic.core import Region
 from astromosaic.display import DisplayFrame, TonedPicture
+from astromosaic.photometry.photo import NEUTRAL_COLOR, PhotoColor
 
 TILE = 512  # output pixels on a side; 2 x 2 tiles fill one request
 _LIMIT = 64  # tiles in memory: at most about 340 MiB with a photo's two tones
 _WORKERS = min(4, os.cpu_count() or 1)
 
+type _Tone = tuple[float, bool, bool, PhotoColor]
+
 
 @dataclass(slots=True, eq=False)
 class _Tile:
     picture: TonedPicture
-    tone: tuple[float, bool, bool] | None = None
+    tone: _Tone | None = None
     image: QImage | None = None
 
-    def show(self, tone: tuple[float, bool, bool]) -> QImage:
+    def show(self, tone: _Tone) -> QImage:
         if self.image is None or self.tone != tone:
-            midtones, preserve, highlight = tone
+            midtones, preserve, highlight, color = tone
             pixels = self.picture.rgba(
-                midtones, preserve_tone=preserve, highlight_common=highlight
+                midtones, preserve_tone=preserve, highlight_common=highlight, color=color
             )
             height, width = pixels.shape[:2]
             self.image = QImage(
@@ -114,10 +117,11 @@ class DetailTiles:
         return any(_overlap(tile, visible) for tile in self._tiles)
 
     def images(
-        self, visible: Region, midtones: float, preserve_tone: bool, highlight_common: bool
+        self, visible: Region, midtones: float, preserve_tone: bool, highlight_common: bool,
+        color: PhotoColor = NEUTRAL_COLOR,
     ) -> list[tuple[Region, QImage]]:
         """The visible tiles with their tone; only a changed tone stretches them again."""
-        tone = midtones, preserve_tone, highlight_common
+        tone = midtones, preserve_tone, highlight_common, color
         shown = [(region, tile) for region, tile in self._tiles.items() if _overlap(region, visible)]
         stale = [tile for _, tile in shown if tile.image is None or tile.tone != tone]
         if len(stale) > 1:

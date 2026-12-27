@@ -459,6 +459,15 @@ def _add_photo_options(parser: ArgumentParser) -> None:
             "camera's own values of panel N."
         ),
     )
+    parser.add_argument(
+        "--auto-color", action=BooleanOptionalAction, default=None,
+        help="Measure the color of the panorama on the stars of the catalog.",
+    )
+    for name, ends in (("temperature", "blue to amber"), ("tint", "green to magenta")):
+        parser.add_argument(
+            f"--{name}", type=int, metavar="VALUE",
+            help=f"Photo {name} from -100 to 100 ({ends}), 0 for no change.",
+        )
 
 
 def _photo_options(
@@ -468,6 +477,7 @@ def _photo_options(
 
     from astromosaic.core.raw import RawWhiteBalance
     from astromosaic.io import RAW_SUFFIXES
+    from astromosaic.photometry.photo import PhotoColor
     from astromosaic.photometry.photo_settings import PROFILE_LABELS, PhotoProfile, ProfileMode
 
     def profile(value: str) -> PhotoProfile:
@@ -542,6 +552,15 @@ def _photo_options(
             raw_white_balance=white_balance(arguments.raw_white_balance)
             if arguments.raw_white_balance is not None
             else saved.raw_white_balance,
+            auto_color=arguments.auto_color
+            if arguments.auto_color is not None
+            else saved.auto_color,
+        ),
+        photo_color=PhotoColor(
+            project.photo_color.temperature
+            if arguments.temperature is None
+            else arguments.temperature,
+            project.photo_color.tint if arguments.tint is None else arguments.tint,
         ),
     )
 
@@ -1295,6 +1314,8 @@ def _render_progress_event(done: int, total: int) -> None:
 def _mosaic_fields(mosaic: MosaicResult) -> dict[str, object]:
     fields = asdict(mosaic)
     del fields["profile"]  # timings vary between runs and are not part of the JSON schema
+    if fields["star_color"] is None:
+        del fields["star_color"]  # only with Auto color
     return fields
 
 
@@ -1406,6 +1427,9 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
             intent="photo",
             tone=tone_choice,
             **({"neutral_shadows": True} if arguments.neutral_shadows else {}),
+            **(
+                {"color": asdict(project.photo_color)} if not project.photo_color.is_neutral else {}
+            ),
             grid="auto" if project.auto_frame_preview else "saved",
             format=encoding.format_name,
             bit_depth=encoding.bit_depth,
@@ -1436,6 +1460,8 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         summary = f"Exported {layer} photo with {mosaic.width} x {mosaic.height} pixels."
         photo_lines = mosaic.photo.lines() if mosaic.photo is not None else []
         tonal_lines = mosaic.tonal.lines() if mosaic.tonal is not None else []
+        if mosaic.star_color is not None:
+            tonal_lines.append(mosaic.star_color.line())
         return "\n".join([summary, *_layer_lines(mosaic), *photo_lines, *tonal_lines])
     try:
         mosaic = render_project_layer(

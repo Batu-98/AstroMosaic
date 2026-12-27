@@ -199,4 +199,5 @@ def layered_raster(
         seam_width=0.0 if composite else None,
         footprint_bytes=sky.footprint_bytes + ground.footprint_bytes,
         layers=report,
+        star_color=sky.star_color if view != "alpha" else None,
     )

@@ -235,9 +235,15 @@ def run_flow(
         lines.append(ground_message)
         steps.append({"step": "ground", "message": ground_message})
     if layer == "sky":
-        render_project_photo(project, output, context, tone=tone)
+        mosaic = render_project_photo(project, output, context, tone=tone)
     else:
-        render_project_composition_photo(project, output, context, tone=tone, layer="composition")
+        mosaic = render_project_composition_photo(
+            project, output, context, tone=tone, layer="composition"
+        )
+    if mosaic.star_color is not None:
+        color_message = mosaic.star_color.line()
+        lines.append(color_message)
+        steps.append({"step": "auto-color", "message": color_message})
     export_message = f"Export: {output}"
     lines.append(export_message)
     steps.append(

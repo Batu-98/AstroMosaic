@@ -16,6 +16,9 @@ from astromosaic.photometry.photo import (
     MIN_MIDTONES as MIN_MIDTONES,
 )
 from astromosaic.photometry.photo import (
+    NEUTRAL_COLOR,
+    PhotoColor,
+    color_curve,
     encode_srgb,
     neutralize_shadows,
     normalize_levels,
@@ -24,6 +27,7 @@ from astromosaic.photometry.photo import (
     stretch_midtones,
     validate_midtones,
 )
+from astromosaic.photometry.star_color import Gains, StarColor
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.mosaic import PreviewFrame
 
@@ -41,8 +45,13 @@ class DisplayFrame:
     preserved_rgba: NDArray[np.float32] | None = None
     tone_levels: tuple[float, float] | None = None
     shadow_level: float | None = None  # of a color photo, measured with ``tone_levels``
+    star_color: StarColor | None = None  # its gains are in the pixels, not in the GPU scene
     neutral_shadows: bool = False  # the pixels hold neutral shadows; the GPU scene follows
     gpu_scene: GpuScene | None = None  # panels the GPU viewer can draw this frame from
+
+    @property
+    def gains(self) -> Gains | None:
+        return self.star_color.gains if self.star_color is not None else None
 
     @property
     def size(self) -> tuple[int, int]:
@@ -62,6 +71,7 @@ def normalize_preview(
         ),
         common_coverage=frame.common_coverage,
         seam_width=frame.seam_width,
+        star_color=frame.star_color,
         gpu_scene=frame.gpu_scene,
     )
 
@@ -86,14 +96,16 @@ def neutral_frame(frame: DisplayFrame) -> DisplayFrame:
     return replace(frame, rgba=rgba, preserved_rgba=preserved, neutral_shadows=True)
 
 
-def highlight_overlap(frame: DisplayFrame) -> DisplayFrame:
+def highlight_overlap(frame: DisplayFrame, color: PhotoColor = NEUTRAL_COLOR) -> DisplayFrame:
+    """Paint the overlap into the pixels, so that the picture's ``color`` does not change it."""
     if frame.common_coverage is None:
         return frame
+    paint = color_curve(np.array(_OVERLAP_RGB, dtype=np.float32), None, color.opposite)
     colored = []
     for pixels in (frame.rgba, frame.preserved_rgba):
         if pixels is not None:
             pixels = pixels.copy()
-            pixels[frame.common_coverage, :3] = _OVERLAP_RGB
+            pixels[frame.common_coverage, :3] = paint
             pixels.setflags(write=False)
         colored.append(pixels)
     assert colored[0] is not None
@@ -147,18 +159,26 @@ def stretch_rgba(
     *,
     preserve_tone: bool = False,
     highlight_common: bool = False,
+    color: PhotoColor = NEUTRAL_COLOR,
 ) -> NDArray[np.uint8]:
-    """Apply display tone and optional overlap coloring while retaining coverage."""
+    """Apply display tone and optional overlap coloring while retaining coverage.
+
+    ``color`` changes photos only.
+    """
     validate_midtones(midtones)
+    if frame.photo_levels is None:
+        color = NEUTRAL_COLOR
     if preserve_tone and frame.preserved_rgba is not None:
         stretched = frame.preserved_rgba[..., :3].copy()
+        if not color.is_neutral:
+            stretched = color_curve(np.clip(stretched, 0.0, 1.0), None, color)
         if highlight_common and frame.common_coverage is not None:
             stretched[frame.common_coverage] = _OVERLAP_RGB
     else:
-        stretched = stretch_midtones(frame.rgba[..., :3], midtones)
+        stretched = color_curve(frame.rgba[..., :3], midtones, color)
         if highlight_common and (common := frame.common_coverage) is not None:
-            color = np.asarray(_OVERLAP_RGB, dtype=np.float32)
-            stretched[common] = stretch_midtones(color, midtones)
+            paint = np.asarray(_OVERLAP_RGB, dtype=np.float32)
+            stretched[common] = stretch_midtones(paint, midtones)
     if frame.photo_levels is not None:
         encode_srgb(stretched)
     rgba = np.empty(frame.rgba.shape, dtype=np.uint8)
@@ -191,26 +211,32 @@ class TonedPicture:
         self._photo = frame.photo_levels is not None
 
     def rgba(
-        self, midtones: float, *, preserve_tone: bool = False, highlight_common: bool = False
+        self, midtones: float, *, preserve_tone: bool = False, highlight_common: bool = False,
+        color: PhotoColor = NEUTRAL_COLOR,
     ) -> NDArray[np.uint8]:
         validate_midtones(midtones)
         preserve = preserve_tone and self._preserved is not None
         codes = self._preserved if preserve and self._preserved is not None else self._color
-        table = self._encoded(
-            (np.arange(_CODES + 1, dtype=np.float32) / np.float32(_CODES)) ** 2, midtones, preserve
-        )
+        steps = (np.arange(_CODES + 1, dtype=np.float32) / np.float32(_CODES)) ** 2
         result = np.empty((*self._alpha.shape, 4), dtype=np.uint8)
-        result[..., :3] = table[codes]
+        if color.is_neutral or not self._photo:
+            result[..., :3] = self._encoded(steps, midtones, preserve)[codes]
+        else:
+            samples = np.repeat(steps[:, None], 3, axis=1)
+            tables = self._encoded(samples, midtones, preserve, color)
+            for channel in range(3):
+                result[..., channel] = tables[:, channel][codes[..., channel]]
         if highlight_common and self._common is not None:
-            color = np.asarray(_OVERLAP_RGB, dtype=np.float32)
-            result[self._common, :3] = self._encoded(color, midtones, preserve)
+            paint = np.asarray(_OVERLAP_RGB, dtype=np.float32)
+            result[self._common, :3] = self._encoded(paint, midtones, preserve)
         result[..., 3] = self._alpha
         return result
 
     def _encoded(
-        self, samples: NDArray[np.float32], midtones: float, preserve: bool
+        self, samples: NDArray[np.float32], midtones: float, preserve: bool,
+        color: PhotoColor = NEUTRAL_COLOR,
     ) -> NDArray[np.uint8]:
-        toned = samples.copy() if preserve else stretch_midtones(samples, midtones)
+        toned = color_curve(samples.copy(), None if preserve else midtones, color)
         if self._photo:
             encode_srgb(toned)
         return np.rint(255.0 * toned).astype(np.uint8)

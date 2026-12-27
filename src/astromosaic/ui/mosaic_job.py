@@ -460,6 +460,7 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         alpha_destination: Path | None = None,
         renderer: SceneRenderer | None = None,
         split_export: bool = False,
+        star_catalog: Path | None = None,
     ) -> None:
         """``renderer`` may draw a layered photo; close it with `close_renderer` at the end.
 
@@ -475,9 +476,12 @@ class MosaicJob(_ProjectJob[MosaicResult]):
         self.photo_options = photo_options
         self.alpha_destination = alpha_destination
         self.split_export = split_export
+        self.star_catalog = star_catalog
 
     def perform(self, context: JobContext) -> MosaicResult:
-        context = replace(context, split_export=self.split_export)
+        context = replace(
+            context, split_export=self.split_export, star_catalog=self.star_catalog
+        )
         if self.photo_grid is not None and self.layer in ("composition", "ground"):
             return render_project_composition_photo(
                 self.project,
@@ -542,8 +546,10 @@ class PreviewJob(_ProjectJob[PreviewResult]):
         resolution_scale: int = 100,
         gpu_scene: bool = False,
         client: PreviewClient | None = None,
+        star_catalog: Path | None = None,
     ) -> None:
         super().__init__(request.selection.project, parent)
+        self.star_catalog = star_catalog
         self.request = request
         self.adaptive_edge = adaptive_edge
         self.resolution_scale = resolution_scale
@@ -568,6 +574,7 @@ class PreviewJob(_ProjectJob[PreviewResult]):
             inspect_crop=crop_grid is not None,
             gpu_scene=self.gpu_scene,
             proxies=adaptive is None or selection.layer != "sky",
+            star_catalog=self.star_catalog,
         )
         preview = self._answer(self.client, request, context, self._publish_proxy)
         assert isinstance(preview, PreviewFrame)
@@ -597,8 +604,10 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
         window: Region,
         *,
         client: PreviewClient | None = None,
+        star_catalog: Path | None = None,
     ) -> None:
         super().__init__(overview.selection.project, parent)
+        self.star_catalog = star_catalog
         self.overview = overview
         self.window = window
         self.client = client
@@ -614,6 +623,7 @@ class PreviewDetailJob(_ProjectJob[DisplayFrame]):
             view=selection.view,
             grid=self.overview.grid,
             window=self.window,
+            star_catalog=self.star_catalog,
         )
         frame = self._answer(self.client, request, context)
         assert isinstance(frame, PreviewFrame)

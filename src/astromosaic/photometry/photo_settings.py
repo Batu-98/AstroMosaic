@@ -102,6 +102,8 @@ class PhotoSettings:
     gradient: bool = True
     # As-shot values for the camera RAW panels of one camera model; None is daylight.
     raw_white_balance: RawWhiteBalance | None = None
+    # One set of color gains for the whole panorama, measured on its catalog stars.
+    auto_color: bool = False
 
     def __post_init__(self) -> None:
         if self.exposure not in EXPOSURE_LABELS or self.brightness not in BRIGHTNESS_LABELS:

@@ -23,6 +23,19 @@ class PreviewSelection:
     band: str | None
     view: LayerView = "composite"  # a Sky + Ground preview aid; exports never read it
 
+    def __eq__(self, other: object) -> bool:
+        """Whether both have the same preview. The view applies the photo color to it, so an
+        export takes that color from the current selection, never from an equal earlier one."""
+        if not isinstance(other, PreviewSelection):
+            return NotImplemented
+        if (self.layer, self.band, self.view) != (other.layer, other.band, other.view):
+            return False
+        return self.project == other.project or self.project == replace(
+            other.project, photo_color=self.project.photo_color
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PreviewRequest:

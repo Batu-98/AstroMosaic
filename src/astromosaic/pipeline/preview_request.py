@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 from astromosaic.core import Region
 from astromosaic.core.job import JobContext
@@ -32,6 +33,7 @@ class LayerRequest:
     inspect_crop: bool
     gpu_scene: bool
     proxies: bool  # also send the coarse pictures
+    star_catalog: Path | None = field(default=None, kw_only=True)  # the user's, for Auto color
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +46,7 @@ class DetailRequest:
     view: LayerView
     grid: RenderSpec
     window: Region
+    star_catalog: Path | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -67,6 +70,7 @@ def run_request(request: Request, context: JobContext, on_picture: Picture | Non
         if request.scene is None:
             raise ValueError("The request for detail grids names no known scene.")
         return build_detail(request.scene, request.window, request.step, context)
+    context = replace(context, star_catalog=request.star_catalog)
     if isinstance(request, DetailRequest):
         if request.layer == "sky":
             return preview_project(

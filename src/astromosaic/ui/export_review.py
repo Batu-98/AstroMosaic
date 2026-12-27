@@ -42,7 +42,7 @@ from astromosaic.io.output_size import (
     photo_output_limit,
     raster_bytes,
 )
-from astromosaic.photometry.photo import PhotoTone
+from astromosaic.photometry.photo import NEUTRAL_COLOR, PhotoColor, PhotoTone
 from astromosaic.pipeline.mosaic import RenderSpec
 from astromosaic.storage.project import Layer, MosaicProject, inspect_project_export
 from astromosaic.ui.appearance import theme_tokens
@@ -121,6 +121,16 @@ def _tone_text(tone: PhotoTone | None) -> str:
     stretched = tone is not None and tone.midtones is not None
     text = "Use Preview Tone" if stretched else "Preserve Tone"
     return f"{text} · Neutral shadows" if tone is not None and tone.neutral_shadows else text
+
+
+def _color_text(project: MosaicProject, tone: PhotoTone | None) -> str:
+    parts = []
+    if project.photo_settings.auto_color:
+        measured = tone is not None and tone.gains is not None
+        parts.append("Auto color" if measured else "Auto color not available")
+    if not (color := project.photo_color).is_neutral:
+        parts.append(f"Temperature {color.temperature:+d} · Tint {color.tint:+d}")
+    return " · ".join(parts) or "Unchanged"
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +228,7 @@ class ExportRequest:
                 (
                     ("ICC profile", "sRGB"),
                     ("Tone", _tone_text(self.tone)),
+                    ("Color", _color_text(self.project, self.tone)),
                 )
             )
         alpha = self.layer == "composition" and self.project.workflow == "sky-ground"
@@ -320,6 +331,7 @@ class ExportReview(QDialog):
         preview_frame: DisplayFrame | None = None,
         midtones: float = DEFAULT_MIDTONES / 100.0,
         preserve_tone: bool = True,
+        color: PhotoColor = NEUTRAL_COLOR,
         remembered: ExportChoices | None = None,
     ) -> None:
         super().__init__(parent)
@@ -377,7 +389,9 @@ class ExportReview(QDialog):
             thumb_layout = QVBoxLayout(thumb_card)
             thumb_layout.setContentsMargins(10, 10, 10, 10)
             thumb_layout.setSpacing(6)
-            pixels = stretch_rgba(preview_frame, midtones, preserve_tone=preserve_tone)
+            pixels = stretch_rgba(
+                preview_frame, midtones, preserve_tone=preserve_tone, color=color
+            )
             w, h = preview_frame.size
             image = QImage(pixels.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
             pixmap = QPixmap.fromImage(image).scaled(

@@ -65,7 +65,7 @@ from astromosaic.display import (
 )
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.outline import DetectorOutline
-from astromosaic.photometry.photo import PhotoTone
+from astromosaic.photometry.photo import NEUTRAL_COLOR, PhotoColor, PhotoTone
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.framing import SkyPose
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene, detail_request
@@ -151,13 +151,14 @@ class _RasterPreview(QWidget):
         layout.addWidget(self.hint)
 
     def set_display(
-        self, frame: DisplayFrame | None, midtones: float, *, preserve_tone: bool = False
+        self, frame: DisplayFrame | None, midtones: float, *, preserve_tone: bool = False,
+        color: PhotoColor = NEUTRAL_COLOR,
     ) -> None:
         self._image = QImage()
         if frame is not None:
             if self._toned is None or self._toned[0] is not frame:
                 self._toned = frame, TonedPicture(frame)
-            pixels = self._toned[1].rgba(midtones, preserve_tone=preserve_tone)
+            pixels = self._toned[1].rgba(midtones, preserve_tone=preserve_tone, color=color)
             width, height = frame.size
             self._image = QImage(
                 pixels.data, width, height, width * 4, QImage.Format.Format_RGBA8888
@@ -220,6 +221,7 @@ class SkyViewport(QWidget):
         self._held: HeldPicture | None = None  # the picture stays while a new preview is built
         self._layer_view: LayerView = "composite"  # shown by a layered GPU scene
         self._picture: DisplayFrame | None = None  # the frame as it was given
+        self._photo_color = NEUTRAL_COLOR
         self._neutral: tuple[DisplayFrame, DisplayFrame] | None = None  # a frame and its toned one
         self._picture_view: LayerView = "composite"  # the layer view its CPU picture shows
         self._highlight_common = False
@@ -451,6 +453,22 @@ class SkyViewport(QWidget):
     def set_neutral_shadows(self, enabled: bool) -> None:
         self.neutral_box.setChecked(enabled)
 
+    @property
+    def photo_color(self) -> PhotoColor:
+        """The project's photo color, which other pictures than photos do not show."""
+        photo = self._frame is not None and self._frame.photo_levels is not None
+        return self._photo_color if photo else NEUTRAL_COLOR
+
+    def set_photo_color(self, color: PhotoColor) -> None:
+        """Show the photo with ``color`` at once; the preview stays valid."""
+        if color == self._photo_color:
+            return
+        self._photo_color = color
+        if self._highlight_common and self._picture is not None:
+            self._neutral = None
+            self._frame = highlight_overlap(self._picture, self.photo_color)
+        self._update_display()
+
     @Slot()
     def _neutral_toggled(self) -> None:
         self.clear_detail()  # its tiles hold the other color
@@ -464,7 +482,9 @@ class SkyViewport(QWidget):
             return frame
         if self._neutral is None or self._neutral[0] is not frame:
             toned = neutral_frame(frame)
-            self._neutral = frame, highlight_overlap(toned) if self._highlight_common else toned
+            if self._highlight_common:
+                toned = highlight_overlap(toned, self.photo_color)
+            self._neutral = frame, toned
         return self._neutral[1]
 
     @property
@@ -690,13 +710,15 @@ class SkyViewport(QWidget):
         )
 
     def photo_tone(self) -> PhotoTone | None:
+        """The shown tone; the export adds the color of its project."""
         if self._frame is None or self._frame.photo_levels is None:
             raise ValueError("Build a covered sRGB sky preview before exporting a photo.")
         midtones = self.midtones.value() / 100 if self.tone_box.currentIndex() != 1 else None
         level = self._frame.shadow_level if self.neutral_box.isChecked() else None
-        if midtones is None and level is None:
+        gains = self._frame.gains
+        if midtones is None and level is None and gains is None:
             return None
-        return PhotoTone(midtones, self._frame.photo_levels, level is not None, level)
+        return PhotoTone(midtones, self._frame.photo_levels, level is not None, level, gains)
 
     @property
     def crop(self) -> Region | None:
@@ -1256,8 +1278,10 @@ class SkyViewport(QWidget):
             self._view_before_drag = None
             self._ground_drag = None
             self._ground_analytic = False
-        self._frame = highlight_overlap(frame) if frame is not None and highlight_common else frame
         self._highlight_common = highlight_common
+        self._frame = frame
+        if frame is not None and highlight_common:
+            self._frame = highlight_overlap(frame, self.photo_color)
         if (
             frame is None or previous is None or frame.output_size != previous.output_size
             or frame.tone_levels is not previous.tone_levels
@@ -1455,7 +1479,9 @@ class SkyViewport(QWidget):
             self._overlap_image = QImage(
                 overlap.data, width, height, 4 * width, QImage.Format.Format_RGBA8888
             ).copy()
-        surface.set_display(self.toned_frame, midtones, preserve_tone=preserve)
+        surface.set_display(
+            self.toned_frame, midtones, preserve_tone=preserve, color=self.photo_color
+        )
 
     @Slot()
     def fit(self) -> None:
@@ -1710,7 +1736,8 @@ class SkyViewport(QWidget):
         if (visible := self._detail_view()) is not None:
             preserve = self._frame.photo_levels is not None and self.tone_box.currentIndex() == 1
             for region, tile in self._detail.images(
-                visible, self.midtones.value() / 100, preserve, self._highlight_common
+                visible, self.midtones.value() / 100, preserve, self._highlight_common,
+                self.photo_color,
             ):
                 rect = screen_rect(region, image, size)
                 painter.fillRect(rect, QColor(*BACKGROUND_RGB))
