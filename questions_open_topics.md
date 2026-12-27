@@ -123,6 +123,24 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Next action / responsibility:** Owner: judge the new frames in the next beta. Still to run: a native-size export and the GPU preview with these grids.
 - **Closure condition:** Auto Frame of `pano16` and `panaroma1` in MER and PANINI gives a grid without strongly stretched or mostly empty areas.
 
+### Q-095 - Auto color leaves a bright sky green
+
+- **Status / priority:** Open / P2; reported by the owner's word on 2026-12-27
+- **Opened / updated:** 2026-12-27 / 2026-12-27
+- **Affected workflow:** *Auto color* in previews and photo exports ([Q-085](#q-085---color-of-the-whole-panorama), [ADR-0054](docs/adr/0054-panorama-color.md)). Not caused by the H-alpha blend; the picture without H-alpha shows it too.
+- **Impact and evidence:** Two color frames of the Bolu set (`SHZ_3694.NEF` and `SHZ_3673.NEF`, 60 s, f/2.8, ISO 3200, Nikon Z6 II) under a bright sky. *Auto color* used 924 stars, called the picture 0.61 stop too red and 0.10 stop too blue, and set gains of 1.00, 1.52 and 1.42. The estimated errors are below 0.02 stop. The sky then looks yellow-green. Its median values, each divided by green:
+
+  | Part of the picture | Auto color off: red, blue | Auto color on: red, blue |
+  | --- | --- | --- |
+  | Top | 1.41, 0.77 | 0.93, 0.72 |
+  | Middle | 1.41, 0.74 | 0.93, 0.69 |
+  | Low | 1.47, 0.70 | 0.97, 0.65 |
+
+  With *Auto color* on, *Tint* at +25 and +40 did not remove the green in the preview. The trial pictures therefore use *Auto color* off, *Temperature* -70 and *Tint* +10, chosen by eye.
+- **Current assumption:** The gains fit the stars, and the color that is left belongs to the sky itself: airglow and artificial light. *Auto color* only multiplies, so it cannot take off a colored background. Not proven: the star colors after the gains were not checked, and neither were the color matrix of the camera and other frames of the set.
+- **Next action / responsibility:** Lead: check the stars after the gains against the catalog, then try to take a neutral background off before or together with the gains, on this set, `pano16` and `panaroma1`. The red light on the trees of `panaroma1` and faint nebulae must stay. Owner: say whether the sky should become neutral gray or keep a part of its color.
+- **Closure condition:** *Auto color* gives a sky without a green cast on the three sets, or the owner accepts a separate control for it.
+
 ### Q-085 - Color of the whole panorama
 
 - **Status / priority:** Open / P2
