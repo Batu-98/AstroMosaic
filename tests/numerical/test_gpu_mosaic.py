@@ -406,6 +406,7 @@ def test_desktop_viewport_composites_the_scene_and_falls_back(
     frame = normalize_preview(preview)
     assert frame.gpu_scene is not None
     viewport = SkyViewport(use_gpu=True)
+    viewport.set_neutral_shadows(False)  # the CPU reference below keeps the shadows
     viewport.resize(900, 640)
     screens = QGuiApplication.screens()
     if len(screens) > 1:
@@ -505,6 +506,7 @@ def test_desktop_viewport_falls_back_on_gpu_failures(
 
         monkeypatch.setattr(GpuMosaicCompositor, "accumulate", fail_render)
     viewport = SkyViewport(use_gpu=True)
+    viewport.set_neutral_shadows(False)  # the CPU reference below keeps the shadows
     viewport.resize(900, 640)
     screens = QGuiApplication.screens()
     if len(screens) > 1:

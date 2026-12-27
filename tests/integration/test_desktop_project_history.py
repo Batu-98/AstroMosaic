@@ -508,6 +508,7 @@ def test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint
             until(lambda: window._inspection_job is None)
             window.preview_button.click()
             until(preview_ready.is_set)
+            until(lambda: window.viewport.frame is not None)  # its first picture, shown later
             window.undo_action.trigger()
             window.redo_action.trigger()
             assert window.project is previewed

@@ -121,6 +121,8 @@ def _run_mosaic(
 
     if arguments.tone is not None or arguments.midtones is not None:
         raise ValueError("--tone and --midtones require a .astromosaic project.")
+    if arguments.neutral_shadows:
+        raise ValueError("--neutral-shadows requires a .astromosaic project.")
     spec, refinement, auto_frame = project_render_options(arguments)
     if auto_frame:
         raise ValueError("Give --center, --scale and --size together.")
@@ -144,6 +146,7 @@ def _run_mosaic(
     payload = asdict(result)
     del payload["common_pixels"]
     del payload["photo"]
+    payload.pop("star_color", None)  # panels without a project have no Auto color
     del payload["profile"]  # timings vary between runs and are not part of the JSON schema
     if result.refinement is None:
         del payload["refinement"]

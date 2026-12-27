@@ -26,6 +26,7 @@ from astromosaic.core import Tile
 from astromosaic.core.job import JobContext
 from astromosaic.core.masks import FOREGROUND, SKY, SourceMask
 from astromosaic.photometry.photo import PhotoTone
+from astromosaic.photometry.star_color import StarColor
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import CACHE_ENV, ProjectEnhancement
 from astromosaic.pipeline.mosaic import RenderSpec
@@ -49,7 +50,10 @@ def _checked_stub(monkeypatch: pytest.MonkeyPatch, target: str, stub: Callable[.
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         signature.bind(*args, **kwargs)
-        return stub(*args, **kwargs)
+        result = stub(*args, **kwargs)
+        if result is None and attr.startswith("render_project_"):
+            return SimpleNamespace(star_color=None)  # the part of its result the flow reads
+        return result
 
     monkeypatch.setattr(target, wrapper)
 
@@ -664,7 +668,7 @@ def test_flow_exports_sky_when_no_ground_placed(
         grid: RenderSpec | None = None,
     ) -> None:
         calls.append("export-sky")
-        assert tone is None
+        assert tone == PhotoTone(None, neutral_shadows=True)
         destination.write_bytes(b"tiff")
 
     def fake_export_comp(
@@ -782,7 +786,7 @@ def test_flow_exports_composition_with_placed_ground(
         alpha_destination: Path | None = None,
     ) -> None:
         calls.append("export-composition")
-        assert tone is None
+        assert tone == PhotoTone(None, neutral_shadows=True)
         assert layer == "composition"
         destination.write_bytes(b"tiff")
 
@@ -807,7 +811,7 @@ def test_flow_exports_composition_with_placed_ground(
 
 
 def test_mosaic_tone_preview_passes_midtones(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     p1 = _write_fits(tmp_path / "p1.fits", wcs=True)
     p2 = _write_fits(tmp_path / "p2.fits", wcs=True)
@@ -835,9 +839,10 @@ def test_mosaic_tone_preview_passes_midtones(
         tone: PhotoTone | None,
         band: str | None = None,
         grid: RenderSpec | None = None,
-    ) -> None:
+    ) -> SimpleNamespace:
         received_tones.append(tone)
         destination.write_bytes(b"tiff")
+        return SimpleNamespace(star_color=StarColor(reason="Star catalog not found"))
 
     _checked_stub(monkeypatch, "astromosaic.pipeline.alignment.align_project", fake_align)
     _checked_stub(monkeypatch, "astromosaic.storage.project.render_project_photo", fake_export)
@@ -847,7 +852,8 @@ def test_mosaic_tone_preview_passes_midtones(
     )
 
     assert status == 0
-    assert received_tones == [PhotoTone(0.4)]
+    assert received_tones == [PhotoTone(0.4, neutral_shadows=True)]
+    assert "Auto color not applied: Star catalog not found." in capsys.readouterr().out
 
 
 def test_mosaic_flow_keeps_fixed_grid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -432,12 +432,16 @@ def add_project_commands(parser: ArgumentParser) -> None:
 
 
 def add_tone_options(parser: ArgumentParser) -> None:
-    """Add ``--tone`` and ``--midtones`` options to a photo-exporting command."""
+    """Add ``--tone``, ``--midtones`` and ``--neutral-shadows`` options to a photo-exporting command."""
     parser.add_argument(
         "--tone", choices=("preview", "preserve"), help="Photo tone (default: preserve)."
     )
     parser.add_argument(
         "--midtones", type=int, metavar="PERCENT", help="Select preview midtones (5–95)."
+    )
+    parser.add_argument(
+        "--neutral-shadows", action=BooleanOptionalAction, default=None,
+        help="Fade the color of areas far darker than the sky to gray (default: on, as in the window).",
     )
 
 
@@ -446,12 +450,15 @@ def resolve_tone(arguments: Namespace) -> tuple[str, PhotoTone | None]:
     from astromosaic.photometry.photo import DEFAULT_MIDTONES, PhotoTone
 
     tone_choice = arguments.tone or ("preview" if arguments.midtones is not None else "preserve")
+    neutral = arguments.neutral_shadows is not False
     tone = None
     if tone_choice == "preview":
         midtones = DEFAULT_MIDTONES if arguments.midtones is None else arguments.midtones
-        tone = PhotoTone(midtones / 100)
+        tone = PhotoTone(midtones / 100, neutral_shadows=neutral)
     elif arguments.midtones is not None:
         raise ValueError("--midtones requires --tone preview.")
+    elif neutral:
+        tone = PhotoTone(None, neutral_shadows=True)
     return tone_choice, tone
 
 
@@ -489,6 +496,15 @@ def _add_photo_options(parser: ArgumentParser) -> None:
             "camera's own values of panel N."
         ),
     )
+    parser.add_argument(
+        "--auto-color", action=BooleanOptionalAction, default=None,
+        help="Measure the color of the panorama on the stars of the catalog.",
+    )
+    for name, ends in (("temperature", "blue to amber"), ("tint", "green to magenta")):
+        parser.add_argument(
+            f"--{name}", type=int, metavar="VALUE",
+            help=f"Photo {name} from -100 to 100 ({ends}), 0 for no change.",
+        )
 
 
 def _photo_options(
@@ -498,6 +514,7 @@ def _photo_options(
 
     from astromosaic.core.raw import RawWhiteBalance
     from astromosaic.io import RAW_SUFFIXES
+    from astromosaic.photometry.photo import PhotoColor
     from astromosaic.photometry.photo_settings import PROFILE_LABELS, PhotoProfile, ProfileMode
 
     def profile(value: str) -> PhotoProfile:
@@ -572,6 +589,15 @@ def _photo_options(
             raw_white_balance=white_balance(arguments.raw_white_balance)
             if arguments.raw_white_balance is not None
             else saved.raw_white_balance,
+            auto_color=arguments.auto_color
+            if arguments.auto_color is not None
+            else saved.auto_color,
+        ),
+        photo_color=PhotoColor(
+            project.photo_color.temperature
+            if arguments.temperature is None
+            else arguments.temperature,
+            project.photo_color.tint if arguments.tint is None else arguments.tint,
         ),
     )
 
@@ -610,6 +636,7 @@ def _label_mask(path: Path, panel: Path, budget: int, context: JobContext) -> So
 def _create(arguments: Namespace, context: JobContext) -> int:
     from astromosaic.astrometry.solve import load_solution
     from astromosaic.core.masks import FOREGROUND
+    from astromosaic.photometry.photo_settings import NEW_PROJECT_PHOTO
     from astromosaic.storage.project import (
         FileReference,
         MosaicProject,
@@ -668,6 +695,7 @@ def _create(arguments: Namespace, context: JobContext) -> int:
         refinement,
         auto_frame_preview=auto_frame,
         workflow=arguments.mode,
+        photo_settings=NEW_PROJECT_PHOTO,
     )
     save_project(arguments.output, project, context=context)
     return len(panels)
@@ -1373,6 +1401,8 @@ def _render_progress_event(done: int, total: int) -> None:
 def _mosaic_fields(mosaic: MosaicResult) -> dict[str, object]:
     fields = asdict(mosaic)
     del fields["profile"]  # timings vary between runs and are not part of the JSON schema
+    if fields["star_color"] is None:
+        del fields["star_color"]  # only with Auto color
     return fields
 
 
@@ -1483,6 +1513,10 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         result.update(
             intent="photo",
             tone=tone_choice,
+            **({"neutral_shadows": True} if tone is not None and tone.neutral_shadows else {}),
+            **(
+                {"color": asdict(project.photo_color)} if not project.photo_color.is_neutral else {}
+            ),
             grid="auto" if project.auto_frame_preview else "saved",
             format=encoding.format_name,
             bit_depth=encoding.bit_depth,
@@ -1513,6 +1547,8 @@ def _export(arguments: Namespace, result: dict[str, object], context: JobContext
         summary = f"Exported {layer} photo with {mosaic.width} x {mosaic.height} pixels."
         photo_lines = mosaic.photo.lines() if mosaic.photo is not None else []
         tonal_lines = mosaic.tonal.lines() if mosaic.tonal is not None else []
+        if mosaic.star_color is not None:
+            tonal_lines.append(mosaic.star_color.line())
         return "\n".join([summary, *_layer_lines(mosaic), *photo_lines, *tonal_lines])
     try:
         mosaic = render_project_layer(

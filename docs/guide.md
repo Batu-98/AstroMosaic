@@ -126,6 +126,14 @@ Use **Edit → Undo** with **Ctrl+Z** and **Redo** with **Ctrl+Y** or **Ctrl+Shi
 
 Build a visual sky preview from camera RAW files or RGB UInt16 TIFFs with supported profiles to enable **Export Photo Mosaic**. Use the **Photo** tab in **Mosaic Settings** for profile, exposure and brightness choices, and **Panel Settings → Photo** for per-panel profile or EV overrides. A photo preview opens in **Preserve Tone**, or in **Use Preview Tone** when the unstretched image would look nearly black, as linear data tagged sRGB does; your own choice then holds until you open another project. For such linear exports, assign **linear sRGB** in the Photo tab for correct tone. Choose **Preserve Tone** or **Use Preview Tone** for the tone of the exported picture at the full preview grid resolution. [Photo workflow and CLI](phase-8.md#8c-photo-color-and-exposure-workflow)
 
+Color controls for photos work on the finished panorama and never on single panels. Linear FITS data and scientific exports do not change.
+
+- **Auto color** (*Light & Color*) sets the color from the stars of the panorama, whose true colors the star catalog knows. It needs panels that **Align** placed on the star catalog and *Standard* brightness. When it cannot measure, the picture keeps its color and the line below the switch gives the reason. It is on in new projects; a project saved before this version keeps its color until you turn it on.
+- **Temperature** and **Tint** change the photo at once, on top of *Auto color* or without it. Black and white stay neutral. **Reset color** sets both back to 0.
+- **Neutral shadows** (*Display & Stretch*) fades the color of areas far darker than the sky, where it is mostly noise. Like *Stretch* it belongs to the view and is not saved. It is on when the window opens. Turn it off when dark ground should keep its color.
+
+In the CLI, `project set-photo <project> -o <copy> --auto-color --temperature 20 --tint -5` saves the settings, and photo exports use them. Photo exports also use *Neutral shadows*, like the window; `--no-neutral-shadows` turns it off. Projects with *Auto color*, a temperature or a tint need the next version after 0.5.0b10 (manifest version 23).
+
 Choose the photo format in the export window, or by the file suffix with `astromosaic project export-photo`:
 
 | Format | Bit depth (default in bold) | Transparency | Use |

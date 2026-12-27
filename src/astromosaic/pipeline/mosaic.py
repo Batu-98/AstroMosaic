@@ -86,8 +86,22 @@ from astromosaic.io.output_size import (
 )
 from astromosaic.io.raster import RasterMosaicWriter
 from astromosaic.photometry import PanelCorrection
-from astromosaic.photometry.photo import PhotoTone, encode_photo_tile, preview_levels
+from astromosaic.photometry.photo import (
+    NEUTRAL_COLOR,
+    PhotoTone,
+    apply_gains,
+    encode_photo_tile,
+    preview_levels,
+    shadow_level,
+)
+from astromosaic.photometry.star_color import Gains, StarColor
 from astromosaic.photometry.tonal import TonalSolution
+from astromosaic.pipeline.auto_color import (
+    NO_LEVELS,
+    NOT_ALIGNED,
+    NOT_STANDARD,
+    measure_star_color,
+)
 from astromosaic.pipeline.edge_refine import EdgeRefiner, cell_corrected_mask
 from astromosaic.pipeline.enhancement import EnhancedRaster, EnhancementRecord
 from astromosaic.pipeline.feather import feather_weight, feather_width
@@ -305,6 +319,7 @@ class MosaicResult:
     profile: RenderProfile | None = None
     tonal: TonalReport | None = None
     layers: LayerReport | None = None
+    star_color: StarColor | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,7 +332,7 @@ class PhotoExport:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PreviewFrame:
-    """Read-only linear raster over the preview grid."""
+    """Read-only linear raster over the preview grid, with the gains of ``star_color``."""
 
     tile: Tile
     output_size: tuple[int, int]
@@ -331,6 +346,7 @@ class PreviewFrame:
     suggested_rotation: float | None = None
     level: SkyPose | None = None  # the panorama's level pose, for yaw, pitch and roll
     tone_levels: tuple[float, float] | None = None
+    shadow_level: float | None = None  # measured with ``tone_levels``
     photo: PhotoReport | None = None
     outlines: tuple[DetectorOutline, ...] = ()
     profile: RenderProfile | None = None
@@ -338,6 +354,7 @@ class PreviewFrame:
     tonal: TonalReport | None = None
     layers: LayerReport | None = None
     steps: StepCounts = StepCounts()  # panel steps computed and reused for this preview
+    star_color: StarColor | None = None
 
 
 class _RasterPanel(Protocol):
@@ -1104,15 +1121,19 @@ def _apply_tonal(
     spec: RenderSpec,
     settings: TonalSettings,
     context: JobContext,
-) -> tuple[list[_Panel], TonalSolution | None]:
+    *,
+    auto_color: bool = False,
+) -> tuple[list[_Panel], TonalSolution | None, StarColor | None]:
     """Fit the R5a joint tonal model on reduced cache levels and attach its terms.
 
     Exports keep sampling the original files; only the overlap samples come from the
-    decode cache. Without the cache the panels stay uncorrected.
+    decode cache. Without the cache the panels stay uncorrected. With ``auto_color``, the
+    same levels give the color of the catalog stars.
     """
+    missing = StarColor(reason=NO_LEVELS) if auto_color else None
     cache = default_decode_cache()
     if cache is None:
-        return panels, None
+        return panels, None, missing
     tonal_panels = []
     for path, panel in zip(paths, panels, strict=True):
         context.check_cancelled()
@@ -1120,7 +1141,7 @@ def _apply_tonal(
         if not isinstance(source, CachedPanelSource):
             settings_text = _decode_settings(source)
             if settings_text is None or not _cacheable(source):
-                return panels, None
+                return panels, None, missing
             try:
                 source = inputs.enter_context(
                     cache.open(
@@ -1129,10 +1150,10 @@ def _apply_tonal(
                     )
                 )
             except (OSError, ValueError):
-                return panels, None
+                return panels, None, missing
         level = source.level_for(DEFAULT_LEVEL)
         if level is None:
-            return panels, None  # too small for a reduced level
+            return panels, None, missing  # too small for a reduced level
         descriptor = source.descriptor
         # An exposure gain (photo metadata or manual EV) is the panel's gain prior; the
         # tonal gain then replaces it.
@@ -1147,14 +1168,19 @@ def _apply_tonal(
                 find_sky=source.sky_mask_fingerprint is None,
             )
         )
-    terms, solution = fit_tonal(tonal_panels, settings, context, store=default_step_store())
+    store = default_step_store()
+    terms, solution = fit_tonal(tonal_panels, settings, context, store=store)
     result = []
     for panel, term in zip(panels, terms, strict=True):
         if term is not None:
             base = panel.correction if panel.correction is not None else PanelCorrection()
             panel = replace(panel, correction=replace(base, gain=1.0, tonal=term))
         result.append(panel)
-    return result, solution
+    color = None
+    if auto_color:
+        corrections = [panel.correction for panel in result]
+        color = measure_star_color(tonal_panels, corrections, context, store=store)
+    return result, solution, color
 
 
 def _pyramid_level(
@@ -1380,6 +1406,11 @@ class _RasterPlan:
     photo: PhotoReport | None = None
     tonal: TonalReport | None = None
     layers: LayerReport | None = None
+    star_color: StarColor | None = None  # its gains apply to photo colors, not to these tiles
+
+    @property
+    def color_gains(self) -> Gains | None:
+        return self.star_color.gains if self.star_color is not None else None
 
     def peak_reserved_bytes(self, raster_peak: int) -> int:
         if self.photo is not None:
@@ -1499,6 +1530,7 @@ class _PreparedMosaic:
     level: SkyPose | None = None
     gap_band_px: int = 0  # rows the sky pixels reach below a Sky + Ground panel's boundary
     gap_fit_fallback: int = 0  # panels whose gap fill could not fit a surface
+    star_color: StarColor | None = None  # None with Auto color off
 
     def try_tile(
         self,
@@ -1584,6 +1616,7 @@ class _PreparedMosaic:
             profile_bytes=self.profile_bytes,
             photo=self.photo,
             tonal=tonal_report(self.tonal) if self.tonal is not None else None,
+            star_color=self.star_color,
         )
 
 
@@ -2071,6 +2104,14 @@ def _prepare_mosaic(
                 panels, paths, sky.inputs, spec, context, pyramid=intent == "preview"
             )
         tonal_solution = None
+        color = None
+        auto_color = photo_inputs is not None and photo_inputs.settings.auto_color
+        auto_color = auto_color and bool(photo_panels) and channels == 3
+        if auto_color and (unanchored or not cameras):
+            auto_color, color = False, StarColor(reason=NOT_ALIGNED)
+        elif auto_color and not (tonal is not None and joint_tonal):
+            reason = NOT_STANDARD if tonal is None else "Needs at least two aligned panels"
+            auto_color, color = False, StarColor(reason=reason)
         if cameras:
             # Nightscape panels fade toward their frame edges (R5b Feather); scientific
             # WCS mosaics keep the linear weighted blend.
@@ -2084,9 +2125,10 @@ def _prepare_mosaic(
                 for panel in panels
             ]
         if tonal is not None and joint_tonal:
-            panels, tonal_solution = _apply_tonal(
-                panels, paths, sky.inputs, spec, tonal, context
+            panels, tonal_solution, measured = _apply_tonal(
+                panels, paths, sky.inputs, spec, tonal, context, auto_color=auto_color
             )
+            color = measured if measured is not None else color
             if tonal_solution is not None:
                 names = [path.name for path in paths]
                 for line in solution_lines(tonal_solution, names)[:2]:
@@ -2113,7 +2155,7 @@ def _prepare_mosaic(
             framing.suggested_rotation if framing is not None else None,
             photo_preparation.profile_bytes, photo_report, preview=intent == "preview",
             tonal=tonal_solution, level=level, gap_band_px=gap_band_px,
-            gap_fit_fallback=gap_fit_fallback,
+            gap_fit_fallback=gap_fit_fallback, star_color=color,
         )
 
 
@@ -2168,24 +2210,48 @@ def render_mosaic(
 
 def _resolve_photo(raster: _RasterPlan, photo: PhotoExport, context: JobContext) -> PhotoExport:
     tone = photo.tone
-    if tone is not None:
-        levels = tone.levels
-        if levels is None:
-            quiet = replace(context, on_progress=None)
-            preview = _preview_raster(raster, quiet, None).tile
-            if not preview.valid.any():
-                raise ValueError(
-                    "The preview grid has no covered samples for the photo tone. "
-                    "Adjust the sky grid or use Preserve Tone."
-                )
-            levels = preview_levels(preview.pixels[preview.valid].astype(np.float64))
-            photo = replace(photo, tone=replace(tone, levels=levels))
-        raster.header["PHOTOTON"] = "preview"
-        raster.header["PHOTOBLK"], raster.header["PHOTOWHT"] = levels
-        raster.header["PHOTOMID"] = tone.midtones
+    header = raster.header
+    measured = tone is not None and (tone.levels is not None or tone.shadow_level is not None)
+    if raster.color_gains is not None and not measured:
+        # Levels from a preview belong to the gains of that preview, which come with them.
+        tone = replace(tone or PhotoTone(None), gains=raster.color_gains)
+    if tone is not None and tone.gains is not None:
+        for name, gain in zip(("PHOTOGR", "PHOTOGG", "PHOTOGB"), tone.gains, strict=True):
+            header[name] = (gain, "Auto color gain, not in linear pixels")
+    if tone is not None and raster.channels != 3:
+        tone = replace(tone, color=NEUTRAL_COLOR)
+    if tone is not None and not tone.color.is_neutral:
+        header["PHOTOTMP"] = (tone.color.temperature, "photo temperature, -100 to 100")
+        header["PHOTOTNT"] = (tone.color.tint, "photo tint, -100 to 100")
+    if tone is None:
+        header["PHOTOTON"] = "preserve"
+        return photo
+    stretched = tone.midtones is not None
+    neutral = tone.neutral_shadows and raster.channels == 3
+    if (stretched and tone.levels is None) or (neutral and tone.shadow_level is None):
+        quiet = replace(context, on_progress=None)
+        preview = _preview_raster(raster, quiet, None).tile
+        if not preview.valid.any():
+            raise ValueError(
+                "The preview grid has no covered samples for the photo tone. "
+                "Adjust the sky grid or use Preserve Tone."
+            )
+        samples = preview.pixels[preview.valid].astype(np.float64)
+        tone = replace(
+            tone,
+            levels=preview_levels(samples) if tone.levels is None else tone.levels,
+            shadow_level=tone.shadow_level or (shadow_level(samples) if neutral else None),
+        )
+    if stretched:
+        assert tone.levels is not None
+        header["PHOTOTON"] = "preview"
+        header["PHOTOBLK"], header["PHOTOWHT"] = tone.levels
+        header["PHOTOMID"] = tone.midtones
     else:
-        raster.header["PHOTOTON"] = "preserve"
-    return photo
+        header["PHOTOTON"] = "preserve"
+    if neutral and tone.shadow_level is not None:
+        header["PHOTOSHD"] = (tone.shadow_level, "level of the neutral shadows")
+    return replace(photo, tone=tone)
 
 
 class _GapRuns:
@@ -2379,6 +2445,7 @@ def _write_raster(
         photo=mosaic.photo,
         profile=profile.result(),
         tonal=mosaic.tonal,
+        star_color=mosaic.star_color,
         layers=(
             replace(
                 mosaic.layers,
@@ -2452,6 +2519,8 @@ def _preview_frame(
         where_valid = valid if mosaic.channels == 1 else valid[..., None]
         np.divide(pixels, divisor, out=pixels, where=where_valid)
         pixels[~valid] = np.nan
+    if mosaic.color_gains is not None:
+        apply_gains(pixels, mosaic.color_gains)
     pixels.setflags(write=False)
     valid.setflags(write=False)
     if common is not None:
@@ -2475,6 +2544,7 @@ def _preview_frame(
         profile=profile.result(),
         tonal=mosaic.tonal,
         layers=layers,
+        star_color=mosaic.star_color,
     )
 
 
@@ -2523,18 +2593,20 @@ def _preview_raster(
     if on_proxy is not None and proxy is not None and scene is not None:
         on_proxy(replace(proxy, gpu_scene=scene))
     del proxy
-    levels = None
+    levels = shadows = None
     if separate_reference:
         baseline = _preview_frame(mosaic, reference, context, completed, total)
         tile = baseline.tile
         if tile.valid.any():
-            levels = preview_levels(tile.pixels[tile.valid].astype(np.float64))
+            covered = tile.pixels[tile.valid].astype(np.float64)
+            levels, shadows = preview_levels(covered), shadow_level(covered)
+            del covered
             if on_proxy is not None and reference != coarse and (
                 resolution_scale == 100 or max(reference) <= max(size)
             ):
                 on_proxy(replace(
                     baseline, fitted_grid=fitted_grid, visual_only=visual_only, tone_levels=levels,
-                    gpu_scene=scene,
+                    shadow_level=shadows, gpu_scene=scene,
                 ))
         del baseline, tile
         completed += reference[0] * reference[1]
@@ -2543,6 +2615,7 @@ def _preview_raster(
         fitted_grid=fitted_grid,
         visual_only=visual_only,
         tone_levels=levels,
+        shadow_level=shadows,
         gpu_scene=scene,
     )
 

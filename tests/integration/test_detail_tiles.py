@@ -7,6 +7,7 @@ import pytest
 
 from astromosaic.core import Region
 from astromosaic.display import DisplayFrame, TonedPicture, stretch_rgba
+from astromosaic.photometry.photo import PhotoColor
 
 pytest.importorskip("PySide6")
 
@@ -112,3 +113,16 @@ def test_images_follow_the_stretch_and_lie_on_their_regions() -> None:
         assert abs(image.pixelColor(0, 0).green() - 255 * region.y / SIZE[1]) <= 1
         assert dark[region].pixelColor(0, 0).red() < image.pixelColor(0, 0).red()
     assert not tiles.images(Region(3000, 2000, 100, 100), 0.5, False, False)
+
+
+def test_native_tiles_show_the_photo_color() -> None:
+    tiles, window, color = DetailTiles(), Region(0, 0, TILE, TILE), PhotoColor(50, -30)
+    frame = _frame(window, photo=True)
+    tiles.add(window, frame)
+    ((_, plain),) = tiles.images(window, 0.3, False, False)
+    ((_, shown),) = tiles.images(window, 0.3, False, False, color)
+    point = plain.pixelColor(400, 300), shown.pixelColor(400, 300)
+    expected = stretch_rgba(frame, 0.3, color=color)[300, 400]
+    found = (point[1].red(), point[1].green(), point[1].blue())
+    assert np.abs(np.array(found) - expected[:3].astype(int)).max() <= 1
+    assert point[0] != point[1]

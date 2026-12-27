@@ -82,7 +82,7 @@ from astromosaic.io.output_format import (
 )
 from astromosaic.io.tiff_metadata import RawOrigin
 from astromosaic.photometry import PanelCorrection
-from astromosaic.photometry.photo import PhotoTone
+from astromosaic.photometry.photo import NEUTRAL_COLOR, PhotoColor, PhotoTone
 from astromosaic.photometry.photo_settings import (
     BrightnessMode,
     ExposureMode,
@@ -161,9 +161,9 @@ _PATTERN_ANCHOR_SCHEMA_VERSION = 20
 _ENHANCEMENT_SCHEMA_VERSION = 21
 # As-shot white balance for camera RAW panels.
 _RAW_SCHEMA_VERSION = 22
-# A stretch limit of Auto Frame other than the default. Version 23 belongs to the color
-# settings on the branch panorama-color, which this reader does not know.
+# Auto color and the photo's temperature and tint.
 _COLOR_SCHEMA_VERSION = 23
+# A stretch limit of Auto Frame other than the default.
 _STRETCH_SCHEMA_VERSION = 24
 # A shift of the projection center and the lines of the Straighten tool.
 _COMPOSITION_SCHEMA_VERSION = 25
@@ -339,6 +339,8 @@ class MosaicProject:
     auto_frame_preview: bool = False
     frame_locks: frozenset[FrameLock] = frozenset()
     photo_settings: PhotoSettings = PhotoSettings()
+    # Applied to the finished photo: it changes neither the panels nor their matching.
+    photo_color: PhotoColor = NEUTRAL_COLOR
     alignment: AlignmentSolution | None = None
     guides: tuple[Guide, ...] = ()
     # Marked along features that are vertical or level in the scene, in panel pixels.
@@ -1003,13 +1005,20 @@ def render_project_photo(
         spec=grid if grid is not None else project.render,
         context=context,
         photo=PhotoExport(
-            tone, auto_frame=grid is None and project.auto_frame_preview,
+            _colored(tone, project), auto_frame=grid is None and project.auto_frame_preview,
             frame_locks=project.frame_locks, options=options,
         ),
         **_verified_inputs(
             project, context, band, use_photo=True, require_enhancement=True
         ),
     )
+
+
+def _colored(tone: PhotoTone | None, project: MosaicProject) -> PhotoTone | None:
+    """``tone`` with the project's temperature and tint."""
+    if project.photo_color.is_neutral:
+        return tone
+    return replace(tone or PhotoTone(None), color=project.photo_color)
 
 
 def _with_steps[**P](preview: Callable[P, PreviewFrame]) -> Callable[P, PreviewFrame]:
@@ -1201,12 +1210,12 @@ def _ground_set_inputs(ground: _GroundRender) -> _GroundPanelInputs:
 
     The ground tone sets the brightness of the ground panels. The brightness fit measures
     stars in the user's view, so it would let the view change the ground, and it takes
-    minutes on large sets.
+    minutes on large sets. *Auto color* is measured on the sky and covers both layers.
     """
     photo = ground.inputs.get("photo_inputs")
     if photo is None:
         return ground.inputs
-    settings = replace(photo.settings, brightness="off")
+    settings = replace(photo.settings, brightness="off", auto_color=False)
     return {**ground.inputs, "photo_inputs": replace(photo, settings=settings)}
 
 
@@ -1511,7 +1520,7 @@ def render_project_composition_photo(
         else:
             # The other formats hold the picture only, without the contribution raster.
             raster = replace(raster, seam_width=None)
-        photo = _resolve_photo(raster, PhotoExport(tone, options=options), context)
+        photo = _resolve_photo(raster, PhotoExport(_colored(tone, project), options=options), context)
         supply = None
         if renderer is not None:
             view: LayerView = "ground" if layer == "ground" else "composite"
@@ -1668,6 +1677,9 @@ def save_project(
     balance = project.photo_settings.raw_white_balance
     if balance is not None:
         schema_version = _RAW_SCHEMA_VERSION
+    auto_color, color = project.photo_settings.auto_color, project.photo_color
+    if auto_color or not color.is_neutral:
+        schema_version = _COLOR_SCHEMA_VERSION
     if project.render.stretch_limit == DEFAULT_STRETCH_LIMIT:
         del render["stretch_limit"]
     else:
@@ -1699,6 +1711,8 @@ def save_project(
                     "gradient": project.photo_settings.gradient,
                 } if tonal_terms else {}),
                 **({"raw_white_balance": asdict(balance)} if balance is not None else {}),
+                **({"auto_color": True} if auto_color else {}),
+                **({"color": asdict(color)} if not color.is_neutral else {}),
             }
         } if schema_version >= _PHOTO_SCHEMA_VERSION else {}),
         **({"alignment": alignment.to_json()} if alignment is not None else {}),
@@ -1847,6 +1861,11 @@ def _decode_photo(value: object, directory: Path, schema_version: int) -> PhotoS
     record = _object(value)
     if "raw_white_balance" in record and schema_version < _RAW_SCHEMA_VERSION:
         raise ValueError("A camera RAW white balance requires project manifest version 22.")
+    if schema_version < _COLOR_SCHEMA_VERSION and ("auto_color" in record or "color" in record):
+        raise ValueError("Photo colors require project manifest version 23.")
+    auto_color = record.get("auto_color", False)
+    if not isinstance(auto_color, bool):
+        raise ValueError("Invalid Auto color setting.")
     exposure, brightness = record["exposure"], record["brightness"]
     vignetting, gradient = record.get("vignetting", True), record.get("gradient", True)
     if not isinstance(exposure, str) or not isinstance(brightness, str):
@@ -1862,7 +1881,13 @@ def _decode_photo(value: object, directory: Path, schema_version: int) -> PhotoS
         _decode_white_balance(record["raw_white_balance"])
         if "raw_white_balance" in record
         else None,
+        auto_color,
     )
+
+
+def _decode_photo_color(value: object) -> PhotoColor:
+    record = _object(_object(value).get("color", {}))
+    return PhotoColor(_integer(record.get("temperature", 0)), _integer(record.get("tint", 0)))
 
 
 def _decode_render(value: object, schema_version: int) -> RenderSpec:
@@ -2096,10 +2121,7 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if (
-            not 1 <= schema_version <= _COMPOSITION_SCHEMA_VERSION
-            or schema_version == _COLOR_SCHEMA_VERSION
-        ):
+        if not 1 <= schema_version <= _COMPOSITION_SCHEMA_VERSION:
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")
@@ -2170,6 +2192,10 @@ def load_project(path: Path) -> MosaicProject:
             photo_settings=(
                 _decode_photo(data["photo"], directory, schema_version)
                 if schema_version >= _PHOTO_SCHEMA_VERSION else PhotoSettings()
+            ),
+            photo_color=(
+                _decode_photo_color(data["photo"])
+                if schema_version >= _COLOR_SCHEMA_VERSION else NEUTRAL_COLOR
             ),
             alignment=(
                 AlignmentSolution.from_json(data["alignment"], len(data["panels"]))

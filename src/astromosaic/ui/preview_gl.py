@@ -27,6 +27,13 @@ from shiboken6 import VoidPtr
 from astromosaic.display import DisplayFrame
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.camera_sky import CameraGeometry
+from astromosaic.photometry.photo import (
+    LUMINANCE,
+    NEUTRAL_COLOR,
+    SHADOW_FADE,
+    PhotoColor,
+    channel_midtones,
+)
 from astromosaic.pipeline.composition import LayerView
 from astromosaic.pipeline.gpu_scene import GpuDetail, GpuScene
 from astromosaic.ui.gpu_mosaic import (
@@ -56,7 +63,7 @@ void main() {
 _FRAGMENT = """#version 150
 uniform sampler2D mosaic;
 uniform vec4 imageRect;
-uniform float midtones;
+uniform vec3 midtones;  // per channel, with the photo color
 uniform int encodeSRGB;
 in vec2 viewUV;
 out vec4 color;
@@ -86,11 +93,16 @@ void main() {
 }
 """
 _RESOLVE_VERTEX = _VERTEX.replace("#version 150", "#version 330 core")
-# Same tone as the CPU frame: linked levels, midtones stretch and sRGB for photos.
-_RESOLVE = """#version 330 core
+# Same tone as the CPU frame: gains, neutral shadows, linked levels, stretch and sRGB.
+_RESOLVE = f"""#version 330 core
+const vec3 LUMINANCE = vec3{LUMINANCE};
+const vec2 SHADOW_FADE = vec2{SHADOW_FADE};
+""" + """
+uniform float shadowLevel;  // 0 keeps the color of the shadows
 uniform sampler2D accumulation;
 uniform vec2 levels;
-uniform float midtones;
+uniform vec3 gains;  // Auto color, which the levels include
+uniform vec3 midtones;  // per channel, with the photo color
 uniform int preserve;
 uniform int encodeSRGB;
 out vec4 color;
@@ -99,7 +111,12 @@ void main() {
     if (sum.a <= 0.0) {
         discard;
     }
-    vec3 x = sum.rgb / sum.a;
+    vec3 x = gains * sum.rgb / sum.a;
+    if (shadowLevel > 0.0) {
+        float light = dot(x, vec3(1.0 / 3.0));
+        x = mix(vec3(dot(x, LUMINANCE)), x,
+                smoothstep(SHADOW_FADE.x * shadowLevel, SHADOW_FADE.y * shadowLevel, light));
+    }
     if (preserve != 0) {
         x = clamp(x, 0.0, 1.0);
     } else {
@@ -108,8 +125,9 @@ void main() {
         } else {
             x = clamp((x - levels.x) / (levels.y - levels.x), 0.0, 1.0);
         }
-        x = ((midtones - 1.0) * x) / (((2.0 * midtones - 1.0) * x) - midtones);
     }
+    // Midtones of 0.5 keep the value, as Preserve Tone without a color does.
+    x = ((midtones - 1.0) * x) / (((2.0 * midtones - 1.0) * x) - midtones);
     if (encodeSRGB != 0) {
         x = clamp(x, 0.0, 1.0);
         x = mix(12.92 * x, 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055,
@@ -160,7 +178,7 @@ class OpenGLPreview(QOpenGLWidget):
         self._vao: QOpenGLVertexArrayObject | None = None
         self._frame: DisplayFrame | None = None
         self._uploaded: tuple[DisplayFrame | None, bool] = (None, False)
-        self._midtones = 0.5
+        self._midtones = (0.5, 0.5, 0.5)
         self._preserve_tone = False
         self._failed = False
         self._compositor: GpuMosaicCompositor | None = None
@@ -308,10 +326,14 @@ class OpenGLPreview(QOpenGLWidget):
             self._fail("OpenGL could not create the preview vertex array.")
 
     def set_display(
-        self, frame: DisplayFrame | None, midtones: float, *, preserve_tone: bool = False
+        self, frame: DisplayFrame | None, midtones: float, *, preserve_tone: bool = False,
+        color: PhotoColor = NEUTRAL_COLOR,
     ) -> None:
         self._frame = frame
-        self._midtones = 0.5 if preserve_tone else midtones
+        level = 0.5 if preserve_tone else midtones
+        self._midtones = (
+            (level, level, level) if color.is_neutral else channel_midtones(level, color)
+        )
         self._preserve_tone = preserve_tone
         if (
             frame is None
@@ -398,7 +420,7 @@ class OpenGLPreview(QOpenGLWidget):
             return
         width, height = self.width(), self.height()
         functions.glUniform1i(program.uniformLocation(b"mosaic"), 0)
-        functions.glUniform1f(program.uniformLocation(b"midtones"), self._midtones)
+        functions.glUniform3f(program.uniformLocation(b"midtones"), *self._midtones)
         functions.glUniform1i(
             program.uniformLocation(b"encodeSRGB"),
             int(self._frame is not None and self._frame.photo_levels is not None),
@@ -527,7 +549,12 @@ class OpenGLPreview(QOpenGLWidget):
         functions.glBindTexture(_GL_TEXTURE_2D, target.texture())
         functions.glUniform1i(resolve.uniformLocation(b"accumulation"), 0)
         functions.glUniform2f(resolve.uniformLocation(b"levels"), *levels)
-        functions.glUniform1f(resolve.uniformLocation(b"midtones"), self._midtones)
+        functions.glUniform3f(resolve.uniformLocation(b"midtones"), *self._midtones)
+        functions.glUniform3f(
+            resolve.uniformLocation(b"gains"), *(frame.gains or (1.0, 1.0, 1.0))
+        )
+        shadows = frame.shadow_level if frame.neutral_shadows else None
+        functions.glUniform1f(resolve.uniformLocation(b"shadowLevel"), shadows or 0.0)
         functions.glUniform1i(resolve.uniformLocation(b"preserve"), int(self._preserve_tone))
         functions.glUniform1i(
             resolve.uniformLocation(b"encodeSRGB"), int(frame.photo_levels is not None)

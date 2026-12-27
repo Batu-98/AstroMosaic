@@ -5,6 +5,7 @@ Use this file for concise development history and handoff state. Detailed techni
 ## Current State
 
 - **Last updated:** 2026-12-27
+- **Color and framing of the panorama (2026-12-27)** Merged into the local `main`, not pushed and in no beta. *Auto color* is on in new projects and *Neutral shadows* in the window and the CLI; *Temperature* and *Tint* start at 0. Auto Frame limits the stretch of Mercator and Panini, and the preview shows the export frame. [Entry](#2026-12-27---color-defaults-and-the-merge-of-both-branches-q-085-q-086)
 - **CPU export in four processes (2026-12-27)** Merged into the local `main`, not pushed and in no beta. Off by default since the setting *Partitioned CPU Export* was added. With it, a full `panaroma1` export takes 62 to 73 s instead of 79 s at best and gives the same file. [Entry](#2026-12-27---large-cpu-exports-in-four-processes)
 - **Photo export formats (2026-12-27)** Photos export as TIFF, PNG, JPEG or FITS with a choice of bit depth, alpha channel and JPEG quality. The FITS file holds the linear data, layers and the toned picture. Merged into the local `main` (`44a21bf`), not pushed and in no beta. [Entry](#2026-12-27---photo-export-formats)
 - **Local beta 0.5.0b10 (2026-12-26)** Built from the local `main` at `568dada`, not pushed or published. It has the faster export, the optional GPU export, and the ground tone of the preview in every *Sky + Ground* export. [Entry](#2026-12-26---local-beta-050b10)
@@ -4394,6 +4395,59 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** The packaged EXE, and the setting used by hand in the desktop window. No export was timed after the setting and the review fixes.
 - **Next:** Owner: decide on a beta.
 
+### 2026-12-27 - Panorama temperature and tint, design draft (Q-085)
+
+- **Changed** Drafted the [design](docs/superpowers/specs/2026-12-27-panorama-color-design.md) of one temperature and tint setting for the whole panorama. The owner ruled out manual color per panel. No code.
+- **Verified** Small calculations only: the color and the stretch combine into one curve per channel within 6e-15, and the slider range is about one stop between red and blue. No test ran and no real picture was colored.
+- **Next** The owner approves or changes the design; then the lead writes the implementation plan.
+
+### 2026-12-27 - Automatic color calibration added to the design (Q-085)
+
+- **Changed** Extended the [design](docs/superpowers/specs/2026-12-27-panorama-color-design.md) with *Auto color*: one set of gains for the panorama from Gaia star colors, at the owner's request. No product code.
+- **Measured** With a throwaway read-only script: `panaroma1` is 1.73 stops too red from 9967 stars in 2.5 s, `pano16-denoise` 0.79 stops from 6093 stars in 0.7 s. On the same stars in eight `panaroma1` frames the raw sensor values agree within about 0.1 stop. A method without the catalog was up to 0.3 stop off.
+- **Open** Long lenses and long exposures, where the chosen stars may be saturated. Previews were judged by the lead only, and no application test ran.
+- **Next** The owner approves or changes the design; then the lead writes the implementation plan.
+
+### 2026-12-27 - Neutral shadows (Q-085)
+
+- **Changed:** Owner request. A switch beside *Tone*, off by default, fades the color of areas far darker than the sky to gray in the preview and in photo exports, in both tones; the CLI option is `--neutral-shadows`. It is a view setting like *Stretch* and is not saved in the project. Linear FITS pixels and scientific exports do not change. Commit `755ad51` on the branch `neutral-shadows`, not merged. [Rule and limits](docs/superpowers/specs/2026-12-27-panorama-color-design.md#neutral-shadows-implemented-apart-from-the-rest)
+- **Measured:** On `panaroma1` the darkest 7% go from 76/16/36 to 40/40/40 of 255 in the preview and to 42/31/34 in the full export scaled down; the brightest 80% keep their color. Both real sets were exported at full size on the GPU (45 s and 21 s). The switch takes about 0.07 s.
+- **Checked:** The affected tests passed on the final code (370 passed, 4 skipped, with the OpenGL tests on a native desktop). Ruff passes and mypy has no new error.
+- **Not checked:** The full suite, the packaged EXE, and the switch used by hand in the desktop window.
+- **Next:** Owner: judge the look, and merge or not.
+
+### 2026-12-27 - Auto color, temperature and tint (Q-085)
+
+- **Changed:** The owner approved the [design](docs/superpowers/specs/2026-12-27-panorama-color-design.md). *Auto color* sets three gains for the whole photo from the Gaia colors of its stars; *Temperature* and *Tint* act on top. All three are in *Light & Color*, in `project set-photo` and in the project (manifest version 23, written only when used). A slider starts no job and is one undo step. Linear FITS cubes and scientific exports do not change. Branch `panorama-color`, which contains `neutral-shadows`; not merged. [ADR-0054](docs/adr/0054-panorama-color.md)
+- **Measured:** `panaroma1` is 1.74 stops too red and 0.16 too weak in blue (12,170 stars, 0.3 s), `pano16-denoise` 0.88 and 0.04 (6,258 stars, 0.1 s). A later preview reuses the result. The red value of 0.79 for `pano16-denoise` in the draft came from a biased cut in the script.
+- **Checked:** With the default settings, exports of both real sets on a grid of 1600 pixels are byte-identical to `main` in both tones. Both sets were exported at full size on the GPU with *Auto color* and a temperature of 50 (45 s and 21 s). The window was run on `pano16-denoise` with *Auto color* and a slider change. In windows of 512 x 512 pixels at full size (sky, ground and a bright part of both sets) the median difference between export and preview is 0 in every channel. All OpenGL tests passed on the native desktop with the changed shaders, except two that need the M17 reference data. The full suite, without OpenGL, in four parts: 1703 passed, 47 skipped and 11 failed. Ten of these were stand-ins in the CLI flow tests that returned no result; they pass after the fix.
+- **Test fixed:** The eleventh, `test_returning_to_a_revision_...`, failed in 8 of 15 runs on the branch and also in 2 of 15 on `main`. It pressed undo before the first picture was shown. With a wait for the picture it passed 15 of 15 runs.
+- **Not checked:** The packaged EXE, long lenses, and a panorama of mixed cameras.
+- **Next:** Owner: judge the look and the slider range, and merge or not.
+
+### 2026-12-27 - Plan for star colors between panels (Q-085)
+
+- **Changed:** Wrote a [draft plan](docs/superpowers/specs/2026-12-27-star-color-matching-design.md) for an optional correction per panel, at the owner's request. No product code.
+- **Measured:** With throwaway scripts, on stars the fit did not see: red and blue gains from stars that two panels share lower the star color step from 0.17/0.16 to 0.11/0.06 stop on `pano16-denoise` and from 0.12/0.12 to 0.11/0.09 on `panaroma1`. Matching each panel to the catalog made `panaroma1` worse.
+- **Not checked:** The ground, exports, and a set of mixed cameras.
+- **Next:** Owner: approve or change the plan.
+
+### 2026-12-27 - Projection report (Q-086, Q-087)
+
+- **Changed:** Wrote the [sky projection report](docs/projection-report.md) at the owner's request, and opened Q-086 and Q-087. No product code.
+- **Measured:** With throwaway read-only scripts on the saved alignments, full frames without sky masks: Auto Frame gives 687 (`pano16`) and 4,042 (`panaroma1`) megapixels in Panini, and 1,155 in Mercator for `panaroma1`. With a stretch limit of 3 these become 203, 335 and 425.
+- **Sample frames:** Rendered both sets with the limits 2, 3, 4 and 6 drawn in (`output/projection_limits/`, local). They support 3. The owner's idea of a frame in the preview is in [Section 4.7](docs/projection-report.md#47-show-the-frame-limit-in-the-preview).
+- **Not checked:** No real export was compared for damage from shrinking.
+- **Next:** Owner: decide on the order and the stretch limit ([decisions](docs/projection-report.md#6-owner-decisions)).
+
+### 2026-12-27 - Star colors per panel rejected, Auto color corrected (Q-085)
+
+- **Decided:** No correction per panel. The owner left the decision to the lead session, and the first check of the [plan](docs/superpowers/specs/2026-12-27-star-color-matching-design.md#why-it-was-rejected) failed: outside the overlaps the star colors of both sets spread more with it. In broad light the TIFFs of `pano16-denoise` agree with their camera files within 0.05 stop in every panel.
+- **Changed:** *Auto color* uses stars of magnitude 6.5 to 7.5 instead of 4.5 to 7.5. The denoised TIFFs show bright stars in another color. Stored results are measured again (step version 2).
+- **Measured:** `pano16-denoise` red +0.77 instead of +0.88, against +0.74 in the camera files; `panaroma1` +1.75 instead of +1.74.
+- **Checked:** Previews of both real sets, the 27 color tests (two OpenGL tests skipped), Ruff and mypy (32 known errors). Not repeated: full suite and exports, because only the choice of stars changed.
+- **Next:** Owner: decide on the merge of `panorama-color`.
+
 ### 2026-12-27 - Stretch limit of Auto Frame and the export frame (branch `frame-limit`)
 
 - `RenderSpec.stretch_limit` (default 3, owner's choice) crops Mercator and Panini grids where the sky is stretched more than this. The grid still holds the whole footprint, so the crop editor can bring the rest back. It is in Mosaic Settings (*Largest stretch*), in the CLI (`--stretch-limit`) and in the manifest: version 24, written only for a value other than 3. Version 23 belongs to the unmerged branch `panorama-color`; this branch refuses it, so the merge of both must accept 23 and 24.
@@ -4403,6 +4457,16 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Checked: preview, crop editor, Apply Crop and photo export agree in size in the offscreen window on `pano16_denoise` (Panini) and `panaroma1` (MER) at 240 arcsec/px; affected tests, ruff; mypy has no error in the changed files. Not run: the full suite, a native-size export, the GPU preview with these grids.
 - `test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint` fails now and then, on `main` too (1 of 8 runs; 4 of 8 here). The one-line wait on `panorama-color` fixes it (10 of 10).
 - Next: merge after or with `panorama-color`; then update Q-086 and `docs/projection-report.md`, which are still uncommitted in the main checkout.
+
+### 2026-12-27 - Color defaults and the merge of both branches (Q-085, Q-086)
+
+- **Decided:** The owner asked to turn on what is good to have on, and to merge both open branches. On both real sets *Auto color* and *Neutral shadows* together gave the best picture. *Temperature* and *Tint* are a matter of taste and stay at 0.
+- **Changed:** New projects (window and `project create`) start with *Auto color*. A saved project keeps its own setting. *Neutral shadows* belongs to the view, so it is on for every photo; photo exports of the CLI follow, with `--no-neutral-shadows` to turn it off. New projects need manifest version 23, so 0.5.0b10 and older cannot open them.
+- **Merged:** `panorama-color` and `frame-limit`. The reader accepts versions 23 and 24, and a project with both settings gets 24.
+- **Fixed:** The level of the neutral shadows is rounded to six digits. The previews of the window and of the CLI differed in the last bit, which gave the same picture with another header value.
+- **Checked:** Full suite in four parts on the merged code: 1729 passed, 47 skipped, 1 failed. The failure showed that the CLI must follow the window; after that change all tests of the CLI, the desktop project and the photo tone passed. The OpenGL tests ran natively and pass; five needed the new default. Photo exports of `pano16-denoise` (Panini) and `panaroma1` (Mercator) at 300 arcsec/px with a stretch limit of 2.5, *Auto color* and *Neutral shadows*. Ruff passes, mypy has its 32 known errors.
+- **Not checked:** The packaged EXE, a native-size export and long lenses.
+- **Next:** Owner: decide on a beta, and judge the colors and the frames in it.
 
 ### 2026-12-27 - Straighten, perspective shift and `set-placement` (R4c, branch `r4c-composition`)
 

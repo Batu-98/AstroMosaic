@@ -94,7 +94,7 @@ from astromosaic.io.output_format import (
     PhotoOptions,
     photo_format,
 )
-from astromosaic.photometry.photo_settings import raw_white_balance_note
+from astromosaic.photometry.photo_settings import NEW_PROJECT_PHOTO, raw_white_balance_note
 from astromosaic.pipeline.alignment import AlignOptions
 from astromosaic.pipeline.enhancement import EnhancementSettings, ProjectEnhancement
 from astromosaic.pipeline.mask_preview import mask_preview
@@ -337,13 +337,17 @@ class _CommandDock(QDockWidget):
             self.closed.emit()
 
 
+def _empty_project() -> MosaicProject:
+    return MosaicProject(auto_frame_preview=True, photo_settings=NEW_PROJECT_PHOTO)
+
+
 class ProjectWindow(QMainWindow):
     def __init__(self, *, use_gpu: bool = True, preferences: QSettings | None = None) -> None:
         super().__init__()
         app_version = version("astromosaic")
         beta_label = " (Beta)" if re.match(r"(?:\d+!)?[\d.]+b\d+", app_version) else ""
         self._app_title = f"AstroMosaic {app_version}{beta_label}"
-        self._history = EditHistory(MosaicProject(auto_frame_preview=True))
+        self._history = EditHistory(_empty_project())
         self._export_folder: Path | None = None
         self._last_export_path: Path | None = None
         self.active_mask_editor: MaskEditorView | None = None
@@ -1077,6 +1081,7 @@ class ProjectWindow(QMainWindow):
         self.preview_settings.bind_viewport(self.viewport)
         self.preview_settings.set_projection_keeps_grid(self._projection_keeps_grid_preference())
         self.preview_settings.changed.connect(self._preview_settings_changed)
+        self.preview_settings.color_moved.connect(self.viewport.set_photo_color)
         self.preview_settings.mosaic_settings_requested.connect(self._settings)
         self.preview_settings.export_requested.connect(self._start)
         preview_body.addWidget(self.preview_settings)
@@ -1303,6 +1308,15 @@ class ProjectWindow(QMainWindow):
         self._revision += 1
         return True
 
+    def _only_color_differs(self, project: MosaicProject) -> bool:
+        """Whether the viewer alone can show the change to or from ``project``.
+
+        Such a change keeps the revision, so a preview that is being built stays welcome.
+        """
+        return project != self.project and self.project == replace(
+            project, photo_color=self.project.photo_color
+        )
+
     def _can_navigate_history(self) -> bool:
         return (
             not self._close_after_job
@@ -1327,15 +1341,21 @@ class ProjectWindow(QMainWindow):
 
     @Slot()
     def _undo(self) -> None:
+        previous = self.project
         if self._can_navigate_history() and (label := self._history.undo()) is not None:
-            self._refresh_restored_project(f"Undid {label}.")
+            self._refresh_restored_project(f"Undid {label}.", previous)
 
     @Slot()
     def _redo(self) -> None:
+        previous = self.project
         if self._can_navigate_history() and (label := self._history.redo()) is not None:
-            self._refresh_restored_project(f"Redid {label}.")
+            self._refresh_restored_project(f"Redid {label}.", previous)
 
-    def _refresh_restored_project(self, summary: str) -> None:
+    def _refresh_restored_project(self, summary: str, previous: MosaicProject) -> None:
+        if self._only_color_differs(previous):
+            self._refresh(self.panels.currentIndex().row())
+            self._report_operation(summary)
+            return
         self._close_line_tool()
         self._revision += 1
         self._set_solve_summary("")
@@ -1375,6 +1395,7 @@ class ProjectWindow(QMainWindow):
     ) -> None:
         self.viewport.set_guides(self.project.guides)
         self.viewport.set_ground_offset(self.project.ground_offset)
+        self.viewport.set_photo_color(self.project.photo_color)
         self.preview_settings.set_project(self.project)
         self._refresh_mode()
         self.viewport.set_outline_colors(
@@ -2228,7 +2249,7 @@ class ProjectWindow(QMainWindow):
 
     def _new_project(self) -> None:
         self.navigation.setCurrentRow(_PANELS)
-        self._set_project(MosaicProject(auto_frame_preview=True), None)
+        self._set_project(_empty_project(), None)
         self._report_operation("New project.")
 
     def _open(self) -> None:
@@ -3172,8 +3193,13 @@ class ProjectWindow(QMainWindow):
             or (self._is_running() and not isinstance(self.job, PreviewJob))
         ):
             self.preview_settings.set_project(self.project)
+            self.viewport.set_photo_color(self.project.photo_color)
             return
         previous = self.project
+        if self._only_color_differs(project):
+            self._history.commit(project, "Change Photo Color")
+            self._refresh(self.panels.currentIndex().row())
+            return
         if (
             project.render != previous.render
             or project.auto_frame_preview != previous.auto_frame_preview
@@ -3787,9 +3813,10 @@ class ProjectWindow(QMainWindow):
             description,
             self,
             destination=destination,
-            preview_frame=self.viewport.frame if self.viewport.held is None else None,
+            preview_frame=self.viewport.toned_frame if self.viewport.held is None else None,
             midtones=self.viewport.midtones.value() / 100.0,
             preserve_tone=self.viewport.tone_box.currentIndex() == 1,
+            color=self.project.photo_color,
             remembered=self._photo_choices_preference() if description.photo else None,
         )
         try:
@@ -3836,7 +3863,8 @@ class ProjectWindow(QMainWindow):
         overview = self._preview_state.photo_overview(self._preview_selection())
         if overview is None:
             raise ValueError("Build a covered sRGB sky preview before exporting a photo.")
-        selection = overview.selection
+        # The preview may show an earlier photo color; the export takes the current one.
+        selection = self._preview_selection()
         layered = selection.layer in ("composition", "ground")
         is_fits = photo_format(path) == "FITS"
         renderer = None
@@ -3855,6 +3883,7 @@ class ProjectWindow(QMainWindow):
                 alpha_destination=alpha,
                 renderer=renderer,
                 split_export=self._split_export_preference(),
+                star_catalog=load_star_catalog_folder(),
             ),
             f"Preparing photo mosaic export to {path.name}…",
         )
@@ -4042,6 +4071,7 @@ class ProjectWindow(QMainWindow):
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
             client=self._preview_client,
+            star_catalog=load_star_catalog_folder(),
         )
         job.worker_lost.connect(self._report_lost_worker)
         self._launch_job(job, "Updating the preview for this window size…")
@@ -4101,7 +4131,8 @@ class ProjectWindow(QMainWindow):
                 self._detail_job.cancel()
             return
         job = self._detail_job = PreviewDetailJob(
-            overview, self, window, client=self._preview_client
+            overview, self, window, client=self._preview_client,
+            star_catalog=load_star_catalog_folder(),
         )
         job.worker_lost.connect(self._report_lost_worker)
         self._detail_revision = self._revision
@@ -4241,6 +4272,7 @@ class ProjectWindow(QMainWindow):
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
             client=self._preview_client,
+            star_catalog=load_star_catalog_folder(),
         )
         job.worker_lost.connect(self._report_lost_worker)
         job.proxy_ready.connect(self._show_proxy)
@@ -4265,6 +4297,7 @@ class ProjectWindow(QMainWindow):
             resolution_scale=self.viewport.resolution_scale(),
             gpu_scene=self.viewport.gpu_scene_enabled,
             client=self._preview_client,
+            star_catalog=load_star_catalog_folder(),
         )
         job.worker_lost.connect(self._report_lost_worker)
         job.proxy_ready.connect(self._show_proxy)
@@ -5003,6 +5036,8 @@ class ProjectWindow(QMainWindow):
             # The preview names only the largest step; exports list more and the notes.
             for line in result.tonal.lines(worst=1, notes=False):
                 self.command_panel.append_summary(line)
+        if frame.star_color is not None:
+            self.command_panel.append_summary(frame.star_color.line())
         self._view_changed()
 
     def _finish_foreground_check(self, job: ForegroundJob) -> None:
@@ -5435,7 +5470,7 @@ class ProjectWindow(QMainWindow):
                     app.focusChanged.disconnect(self._remember_workspace_focus)
             self._save_workspace()
             self.viewport.release_opengl()
-            self._set_project(MosaicProject(auto_frame_preview=True), None)
+            self._set_project(_empty_project(), None)
             self._preview_client.close()
             event.accept()
         else:

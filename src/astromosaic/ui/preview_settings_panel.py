@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, Signal
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QSpinBox,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
 from astromosaic.alignment.ground_offset import GroundOffset
 from astromosaic.display import DEFAULT_MIDTONES, MAX_MIDTONES, MIN_MIDTONES, DisplayFrame
 from astromosaic.geometry import SkyProjection
+from astromosaic.photometry.photo import MAX_COLOR, NEUTRAL_COLOR, PhotoColor
 from astromosaic.photometry.photo_settings import (
     BRIGHTNESS_LABELS,
     EXPOSURE_LABELS,
@@ -34,6 +37,7 @@ from astromosaic.pipeline.mosaic import reprojected_grid
 from astromosaic.storage.project import MosaicProject
 from astromosaic.ui.icons import ui_icon
 from astromosaic.ui.widgets import (
+    NEUTRAL_SHADOWS_TOOLTIP,
     SKY_PROJECTION_CHOICES,
     CollapsibleSection,
     ProjectionCardPicker,
@@ -55,7 +59,55 @@ _BRIGHTNESS_TOOLTIP = (
     "Equalize brightness across overlapping panels (Standard fits gains and sky background; Off keeps raw levels)."
 )
 
+_AUTO_COLOR_TOOLTIP = (
+    "Set the color of the whole panorama from its own stars, whose true colors the star "
+    "catalog knows. Changes photos only."
+)
+
 _SIDE_PANEL_SECTION_PREFIX = "preview/sidePanel"
+
+
+class PhotoColorFields:
+    """Temperature and tint as sliders with a number beside them."""
+
+    def __init__(self, parent: QWidget, form: QFormLayout) -> None:
+        self.sliders: dict[str, QSlider] = {}
+        self.boxes: dict[str, QSpinBox] = {}
+        for name, tip in (
+            ("Temperature", "Makes the photo more blue (negative) or more amber (positive)."),
+            ("Tint", "Makes the photo more green (negative) or more magenta (positive)."),
+        ):
+            slider = QSlider(Qt.Orientation.Horizontal, parent)
+            slider.setAccessibleName(f"Photo {name.lower()} slider")
+            box = QSpinBox(parent)
+            box.setAccessibleName(f"Photo {name.lower()}")
+            box.setKeyboardTracking(False)  # a typed number counts once, when it is complete
+            for field in (slider, box):
+                field.setRange(-MAX_COLOR, MAX_COLOR)
+                field.setToolTip(f"{tip} It follows at once and changes photos only.")
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            row.addWidget(slider, 1)
+            row.addWidget(box)
+            form.addRow(name, row)
+            self.sliders[name.lower()], self.boxes[name.lower()] = slider, box
+
+    @property
+    def held(self) -> bool:
+        return any(slider.isSliderDown() for slider in self.sliders.values())
+
+    def color(self) -> PhotoColor:
+        return PhotoColor(self.boxes["temperature"].value(), self.boxes["tint"].value())
+
+    def set_color(self, color: PhotoColor) -> None:
+        for name in self.sliders:
+            self.show_value(name, getattr(color, name))
+
+    def show_value(self, name: str, value: int) -> None:
+        """Show ``value`` in both widgets without a signal."""
+        for field in (self.sliders[name], self.boxes[name]):
+            with QSignalBlocker(field):
+                field.setValue(value)
 
 
 class GroundOffsetFields:
@@ -129,6 +181,7 @@ class PreviewSettingsPanel(QFrame):
     """Right-hand Preview inspector for display/histogram, projection, light, and ground."""
 
     changed = Signal(object)
+    color_moved = Signal(object)  # the photo color during a slider drag, not yet saved
     mosaic_settings_requested = Signal()
     export_requested = Signal()
 
@@ -143,6 +196,7 @@ class PreviewSettingsPanel(QFrame):
         self._projection_keeps_grid = True
         self._panini_kept: tuple[float, float] = (1.0, 1.0)
         self._viewport: SkyViewport | None = None
+        self._frame: DisplayFrame | None = None
         self.setMinimumWidth(276)
         self.setMaximumWidth(336)
 
@@ -225,6 +279,9 @@ class PreviewSettingsPanel(QFrame):
         self.display_tone.addItems(["Use Preview Tone", "Preserve Tone"])
         self.display_tone.setCurrentIndex(1)
         display_form.addRow("Tone", self.display_tone)
+        self.neutral_shadows = ToggleSwitch("Neutral shadows", self.display_section.body)
+        self.neutral_shadows.setToolTip(NEUTRAL_SHADOWS_TOOLTIP)
+        display_form.addRow(self.neutral_shadows)
 
         self.display_scale = QComboBox(self.display_section.body)
         self.display_scale.setAccessibleName("Inspector preview scale")
@@ -288,6 +345,26 @@ class PreviewSettingsPanel(QFrame):
         light_form.setContentsMargins(0, 0, 0, 0)
         light_form.setVerticalSpacing(6)
         light_form.setHorizontalSpacing(8)
+        # Photos only: a scientific preview keeps its measured color.
+        self.color_controls = QWidget(self.light_section.body)
+        color_form = QFormLayout(self.color_controls)
+        color_form.setContentsMargins(0, 0, 0, 0)
+        color_form.setVerticalSpacing(6)
+        color_form.setHorizontalSpacing(8)
+        self.auto_color = ToggleSwitch("Auto color", self.color_controls)
+        self.auto_color.setToolTip(_AUTO_COLOR_TOOLTIP)
+        color_form.addRow(self.auto_color)
+        self.auto_color_note = QLabel(self.color_controls)
+        self.auto_color_note.setProperty("muted", True)
+        self.auto_color_note.setWordWrap(True)
+        color_form.addRow(self.auto_color_note)
+        self.color_fields = PhotoColorFields(self.color_controls, color_form)
+        self.reset_color = QPushButton("Reset color", self.color_controls)
+        self.reset_color.setProperty("subtle", True)
+        self.reset_color.setToolTip("Set temperature and tint back to 0.")
+        color_form.addRow(self.reset_color)
+        self.light_section.body_layout.addWidget(self.color_controls)
+
         self.photo_exposure = QComboBox(self.light_section.body)
         self.photo_exposure.setAccessibleName("Exposure")
         self.photo_exposure.setToolTip(_EXPOSURE_TOOLTIP)
@@ -372,6 +449,13 @@ class PreviewSettingsPanel(QFrame):
         self.photo_brightness.currentIndexChanged.connect(self._brightness_changed)
         self.photo_vignetting.toggled.connect(self._light_changed)
         self.photo_gradient.toggled.connect(self._light_changed)
+        self.auto_color.toggled.connect(self._light_changed)
+        for name, slider in self.color_fields.sliders.items():
+            slider.valueChanged.connect(partial(self._color_slid, name))
+            slider.sliderReleased.connect(self._save_color)
+        for name, spin in self.color_fields.boxes.items():
+            spin.valueChanged.connect(partial(self._color_typed, name))
+        self.reset_color.clicked.connect(self._reset_color_clicked)
         for box in self.ground_fields.boxes().values():
             box.valueChanged.connect(self._ground_changed)
         self.reset_ground.clicked.connect(self._reset_ground_clicked)
@@ -385,6 +469,7 @@ class PreviewSettingsPanel(QFrame):
         self.stretch_slider.valueChanged.connect(viewport.set_midtones)
         self.histogram.midtones_dragged.connect(viewport.set_midtones)
         self.display_tone.currentIndexChanged.connect(viewport.set_tone_index)
+        self.neutral_shadows.toggled.connect(viewport.set_neutral_shadows)
         self.display_scale.currentIndexChanged.connect(viewport.set_scale_index)
         viewport.display_controls_changed.connect(self._sync_display_controls)
         viewport.view_changed.connect(self._sync_display_controls)
@@ -405,6 +490,9 @@ class PreviewSettingsPanel(QFrame):
             self.display_tone.setCurrentIndex(state.tone_index)
         self.display_tone.setEnabled(state.tone_enabled)
         self.display_tone.setVisible(state.tone_available)
+        with QSignalBlocker(self.neutral_shadows):
+            self.neutral_shadows.setChecked(state.neutral_shadows)
+        self.neutral_shadows.setVisible(state.neutral_available)
         with QSignalBlocker(self.display_scale):
             self.display_scale.setCurrentIndex(state.scale_index)
         self.display_scale.setEnabled(state.scale_enabled)
@@ -414,6 +502,9 @@ class PreviewSettingsPanel(QFrame):
     def set_preview_frame(self, frame: DisplayFrame | None) -> None:
         """Update the live luminance histogram whenever a preview frame arrives or clears."""
         self.histogram.set_frame(frame)
+        self._frame = frame
+        self._update_auto_color_note()
+        self.color_controls.setVisible(frame is None or frame.photo_levels is not None)
         self._sync_display_controls()
 
     def refresh_icons(self) -> None:
@@ -449,11 +540,17 @@ class PreviewSettingsPanel(QFrame):
             QSignalBlocker(self.photo_brightness),
             QSignalBlocker(self.photo_vignetting),
             QSignalBlocker(self.photo_gradient),
+            QSignalBlocker(self.auto_color),
         ):
             self.photo_exposure.setCurrentIndex(self.photo_exposure.findData(photo.exposure))
             self.photo_brightness.setCurrentIndex(self.photo_brightness.findData(photo.brightness))
             self.photo_vignetting.setChecked(photo.vignetting)
             self.photo_gradient.setChecked(photo.gradient)
+            self.auto_color.setChecked(photo.auto_color)
+        if not self.color_fields.held:  # a refresh must not take the slider from the user
+            self.color_fields.set_color(project.photo_color)
+        self.reset_color.setEnabled(not project.photo_color.is_neutral)
+        self._update_auto_color_note()
         self._update_tonal_terms()
         self.light_section.set_summary(BRIGHTNESS_LABELS.get(photo.brightness, ""))
 
@@ -517,12 +614,48 @@ class PreviewSettingsPanel(QFrame):
             brightness=brightness,
             vignetting=self.photo_vignetting.isChecked(),
             gradient=self.photo_gradient.isChecked(),
+            auto_color=self.auto_color.isChecked(),
         )
         if photo != previous.photo_settings:
             updated = replace(previous, photo_settings=photo)
             self._project = updated
             self.light_section.set_summary(BRIGHTNESS_LABELS.get(brightness, ""))
+            self._update_auto_color_note()
             self.changed.emit(updated)
+
+    def _update_auto_color_note(self) -> None:
+        """What *Auto color* measured for the shown picture, or why it changes nothing."""
+        result = self._frame.star_color if self._frame is not None else None
+        if result is None:
+            text = "Measured with the next preview."
+        elif result.gains is not None:
+            text = f"From {result.stars:,} stars."
+        else:
+            text = f"{result.reason}."
+        self.auto_color_note.setText(text)
+        self.auto_color_note.setVisible(self._project.photo_settings.auto_color)
+
+    def _color_slid(self, name: str, value: int) -> None:
+        self.color_fields.show_value(name, value)
+        if self.color_fields.sliders[name].isSliderDown():
+            self.color_moved.emit(self.color_fields.color())  # saved once, on release
+        else:
+            self._save_color()
+
+    def _color_typed(self, name: str, value: int) -> None:
+        self.color_fields.show_value(name, value)
+        self._save_color()
+
+    def _save_color(self) -> None:
+        color = self.color_fields.color()
+        if color != self._project.photo_color:
+            self._project = replace(self._project, photo_color=color)
+            self.reset_color.setEnabled(not color.is_neutral)
+            self.changed.emit(self._project)
+
+    def _reset_color_clicked(self) -> None:
+        self.color_fields.set_color(NEUTRAL_COLOR)
+        self._save_color()
 
     def _ground_changed(self) -> None:
         previous = self._project

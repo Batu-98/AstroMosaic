@@ -171,7 +171,7 @@ def test_stretch_limit_manifest_and_validation(tmp_path: Path) -> None:
     v23_path = tmp_path / "v23.astromosaic"
     raw_custom["version"] = 23
     v23_path.write_text(json.dumps(raw_custom), encoding="utf-8")
-    with pytest.raises(ValueError, match="Unsupported project manifest version"):
+    with pytest.raises(ValueError, match="requires project manifest version 24"):
         load_project(v23_path)
 
     with pytest.raises(ValueError, match="stretch limit"):

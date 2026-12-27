@@ -400,3 +400,56 @@ def test_display_controls_live_in_the_side_panel_while_it_is_open(
         window.close()
         window.deleteLater()
         app.processEvents()
+
+
+def test_neutral_shadows_switch_reaches_the_picture_and_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(monkeypatch)
+    from PySide6.QtCore import QSettings
+
+    from astromosaic.core import Region, Tile
+    from astromosaic.display import neutral_frame, normalize_tile
+    from astromosaic.photometry.photo import PhotoTone
+    from astromosaic.ui.preview_settings_panel import PreviewSettingsPanel
+    from astromosaic.ui.sky_viewport import SkyViewport
+
+    pixels = np.full((16, 24, 3), 0.25, dtype=np.float32)
+    pixels[8:] = (0.03, 0.005, 0.015)
+    tile = Tile(Region(0, 0, 24, 16), pixels, np.ones((16, 24), np.bool_))
+    frame = normalize_tile(tile, (24, 16), photo=True)
+    prefs = QSettings(str(tmp_path / "workspace.ini"), QSettings.Format.IniFormat)
+    viewport = SkyViewport(use_gpu=False)
+    panel = PreviewSettingsPanel(prefs)
+    asked: list[bool] = []
+    try:
+        panel.bind_viewport(viewport)
+        assert panel.neutral_shadows.isHidden()  # nothing to tone yet
+        viewport.set_frame(frame)
+        viewport.view_changed.connect(lambda: asked.append(True))
+        assert not panel.neutral_shadows.isHidden() and panel.neutral_shadows.isChecked()  # default
+        panel.neutral_shadows.setChecked(False)
+        asked.clear()
+        assert viewport.toned_frame is frame and viewport.photo_tone() is None
+
+        panel.neutral_shadows.setChecked(True)
+        toned = viewport.toned_frame
+        assert viewport.neutral_box.isChecked() and asked
+        assert toned is not None and toned is viewport.toned_frame  # computed once
+        np.testing.assert_array_equal(toned.rgba, neutral_frame(frame).rgba)
+        assert viewport.frame is frame
+        level = frame.shadow_level
+        assert viewport.photo_tone() == PhotoTone(None, frame.photo_levels, True, level)
+        viewport.set_tone_index(0)
+        assert viewport.photo_tone() == PhotoTone(0.25, frame.photo_levels, True, level)
+
+        viewport.set_neutral_shadows(False)
+        assert not panel.neutral_shadows.isChecked()
+        assert viewport.toned_frame is frame
+        assert viewport.photo_tone() == PhotoTone(0.25, frame.photo_levels)
+    finally:
+        panel.close()
+        viewport.close()
+        panel.deleteLater()
+        viewport.deleteLater()
+        app.processEvents()
