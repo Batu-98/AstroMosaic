@@ -133,7 +133,7 @@ Color controls for photos work on the finished panorama and never on single pane
 - **Temperature** and **Tint** change the photo at once, on top of *Auto color* or without it. Black and white stay neutral. **Reset color** sets both back to 0.
 - **Neutral shadows** (*Display & Stretch*) fades the color of areas far darker than the sky, where it is mostly noise. Like *Stretch* it belongs to the view and is not saved. It is on when the window opens. Turn it off when dark ground should keep its color.
 
-In the CLI, `project set-photo <project> -o <copy> --auto-color --temperature 20 --tint -5` saves the settings, and photo exports use them. Photo exports also use *Neutral shadows*, like the window; `--no-neutral-shadows` turns it off. Projects with *Auto color*, a temperature or a tint need the next version after 0.5.0b10 (manifest version 23).
+In the CLI, `project set-photo <project> -o <copy> --auto-color --temperature 20 --tint -5` saves the settings, and photo exports use them. Photo exports also use *Neutral shadows*, like the window; `--no-neutral-shadows` turns it off. Projects with *Auto color*, a temperature or a tint need 0.5.0b11 or newer (manifest version 23).
 
 #### H-alpha frames in the red channel
 
