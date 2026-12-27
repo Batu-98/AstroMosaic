@@ -344,7 +344,10 @@ class SkyViewport(QWidget):
         self.grid_box.setToolTip("Overlay degree grid lines and a center crosshair.")
         self.horizon_box = QCheckBox("Horizon", self)
         self.horizon_box.setToolTip("Show the level horizon line of the panorama's pan axis.")
-        for box in (self.rulers_box, self.grid_box, self.horizon_box):
+        self.frame_box = QCheckBox("Export Frame", self)
+        self.frame_box.setChecked(True)
+        self.frame_box.setToolTip("Show the edge of the exported picture and its size.")
+        for box in (self.rulers_box, self.grid_box, self.horizon_box, self.frame_box):
             box.hide()
             box.toggled.connect(self._overlays_toggled)
             action = self.add_overlay_toggle(box.text(), box)
@@ -1641,6 +1644,7 @@ class SkyViewport(QWidget):
             or self._outlines_visible
             or self.grid_box.isChecked()
             or self.horizon_box.isChecked()
+            or self.frame_box.isChecked()
             or self._guides
             or self._guide_drag is not None
             or not self._overlap_image.isNull()
@@ -1650,6 +1654,47 @@ class SkyViewport(QWidget):
                 self.paint_overlay(painter)
             finally:
                 painter.end()
+
+    def _paint_export_frame(
+        self, painter: QPainter, image: QRectF, size: tuple[int, int], *, line: bool
+    ) -> None:
+        """The edge of the exported picture, unless the crop editor draws it, and its size."""
+        painter.save()
+        try:
+            if line and image.width() > 2 and image.height() > 2:
+                edge = image.adjusted(1, 1, -1, -1)
+                painter.setPen(QPen(QColor(0, 0, 0, 160), 3))
+                painter.drawRect(edge)
+                painter.setPen(QPen(QColor(231, 249, 255, 220), 1.3, Qt.PenStyle.DashLine))
+                painter.drawRect(edge)
+            if image.width() < 120:
+                return
+            visible = image.intersected(QRectF(self.canvas.rect()))
+            if visible.isEmpty():
+                return
+            width, height = size
+            megapixels = width * height / 1e6
+            decimals = 0 if megapixels >= 10 else 1
+            text = f"{self.locale().toString(megapixels, 'f', decimals)} MP"
+            font = painter.font()
+            if font.pointSizeF() > 0:
+                font.setPointSizeF(max(8.0, font.pointSizeF() * 0.9))
+                painter.setFont(font)
+            metrics = painter.fontMetrics()
+            pad_x, pad_y = 6.0, 2.0
+            box = QRectF(
+                visible.left() + 8.0,
+                visible.top() + 8.0,
+                metrics.horizontalAdvance(text) + 2 * pad_x,
+                metrics.height() + 2 * pad_y,
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 160))
+            painter.drawRoundedRect(box, 3.0, 3.0)
+            painter.setPen(QColor(231, 249, 255, 235))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+        finally:
+            painter.restore()
 
     def paint_overlay(self, painter: QPainter) -> None:
         if self._frame is None:
@@ -1696,7 +1741,11 @@ class SkyViewport(QWidget):
                                     Qt.PenStyle.SolidLine if selected else Qt.PenStyle.DashLine))
                 painter.drawPath(edge)
             painter.restore()
-        if self._crop is None or image.isEmpty():
+        if image.isEmpty():
+            return
+        if self._crop is None or self._crop == Region(0, 0, *size) and not self._editing_crop:
+            if self.frame_box.isChecked() and self._sky_view is None:
+                self._paint_export_frame(painter, image, size, line=True)
             return
         bounds = screen_rect(self._crop, image, size)
         ink = QColor(231, 249, 255, 255 if self._editing_crop else 175)
@@ -1720,3 +1769,6 @@ class SkyViewport(QWidget):
             ):
                 painter.fillRect(QRectF(x - 3, y - 3, 6, 6), QColor(12, 20, 26))
                 painter.fillRect(QRectF(x - 2, y - 2, 4, 4), ink)
+            if self.frame_box.isChecked():
+                cropped = (self._crop.width, self._crop.height)
+                self._paint_export_frame(painter, bounds, cropped, line=False)

@@ -40,6 +40,10 @@ _SEAM_WINDOW_DEG = 15
 _PANINI_MAX_LON_DEG = 150.0
 _PANINI_MAX_LAT_DEG = 75.0
 _LEVEL_SAMPLES = 9
+# Auto Frame leaves out what a Mercator or Panini grid draws larger than this many times the
+# scale at its center. Mercator reaches 3 at a latitude of about 70 degrees.
+DEFAULT_STRETCH_LIMIT = 3.0
+MIN_STRETCH_LIMIT, MAX_STRETCH_LIMIT = 1.5, 20.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +217,20 @@ def _coverage_crop(
     return Region(left, top, right - left, bottom - top)
 
 
+def _within_stretch(
+    pixels: NDArray[np.float64], spec: RenderSpec, projection: SkyProjection, scale_arcsec: float
+) -> NDArray[np.bool_]:
+    """Which pixel positions about the grid center keep to the stretch limit."""
+    plane = np.radians(pixels * scale_arcsec / 3600)
+    if projection == "MER":
+        with np.errstate(over="ignore"):
+            return np.asarray(np.cosh(plane[:, 1]) <= spec.stretch_limit)
+    if projection == "PANINI":
+        stretch = PaniniPlane(spec.panini_distance).stretch(plane[:, 0], plane[:, 1])
+        return np.asarray(stretch <= spec.stretch_limit)
+    return np.ones(len(pixels), dtype=bool)
+
+
 def fit_preview_grid(
     spec: RenderSpec,
     panels: Sequence[tuple[Path, SkyGeometry, Region]],
@@ -220,7 +238,11 @@ def fit_preview_grid(
     *,
     locks: frozenset[FrameLock] = frozenset(),
 ) -> FramingFit:
-    """Estimate the output framing without reading panel pixels or changing the saved grid."""
+    """Estimate the output framing without reading panel pixels or changing the saved grid.
+
+    The grid holds the whole footprint. In Mercator and Panini its crop leaves out the parts
+    beyond the stretch limit, so the crop tool can still bring them back.
+    """
     edge = min(33, isqrt(spec.working_bytes // 1024))
     if edge < 3:
         raise ValueError("The working byte budget cannot fit the automatic framing samples.")
@@ -289,6 +311,7 @@ def fit_preview_grid(
         )
         lower = np.full(2, np.inf)
         upper = -lower.copy()
+        near_lower, near_upper = lower.copy(), upper.copy()  # within the stretch limit
         rotation_lower = np.full((len(_ROTATION_STEPS), 2), np.inf)
         rotation_upper = -rotation_lower.copy()
         for _, geometry, region in panels:
@@ -330,6 +353,10 @@ def fit_preview_grid(
             _rotation_extents(pixels, rotation_lower, rotation_upper)
             lower = np.minimum(lower, pixels.min(axis=0))
             upper = np.maximum(upper, pixels.max(axis=0))
+            near = pixels[_within_stretch(pixels, spec, projection, scale_arcsec)]
+            if near.size:
+                near_lower = np.minimum(near_lower, near.min(axis=0))
+                near_upper = np.maximum(near_upper, near.max(axis=0))
         if not retry_with_zea:
             break
         projection = "ZEA"
@@ -345,6 +372,10 @@ def fit_preview_grid(
         best = int(np.argmin(areas))
         if areas[best] < 0.98 * areas[_ROTATION_STEPS.index(0)]:
             rotation = float((roll + _ROTATION_STEPS[best] + 180) % 360 - 180)
+    if full_disk or not np.isfinite(near_lower).all():
+        near_lower, near_upper = lower, upper  # nothing lies within the limit
+    margin = 2 + 0.02 * (near_upper - near_lower)
+    near_lower, near_upper = np.floor(near_lower - margin), np.ceil(near_upper + margin)
     padding = 2 + 0.02 * (upper - lower)
     lower = np.floor(lower - padding)
     upper = np.ceil(upper + padding)
@@ -364,7 +395,9 @@ def fit_preview_grid(
             )
         half_width, half_height = map(int, extent)
         size = (2 * half_width + 1, 2 * half_height + 1)
-    suggested = _coverage_crop(lower, upper, size)
+    suggested = _coverage_crop(
+        np.maximum(near_lower, lower), np.minimum(near_upper, upper), size
+    )
     crop = spec.crop if "crop" in locks else suggested
     grid = replace(
         spec,

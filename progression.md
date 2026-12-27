@@ -4393,3 +4393,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Checked:** The affected tests passed on the final code before the merge, at the owner's word (552 passed, 10 skipped); the full suite was not run. Ruff passes and mypy has no error in the changed files. The agy review of the branch (reading only) asked for changes and approved the fixes. Fixed: an error while writing now ends the processes before it leaves the export, a panel with `CROTA` keeps the export in one process, start failures close their pipes, memory is checked before the panels are shared, and the tests now notice a silent fallback. Left: an enhanced RAW panel without a decode cache is developed once although the export does not need it.
 - **Not checked:** The packaged EXE, and the setting used by hand in the desktop window. No export was timed after the setting and the review fixes.
 - **Next:** Owner: decide on a beta.
+
+### 2026-12-27 - Stretch limit of Auto Frame and the export frame (branch `frame-limit`)
+
+- `RenderSpec.stretch_limit` (default 3, owner's choice) crops Mercator and Panini grids where the sky is stretched more than this. The grid still holds the whole footprint, so the crop editor can bring the rest back. It is in Mosaic Settings (*Largest stretch*), in the CLI (`--stretch-limit`) and in the manifest: version 24, written only for a value other than 3. Version 23 belongs to the unmerged branch `panorama-color`; this branch refuses it, so the merge of both must accept 23 and 24.
+- The preview draws a dashed *Export Frame* with the size in megapixels (Overlays menu, on by default). Exports do not contain it. The area outside is visible in the crop editor, not in the normal preview.
+- Fixed on relative (unanchored) alignments: the crop editor showed only the cropped picture, and *Apply Crop* was ignored because the grid was fitted again without the crop lock.
+- Measured with full frames: `panaroma1` MER 1155 to 442 MP, Panini 4042 to 360 MP; `pano16` Panini 687 to 219 MP, MER unchanged at 154 MP. ZEA, STG, CAR and CEA do not depend on the limit.
+- Checked: preview, crop editor, Apply Crop and photo export agree in size in the offscreen window on `pano16_denoise` (Panini) and `panaroma1` (MER) at 240 arcsec/px; affected tests, ruff; mypy has no error in the changed files. Not run: the full suite, a native-size export, the GPU preview with these grids.
+- `test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint` fails now and then, on `main` too (1 of 8 runs; 4 of 8 here). The one-line wait on `panorama-color` fixes it (10 of 10).
+- Next: merge after or with `panorama-color`; then update Q-086 and `docs/projection-report.md`, which are still uncommitted in the main checkout.

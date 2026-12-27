@@ -92,7 +92,10 @@ from astromosaic.pipeline.edge_refine import EdgeRefiner, cell_corrected_mask
 from astromosaic.pipeline.enhancement import EnhancedRaster, EnhancementRecord
 from astromosaic.pipeline.feather import feather_weight, feather_width
 from astromosaic.pipeline.framing import (
+    DEFAULT_STRETCH_LIMIT,
     FRAME_LOCKS,
+    MAX_STRETCH_LIMIT,
+    MIN_STRETCH_LIMIT,
     FrameLock,
     SkyPose,
     fit_preview_grid,
@@ -190,6 +193,8 @@ class RenderSpec:
     # Panini eye distance: 0 is rectilinear, 1 the classic Panini; other values are the
     # variable-distance (vedutismo) family.
     panini_distance: float = 1.0
+    # Auto Frame crops Mercator and Panini grids where they are stretched more than this.
+    stretch_limit: float = DEFAULT_STRETCH_LIMIT
 
     @property
     def working_bytes(self) -> int:
@@ -208,6 +213,11 @@ class RenderSpec:
             raise ValueError("Expected a positive output size and a nonempty in-bounds crop.")
         if min(self.tile_size or 1, self.working_bytes, self.max_output_bytes) < 1:
             raise ValueError("Tile size and resource budgets must be positive.")
+        if not MIN_STRETCH_LIMIT <= self.stretch_limit <= MAX_STRETCH_LIMIT:
+            raise ValueError(
+                f"The stretch limit must be between {MIN_STRETCH_LIMIT:g} and "
+                f"{MAX_STRETCH_LIMIT:g}."
+            )
         return crop
 
     def output_geometry(self) -> PanelGeometry:
@@ -1936,11 +1946,13 @@ def _prepare_mosaic(
             # A saved sky grid has no meaning in a relative frame; fit one. A saved grid keeps
             # its scale; an automatic grid fits the panels' native scale too, since its saved
             # scale is only the project default, unless the user locked the scale. A locked center (a sky drag in the viewer)
-            # keeps its center and roll, which refer to the saved alignment's frame.
-            kept: frozenset[FrameLock] = frozenset({"center", "scale"})
+            # keeps its center and roll, which refer to the saved alignment's frame. A locked
+            # crop keeps its grid size; the center is fitted again from the same panels.
+            kept: frozenset[FrameLock] = frozenset({"center", "scale", "crop"})
             scale = frozenset[FrameLock]() if auto_frame else frozenset[FrameLock]({"scale"})
             frame_locks = scale | (frame_locks & kept)
-            auto_frame = True
+            # The crop editor passes the grid of the preview, fitted in this frame.
+            auto_frame = not inspect_crop
         if auto_frame or inspect_crop:
             regions = []
             for index, (path, panel) in enumerate(zip(paths, panels, strict=True)):

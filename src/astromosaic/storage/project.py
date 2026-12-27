@@ -99,7 +99,7 @@ from astromosaic.pipeline.enhancement import (
     ProjectEnhancement,
     settings_from_json,
 )
-from astromosaic.pipeline.framing import FRAME_LOCKS, FrameLock
+from astromosaic.pipeline.framing import DEFAULT_STRETCH_LIMIT, FRAME_LOCKS, FrameLock
 from astromosaic.pipeline.gpu_scene import GpuScene
 from astromosaic.pipeline.ground_tone import apply_ground_tone, fit_ground_tone
 from astromosaic.pipeline.mosaic import (
@@ -160,6 +160,10 @@ _PATTERN_ANCHOR_SCHEMA_VERSION = 20
 _ENHANCEMENT_SCHEMA_VERSION = 21
 # As-shot white balance for camera RAW panels.
 _RAW_SCHEMA_VERSION = 22
+# A stretch limit of Auto Frame other than the default. Version 23 belongs to the color
+# settings on the branch panorama-color, which this reader does not know.
+_COLOR_SCHEMA_VERSION = 23
+_STRETCH_SCHEMA_VERSION = 24
 _MAX_LENS_GROUP = 40
 
 FloatArray = NDArray[np.float64]
@@ -1655,6 +1659,10 @@ def save_project(
     balance = project.photo_settings.raw_white_balance
     if balance is not None:
         schema_version = _RAW_SCHEMA_VERSION
+    if project.render.stretch_limit == DEFAULT_STRETCH_LIMIT:
+        del render["stretch_limit"]
+    else:
+        schema_version = _STRETCH_SCHEMA_VERSION
     if project.render.projection != "PANINI":
         del render["panini_distance"]
     if schema_version == _TAN_SCHEMA_VERSION:
@@ -1850,6 +1858,8 @@ def _decode_render(value: object, schema_version: int) -> RenderSpec:
         raise ValueError("A non-TAN grid requires project manifest version 5.")
     if projection not in ("TAN", "ZEA") and schema_version < _WIDE_PROJECTION_SCHEMA_VERSION:
         raise ValueError(f"A {projection} grid requires project manifest version 12.")
+    if "stretch_limit" in render and schema_version < _STRETCH_SCHEMA_VERSION:
+        raise ValueError("A stretch limit requires project manifest version 24.")
     ra, dec = _pair(render["center"])
     width, height = _pair(render["size"])
     crop = None
@@ -1874,6 +1884,7 @@ def _decode_render(value: object, schema_version: int) -> RenderSpec:
         _integer(render["max_output_bytes"]),
         projection=projection,
         panini_distance=_number(render.get("panini_distance", 1.0)),
+        stretch_limit=_number(render.get("stretch_limit", DEFAULT_STRETCH_LIMIT)),
     )
 
 
@@ -2065,7 +2076,10 @@ def load_project(path: Path) -> MosaicProject:
     try:
         data = _object(json.loads(payload.decode("utf-8")))
         schema_version = _integer(data["version"])
-        if not 1 <= schema_version <= _RAW_SCHEMA_VERSION:
+        if (
+            not 1 <= schema_version <= _STRETCH_SCHEMA_VERSION
+            or schema_version == _COLOR_SCHEMA_VERSION
+        ):
             raise ValueError("Unsupported project manifest version.")
         if not isinstance(data["panels"], list):
             raise ValueError("Expected an ordered panel list.")

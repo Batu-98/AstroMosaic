@@ -139,6 +139,8 @@ The FITS file holds the linear RGB image before the tone, its sky position, the 
 
 With **Live Sky Preview** enabled, an opened sky preview refreshes as its inputs change. Zoom for **1:1** detail and use **Edit Crop** to adjust the automatic bounds on the full grid. **Apply Crop** saves the selected pixel rectangle in the project grid for the next export. [Framing locks and crop controls](phase-3c.md#adaptive-framing-and-interactive-crop)
 
+In Mercator and Panini, **Auto Frame** crops the parts of the sky that are drawn larger than **Mosaic Settings → Largest stretch** times the scale at the center (3 by default; `--stretch-limit` in the CLI). The dashed **Export Frame** in the **Overlays** menu shows the edge and the size of the exported picture. Use **Crop** to see the parts that were left out and to bring them back.
+
 Press **Tab** to focus a loaded mosaic preview, or click its image area. Use the arrow keys to pan, **+** or **=** to zoom in, **−** to zoom out, and **Home** to fit the view. **Tab** moves from the preview to **Fit View**. For exact crop coordinates with the keyboard, use **Mosaic Settings → Crop (x, y, width, height)**.
 
 **Edit Crop** focuses the preview as soon as the full grid is ready. In this mode, the arrow keys move the rectangle one output pixel at a time, **Shift+arrows** adjust its right or bottom edge, and **Ctrl+arrows** pan the view. **Shift+Tab** reaches **Cancel**, **Apply Crop**, and **Use Auto Crop** in that order. Press **Space** to activate the focused button or **Esc** with the preview focused to discard the draft.

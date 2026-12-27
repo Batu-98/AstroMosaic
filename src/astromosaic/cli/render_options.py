@@ -108,6 +108,15 @@ def add_render_options(parser: ArgumentParser, *, grid_required: bool = True) ->
         ),
     )
     parser.add_argument(
+        "--stretch-limit",
+        type=float,
+        default=3.0,  # DEFAULT_STRETCH_LIMIT; the parser must not import NumPy
+        help=(
+            "Auto Frame crops Mercator and Panini where the sky is drawn larger than this many "
+            "times the scale at the center (default: 3)."
+        ),
+    )
+    parser.add_argument(
         "--scale",
         required=grid_required,
         default=None,
@@ -218,6 +227,7 @@ def project_render_options(
         rotation_deg=arguments.rotation,
         projection=arguments.projection,
         panini_distance=arguments.panini_distance,
+        stretch_limit=arguments.stretch_limit,
         crop=Region(*arguments.crop) if arguments.crop else None,
         tile_size=arguments.tile_size,
         max_working_bytes=None if arguments.memory_mib is None else arguments.memory_mib * MIB,
