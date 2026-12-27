@@ -40,7 +40,7 @@ from astromosaic.pipeline.framing import (
     FrameLock,
     SkyPose,
 )
-from astromosaic.pipeline.mosaic import DEFAULT_SKY_BAND, RenderSpec
+from astromosaic.pipeline.mosaic import DEFAULT_SKY_BAND, MAX_SHIFT_PX, RenderSpec
 from astromosaic.pipeline.refinement import RefinementSpec
 from astromosaic.pipeline.sky_pose import ViewAngles, pose_from_angles, view_angles
 from astromosaic.storage.project import FileReference, MosaicProject, ProjectPanel
@@ -246,6 +246,7 @@ class ProjectSettings(_SettingsDialog):
         self.view_angles: dict[str, QDoubleSpinBox] = {}
         if level is not None:
             self._add_view_angles()
+        self._add_shift(spec)
         crop = spec.crop
         self.crop = self.field(
             "Crop (x, y, width, height)",
@@ -441,8 +442,38 @@ class ProjectSettings(_SettingsDialog):
         finally:
             self._syncing = False
 
+    def _add_shift(self, spec: RenderSpec) -> None:
+        row = QHBoxLayout()
+        tip = (
+            "Moves the picture in the frame without tilting the view, so upright lines stay "
+            "parallel. Auto Frame places the picture itself; turn it off to shift."
+        )
+        boxes: list[QDoubleSpinBox] = []
+        for name, value in (("Right", spec.shift[0]), ("Down", spec.shift[1])):
+            box = QDoubleSpinBox(self)
+            box.setLocale(self.locale())
+            box.setRange(-MAX_SHIFT_PX, MAX_SHIFT_PX)
+            box.setDecimals(1)
+            box.setSingleStep(10.0)
+            box.setAccessibleName(f"Shift {name.lower()}")
+            box.setToolTip(tip)
+            box.setValue(value)
+            label = QLabel(name)
+            label.setBuddy(box)
+            row.addWidget(label)
+            row.addWidget(box)
+            boxes.append(box)
+        self.shift_x, self.shift_y = boxes
+        self._shift_kept = (
+            (spec.shift[0], self.shift_x.value()),
+            (spec.shift[1], self.shift_y.value()),
+        )
+        self.form.addRow("Shift (px)", row)
+
     def _update_locks(self, auto_frame: bool) -> None:
         self.stretch_limit.setEnabled(auto_frame)
+        for box in (self.shift_x, self.shift_y):
+            box.setEnabled(not auto_frame)
         for lock in self.locks.values():
             lock.setEnabled(auto_frame)
 
@@ -457,12 +488,20 @@ class ProjectSettings(_SettingsDialog):
         saved_limit, shown_limit = self._stretch_limit_kept
         typed_limit = self.stretch_limit.value()
         stretch_limit = saved_limit if typed_limit == shown_limit else typed_limit
+        shift_values = [
+            saved_shift if box.value() == shown_shift else box.value()
+            for (saved_shift, shown_shift), box in zip(
+                self._shift_kept, (self.shift_x, self.shift_y), strict=True
+            )
+        ]
+        shift = (shift_values[0], shift_values[1])
         entered = replace(
             previous,
             center=(self.decimal(self.ra), self.decimal(self.dec)),
             size=(int(self.output_width.text()), int(self.output_height.text())),
             scale_arcsec=self.decimal(self.scale),
             rotation_deg=self.decimal(self.rotation),
+            shift=shift,
             crop=crop,
             stretch_limit=stretch_limit,
         )
@@ -477,6 +516,11 @@ class ProjectSettings(_SettingsDialog):
         }
         if auto_frame:
             locks.update(entered_fields)
+        if self.level is not None and (
+            entered.center != self.visible_grid.center
+            or entered.rotation_deg != self.visible_grid.rotation_deg
+        ):
+            locks.add("center")
         # With Auto Frame off the entered center, size and scale come from the
         # visible grid, so they are saved with the visible grid's projection
         # (the preview can fall back from TAN to ZEA on wide mosaics).
@@ -494,6 +538,7 @@ class ProjectSettings(_SettingsDialog):
                 scale_arcsec=entered.scale_arcsec if "scale" in locks else previous.scale_arcsec,
                 crop=entered.crop if "crop" in locks else previous.crop,
                 rotation_deg=entered.rotation_deg,
+                shift=entered.shift,
                 panini_distance=entered.panini_distance,
                 stretch_limit=entered.stretch_limit,
             )

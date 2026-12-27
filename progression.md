@@ -4403,3 +4403,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - Checked: preview, crop editor, Apply Crop and photo export agree in size in the offscreen window on `pano16_denoise` (Panini) and `panaroma1` (MER) at 240 arcsec/px; affected tests, ruff; mypy has no error in the changed files. Not run: the full suite, a native-size export, the GPU preview with these grids.
 - `test_returning_to_a_revision_rejects_old_jobs_and_keeps_the_saved_checkpoint` fails now and then, on `main` too (1 of 8 runs; 4 of 8 here). The one-line wait on `panorama-color` fixes it (10 of 10).
 - Next: merge after or with `panorama-color`; then update Q-086 and `docs/projection-report.md`, which are still uncommitted in the main checkout.
+
+### 2026-12-27 - Straighten, perspective shift and `set-placement` (R4c, branch `r4c-composition`)
+
+- Branch `r4c-composition` starts from `frame-limit` (`c827296`), because both change the same files. Merge `frame-limit` first.
+- New: the *Straighten* tool, *Shift (px)* in Mosaic Settings, and `project set-placement --yaw --pitch --roll --shift-x --shift-y --reset`. Manifest version 25 is written only for a shift or saved lines.
+- Fixed: on a relative alignment with Auto Frame off, a typed view in Mosaic Settings was dropped, because the center was not locked.
+- Checked: synthetic pitch and roll of 3 degrees recovered within 0.05 degrees in all seven projections, with two verticals and with a mixed pair; an integer shift equals a moved crop; the FITS WCS of a shifted TAN export agrees with the grid within 0.05 px. On `pano16_denoise`, a line drawn with the mouse on the trunk in the offscreen window became upright within 0.001 degrees in ZEA (from 21.8) and MER (from 3.6); the preview and the photo export of a shifted grid use the same grid and size. Placement and shift survive save and reopen on both sets. 503 affected tests, ruff, and mypy on `src` pass.
+- Limit: the trunk on `pano16` leans in nature. As the only line in MER it moved the view from pitch 2, roll 3 to pitch 5.6, roll 3.4, away from the level pose. *Level* in Mosaic Settings is the better choice for such a set.
+- Not done: an independent review (the agy reviewer returned no report twice), drag handles for the shift on the rulers, the full suite, the GPU window, a packaged build and the owner's check, so R4c is not complete.
+- Next: merge after `frame-limit` and `panorama-color`; the manifest reader must then accept 23, 24 and 25.

@@ -102,6 +102,14 @@ from astromosaic.pipeline.mosaic import RenderSpec, SkyCalibrationRequirement
 from astromosaic.pipeline.project_enhancement import PanelEnhancementState
 from astromosaic.pipeline.rulers import Guide
 from astromosaic.pipeline.sky_ground import detect_workflow, may_hide_ground, needs_estimate
+from astromosaic.pipeline.straighten import (
+    MAX_LINES,
+    StraightenLine,
+    line_from_output,
+    line_tilts,
+    output_lines,
+    reindexed_lines,
+)
 from astromosaic.pipeline.workflow import (
     SolveState,
     WorkflowFacts,
@@ -111,6 +119,7 @@ from astromosaic.pipeline.workflow import (
     solver_ready,
     workflow_state,
 )
+from astromosaic.storage.placement import SkyFraming, sky_cameras, straighten_view
 from astromosaic.storage.project import (
     GROUND_STALE,
     FileReference,
@@ -363,6 +372,7 @@ class ProjectWindow(QMainWindow):
         self._selected_panel: Path | None = None
         self._panel_dialog: tuple[int, PanelSettings] | None = None
         self._preview_state = PreviewState()
+        self._line_draft: tuple[StraightenLine, ...] | None = None
         self._preview_needs_panels = True
         self._selected_sky_band: str | None = None
         self._layer_chosen = False
@@ -574,6 +584,8 @@ class ProjectWindow(QMainWindow):
         self.viewport.drag_ended.connect(self._drag_ended)
         self.viewport.layered_scene_lost.connect(self._layered_scene_lost)
         self.viewport.guides_changed.connect(self._apply_guides)
+        self.viewport.line_drawn.connect(self._line_drawn)
+        self.viewport.line_tool_cancelled.connect(self._close_line_tool)
 
         self._editor = QWidget(body)
         controls = QVBoxLayout(self._editor)
@@ -942,6 +954,14 @@ class ProjectWindow(QMainWindow):
         self.edit_crop_button.clicked.connect(self._start_crop)
         preview_actions.addWidget(self.edit_crop_button)
 
+        self.straighten_button = QPushButton("Straighten")
+        self.straighten_button.setProperty("subtle", True)
+        self.straighten_button.setToolTip(
+            "Mark upright or level features, then turn the view so they are straight."
+        )
+        self.straighten_button.clicked.connect(self._start_line_tool)
+        preview_actions.addWidget(self.straighten_button)
+
         self.settings_button = QPushButton("Mosaic Settings…")
         self.settings_button.setIcon(ui_icon("settings", size=14))
         self.settings_button.setProperty("subtle", True)
@@ -1010,6 +1030,32 @@ class ProjectWindow(QMainWindow):
         self.cancel_crop_button.clicked.connect(self._restore_crop_preview)
         crop_row.addWidget(self.cancel_crop_button)
         preview_layout.addWidget(self.crop_controls)
+
+        self.straighten_controls = QFrame(preview)
+        self.straighten_controls.setProperty("cardSubtle", True)
+        straighten_row = QHBoxLayout(self.straighten_controls)
+        straighten_row.setContentsMargins(10, 6, 10, 6)
+        straighten_row.setSpacing(8)
+        self.straighten_text = QLabel()
+        self.straighten_text.setWordWrap(True)
+        straighten_row.addWidget(self.straighten_text, 1)
+        self.apply_straighten_button = QPushButton("Straighten")
+        self.apply_straighten_button.setProperty("primary", True)
+        self.apply_straighten_button.clicked.connect(self._apply_straighten)
+        straighten_row.addWidget(self.apply_straighten_button)
+        self.remove_last_line_button = QPushButton("Remove Last")
+        self.remove_last_line_button.setProperty("subtle", True)
+        self.remove_last_line_button.clicked.connect(self._remove_last_line)
+        straighten_row.addWidget(self.remove_last_line_button)
+        self.clear_lines_button = QPushButton("Clear")
+        self.clear_lines_button.setProperty("subtle", True)
+        self.clear_lines_button.clicked.connect(self._clear_lines)
+        straighten_row.addWidget(self.clear_lines_button)
+        self.close_straighten_button = QPushButton("Close")
+        self.close_straighten_button.setProperty("subtle", True)
+        self.close_straighten_button.clicked.connect(self._close_line_tool)
+        straighten_row.addWidget(self.close_straighten_button)
+        preview_layout.addWidget(self.straighten_controls)
 
         preview_body = QHBoxLayout()
         preview_body.setContentsMargins(0, 0, 0, 0)
@@ -1290,6 +1336,7 @@ class ProjectWindow(QMainWindow):
             self._refresh_restored_project(f"Redid {label}.")
 
     def _refresh_restored_project(self, summary: str) -> None:
+        self._close_line_tool()
         self._revision += 1
         self._set_solve_summary("")
         self._invalidate_panel_inspection()
@@ -1389,6 +1436,11 @@ class ProjectWindow(QMainWindow):
                 self._hold_picture()  # the change may have made a kept picture old, or right
             else:
                 self._clear_preview_view()
+        if (
+            self._line_draft is not None
+            and self._preview_state.sky_overview(self._preview_selection()) is None
+        ):
+            self._close_line_tool()
         self._selection_changed()
         name = self.project_path.name if self.project_path else "Untitled"
         marker = "*" if self.project != self._saved else ""
@@ -1751,6 +1803,7 @@ class ProjectWindow(QMainWindow):
     def _layer_controls(self) -> None:
         draft = self._preview_state.crop
         cropping = draft is not None
+        straightening = self._line_draft is not None
         idle = not self._is_running() and not cropping
         layer = self._layer()
         selection = self._preview_selection()
@@ -1782,12 +1835,25 @@ class ProjectWindow(QMainWindow):
         can_adopt = layer == "sky" and fitted_grid is not None
         self.use_preview_grid_button.setVisible(can_adopt)
         self.use_preview_grid_button.setEnabled(idle and can_adopt)
+        has_sky_overview = self._preview_state.sky_overview(selection) is not None
         self.edit_crop_button.setVisible(layer == "sky" and not cropping)
-        self.edit_crop_button.setEnabled(
-            idle and self._preview_state.sky_overview(selection) is not None
+        self.edit_crop_button.setEnabled(idle and not straightening and has_sky_overview)
+        self.straighten_button.setVisible(layer == "sky" and not cropping)
+        self.straighten_button.setEnabled(
+            idle
+            and not straightening
+            and has_sky_overview
+            and self.project.current_alignment() is not None
         )
         self.crop_controls.setVisible(cropping)
-        self.grid_summary.setVisible(not cropping)
+        self.straighten_controls.setVisible(straightening and not cropping)
+        self.grid_summary.setVisible(not cropping and not straightening)
+        line_count = len(self._line_draft) if self._line_draft is not None else 0
+        lines_ready = straightening and not self._is_running()
+        self.apply_straighten_button.setEnabled(lines_ready and line_count > 0)
+        self.remove_last_line_button.setEnabled(lines_ready and line_count > 0)
+        self.clear_lines_button.setEnabled(lines_ready and line_count > 0)
+        self.close_straighten_button.setEnabled(straightening)
         crop_ready = cropping and self.job is None
         self.apply_crop_button.setEnabled(crop_ready and self.viewport.crop is not None)
         self.auto_crop_button.setEnabled(
@@ -2562,6 +2628,7 @@ class ProjectWindow(QMainWindow):
                 self.project,
                 panels=panels[:index] + panels[index + 1 :],
                 control_pairs=reindexed(self.project.control_pairs, kept),
+                straighten_lines=reindexed_lines(self.project.straighten_lines, kept),
             ),
             "Remove Panel",
         ):
@@ -3816,6 +3883,7 @@ class ProjectWindow(QMainWindow):
         self._clear_preview_view(keep=keep)
 
     def _clear_preview_view(self, *, keep: bool = True) -> None:
+        self._close_line_tool()
         self._detail_timer.stop()
         if self._detail_job is not None:
             self._detail_job.cancel()
@@ -3888,7 +3956,12 @@ class ProjectWindow(QMainWindow):
 
     @Slot()
     def _live_preview(self) -> None:
-        if not self._live_pending or self._close_after_job or self._preview_state.crop is not None:
+        if (
+            not self._live_pending
+            or self._close_after_job
+            or self._preview_state.crop is not None
+            or self._line_draft is not None
+        ):
             return
         if (
             self._is_running()
@@ -3947,6 +4020,7 @@ class ProjectWindow(QMainWindow):
             self.pages.currentIndex() != _PREVIEW
             or self._is_running()
             or self._close_after_job
+            or self._line_draft is not None
             or QApplication.activeModalWidget() is not None
         ):
             return
@@ -4176,6 +4250,7 @@ class ProjectWindow(QMainWindow):
     def _start_crop(self) -> None:
         if self._is_running():
             return
+        self._close_line_tool()
         request = self._preview_state.start_crop(self._preview_selection())
         if request is None:
             return
@@ -4246,6 +4321,139 @@ class ProjectWindow(QMainWindow):
         if self.pages.currentIndex() == _PREVIEW and self.edit_crop_button.isEnabled():
             self.edit_crop_button.setFocus()
         self._report_operation("Crop changes discarded.")
+
+    @Slot()
+    def _start_line_tool(self) -> None:
+        if (
+            self._is_running()
+            or self._preview_state.crop is not None
+            or self.project.current_alignment() is None
+        ):
+            return
+        overview = self._preview_state.sky_overview(self._preview_selection())
+        if overview is None:
+            return
+        self._preview_timer.stop()
+        self._adaptive_timer.stop()
+        self._line_draft = self.project.straighten_lines
+        self.viewport.set_line_tool(True)
+        self._sync_line_draft()
+        self._layer_controls()
+
+    @Slot()
+    def _close_line_tool(self) -> None:
+        if self._line_draft is None and not self.viewport.line_tool:
+            return
+        self._line_draft = None
+        self.viewport.set_lines(())
+        self.viewport.set_line_tool(False)
+        self._layer_controls()
+
+    def _sync_line_draft(self) -> None:
+        draft = self._line_draft
+        if draft is None:
+            return
+        overview = self._preview_state.sky_overview(self._preview_selection())
+        if overview is None:
+            self._close_line_tool()
+            return
+        cameras = sky_cameras(self.project)
+        ends = output_lines(draft, cameras, overview.grid)
+        self.viewport.set_lines(
+            [(item, line.kind) for item, line in zip(ends, draft, strict=True)]
+        )
+        if not draft:
+            text = "Draw a line along a trunk, a wall or the horizon."
+        else:
+            tilts = [abs(t) for t in line_tilts(draft, cameras, overview.grid) if t is not None]
+            noun = "line" if len(draft) == 1 else "lines"
+            tilt_text = f"largest tilt {max(tilts):.1f}°" if tilts else "outside this view"
+            text = f"{len(draft)} {noun} · {tilt_text}. Draw along trunks, walls or the horizon."
+        self.straighten_text.setText(text)
+
+    @Slot(object, object)
+    def _line_drawn(self, first: tuple[float, float], second: tuple[float, float]) -> None:
+        draft = self._line_draft
+        if draft is None:
+            return
+        if len(draft) >= MAX_LINES:
+            self._report_operation(f"At most {MAX_LINES} straighten lines are allowed.")
+            return
+        overview = self._preview_state.sky_overview(self._preview_selection())
+        if overview is None:
+            self._close_line_tool()
+            return
+        try:
+            line = line_from_output(overview.grid, sky_cameras(self.project), first, second)
+        except ValueError as error:
+            self._report_operation(str(error))
+            return
+        if line is None:
+            self._report_operation("Draw both ends on an aligned panel.")
+            return
+        self._line_draft = (*draft, line)
+        self._sync_line_draft()
+        self._layer_controls()
+
+    @Slot()
+    def _remove_last_line(self) -> None:
+        if self._line_draft:
+            self._line_draft = self._line_draft[:-1]
+            self._sync_line_draft()
+            self._layer_controls()
+
+    @Slot()
+    def _clear_lines(self) -> None:
+        if self._line_draft is not None:
+            self._line_draft = ()
+            self._sync_line_draft()
+            self._layer_controls()
+
+    @Slot()
+    def _apply_straighten(self) -> None:
+        draft = self._line_draft
+        if self._is_running() or not draft:
+            return
+        overview = self._preview_state.sky_overview(self._preview_selection())
+        if overview is None:
+            self._close_line_tool()
+            return
+        if overview.level is None:
+            self._error(
+                "Straighten failed",
+                ValueError(
+                    "This preview has no level pose. Rebuild the preview before straightening."
+                ),
+            )
+            return
+        framing = SkyFraming(overview.grid, overview.level, overview.fitted)
+        try:
+            project, result = straighten_view(
+                replace(self.project, straighten_lines=draft), framing
+            )
+        except ValueError as error:
+            self._error("Straighten failed", error)
+            return
+        self._close_line_tool()
+        self._commit_project(project, "Straighten")
+        self._clear_preview()
+        self._refresh(self.panels.currentIndex().row())
+        self._preview()
+        before = [abs(t) for t in result.before if t is not None]
+        after = [abs(t) for t in result.after if t is not None]
+        noun = "line" if len(draft) == 1 else "lines"
+        if before and after:
+            message = (
+                f"Straightened {len(draft)} {noun}: "
+                f"largest tilt {max(before):.1f}° → {max(after):.1f}°."
+            )
+        else:
+            message = f"Straightened {len(draft)} {noun}."
+        if not result.pitch_solved:
+            message += (
+                " The lines lie in one direction; add one elsewhere in the panorama for a sure result."
+            )
+        self._report_operation(message)
 
     @Slot(object, bool)
     def _show_proxy(self, frame: DisplayFrame, visual_only: bool) -> None:
@@ -4427,6 +4635,7 @@ class ProjectWindow(QMainWindow):
         if remembered is not None and isValid(remembered):
             self._workspace_focus[index] = remembered
         if index == _PANELS:
+            self._close_line_tool()
             self.focus_mode_action.setChecked(False)
             self._adaptive_timer.stop()
             self._detail_timer.stop()

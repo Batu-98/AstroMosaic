@@ -1,7 +1,8 @@
 """Share pan, zoom, and stretch controls across the two preview surfaces."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from math import ceil, floor
+from math import ceil, floor, hypot
 from pathlib import Path
 from typing import Literal
 
@@ -98,6 +99,10 @@ _GUIDE_GRAB = 5.0  # screen pixels from a guide that pick it up
 _GUIDE_INK = QColor(94, 214, 255)
 _GRID_SPACING = 90  # screen pixels between grid lines, at least
 _CROP_KEYS = "Arrow keys move the crop. Shift+arrows resize it. Ctrl+arrows pan. Esc cancels."
+_MIN_LINE_PX = 12.0
+_VERTICAL_INK = QColor(255, 196, 92)
+_HORIZONTAL_INK = QColor(110, 214, 255)
+type LineEnds = tuple[tuple[float, float], tuple[float, float]]
 type DragTarget = Literal["panorama", "ground"]
 type HeldPicture = Literal["right", "old"]  # shows the wanted settings, or earlier ones
 _ARROW_DIRECTIONS: dict[int, tuple[int, int]] = {
@@ -206,6 +211,8 @@ class SkyViewport(QWidget):
     drag_ended = Signal(bool)  # after a sky or ground drag; True when it moved something
     layered_scene_lost = Signal()  # a GPU failure: the CPU frame is shown in its place
     guides_changed = Signal(object)  # the guides after an edit, as a tuple of Guide
+    line_drawn = Signal(object, object)  # two (x, y) tuples in output pixels
+    line_tool_cancelled = Signal()
 
     def __init__(self, *, use_gpu: bool = True) -> None:
         super().__init__()
@@ -226,6 +233,9 @@ class SkyViewport(QWidget):
         self._crop: Region | None = None
         self._editing_crop = False
         self._crop_drag: CropDrag | None = None
+        self._line_tool = False
+        self._lines: tuple[tuple[LineEnds | None, str], ...] = ()
+        self._line_drag: tuple[QPointF, QPointF] | None = None
         self._detail = DetailTiles()
         self._outline_paths: dict[Path, QPainterPath] = {}
         self._selected_outline: Path | None = None
@@ -677,6 +687,26 @@ class SkyViewport(QWidget):
         self._crop_drag = None
         self._update_keyboard_help()
         self.canvas.unsetCursor()
+        self.canvas.update()
+
+    @property
+    def line_tool(self) -> bool:
+        return self._line_tool
+
+    def set_line_tool(self, active: bool) -> None:
+        self._line_drag = None
+        if active == self._line_tool:
+            return
+        self._line_tool = active
+        if active:
+            self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.canvas.unsetCursor()
+        self._update_keyboard_help()
+        self.canvas.update()
+
+    def set_lines(self, lines: Sequence[tuple[LineEnds | None, str]]) -> None:
+        self._lines = tuple(lines)
         self.canvas.update()
 
     def set_outlines(self, outlines: tuple[DetectorOutline, ...]) -> None:
@@ -1210,6 +1240,8 @@ class SkyViewport(QWidget):
         previous = self._frame
         dropped = False
         self._held = None
+        if frame is None or frame is not previous:
+            self._line_drag = None
         if frame is not self._picture:
             self._picture, self._picture_view = frame, self._layer_view
         if frame is None or previous is None or frame.gpu_scene is not previous.gpu_scene:
@@ -1469,7 +1501,10 @@ class SkyViewport(QWidget):
             if not event.isAutoRepeat():
                 self._space_held = False
                 if self._drag is None:
-                    self.canvas.unsetCursor()
+                    if self._line_tool:
+                        self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+                    else:
+                        self.canvas.unsetCursor()
             return True
         if kind == QEvent.Type.FocusOut and watched is self._surface:
             self._space_held = False
@@ -1499,8 +1534,19 @@ class SkyViewport(QWidget):
         if self._ground_drag is not None and key == Qt.Key.Key_Escape:
             self.cancel_ground_drag()
             return True
+        if (
+            self._line_tool
+            and key == Qt.Key.Key_Escape
+            and modifiers == Qt.KeyboardModifier.NoModifier
+        ):
+            if self._line_drag is not None:
+                self._line_drag = None
+                self.canvas.update()
+            else:
+                self.line_tool_cancelled.emit()
+            return True
         if key == Qt.Key.Key_Space and not self._editing_crop:
-            if not event.isAutoRepeat() and self.can_drag_sky:
+            if not event.isAutoRepeat() and (self.can_drag_sky or self._line_tool):
                 self._space_held = True
                 if self._drag is None:
                     self.canvas.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -1567,6 +1613,8 @@ class SkyViewport(QWidget):
     def _mouse_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
         if self._editing_crop and self._crop is not None and self._edit_crop(kind, event):
             return True
+        if self._line_tool and self._line_event(kind, event):
+            return True
         if not self._editing_crop and self._sky_drag is None and self._guide_event(kind, event):
             return True
         if self._sky_drag_event(kind, event):
@@ -1595,12 +1643,51 @@ class SkyViewport(QWidget):
                 self._drag = None
                 if self._space_held:
                     self.canvas.setCursor(Qt.CursorShape.OpenHandCursor)
+                elif self._line_tool:
+                    self.canvas.setCursor(Qt.CursorShape.CrossCursor)
                 else:
                     self.canvas.unsetCursor()
                 return True
             if kind == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
                 self.fit()
                 return True
+        return False
+
+    def _line_event(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
+        if self._drag is not None:
+            return False
+        if self._line_drag is not None:
+            if kind == QEvent.Type.MouseMove:
+                self._line_drag = self._line_drag[0], event.position()
+                self.canvas.update()
+                return True
+            if (
+                kind == QEvent.Type.MouseButtonRelease
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                start, _ = self._line_drag
+                end = event.position()
+                self._line_drag = None
+                self.canvas.update()
+                if hypot(end.x() - start.x(), end.y() - start.y()) >= _MIN_LINE_PX:
+                    self.line_drawn.emit(self._output_pixel(start), self._output_pixel(end))
+                return True
+            return True
+        if kind == QEvent.Type.MouseButtonDblClick or event.button() == Qt.MouseButton.RightButton:
+            return True
+        if (
+            kind == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and not self._space_held
+        ):
+            self._line_drag = event.position(), event.position()
+            self.canvas.update()
+            return True
+        if kind == QEvent.Type.MouseMove and not event.buttons():
+            if not self._space_held:
+                self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+            return True
         return False
 
     def _edit_crop(self, kind: QEvent.Type, event: QMouseEvent) -> bool:
@@ -1647,6 +1734,7 @@ class SkyViewport(QWidget):
             or self.frame_box.isChecked()
             or self._guides
             or self._guide_drag is not None
+            or self._line_tool
             or not self._overlap_image.isNull()
         ):
             painter = QPainter(self.canvas)
@@ -1654,6 +1742,50 @@ class SkyViewport(QWidget):
                 self.paint_overlay(painter)
             finally:
                 painter.end()
+
+    def _paint_lines(self, painter: QPainter, image: QRectF) -> None:
+        if not self._line_tool or self._sky_view is not None or self._frame is None:
+            return
+        if image.isEmpty():
+            return
+        width, height = self._frame.output_size
+        sx, sy = image.width() / width, image.height() / height
+        segments: list[tuple[QPointF, QPointF, str]] = []
+        for ends, kind in self._lines:
+            if ends is None:
+                continue
+            (x0, y0), (x1, y1) = ends
+            segments.append((
+                QPointF(image.x() + (x0 + 0.5) * sx, image.y() + (y0 + 0.5) * sy),
+                QPointF(image.x() + (x1 + 0.5) * sx, image.y() + (y1 + 0.5) * sy),
+                kind,
+            ))
+        if self._line_drag is not None:
+            start, end = self._line_drag
+            vertical = abs(end.y() - start.y()) >= abs(end.x() - start.x())
+            segments.append((start, end, "vertical" if vertical else "horizontal"))
+        if not segments:
+            return
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            for start, end, kind in segments:
+                ink = _VERTICAL_INK if kind == "vertical" else _HORIZONTAL_INK
+                painter.setPen(
+                    QPen(QColor(0, 0, 0, 200), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+                )
+                painter.drawLine(start, end)
+                painter.setPen(QPen(ink, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(start, end)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(0, 0, 0, 200))
+                painter.drawEllipse(start, 4.0, 4.0)
+                painter.drawEllipse(end, 4.0, 4.0)
+                painter.setBrush(ink)
+                painter.drawEllipse(start, 2.5, 2.5)
+                painter.drawEllipse(end, 2.5, 2.5)
+        finally:
+            painter.restore()
 
     def _paint_export_frame(
         self, painter: QPainter, image: QRectF, size: tuple[int, int], *, line: bool
@@ -1721,6 +1853,7 @@ class SkyViewport(QWidget):
                 painter.fillRect(rect, QColor(*BACKGROUND_RGB))
                 painter.drawImage(rect, tile)
         self._paint_guides(painter, image)
+        self._paint_lines(painter, image)
         # Detector outlines belong to the preview grid, not to a dragged view.
         if (
             self._outlines_visible and self._outline_paths and not image.isEmpty()

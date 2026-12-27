@@ -16,7 +16,12 @@ from astromosaic.geometry import SKY_PROJECTIONS, SkyProjection
 from astromosaic.geometry.analytic_warp import ViewFrame
 from astromosaic.geometry.camera import LensIntrinsics, PanelCamera
 from astromosaic.geometry.camera_sky import CameraGeometry
-from astromosaic.pipeline.framing import SkyPose, fit_preview_grid, relative_frame_locks, upright_pose
+from astromosaic.pipeline.framing import (
+    SkyPose,
+    fit_preview_grid,
+    relative_frame_locks,
+    upright_pose,
+)
 from astromosaic.pipeline.mosaic import RenderSpec, preview_mosaic, render_mosaic
 from astromosaic.pipeline.straighten import (
     LineKind,

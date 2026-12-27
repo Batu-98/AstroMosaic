@@ -319,6 +319,33 @@ def add_project_commands(parser: ArgumentParser) -> None:
     set_ground.add_argument(
         "--reset", action="store_true", help="Return the ground to its automatic placement."
     )
+    set_placement = commands.add_parser(
+        "set-placement",
+        help="Save the sky view's yaw, pitch, roll and shift in a project copy.",
+    )
+    for name, unit in (
+        ("yaw", "degrees from the panorama's level pose, + right"),
+        ("pitch", "degrees from the panorama's level pose, + up"),
+        ("roll", "degrees from the panorama's level pose, like Rotation"),
+    ):
+        set_placement.add_argument(
+            f"--{name}", type=float, metavar="DEG", help=f"View {name} ({unit})."
+        )
+    set_placement.add_argument(
+        "--shift-x",
+        type=float,
+        metavar="PX",
+        help="Horizontal shift (+ right): move the picture in the frame, output px.",
+    )
+    set_placement.add_argument(
+        "--shift-y",
+        type=float,
+        metavar="PX",
+        help="Vertical shift (+ down): move the picture in the frame, output px.",
+    )
+    set_placement.add_argument(
+        "--reset", action="store_true", help="Return the view to Auto Frame."
+    )
     set_points = commands.add_parser(
         "set-control-points",
         help="Save manual control points for a panel pair in a project copy (R6b).",
@@ -367,7 +394,15 @@ def add_project_commands(parser: ArgumentParser) -> None:
         "control-points", help="List the control points and lens groups of a saved project."
     )
     control.add_argument("path", type=Path, help="Saved .astromosaic project.")
-    for command in (set_mode, set_role, auto_masks, set_ground, set_points, set_lens):
+    for command in (
+        set_mode,
+        set_role,
+        auto_masks,
+        set_ground,
+        set_placement,
+        set_points,
+        set_lens,
+    ):
         command.add_argument("path", type=Path, help="Saved .astromosaic project.")
         command.add_argument("-o", "--output", required=True, type=Path, help="A new project path.")
     set_mode.add_argument("mode", choices=("simple", "sky-ground"), help="Working mode.")
@@ -386,6 +421,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         set_role,
         auto_masks,
         set_ground,
+        set_placement,
         set_points,
         set_lens,
         control,
@@ -1153,6 +1189,9 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
             else f"Set the ground offset to yaw {offset.yaw:g}°, pitch {offset.pitch:g}°, "
             f"roll {offset.roll:g}° and {offset.ev:+g} EV."
         )
+    elif action == "set-placement":
+        project, fields, message = _placement(project, arguments, job)
+        result["placement"] = fields
     elif action == "set-control-points":
         project, message = _control_points(project, arguments, result)
     elif action == "set-lens-group":
@@ -1234,6 +1273,51 @@ def _ground_offset(project: MosaicProject, arguments: Namespace) -> GroundOffset
 
 def _offset_fields(offset: GroundOffset) -> dict[str, float]:
     return {"yaw": offset.yaw, "pitch": offset.pitch, "roll": offset.roll, "ev": offset.ev}
+
+
+def _placement(
+    project: MosaicProject, arguments: Namespace, job: JobContext
+) -> tuple[MosaicProject, dict[str, object], str]:
+    from math import isfinite
+
+    from astromosaic.storage.placement import place_view, reset_view, sky_framing
+
+    values = {
+        name: getattr(arguments, name) for name in ("yaw", "pitch", "roll", "shift_x", "shift_y")
+    }
+    if arguments.reset and any(value is not None for value in values.values()):
+        raise ValueError("--reset cannot be combined with placement values.")
+    if not arguments.reset and all(value is None for value in values.values()):
+        raise ValueError("Give --yaw, --pitch, --roll, --shift-x, --shift-y or --reset.")
+    if any(value is not None and not isfinite(value) for value in values.values()):
+        raise ValueError("Placement values must be finite.")
+    if arguments.reset:
+        project = reset_view(project)
+        message = "Reset the view to Auto Frame."
+    else:
+        project = place_view(project, job, **values)
+    framing = sky_framing(project, job)
+    angles, shift, region = framing.angles, framing.grid.shift, framing.grid.output_region()
+    # Rounding noise of the pose is not worth reading.
+    yaw, pitch, roll = (
+        round(value, 9) + 0.0 for value in (angles.yaw, angles.pitch, angles.roll)
+    )
+    fields: dict[str, object] = {
+        "yaw": yaw,
+        "pitch": pitch,
+        "roll": roll,
+        "shift_x": shift[0],
+        "shift_y": shift[1],
+        "auto_frame": project.auto_frame_preview,
+        "width": region.width,
+        "height": region.height,
+    }
+    if not arguments.reset:
+        message = (
+            f"Set the view to yaw {yaw:g}°, pitch {pitch:g}°, "
+            f"roll {roll:g}° and shift {shift[0]:g}, {shift[1]:g} px."
+        )
+    return project, fields, message
 
 
 def _write_event(event: str, **fields: object) -> None:
@@ -1582,6 +1666,7 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 "set-role",
                 "auto-masks",
                 "set-ground-offset",
+                "set-placement",
                 "set-control-points",
                 "set-lens-group",
             }:
