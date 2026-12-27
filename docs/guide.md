@@ -151,7 +151,7 @@ In Mercator and Panini, **Auto Frame** crops the parts of the sky that are drawn
 
 **Straighten** turns the view of an aligned project from lines you draw along features that are upright or level in the scene: walls, posts, straight trunks, the sea horizon. A line counts as upright when it is nearer to a column than to a row. Mark two features in different directions; a single line cannot tell a tilted view from a leaning tree. The lines are saved in the project.
 
-**Mosaic Settings → Shift (px)** moves the picture in the frame without tilting the view, so upright lines stay parallel. It needs **Auto Frame** off. In the CLI, `project set-placement` saves a copy with `--yaw`, `--pitch`, `--roll`, `--shift-x`, `--shift-y`, or `--reset`.
+**Mosaic Settings → Shift (px)** moves the picture in the frame without tilting the view, so upright lines stay parallel. It needs **Auto Frame** off. In the CLI, `project set-view` saves a copy with `--yaw`, `--pitch`, `--roll`, `--shift-x`, `--shift-y`, or `--reset`.
 
 Press **Tab** to focus a loaded mosaic preview, or click its image area. Use the arrow keys to pan, **+** or **=** to zoom in, **−** to zoom out, and **Home** to fit the view. **Tab** moves from the preview to **Fit View**. For exact crop coordinates with the keyboard, use **Mosaic Settings → Crop (x, y, width, height)**.
 

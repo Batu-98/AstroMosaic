@@ -320,7 +320,7 @@ def add_project_commands(parser: ArgumentParser) -> None:
         "--reset", action="store_true", help="Return the ground to its automatic placement."
     )
     set_placement = commands.add_parser(
-        "set-placement",
+        "set-view",
         help="Save the sky view's yaw, pitch, roll and shift in a project copy.",
     )
     for name, unit in (
@@ -1217,7 +1217,7 @@ def _sky_ground_copy(arguments: Namespace, result: dict[str, object], job: JobCo
             else f"Set the ground offset to yaw {offset.yaw:g}°, pitch {offset.pitch:g}°, "
             f"roll {offset.roll:g}° and {offset.ev:+g} EV."
         )
-    elif action == "set-placement":
+    elif action == "set-view":
         project, fields, message = _placement(project, arguments, job)
         result["placement"] = fields
     elif action == "set-control-points":
@@ -1702,7 +1702,7 @@ def run_project(arguments: Namespace, *, context: JobContext | None = None) -> i
                 "set-role",
                 "auto-masks",
                 "set-ground-offset",
-                "set-placement",
+                "set-view",
                 "set-control-points",
                 "set-lens-group",
             }:

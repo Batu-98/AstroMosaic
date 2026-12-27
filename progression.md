@@ -4468,12 +4468,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** The packaged EXE, a native-size export and long lenses.
 - **Next:** Owner: decide on a beta, and judge the colors and the frames in it.
 
-### 2026-12-27 - Straighten, perspective shift and `set-placement` (R4c, branch `r4c-composition`)
+### 2026-12-27 - Straighten, perspective shift and `set-view` (R4c, branch `r4c-composition`)
 
 - Branch `r4c-composition` starts from `frame-limit` (`c827296`), because both change the same files. Merge `frame-limit` first.
-- New: the *Straighten* tool, *Shift (px)* in Mosaic Settings, and `project set-placement --yaw --pitch --roll --shift-x --shift-y --reset`. Manifest version 25 is written only for a shift or saved lines.
+- New: the *Straighten* tool, *Shift (px)* in Mosaic Settings, and `project set-view --yaw --pitch --roll --shift-x --shift-y --reset`. Manifest version 25 is written only for a shift or saved lines.
 - Fixed: on a relative alignment with Auto Frame off, a typed view in Mosaic Settings was dropped, because the center was not locked.
 - Checked: synthetic pitch and roll of 3 degrees recovered within 0.05 degrees in all seven projections, with two verticals and with a mixed pair; an integer shift equals a moved crop; the FITS WCS of a shifted TAN export agrees with the grid within 0.05 px. On `pano16_denoise`, a line drawn with the mouse on the trunk in the offscreen window became upright within 0.001 degrees in ZEA (from 21.8) and MER (from 3.6); the preview and the photo export of a shifted grid use the same grid and size. Placement and shift survive save and reopen on both sets. 503 affected tests, ruff, and mypy on `src` pass.
 - Limit: the trunk on `pano16` leans in nature. As the only line in MER it moved the view from pitch 2, roll 3 to pitch 5.6, roll 3.4, away from the level pose. *Level* in Mosaic Settings is the better choice for such a set.
 - Not done: an independent review (the agy reviewer returned no report twice), drag handles for the shift on the rulers, the full suite, the GPU window, a packaged build and the owner's check, so R4c is not complete.
 - Next: merge after `frame-limit` and `panorama-color`; the manifest reader must then accept 23, 24 and 25.
+- **Merged into `main` (2026-12-27):** With `panorama-color` and `frame-limit` in it; the reader accepts versions 23 to 25. Full suite in six parts: 1750 passed, 47 skipped, 1 failed. The failure was the command name: `set-placement` was the name of a retired 2D command, so the new command is `project set-view`. The affected tests pass after the change. The owner tries it with the next changes; no beta was built.

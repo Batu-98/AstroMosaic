@@ -1,4 +1,4 @@
-"""`project set-placement`: view yaw, pitch, roll and shift from the command line (R4c)."""
+"""`project set-view`: view yaw, pitch, roll and shift from the command line (R4c)."""
 
 import json
 from dataclasses import replace
@@ -36,7 +36,7 @@ def test_set_placement_saves_angles_and_shift(
     copy = tmp_path / "placed.astromosaic"
     status, report = _run(
         capsys,
-        "set-placement",
+        "set-view",
         str(source),
         "-o",
         str(copy),
@@ -77,11 +77,11 @@ def test_reset_restores_auto_frame_view(
     source = _saved(tmp_path)
     placed = tmp_path / "placed.astromosaic"
     status, _ = _run(
-        capsys, "set-placement", str(source), "-o", str(placed), "--roll", "2", "--shift-x", "10"
+        capsys, "set-view", str(source), "-o", str(placed), "--roll", "2", "--shift-x", "10"
     )
     assert status == 0
     reset = tmp_path / "reset.astromosaic"
-    status, report = _run(capsys, "set-placement", str(placed), "-o", str(reset), "--reset")
+    status, report = _run(capsys, "set-view", str(placed), "-o", str(reset), "--reset")
     assert status == 0, report
     saved = load_project(reset)
     assert saved.auto_frame_preview
@@ -106,7 +106,7 @@ def test_set_placement_rejects_invalid_options(
 ) -> None:
     source = _saved(tmp_path)
     copy = tmp_path / "copy.astromosaic"
-    status, report = _run(capsys, "set-placement", str(source), "-o", str(copy), *args)
+    status, report = _run(capsys, "set-view", str(source), "-o", str(copy), *args)
     assert status != 0
     assert report["status"] == "error"
     assert not copy.exists()
@@ -117,7 +117,7 @@ def test_set_placement_refused_without_alignment(
 ) -> None:
     source = _saved(tmp_path, aligned=False)
     copy = tmp_path / "copy.astromosaic"
-    status, report = _run(capsys, "set-placement", str(source), "-o", str(copy), "--yaw", "1")
+    status, report = _run(capsys, "set-view", str(source), "-o", str(copy), "--yaw", "1")
     assert status != 0
     assert "Align" in str(report["message"])
     assert not copy.exists()
