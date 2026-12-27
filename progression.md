@@ -4,7 +4,8 @@ Use this file for concise development history and handoff state. Detailed techni
 
 ## Current State
 
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-27
+- **Photo export formats (2026-12-27)** Photos export as TIFF, PNG, JPEG or FITS with a choice of bit depth, alpha channel and JPEG quality. The FITS file holds the linear data, layers and the toned picture. On branch `photo-export-formats`, not merged and in no beta. [Entry](#2026-12-27---photo-export-formats)
 - **Local beta 0.5.0b10 (2026-12-26)** Built from the local `main` at `568dada`, not pushed or published. It has the faster export, the optional GPU export, and the ground tone of the preview in every *Sky + Ground* export. [Entry](#2026-12-26---local-beta-050b10)
 - **Acceleration, rest of stages 2 and 4 (2026-12-26)** Merged into the local `main` (`a76c39f`), not pushed. An export of `panaroma1` takes 83 s instead of 246 s on the CPU, and 35 s with the GPU, which is off by default. Exports of *Sky + Ground* now have the ground tone of the preview, so they change. The owner decides on the GPU export ([Q-083](questions_open_topics.md#q-083---gpu-export-tolerance-and-default)). [Entry](#2026-12-26---acceleration-rest-of-stages-2-and-4-q-081-q-082-q-083)
 - **Local beta 0.5.0b9 (2026-12-26)** Built from the local `main` at `0dd5e75`, not pushed or published. It fixes four defects of 0.5.0b8: the dark box after zooming in, the broken picture without *Vignetting*, the overlays when zoomed out, and the panel list without a scroll bar. [Entry](#2026-12-26---local-beta-050b9)
@@ -4354,3 +4355,13 @@ Copy this format into a new entry immediately above this template, preserving ch
 - **Not checked:** A clean machine, other graphics cards, and the real EXE operated by hand with a project.
 - **Removed:** 0.5.0b7 from `dist/`; b8, b9 and b10 stay. The build worktree, its environment and the probe.
 - **Next:** Owner: try 0.5.0b10, export *Sky + Ground* projects again where the ground tone matters, and decide on Q-083.
+
+### 2026-12-27 - Photo export formats
+
+- **Asked by the owner:** FITS, JPEG and PNG export, with a selectable bit depth, JPEG quality and alpha channel, and a FITS file with all the data it can hold. [Design](docs/superpowers/specs/2026-12-27-photo-export-formats-design.md), [ADR-0052](docs/adr/0052-photo-export-formats.md). Branch `photo-export-formats`.
+- **Done:** The export window and `project export-photo` offer TIFF (8, 16, 32), PNG (8, 16), JPEG (quality 1-100) and FITS (16, 32). The window remembers the last choices. Scientific exports also write RGB FITS. The guided `mosaic <project>` refuses an unsupported suffix before the solve.
+- **Output limit:** Photos in every encoding may cover the grids that the default TIFF may cover. `panaroma1` at full size (273 megapixels) is above the default 2 GiB limit for TIFF and FITS, as TIFF was before.
+- **Checked on real data:** On `panaroma1` (limit raised to 4 GiB) and `s4_sg` the picture and the coverage in the FITS file equal the TIFF in every pixel. `panaroma1` took 173 s and 6.6 GB as FITS and 140 s and 2.2 GB as TIFF, both running at the same time. PNG equals TIFF; JPEG at quality 95 is 1.2 of 255 codes off on average (`s4_sg`). PNG encoding takes 3.5 s for 96 megapixels, JPEG 0.5 s.
+- **Checked by tests:** The samples and metadata of the default TIFF are unchanged (hashes before and after on a synthetic project). The full suite ran in seven parallel parts: 1671 passed, 20 skipped, and two tests failed because they expected RGB FITS to be refused. They now check the new behavior and pass. The nine OpenGL export tests, ruff and `mypy src` pass. The agy review approved without findings.
+- **Not checked:** Opening the files in PixInsight, Siril or Photoshop, the window operated by hand, and a packaged build.
+- **Next:** Owner: merge the branch and decide on a beta.
