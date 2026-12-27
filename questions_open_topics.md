@@ -19,7 +19,7 @@ This register tracks unresolved decisions, problems, and risks. It is not a work
 - **Status / priority:** Open / P3
 - **Opened / updated:** 2026-12-27 / 2026-12-27
 - **Affected phase:** The H-alpha blend, stage R11.2a, and a possible later stage.
-- **Impact and evidence:** The owner's filter passes H-alpha and O III. The blend uses the green of the filtered frame only to take other light off its red, so O III is not used, and nebulae lose some red: about a quarter in M8 and M17, an eighth in M16 and M20. How much of that green is O III was not separated. [Measurement](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
+- **Impact and evidence:** The owner's filter passes H-alpha and O III. The blend uses the green of the filtered frame only to take other light off its red, so O III is not used, and nebulae lose some red: up to a quarter in M8 and M17 and an eighth in M16 and M20 on a test field, probably less with the fit on the whole frame. How much of that green is O III was not separated. [Measurement](docs/superpowers/specs/2026-12-25-panorama-reference-design.md#62-h-alpha-trial-2026-12-27)
 - **Current assumption:** The first version adds H-alpha to red only. It is a picture, not a measurement.
 - **Next action / responsibility:** Owner: say after the first beta whether O III should go into green and blue. Lead: then measure it on a target rich in O III.
 - **Closure condition:** The owner declines, or a stage for O III is planned.

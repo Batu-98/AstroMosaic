@@ -15,7 +15,7 @@
 - Projects without a marked panel, and exports at strength 0, give files and alignment reports identical to today's.
 - Green, blue and the ground keep their values before the levels at any strength. Red never falls and never passes `white` because of the blend.
 - `core`, `io`, `photometry`, `pipeline` and `cli` stay Qt-free. Numerical code does not go into widgets.
-- The fit always uses the whole H-alpha frame. It never sees the view, a crop, a tile or a detail window.
+- The fit always uses the whole H-alpha frame. It never sees the view, a crop, a tile or a detail window, and it reads the same reduced cache levels for previews and exports, so both get the same numbers.
 - Values: fit clipping +2 and -3 robust sigma, 20 rounds; fit grid 3,000 px along the frame diagonal with 8 × 8 block medians; star window 7 and smoothing sigma 2.5 pixels of the H-alpha frame; star hit 3 sigma, color star 5 sigma. *Strength* 0 to 100 %, default 50; *Noise threshold* 0 to 5 in steps of 0.5, default 1; *Star light* -100 to 100, default 0.
 - UI names, exactly: `H-alpha`, `Strength`, `Noise threshold`, `Star light`, `Show H-alpha only`.
 - Manifest version 26, written only when a panel is marked or turned.
@@ -35,9 +35,10 @@
 
 1. **Scope:** the frame needs three channels. Mono H-alpha frames are refused with a message, because there is no real one to test with. O III stays out ([Q-089](../../../questions_open_topics.md#q-089---o-iii-light-of-a-duoband-filter)).
 2. **`sky_indices()`** keeps its meaning, the panels in Align. Its callers are split in Task 2.
-3. **Gain:** at 100 % the 99.5th percentile of the layer gets `x = 0.36`, about twice the strength the lead chose by eye in the trial. The percentile is never taken below 10 times the noise. The owner tunes this number in Task 9.
+3. **Gain and noise** come from the reference frame, the one with the most fitted blocks, after the others were brought to its brightness. At 100 % the 99.5th percentile of its layer gets `x = 0.36`, about twice the strength the lead chose by eye in the trial. The percentile is never taken below 10 times the noise. The owner tunes this number in Task 9.
 4. **One color panel** plus H-alpha frames works. The brightness match and *Auto color* then stay unavailable, as they are today for one panel.
 5. **Smoothing** of 2.5 frame pixels is what the trial used. Task 9 compares it with 1.0 at full resolution.
+6. **Reference for "nothing changes":** the render of `main` from the same project with the same saved alignment, the color panels labeled with `band_override` and chosen with `band=`. Removing the H-alpha panels instead would discard the alignment, and a new one differs slightly. Pixels and levels are compared, not header bytes.
 
 ---
 
@@ -54,7 +55,8 @@
 - Produces:
   - `turn_points(x, y, width, height, turns: int) -> tuple[FloatArray, FloatArray]`; `turns` counts counterclockwise quarter turns as `np.rot90` does, so one turn is `(y, width - 1 - x)`.
   - `turned_camera(camera: PanelCamera, turns: int) -> PanelCamera`: the camera of the original pixels, given the camera of the turned ones.
-  - `PanelFeatures.turns: int = 0`, `PanelPlacement.turns: int = 0`. `AlignmentSolution.camera(index)` applies the turn. `SOLUTION_FORMAT = 4` is written only when a turn is not 0, and `geometry_key()` adds the turns only then.
+  - `PanelFeatures.turns: int = 0`, `PanelPlacement.turns: int = 0`. The methods of `AlignmentSolution` that build new placements (`with_sky_panels`, `with_sky_frame`, `with_catalog_adjustment`, `from_json`) keep it. `AlignmentSolution.camera(index)` applies the turn. `SOLUTION_FORMAT = 4` is written only when a turn is not 0, and `geometry_key()` adds the turns only then.
+  - `_HALPHA_SCHEMA_VERSION = 26` in `storage/project.py`, reader and writer, used here for turned solutions.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -81,7 +83,7 @@ def test_one_orientation_keeps_its_solution():
 ```
 
 - [ ] **Step 2: Run them.** `pytest tests/numerical/test_turned_frames.py -v`. Expected: import error for `turns`.
-- [ ] **Step 3: Implement.** The first panel's orientation in the majority leads the group; a tie goes to the lowest panel. Star places and the lens of a turned panel are converted right after detection, so links, adjustment and catalog matching see one orientation. Named groups follow the same rule. Every place that reads original pixels, masks or files (`anchors.py`, `anchor_solve.py`, `ground_links.py`, `ground_align.py`, control pairs, WCS sidecars) gets the camera of `turned_camera`; list them with `graphify query "PanelFeatures stars lens"` and check each one.
+- [ ] **Step 3: Implement.** The first panel's orientation in the majority leads the group; a tie goes to the lowest panel. Star places and the lens of a turned panel are converted right after detection, so links, adjustment and catalog matching see one orientation. Named groups follow the same rule. Every place that reads original pixels, masks or files (`anchors.py`, `anchor_solve.py`, `ground_links.py`, `ground_align.py`, control pairs, WCS sidecars) gets the camera of `turned_camera`; list them with `graphify query "PanelFeatures stars lens"` and check each one. `_verified_ground_inputs` compares the mask size with `alignment.frames[frame].lens`; it needs the lens of the panel's own camera.
 - [ ] **Step 4: Choose the direction.** Adjust with one turn; if the group fits `cx` or `cy`, adjust with three turns as well and keep the smaller median residual.
 - [ ] **Step 5: Run** the new tests and `pytest tests/numerical/test_alignment_solution.py tests/numerical/test_place_panels.py tests/numerical/test_focal_search.py tests/integration/test_desktop_align.py tests/integration/test_ground_align.py`. Expected: all pass.
 - [ ] **Step 6: Gate on real data.** Align the four original Bolu frames. Expected: four placed panels, median at most 0.7 px (0.575 with the turned copy). Align `pano16` on `main` and here. Expected: identical reports apart from times.
@@ -112,6 +114,19 @@ Callers of `sky_indices()`:
 
 Line numbers are those of `c59ba45`. A marked panel has the role `sky` and is left out of `foreground_inputs()`.
 
+Some of these places then take every camera of the frame from `render_cameras(frame)`, so the new index list alone does not keep H-alpha out:
+
+| Place | Rule |
+| --- | --- |
+| `with_panorama_grid` (`storage/project.py:865`), `ground_level_frame` (`:880`), `_share_tone` (`:1240`) | Use the cameras of `color_indices()` only |
+| `_verified_ground_inputs` (`:898`) | Color cameras only. The ground candidates also skip marked panels, because they are chosen by their mask labels and not by `foreground_inputs()`. |
+| `_verified_inputs` (`:780`), `storage/placement.py:50` | Already filtered by the index list |
+| `alignment/*`, `derived_wcs.py:289` | Unchanged, all panels |
+
+In an unanchored frame, `render_cameras` levels the view from all panels. That stays, so marking a panel does not turn the picture.
+
+A missing or changed H-alpha file stops an export with a message that names it; the preview shows the color picture and the reason.
+
 - [ ] **Step 1: Write the failing tests**
 
 ```python
@@ -122,13 +137,19 @@ def test_marked_panel_leaves_the_color_picture(scene):          # four sky panel
     assert marked.halpha_indices() == (3,)
     assert marked.alignment_sources_key() == scene.alignment_sources_key()
 
-def test_color_render_equals_the_project_without_the_panel(scene):
-    # the same alignment in both; levels, gains and pixels of the export are equal
-    assert export_bytes(mark(scene, 3), strength=0) == export_bytes(without_panel(scene, 3))
+def test_color_render_equals_the_band_render(scene):          # decision 6
+    # the same project and alignment; the panels carry the bands COLOR and HA
+    marked, reference = export(mark(scene, 3), strength=0), export(scene, band="COLOR")
+    np.testing.assert_array_equal(marked.pixels, reference.pixels)
+    assert marked.levels == reference.levels
 
-def test_marked_panel_never_joins_the_ground(sky_ground_scene):
+def test_marking_does_not_turn_the_view(unanchored_scene): ...  # equal grid and level pose
+def test_changed_halpha_file_stops_the_export(scene): ...        # ValueError names the file
+
+def test_marked_panel_never_joins_the_ground(sky_ground_scene):   # panel 4 has a tree mask
     assert 3 not in dict(mark(sky_ground_scene, 3).foreground_inputs())
     assert mark(sky_ground_scene, 3).panels[3].role == "sky"
+    assert 3 not in ground_render_indices(mark(sky_ground_scene, 3))
 
 def test_only_halpha_panels_are_refused(scene):
     with pytest.raises(ValueError, match="color panel"):
@@ -147,7 +168,7 @@ def test_suggestion(name, band, expected):
 ```
 
 - [ ] **Step 2: Run them.** Expected: `ProjectPanel` has no field `halpha`.
-- [ ] **Step 3: Implement** the model, the manifest (`_HALPHA_SCHEMA_VERSION = 26`, reader and writer) and the caller table. A turned solution also asks for version 26.
+- [ ] **Step 3: Implement** the model, its part of the manifest (version 26 of Task 1) and both caller tables.
 - [ ] **Step 4: Run** the new tests, `tests/integration/test_project.py`, `test_sky_ground_project.py`, `test_cli_flow.py` and `tests/numerical/test_project_bands.py`. Expected: all pass.
 - [ ] **Step 5: Commit** `Mark panels as H-alpha and keep them out of the color picture`.
 
@@ -213,17 +234,17 @@ def test_empty_sky_gets_no_gain():             # Review Focus 5
 - Consumes: Tasks 2 and 3; `StepStore`, `Step`.
 - Produces:
   - `FadeMap(values: NDArray[np.float32], step: float)` with `__call__(x, y)`, at most 1,024 values on the long side, never below `FEATHER_FLOOR`. Its value rises from the edge of the frame or its sky mask over `feather_width(...)`. `_try_tile` multiplies the panel weight by it.
-  - `HalphaCorrection.apply(values, x, y, width, height)`: turns RGB into `ratio * (red - green_share * green - plane)`, `ratio * red_share` and the fade.
+  - `HalphaCorrection.apply(values, x, y, width, height)`: turns RGB into `ratio * (red - green_share * green - plane)`, `ratio * red_share` and the fade. It first applies the panel's own correction, which holds the photo EV, and passes on its `shift`.
   - `HalphaLayer(mosaic, gain, noise, source_arcsec, sigmas, left_out)` with `tile(color, region, scale, budget, context) -> NDArray[np.float32]` of the shape `(height, width, 2)`.
   - `prepare_halpha(color, inputs, settings, context, store) -> HalphaLayer | None`
   - `HalphaReport(panels, left_out: tuple[tuple[int, str], ...])` on the raster plan and `PreviewFrame`.
 
 How it works:
 
-- **Fit grid:** ZEA around the frame's center, the diagonal on 3,000 px. The prepared color set and the single H-alpha frame are rendered on it in tiles of a multiple of 8, and only block medians, the smoothed layer and its percentile stay. The result is a `Step("halpha-fit", 1, ...)`, keyed by the inputs of the color set, the panel, its mask and geometry, and `star_light`.
+- **Fit grid:** ZEA around the frame's center, the diagonal on 3,000 px. The prepared color set and the single H-alpha frame are rendered on it in tiles of a multiple of 8. Both read the reduced cache levels whatever the intent, because an export would otherwise read original pixels and store other numbers than a preview. The panels' `footprint` belongs to the old grid and is dropped. Of the render only block medians, the smoothed layer and its percentile stay. The result is a `Step("halpha-fit", 1, ...)`, keyed by the inputs of the color set, the panel, its mask and geometry, and `star_light`.
 - **Ratio:** the frame with the most blocks is the reference. Others follow through shared sky, one after the other.
 - **Tile:** render the color set and the H-alpha set on the region grown by half the star window plus three smoothing sigmas. Then `E = A - B * color_red`, star step, smoothing, crop. Window and sigma are converted with `source_arcsec / output_arcsec`; below 2 px the star step is skipped, below 0.3 px the smoothing.
-- **Sigmas** of the star step are measured once per raster scale on eight fixed windows of 256 × 256 px, stored as `Step("halpha-noise", 1, ...)`.
+- **Sigmas** of the star step are measured once per raster scale on eight windows of 256 × 256 px at fixed places of the H-alpha frame, so a crop or a detail window does not change them. They are stored as `Step("halpha-noise", 1, ...)`.
 - **The H-alpha set** is prepared with brightness, exposure match and *Auto color* off. The photo EV of a panel still counts.
 - ***Sky + Ground*:** `_LayerRender` takes the layer from the sky set and multiplies `w` by `1 - ground_weight`.
 
@@ -235,12 +256,18 @@ def test_layer_does_not_depend_on_tiles():              # tile size 256 and 1024
     np.testing.assert_allclose(layer_at(256), layer_at(1024), atol=1e-6)
 def test_fit_does_not_depend_on_the_view():             # full grid, crop, other projection
     assert fit(full) == fit(crop) == fit(mercator)
+def test_fit_does_not_depend_on_the_intent():           # empty store each time
+    assert fit_after(preview_first) == fit_after(export_first)
+def test_star_sigmas_do_not_depend_on_the_crop(): ...
+def test_photo_ev_counts_once(): ...                    # +1 EV on a lone H-alpha frame doubles its light
 def test_mask_edge_fades():                             # Review Focus 4
     assert np.abs(np.diff(weight_across_mask_edge)).max() < 0.1
 def test_too_little_common_sky_is_named():              # Review Focus 1
     assert report.left_out == ((3, "Too little sky in common with the color panels"),)
 def test_unplaced_panel_is_named():                     # Review Focus 2
     assert report.left_out == ((3, "Not aligned with the color panels"),)
+def test_missing_sky_mask_is_named():                   # tagged mixed or uncertain, no mask
+    assert report.left_out == ((3, "Needs a sky mask or the role Sky"),)
 def test_mono_frame_is_named():
     assert report.left_out == ((3, "H-alpha needs a color frame"),)
 def test_color_tile_is_untouched(): ...                 # tile.pixels identical with and without the layer
@@ -344,12 +371,12 @@ def test_worker_carries_the_layer(): ...               # answer equals the in-pr
 - [ ] **Step 1: Full suite** once, split into parts that run at the same time.
 - [ ] **Step 2: Real data, Bolu set.** The four original files in one project, the two H-alpha frames marked, sky masks for their trees:
   - all four placed; held-out stars between color and H-alpha frames within the limits of [Section 5.3](../specs/2026-12-25-panorama-reference-design.md#53-acceptance-limits);
-  - the file at 0 % equals the file without the H-alpha panels;
+  - the file at 0 % has the pixels and levels of the reference of decision 6;
   - the CLI and the desktop write the same file; the preview matches it;
   - a second project with `SHZ_3630.NEF` in place of the first stack works through the same steps;
   - time and peak memory of preview and export, with and without H-alpha.
 - [ ] **Step 3: Other sets.** `pano16` and `panaroma1`: alignment report and export identical to `main`.
-- [ ] **Step 4: Smoothing.** The same crop at 1.0 and 2.5 frame pixels, side by side for the owner.
+- [ ] **Step 4: Smoothing and scale.** Compare the overview with a downsized full export for star color and red in empty sky, because the overview skips the star step below 2 px and noise is cut at zero on a finer scale. Then the same crop at 1.0 and 2.5 frame pixels, side by side for the owner.
 - [ ] **Step 5: Beta** with the `windows-beta-handoff` skill, on the owner's word. The owner judges frame edges, stars, dust lanes, bulge and the range of *Strength*.
 - [ ] **Step 6: Records.** Close Q-088, update Q-079 and Q-089, set ADR-0056 to *Implemented*, write the guide section, append to `progression.md`.
 - [ ] **Step 7: Commit** `Record the H-alpha acceptance`.

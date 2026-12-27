@@ -10,7 +10,7 @@ The owner wants the light of H-alpha frames in the red channel of a color mosaic
 ## Decision
 
 - **A mark on the panel.** The user marks a panel as H-alpha. The program may suggest it and never decides. A marked panel takes part in Align and stays out of the color render, the brightness match, *Auto color*, the framing and the ground layer. `sky_indices()` keeps its meaning, *panels that take part in Align*; the color render uses the new `color_indices()`.
-- **One fit per whole frame.** Green share, color red share and plane are fitted on a grid of its own around each H-alpha frame, never on the view, a crop or a tile. On crops of the same frames the green share was 1.30 and 0.05. Only these few numbers are stored, in the step store of [ADR-0048](0048-saved-steps-and-preview-worker.md).
+- **One fit per whole frame.** Green share, color red share and plane are fitted on a grid of its own around each H-alpha frame, never on the view, a crop or a tile. On crops of the same frames the green share was 1.30 and 0.05, instead of 0.93 and 0.61. Previews and exports read the same reduced copy of the frames for it. Only these few numbers are stored, in the step store of [ADR-0048](0048-saved-steps-and-preview-worker.md).
 - **The layer is rendered in tiles, like a second mosaic.** Each frame's part of the formula is linear in its own pixels. The existing renderer therefore blends three channels per frame: the red without green and plane, the share of color red to take off, and the edge fade. The color red comes from the finished color tile. Star step and smoothing follow on the merged layer, with a margin around the tile. Nothing of the size of the output is kept in memory.
 - **The layer travels beside the pixels.** A rendered tile and a display frame carry it as extra values. The blend itself is one function, used after the color gains and *Neutral shadows* and before the levels, in the export and in the window. The levels are measured without H-alpha.
 - **View-only controls.** *Strength*, *Noise threshold* and *Show H-alpha only* start no preview job. As with the photo color of [ADR-0054](0054-panorama-color.md), an export reads them from the current project. *Star light* and the mark rebuild the layer.
@@ -32,6 +32,6 @@ The owner wants the light of H-alpha frames in the red channel of a color mosaic
 
 - H-alpha needs an alignment that holds the marked panels and the color panels in one frame. A marked panel outside it is named with the reason.
 - Panning and zooming in the window use the CPU picture for these projects, which is slower than the GPU scene.
-- Own green also holds O III and other nebula light with a duoband filter. M8 and M17 lost about a quarter of their H-alpha red in the trial. The layer is made for pictures, not for measurements.
+- Own green also holds O III and other nebula light with a duoband filter. M8 and M17 lost up to a quarter of their H-alpha red on a test field of the trial. The layer is made for pictures, not for measurements.
 - Mono H-alpha frames are refused with a message until a real one is available for the test.
 - An older version cannot open a project of version 26.

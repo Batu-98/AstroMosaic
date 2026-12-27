@@ -327,7 +327,7 @@ The step at 2.8' halves the scatter of frame 1 and costs almost no nebula light.
 | **RAW, 120 s: own green + color red** | 98 | 59 | 72 | 46 | 0.76 to 0.90 |
 
 - The formula stays the best choice, for RAW as well. RAW needs no way of its own: `k` was 1.70 for RAW and 1.30 for the stack on the same field, and the fit finds it.
-- The price is nebula red: M8 and M17 lose about a quarter, M16 and M20 about an eighth. Targets rich in O III may lose more; none was tried.
+- The price is nebula red: M8 and M17 lose about a quarter, M16 and M20 about an eighth. These figures come from the fit on this field, with `k` = 1.30. The fit on the whole frame gave 0.93, so the loss in the program should be smaller; it was not measured. Targets rich in O III may lose more; none was tried.
 - How much of the green in the nebulae is O III and how much is leakage or other light was not separated.
 
 **By eye** (lead session only): M8, M16, M17, M20, the nebulae near Antares and Sh2-27 appear clearly, without visible frame edges. The dust lanes stay dark with the revised formula and turn red with the first one. An earlier picture with a mask on the stars had visible holes in the nebulae.
