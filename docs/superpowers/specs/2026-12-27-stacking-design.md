@@ -211,7 +211,7 @@ Each step can be used and checked by itself.
 2. The stack as a panel: opening, white balance, vignetting groups. Acceptance 6.
 3. The dialog with groups.
 
-The work starts on a new branch after `halpha-blend` is merged, because both change the same places.
+The work starts on a new branch from the local `main`, which holds the H-alpha blend since 2026-12-27.
 
 ## 10. Calls made by the lead
 

@@ -1,7 +1,7 @@
 # ADR-0056 H-alpha as a layer of its own, added to red after blending
 
 - **Date** 2026-12-27
-- **Status** Implemented on branch `halpha-blend` with the [plan](../superpowers/plans/2026-12-27-halpha-blend.md); the owner's check in a beta is open.
+- **Status** Implemented and merged into the local `main` on 2026-12-27 with the [plan](../superpowers/plans/2026-12-27-halpha-blend.md); the owner's check in a beta is open.
 
 ## Context
 
